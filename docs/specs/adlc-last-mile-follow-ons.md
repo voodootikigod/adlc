@@ -86,7 +86,7 @@ graph TD
 - **Rails**: `packages/model-router/test/behavioral-density.test.mjs`, `packages/model-router/test/floor-zero.test.mjs`
 - **Edges**: `T-LM-2 -> T-LM-4A`, `T-LM-2 -> T-LM-4B`, `T-LM-2 -> T-LM-4C`
 - **Tier**: `mid`
-- **Pool Hint**: `claude`
+- **Pool Hint**: `gemini`
 - **Acceptance Criteria**:
   1. In `packages/model-router/bin/model-router.mjs`, add `root: { type: 'string' }` to `parseFlags(argv)` options and update the usage comment (`Usage: model-router [--tickets <path>] [--ticket <id>] [--floor <number>] [--root <dir>] [--json]`).
   2. Validate `if (values.root !== undefined && values.root.trim() === '') opError('--root requires a non-empty directory path');` and forward `...(values.root !== undefined ? { root: values.root } : {})` to `runRouter(...)`.
@@ -115,10 +115,10 @@ graph TD
 ### Ticket 4: `T-LM-3B` — Additive Hooks for Cursor, OpenCode & Pi
 
 - **Scope**: `plugins/adlc-cursor/rails-checker.mjs`, `plugins/adlc-cursor/hooks/adlc-rails-guard.mjs`, `plugins/adlc-cursor/hooks/adlc-stop.mjs`, `plugins/adlc-cursor/hooks/*.bundle.mjs`, `plugins/adlc-cursor/test/unbound-ui-and-stop-usage.test.mjs`, `plugins/adlc-opencode/rails-checker.mjs`, `plugins/adlc-opencode/index.mjs`, `plugins/adlc-opencode/lib/session-hooks.mjs`, `plugins/adlc-opencode/test/unbound-ui-and-stop-usage.test.mjs`, `plugins/adlc-pi/lib/rails-checker.mjs`, `plugins/adlc-pi/lib/shutdown.mjs`, `plugins/adlc-pi/test/unbound-ui-and-stop-usage.test.mjs`
-- **Rails**: `plugins/adlc-cursor/test/packaging.test.mjs`, `plugins/adlc-pi/test/classifier-single-source.test.mjs`
+- **Rails**: `plugins/adlc-cursor/test/packaging.test.mjs`, `plugins/adlc-opencode/test/entry-guard.test.mjs`, `plugins/adlc-pi/test/classifier-single-source.test.mjs`
 - **Edges**: `T-LM-1 -> T-LM-3B`
 - **Tier**: `frontier`
-- **Pool Hint**: `claude`
+- **Pool Hint**: `gemini`
 - **Acceptance Criteria**:
   1. **Unbound Non-FS UI Tool Relief (`adlc-cursor`, `adlc-opencode`, `adlc-pi`)**:
      - `plugins/adlc-cursor/rails-checker.mjs` & `plugins/adlc-cursor/hooks/adlc-rails-guard.mjs`: export `NON_FS_UI_TOOL_NAMES = new Set(['updatesteps', 'todowrite', 'taskboundary', 'enterplanmode', 'exitplanmode'])` from `rails-checker.mjs`. In `adlc-rails-guard.mjs` `decide()` when `!filePaths.length`, already-inactive roots return `{ permission: 'allow' }`, and ensure `NON_FS_UI_TOOL_NAMES` with no file paths allows cleanly when no root is in `'deny'` or `'active'` state while still denying when an active railed ticket is bound (except `'todowrite'` / `'creatediagram'` which remain in `NON_MUTATING_STRUCTURED_TOOL_NAMES` per `#816`).
@@ -150,7 +150,7 @@ graph TD
 - **Rails**: `scripts/test/package-reference-coverage.test.mjs`, `packages/gate-manifest/test/spend-unmeasured.test.mjs`
 - **Edges**: `T-LM-1 -> T-LM-4B`, `T-LM-2 -> T-LM-4B`
 - **Tier**: `mid`
-- **Pool Hint**: `claude`
+- **Pool Hint**: `gemini`
 - **Acceptance Criteria**:
   1. Update `packages/cli/README.md` to document `adlc triage` and `adlc simplify` dispatcher subcommands.
   2. Update `packages/core/README.md` and `packages/prosecute/README.md` to document `ADLC_CLAUDE_CLI` / `ADLC_CODEX_CLI` zero-API-key subscription CLI providers and `adlc prosecute verify-repro`.
