@@ -8,10 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildHooks } from '../../../scripts/build-hooks.mjs';
+import { spawnHook } from './helpers/run-hook.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(here, '..', '..', '..');
@@ -79,9 +79,8 @@ test('copilot and codex hooks use canonical @adlc/core shell and risk-tier modul
   try {
     const linkPath = join(tmpDir, 'linked-rails-guard.mjs');
     symlinkSync(join(REPO_ROOT, 'plugins', 'adlc-copilot', 'hooks', 'adlc-rails-guard.mjs'), linkPath);
-    const res = spawnSync(process.execPath, [linkPath], {
+    const res = spawnHook([linkPath], {
       input: '{not-valid-json',
-      encoding: 'utf8',
       timeout: 10000,
     });
     assert.equal(res.status, 0, res.stderr);
