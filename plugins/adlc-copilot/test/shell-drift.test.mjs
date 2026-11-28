@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildHooks } from '../../../scripts/build-hooks.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(here, '..', '..', '..');
@@ -58,6 +59,17 @@ test('copilot and codex hooks use canonical @adlc/core shell and risk-tier modul
   assert.doesNotMatch(copilotLifecycle, /const RISK_TIER_PATTERNS\s*=/, 'adlc-copilot/hooks/src/adlc-lifecycle.mjs must not define inline RISK_TIER_PATTERNS');
   for (const fn of RISK_TIER_FNS) {
     assert.doesNotMatch(copilotLifecycle, new RegExp(`function ${fn}\\s*\\(`), `adlc-copilot/hooks/src/adlc-lifecycle.mjs must not define inline function ${fn}`);
+  }
+  const built = buildHooks({ root: REPO_ROOT, write: false });
+  for (const rel of [
+    'plugins/adlc-copilot/hooks/adlc-rails-guard.mjs',
+    'plugins/adlc-copilot/hooks/adlc-build-gate.mjs',
+    'plugins/adlc-copilot/hooks/adlc-lifecycle.mjs',
+  ]) {
+    assert.ok(
+      Buffer.from(readFileSync(join(REPO_ROOT, rel))).equals(built.bundles[rel]),
+      `${rel} drifted from hooks/src/; run node scripts/build-hooks.mjs`,
+    );
   }
 
   // adlc-codex still imports ./generated-shell.mjs and ./generated-risk-tier.mjs
