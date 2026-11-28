@@ -13,11 +13,12 @@ import { hermeticGitEnv } from './helpers/hermetic-git.mjs';
 const git = (dir, args, extraEnv = {}) =>
   spawnSync('git', ['-C', dir, ...args], { env: { ...hermeticGitEnv, ...extraEnv }, encoding: 'utf8' });
 
-test('hermetic env resolves gc.auto=0 and gc.autoDetach=false with no -c flags', (t) => {
+test('hermetic env resolves gc.auto=0, gc.autoDetach=false, and maintenance.auto=false with no -c flags', (t) => {
   const dir = tmp(t, 'fleet-hermetic-git-');
   assert.equal(git(dir, ['init', '-q', '-b', 'main']).status, 0);
   assert.equal(git(dir, ['config', 'gc.auto']).stdout.trim(), '0');
   assert.equal(git(dir, ['config', 'gc.autoDetach']).stdout.trim(), 'false');
+  assert.equal(git(dir, ['config', 'maintenance.auto']).stdout.trim(), 'false');
 });
 
 test('a bare git commit under the hermetic env never spawns detached maintenance', (t) => {

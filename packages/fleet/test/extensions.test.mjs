@@ -21,6 +21,7 @@ import { detectBackend } from '../lib/sandbox.mjs';
 import { probeBwrap } from './helpers/bwrap-probe.mjs';
 import { BoundedModelSandbox } from '../lib/bounded-model-plane.mjs';
 import { findInner, unwrapAll } from './helpers/worker-calls.mjs';
+import { hermeticGitEnv } from './helpers/hermetic-git.mjs';
 
 const ticket = { id: 'T1', title: 'T1', scope: ['packages/x/**'], body: 'do', edges: [] };
 const sandboxSpec = { mode: 'sandbox', backend: { name: 'bubblewrap' } };
@@ -174,7 +175,10 @@ test('host read policy (default) is byte-identical: no tmpfs, no home leaves, de
 });
 
 // ── the mirror flow against REAL git ──────────────────────────────────────────
-const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' };
+// Use hermeticGitEnv (gc.auto=0, gc.autoDetach=false, maintenance.auto=false,
+// GIT_CONFIG_GLOBAL=/dev/null) so background git gc/maintenance cannot race
+// with assertGitDirTreeSafe(mirror) or fetchBackWorkerBranch on CI runners.
+const GIT_ENV = hermeticGitEnv;
 const sh = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: GIT_ENV }); if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
 const gitAt = (dir) => (...args) => sh(dir, ...args);
 
@@ -262,7 +266,7 @@ test('mirrorCreateWorktree on a second run resets fleet/<id> to the new cut tip 
   const a = mirrorCreateWorktree({ repo, ticketId: 'T1', integrationBranch: 'adlc/autopilot/issue-7', mirror, repoGit: gitAt(repo), gitAt });
   writeFileSync(join(a.path, 'w.txt'), '1\n'); sh(a.path, 'add', '-A'); sh(a.path, 'commit', '-q', '-m', 'w1');
   const fb = mirrorFetchBack({ repo, mirror, workerBranch: a.branch, cutTip: a.cutTip, gatePath: a.gatePath, gitAt });
-  assert.equal(fb.ok, true);
+  assert.equal(fb.ok, true, JSON.stringify(fb));
   // Advance the issue branch (as the autopilot's ff would) and re-cut.
   sh(repo, 'update-ref', 'refs/heads/adlc/autopilot/issue-7', fb.sha);
   sh(mirror, 'fetch', '-q', repo, `+refs/heads/adlc/autopilot/issue-7:refs/heads/adlc/autopilot/issue-7`);
@@ -295,7 +299,7 @@ test('AC78 (real bwrap): a worker commit inside the bounded sandbox lands in the
   assert.equal(lines[1], 'HOSTGIT-HIDDEN', 'the host .git is not visible inside');
   assert.equal(sh(mirror, 'cat-file', '-t', sha), 'commit', 'the new object exists in the MIRROR');
   const fb = mirrorFetchBack({ repo, mirror, workerBranch: a.branch, cutTip: a.cutTip, gatePath: a.gatePath, gitAt });
-  assert.equal(fb.ok, true); assert.equal(fb.sha, sha);
+  assert.equal(fb.ok, true, JSON.stringify(fb)); assert.equal(fb.sha, sha);
   assert.equal(readFileSync(join(a.gatePath, 'inside.txt'), 'utf8').trim(), 'inside');
 });
 
@@ -571,7 +575,7 @@ test('mirrorCreateWorktree refuses to move fleet/<id> while ANOTHER worktree has
   const a = mirrorCreateWorktree({ repo, ticketId: 'T1', integrationBranch: 'adlc/autopilot/issue-7', mirror, repoGit: gitAt(repo), gitAt });
   writeFileSync(join(a.path, 'w.txt'), '1\n'); sh(a.path, 'add', '-A'); sh(a.path, 'commit', '-q', '-m', 'w1');
   const fb = mirrorFetchBack({ repo, mirror, workerBranch: a.branch, cutTip: a.cutTip, gatePath: a.gatePath, gitAt });
-  assert.equal(fb.ok, true);
+  assert.equal(fb.ok, true, JSON.stringify(fb));
   // Advance the integration branch PAST the fetched-back tip, so the re-cut must MOVE fleet/t1.
   const advanced = sh(repo, 'commit-tree', `${fb.sha}^{tree}`, '-p', fb.sha, '-m', 'advance');
   sh(repo, 'update-ref', 'refs/heads/adlc/autopilot/issue-7', advanced);
