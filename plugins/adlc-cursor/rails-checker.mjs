@@ -10,11 +10,11 @@
 
 import { isAbsolute, join, relative } from 'node:path';
 import { globMatch, resolveRailPath, TICKET_TRUST_ROOT_RAILS } from '@adlc/core';
-import { detectTicketStore } from '@adlc/tickets';
 import {
+  detectTicketStore,
   resolveActiveTicketAgainst,
   resolveActiveTicketId as resolveActiveTicketIdCanonical,
-} from './generated-active-ticket.mjs';
+} from '@adlc/tickets';
 
 export { resolveRailPath };
 

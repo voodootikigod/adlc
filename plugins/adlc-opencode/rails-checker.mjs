@@ -29,7 +29,7 @@ import {
 import {
   resolveActiveTicketAgainst,
   resolveActiveTicketId as resolveActiveTicketIdCanonical,
-} from './generated-active-ticket.mjs';
+} from '@adlc/tickets';
 
 // Re-exported for API stability: sibling adapters and tests may import the
 // symlink-aware resolver from this module even though @adlc/core owns it now.

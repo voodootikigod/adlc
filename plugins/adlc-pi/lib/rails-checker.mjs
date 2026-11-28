@@ -25,7 +25,7 @@ import {
   isPathInside,
   preferInnermostCheckout,
 } from '@adlc/core';
-import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from './generated-active-ticket.mjs';
+import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '@adlc/tickets';
 
 // The ticket file and the active-ticket pointer are the rail trust root: frozen
 // whenever a ticket is active, even if the ticket declares no rails, so the

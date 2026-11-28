@@ -8,8 +8,173 @@ import { existsSync as existsSync12, mkdirSync as mkdirSync5, readFileSync as re
 import { dirname as dirname10, isAbsolute as isAbsolute5, join as join13, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // packages/tickets/lib/pointer.mjs
+import { lstatSync, openSync, fstatSync, readSync, closeSync, constants as fsConstants } from "node:fs";
+import { dirname, join } from "node:path";
+var CURRENT_TICKET_FILE = ".adlc/current-ticket.json";
 var MAX_POINTER_BYTES = 64 * 1024;
+var ABSENT = /* @__PURE__ */ Symbol("pointer-absent");
+function readPointerFileBounded(path) {
+  let parentLst;
+  try {
+    parentLst = lstatSync(dirname(path));
+  } catch (err) {
+    return err && err.code === "ENOENT" ? ABSENT : null;
+  }
+  if (!parentLst.isDirectory()) return null;
+  let lst;
+  try {
+    lst = lstatSync(path);
+  } catch (err) {
+    return err && err.code === "ENOENT" ? ABSENT : null;
+  }
+  if (!lst.isFile() || lst.size > MAX_POINTER_BYTES) return null;
+  let fd;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | fsConstants.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_POINTER_BYTES) return null;
+    if (lst.dev !== 0 && lst.ino !== 0 && (stat.dev !== lst.dev || stat.ino !== lst.ino)) return null;
+    const length = stat.size;
+    const buf = Buffer.allocUnsafe(length);
+    let read = 0;
+    while (read < length) {
+      const n = readSync(fd, buf, read, length - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    return buf.toString("utf8", 0, read);
+  } catch {
+    return null;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+    }
+  }
+}
+var CANONICAL_ID_KEY = "id";
 var DEPRECATED_ID_KEYS = Object.freeze(["ticket", "ticketId"]);
+var ok = (value) => ({ ok: true, value });
+var fail = (kind, code, message) => ({ ok: false, kind, code, message });
+var invalid = (code, message) => fail("invalid", code, message);
+var conflict = (code, message) => fail("conflict", code, message);
+var isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+var trimmed = (value) => typeof value === "string" ? value.trim() : "";
+function conflictMessage(envId, fileId) {
+  return `ADLC_TICKET ("${envId}") conflicts with ${CURRENT_TICKET_FILE} ("${fileId}"): they name different tickets. The active ticket is per-worktree state \u2014 ADLC supports exactly one active ticket per worktree, and parallel work on a second ticket needs its own worktree (git worktree add <path> -b <branch>), not a second pointer in this one. Failing closed: which ticket governs this build cannot be determined.`;
+}
+function readActiveTicketPointer(root = ".") {
+  const path = join(root, CURRENT_TICKET_FILE);
+  const raw = readPointerFileBounded(path);
+  if (raw === ABSENT) return ok({ present: false });
+  if (raw === null) {
+    return fail("operational", "INVALID_CURRENT_TICKET", `cannot read ${CURRENT_TICKET_FILE} as a bounded regular file`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return invalid("INVALID_CURRENT_TICKET", `cannot parse ${CURRENT_TICKET_FILE}: ${error.message}`);
+  }
+  if (typeof parsed === "string") {
+    const id2 = parsed.trim();
+    if (!id2) return invalid("INVALID_CURRENT_TICKET", `${CURRENT_TICKET_FILE} is an empty string pointer`);
+    return ok({ present: true, id: id2, ticketHash: null, legacyString: true });
+  }
+  if (!isPlainObject(parsed)) {
+    return invalid(
+      "INVALID_CURRENT_TICKET",
+      `${CURRENT_TICKET_FILE} must be an object like {"id":"T1","ticketHash":"<64 hex>"} (got ${Array.isArray(parsed) ? "an array" : JSON.stringify(parsed)}). To deactivate, delete the file.`
+    );
+  }
+  let usedKey = null;
+  for (const key of [CANONICAL_ID_KEY, ...DEPRECATED_ID_KEYS]) {
+    if (Object.hasOwn(parsed, key)) {
+      usedKey = key;
+      break;
+    }
+  }
+  if (usedKey === null) {
+    const found = Object.keys(parsed);
+    return invalid(
+      "INVALID_CURRENT_TICKET",
+      `${CURRENT_TICKET_FILE} declares no ticket id: expected "${CANONICAL_ID_KEY}" (or deprecated ${DEPRECATED_ID_KEYS.map((k) => `"${k}"`).join("/")}), found ${found.length ? found.map((k) => `"${k}"`).join(", ") : "no keys"}. Failing closed rather than treating an unrecognized pointer as "no active ticket". To deactivate, delete the file.`
+    );
+  }
+  const id = trimmed(parsed[usedKey]);
+  if (!id) {
+    return invalid(
+      "INVALID_CURRENT_TICKET",
+      `${CURRENT_TICKET_FILE} has a "${usedKey}" that is not a non-empty string`
+    );
+  }
+  const value = { present: true, id, ticketHash: trimmed(parsed.ticketHash) || null, legacyString: false };
+  if (usedKey !== CANONICAL_ID_KEY) value.deprecatedAlias = usedKey;
+  return ok(value);
+}
+function resolveActiveTicketId({ root = ".", env = process.env } = {}) {
+  const pointer = readActiveTicketPointer(root);
+  if (!pointer.ok) return pointer;
+  const envId = trimmed(env.ADLC_TICKET) || null;
+  const file = pointer.value;
+  const fileId = file.present ? file.id : null;
+  if (envId && fileId && envId !== fileId) return conflict("ACTIVE_TICKET_CONFLICT", conflictMessage(envId, fileId));
+  const id = envId ?? fileId;
+  if (!id) return ok(null);
+  return ok({
+    id,
+    pointerPresent: file.present,
+    ticketHash: file.present ? file.ticketHash : null,
+    legacyString: file.present ? Boolean(file.legacyString) : false,
+    ...file.deprecatedAlias ? { deprecatedAlias: file.deprecatedAlias } : {}
+  });
+}
+function resolveActiveTicketAgainst(snapshot, { root = ".", env = process.env, allowLegacyPointer = false } = {}) {
+  const resolved = resolveActiveTicketId({ root, env });
+  if (!resolved.ok) return resolved;
+  if (resolved.value === null) return ok(null);
+  const { id, pointerPresent, ticketHash: ticketHash2, legacyString, deprecatedAlias } = resolved.value;
+  const ticket = snapshot.get(id);
+  if (!ticket) {
+    return invalid("ACTIVE_TICKET_MISSING", `active ticket "${id}" is not in the ticket store`);
+  }
+  const expected = snapshot.ticketHashes[id];
+  const warnings = [];
+  if (deprecatedAlias) {
+    warnings.push(
+      `${CURRENT_TICKET_FILE} uses the deprecated "${deprecatedAlias}" key; rewrite it as {"id":"${id}","ticketHash":"${expected}"} ("${deprecatedAlias}" is removed in 2.0).`
+    );
+  }
+  if (pointerPresent) {
+    if (!ticketHash2) {
+      const detail = legacyString ? "a legacy bare-string pointer pins no ticketHash" : `${CURRENT_TICKET_FILE} pins no ticketHash`;
+      if (!allowLegacyPointer) {
+        return invalid(
+          "ACTIVE_TICKET_HASH_MISSING",
+          `${detail}; it must pin ticketHash so a ticket changing after selection is detectable. Expected {"id":"${id}","ticketHash":"${expected}"}.`
+        );
+      }
+      warnings.push(`${detail}; a ticket changing after selection cannot be detected. Expected ticketHash "${expected}". Strict in 2.0.`);
+    } else if (ticketHash2 !== expected) {
+      return conflict(
+        "ACTIVE_TICKET_STALE",
+        `active ticket "${id}" changed after selection (pointer pins ${ticketHash2}, store has ${expected}). Re-select the ticket to confirm you intend to build against the new contract.`
+      );
+    }
+  }
+  return ok({
+    id,
+    ticket,
+    ticketHash: expected,
+    storeHash: snapshot.hash,
+    warnings,
+    ...deprecatedAlias ? { deprecatedAlias } : {}
+  });
+}
 
 // packages/tickets/lib/constants.mjs
 var ACTIVE_MANIFEST = Object.freeze({ format: "adlc-ticket-directory", version: 1 });
@@ -33,8 +198,8 @@ var TicketStoreError = class extends Error {
     if (details !== void 0) this.details = details;
   }
 };
-var invalid = (code, message, details) => new TicketStoreError("invalid", code, message, details);
-var conflict = (code, message, details) => new TicketStoreError("conflict", code, message, details);
+var invalid2 = (code, message, details) => new TicketStoreError("invalid", code, message, details);
+var conflict2 = (code, message, details) => new TicketStoreError("conflict", code, message, details);
 var policy = (code, message, details) => new TicketStoreError("policy", code, message, details);
 var operational = (code, message, details) => new TicketStoreError("operational", code, message, details);
 
@@ -48,16 +213,16 @@ function compareTicketIds(left, right) {
 function normalize(value, path = "$") {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw invalid("NON_JSON_VALUE", `${path} contains a non-finite number`);
+    if (!Number.isFinite(value)) throw invalid2("NON_JSON_VALUE", `${path} contains a non-finite number`);
     return value;
   }
   if (Array.isArray(value)) return value.map((item, index) => normalize(item, `${path}[${index}]`));
-  if (typeof value !== "object") throw invalid("NON_JSON_VALUE", `${path} contains ${typeof value}`);
+  if (typeof value !== "object") throw invalid2("NON_JSON_VALUE", `${path} contains ${typeof value}`);
   const output = {};
   for (const key of Object.keys(value).sort(compareTicketIds)) {
     const item = value[key];
     if (item === void 0 || typeof item === "function" || typeof item === "symbol") {
-      throw invalid("NON_JSON_VALUE", `${path}.${key} is not JSON`);
+      throw invalid2("NON_JSON_VALUE", `${path}.${key} is not JSON`);
     }
     output[key] = normalize(item, `${path}.${key}`);
   }
@@ -115,7 +280,7 @@ function validateTicket(ticket, { archive = false } = {}) {
   return errors;
 }
 function validateTickets(tickets, { archive = false, validateGraph = !archive } = {}) {
-  if (!Array.isArray(tickets)) throw invalid("INVALID_ENVELOPE", "tickets must be an array");
+  if (!Array.isArray(tickets)) throw invalid2("INVALID_ENVELOPE", "tickets must be an array");
   const errors = [];
   const byId = /* @__PURE__ */ new Map();
   for (const ticket of tickets) {
@@ -148,7 +313,7 @@ function validateTickets(tickets, { archive = false, validateGraph = !archive } 
   if (errors.length) {
     const count = errors.length;
     errors.push("see `adlc ticket schema` and `adlc ticket doctor`");
-    throw invalid("INVALID_TICKET_STORE", `ticket store validation failed (${count} error(s)): ${errors.join("; ")}`, errors);
+    throw invalid2("INVALID_TICKET_STORE", `ticket store validation failed (${count} error(s)): ${errors.join("; ")}`, errors);
   }
   return tickets;
 }
@@ -339,25 +504,25 @@ var TicketSnapshot = class {
 };
 
 // packages/tickets/lib/store.mjs
-import { existsSync as existsSync10, lstatSync as lstatSync7, readdirSync as readdirSync4 } from "node:fs";
-import { isAbsolute as isAbsolute3, join as join9, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync10, lstatSync as lstatSync8, readdirSync as readdirSync4 } from "node:fs";
+import { isAbsolute as isAbsolute3, join as join10, resolve as resolve5 } from "node:path";
 
 // packages/tickets/lib/stores/directory.mjs
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync as lstatSync2, readFileSync, readdirSync } from "node:fs";
+import { dirname as dirname2, join as join2, resolve } from "node:path";
 function assertRealDirectory(path) {
   let stat;
   try {
-    stat = lstatSync(path);
+    stat = lstatSync2(path);
   } catch (error) {
     if (error.code === "ENOENT") throw operational("STORE_NOT_FOUND", `ticket store not found: ${path}`);
     throw operational("STORE_READ_FAILED", `cannot inspect ${path}: ${error.message}`);
   }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${path} must be a real directory`);
-  const parent = dirname(path);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw invalid2("UNSAFE_STORE_PATH", `${path} must be a real directory`);
+  const parent = dirname2(path);
   if (parent !== path) {
-    const parentStat = lstatSync(parent);
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${parent} must be a real directory`);
+    const parentStat = lstatSync2(parent);
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid2("UNSAFE_STORE_PATH", `${parent} must be a real directory`);
   }
 }
 var DirectoryTicketStore = class {
@@ -373,39 +538,39 @@ var DirectoryTicketStore = class {
     const expectedManifest = this.archive ? ARCHIVE_MANIFEST : ACTIVE_MANIFEST;
     const entries = readdirSync(this.path, { withFileTypes: true });
     const names = new Set(entries.map((entry) => entry.name.toLowerCase()));
-    if (names.size !== entries.length) throw invalid("CASE_COLLISION", `${this.path} contains case-insensitive name collisions`);
+    if (names.size !== entries.length) throw invalid2("CASE_COLLISION", `${this.path} contains case-insensitive name collisions`);
     const manifestEntry = entries.find((entry) => entry.name === ".store.json");
-    if (!manifestEntry || !manifestEntry.isFile() || manifestEntry.isSymbolicLink()) throw invalid("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
+    if (!manifestEntry || !manifestEntry.isFile() || manifestEntry.isSymbolicLink()) throw invalid2("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
     let manifest;
     try {
-      manifest = JSON.parse(readFileSync(join(this.path, ".store.json"), "utf8"));
+      manifest = JSON.parse(readFileSync(join2(this.path, ".store.json"), "utf8"));
     } catch (error) {
-      throw invalid("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
+      throw invalid2("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
     }
     if (canonicalJson(manifest) !== canonicalJson(expectedManifest)) {
       const hint = Number.isInteger(manifest?.version) && manifest.version > 1 ? "upgrade @adlc/tickets to read this store" : "expected format version 1";
-      throw invalid("UNSUPPORTED_STORE_FORMAT", `unsupported ticket store manifest (${hint})`, manifest);
+      throw invalid2("UNSUPPORTED_STORE_FORMAT", `unsupported ticket store manifest (${hint})`, manifest);
     }
     const tickets = [];
     for (const entry of entries) {
       if (entry.name === ".store.json") continue;
       if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith(".json")) {
-        throw invalid("UNRECOGNIZED_STORE_ENTRY", `unrecognized or unsafe ticket store entry: ${entry.name}`);
+        throw invalid2("UNRECOGNIZED_STORE_ENTRY", `unrecognized or unsafe ticket store entry: ${entry.name}`);
       }
-      const fullPath = join(this.path, entry.name);
-      const stat = lstatSync(fullPath);
-      if (!stat.isFile() || stat.isSymbolicLink()) throw invalid("UNSAFE_SHARD", `${entry.name} must be a regular file`);
+      const fullPath = join2(this.path, entry.name);
+      const stat = lstatSync2(fullPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw invalid2("UNSAFE_SHARD", `${entry.name} must be a regular file`);
       let ticket;
       try {
         ticket = JSON.parse(readFileSync(fullPath, "utf8"));
       } catch (error) {
-        throw invalid("INVALID_JSON", `invalid JSON in ${entry.name}: ${error.message}`);
+        throw invalid2("INVALID_JSON", `invalid JSON in ${entry.name}: ${error.message}`);
       }
       if (!ticket || typeof ticket !== "object" || Array.isArray(ticket) || typeof ticket.id !== "string") {
-        throw invalid("INVALID_SHARD", `${entry.name} must contain one ticket object`);
+        throw invalid2("INVALID_SHARD", `${entry.name} must contain one ticket object`);
       }
       const expected = ticketFilename(ticket.id);
-      if (entry.name !== expected) throw invalid("FILENAME_MISMATCH", `${entry.name} does not match ticket id ${ticket.id}; expected ${expected}`);
+      if (entry.name !== expected) throw invalid2("FILENAME_MISMATCH", `${entry.name} does not match ticket id ${ticket.id}; expected ${expected}`);
       tickets.push(ticket);
     }
     validateTickets(tickets, { archive: this.archive, validateGraph: !this.archive });
@@ -415,44 +580,44 @@ var DirectoryTicketStore = class {
     if (typeof id !== "string" || id.length === 0) return null;
     assertRealDirectory(this.path);
     const expectedManifest = this.archive ? ARCHIVE_MANIFEST : ACTIVE_MANIFEST;
-    const manifestPath = join(this.path, ".store.json");
+    const manifestPath = join2(this.path, ".store.json");
     let manifestStat;
     try {
-      manifestStat = lstatSync(manifestPath);
+      manifestStat = lstatSync2(manifestPath);
     } catch {
-      throw invalid("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
+      throw invalid2("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
     }
     if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) {
-      throw invalid("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
+      throw invalid2("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
     }
     let manifest;
     try {
       manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     } catch (error) {
-      throw invalid("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
+      throw invalid2("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
     }
     if (canonicalJson(manifest) !== canonicalJson(expectedManifest)) {
       const hint = Number.isInteger(manifest?.version) && manifest.version > 1 ? "upgrade @adlc/tickets to read this store" : "expected format version 1";
-      throw invalid("UNSUPPORTED_STORE_FORMAT", `unsupported ticket store manifest (${hint})`, manifest);
+      throw invalid2("UNSUPPORTED_STORE_FORMAT", `unsupported ticket store manifest (${hint})`, manifest);
     }
     const name = ticketFilename(id);
-    const fullPath = join(this.path, name);
+    const fullPath = join2(this.path, name);
     let stat;
     try {
-      stat = lstatSync(fullPath);
+      stat = lstatSync2(fullPath);
     } catch (error) {
       if (error.code === "ENOENT") return null;
       throw operational("STORE_READ_FAILED", `cannot inspect ${fullPath}: ${error.message}`);
     }
-    if (!stat.isFile() || stat.isSymbolicLink()) throw invalid("UNSAFE_SHARD", `${name} must be a regular file`);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw invalid2("UNSAFE_SHARD", `${name} must be a regular file`);
     let ticket;
     try {
       ticket = JSON.parse(readFileSync(fullPath, "utf8"));
     } catch (error) {
-      throw invalid("INVALID_JSON", `invalid JSON in ${name}: ${error.message}`);
+      throw invalid2("INVALID_JSON", `invalid JSON in ${name}: ${error.message}`);
     }
     if (!ticket || typeof ticket !== "object" || Array.isArray(ticket) || ticket.id !== id) {
-      throw invalid("FILENAME_MISMATCH", `${name} does not match ticket id ${id}`);
+      throw invalid2("FILENAME_MISMATCH", `${name} does not match ticket id ${id}`);
     }
     validateTickets([ticket], { archive: this.archive, validateGraph: false });
     return new TicketSnapshot({ backend: "directory", formatVersion: 1, tickets: [ticket] }).get(id);
@@ -463,19 +628,19 @@ var DirectoryTicketStore = class {
 };
 
 // packages/tickets/lib/stores/legacy.mjs
-import { existsSync as existsSync9, lstatSync as lstatSync6, readFileSync as readFileSync8 } from "node:fs";
-import { basename as basename2, dirname as dirname7 } from "node:path";
+import { existsSync as existsSync9, lstatSync as lstatSync7, readFileSync as readFileSync8 } from "node:fs";
+import { basename as basename2, dirname as dirname8 } from "node:path";
 
 // packages/tickets/lib/transaction.mjs
 import { existsSync as existsSync8, readFileSync as readFileSync7 } from "node:fs";
-import { basename, dirname as dirname6, isAbsolute as isAbsolute2, join as join8, relative as relative2, resolve as resolve4 } from "node:path";
+import { basename, dirname as dirname7, isAbsolute as isAbsolute2, join as join9, relative as relative2, resolve as resolve4 } from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
 
 // packages/tickets/lib/lock.mjs
 import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { dirname as dirname2, join as join2 } from "node:path";
+import { dirname as dirname3, join as join3 } from "node:path";
 var sleep = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 function defaultPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -526,14 +691,14 @@ function acquireTicketLock(root = ".", {
   removeLock = rmSync,
   makeLockDirectory = mkdirSync
 } = {}) {
-  const path = join2(root, LOCK_DIRECTORY);
+  const path = join3(root, LOCK_DIRECTORY);
   if (!isLockMetadata({ version: 1, pid: process.pid, hostname: "", startedAt: "", command, transactionId })) {
-    throw invalid(
+    throw invalid2(
       "INVALID_LOCK_OPTIONS",
       "acquireTicketLock requires a string command and a string-or-null transactionId; a lock written from other values could not be released by its own owner."
     );
   }
-  mkdirSync(dirname2(path), { recursive: true });
+  mkdirSync(dirname3(path), { recursive: true });
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     let created = false;
     try {
@@ -551,7 +716,7 @@ function acquireTicketLock(root = ".", {
 `;
       makeLockDirectory(path);
       created = true;
-      writeOwner(join2(path, "owner.json"), serialized, { flag: "wx" });
+      writeOwner(join3(path, "owner.json"), serialized, { flag: "wx" });
       return { path, metadata };
     } catch (error) {
       if (created) {
@@ -566,12 +731,12 @@ function acquireTicketLock(root = ".", {
       }
       if (error.code !== "EEXIST") throw operational("LOCK_FAILED", `cannot acquire ticket lock: ${error.message}`);
       if (staleMs !== void 0) {
-        const currentOwner = readLockMetadata(join2(path, "owner.json"));
+        const currentOwner = readLockMetadata(join3(path, "owner.json"));
         if (isStaleTicketLock(currentOwner, { staleMs, now, isPidAlive, procStartTime, host })) {
           const staleDir = `${path}.stale-${process.pid}-${randomUUID()}`;
           try {
             renameSync(path, staleDir);
-            const movedOwner = readLockMetadata(join2(staleDir, "owner.json"));
+            const movedOwner = readLockMetadata(join3(staleDir, "owner.json"));
             const sameOwner = currentOwner === null ? movedOwner === null : movedOwner !== null && movedOwner.pid === currentOwner.pid && movedOwner.startedAt === currentOwner.startedAt && movedOwner.hostname === currentOwner.hostname;
             if (!sameOwner) {
               try {
@@ -589,7 +754,7 @@ function acquireTicketLock(root = ".", {
       if (attempt < retries) sleep(delayMs);
     }
   }
-  throw conflict("LOCK_TIMEOUT", `could not acquire ${LOCK_DIRECTORY}; another ticket writer is running`, readTicketLock(root));
+  throw conflict2("LOCK_TIMEOUT", `could not acquire ${LOCK_DIRECTORY}; another ticket writer is running`, readTicketLock(root));
 }
 function isLockMetadata(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -610,12 +775,12 @@ function readLockMetadata(path) {
   return isLockMetadata(parsed) ? parsed : null;
 }
 function readTicketLock(root = ".") {
-  return readLockMetadata(join2(root, LOCK_DIRECTORY, "owner.json"));
+  return readLockMetadata(join3(root, LOCK_DIRECTORY, "owner.json"));
 }
 function releaseTicketLock(lock, { removeLock = rmSync } = {}) {
   if (!lock?.path) return { released: false, reason: "no-lock" };
   if (!existsSync2(lock.path)) return { released: false, reason: "no-lock" };
-  const owner = readLockMetadata(join2(lock.path, "owner.json"));
+  const owner = readLockMetadata(join3(lock.path, "owner.json"));
   if (!owner) return { released: false, reason: "unverifiable", code: "LOCK_STRANDED", path: lock.path };
   if (owner.pid !== lock.metadata?.pid || owner.startedAt !== lock.metadata?.startedAt) {
     return { released: false, reason: "not-ours", path: lock.path };
@@ -629,42 +794,42 @@ function releaseTicketLock(lock, { removeLock = rmSync } = {}) {
 }
 
 // packages/tickets/lib/evidence.mjs
-import { closeSync as closeSync4, existsSync as existsSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync4, openSync as openSync4, readFileSync as readFileSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { closeSync as closeSync5, existsSync as existsSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync4, openSync as openSync5, readFileSync as readFileSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { createHmac as createHmac2, randomUUID as randomUUID2 } from "node:crypto";
 import { hostname as hostname2 } from "node:os";
-import { dirname as dirname5, join as join6 } from "node:path";
+import { dirname as dirname6, join as join7 } from "node:path";
 
 // packages/tickets/lib/durability.mjs
 import {
-  closeSync,
+  closeSync as closeSync2,
   constants,
   copyFileSync,
   existsSync as existsSync3,
   fsyncSync,
-  lstatSync as lstatSync2,
+  lstatSync as lstatSync3,
   mkdirSync as mkdirSync2,
-  openSync,
+  openSync as openSync2,
   renameSync as renameSync2,
   rmSync as rmSync2,
   unlinkSync,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { dirname as dirname3, resolve as resolve2 } from "node:path";
+import { dirname as dirname4, resolve as resolve2 } from "node:path";
 function fsyncFile(path) {
-  const descriptor = openSync(path, "r+");
+  const descriptor = openSync2(path, "r+");
   try {
     fsyncSync(descriptor);
   } finally {
-    closeSync(descriptor);
+    closeSync2(descriptor);
   }
 }
 function fsyncDirectory(path) {
   if (process.platform === "win32") return false;
-  const descriptor = openSync(path, "r");
+  const descriptor = openSync2(path, "r");
   try {
     fsyncSync(descriptor);
   } finally {
-    closeSync(descriptor);
+    closeSync2(descriptor);
   }
   return true;
 }
@@ -673,7 +838,7 @@ function durableMkdir(path) {
   let cursor = resolve2(path);
   while (!existsSync3(cursor)) {
     missing.push(cursor);
-    const parent = dirname3(cursor);
+    const parent = dirname4(cursor);
     if (parent === cursor) break;
     cursor = parent;
   }
@@ -684,13 +849,13 @@ function durableMkdir(path) {
   }
   for (const directory of missing.reverse()) {
     fsyncDirectory(directory);
-    fsyncDirectory(dirname3(directory));
+    fsyncDirectory(dirname4(directory));
   }
 }
 function durableWrite(path, content) {
   let st = null;
   try {
-    st = lstatSync2(path);
+    st = lstatSync3(path);
   } catch (err) {
     if (err.code !== "ENOENT") throw err;
   }
@@ -700,7 +865,7 @@ function durableWrite(path, content) {
   const openFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
   let descriptor;
   try {
-    descriptor = openSync(path, openFlags, 438);
+    descriptor = openSync2(path, openFlags, 438);
   } catch (err) {
     if (err?.code === "ELOOP") throw new Error("refusing to write through symlink: " + path);
     throw err;
@@ -709,58 +874,58 @@ function durableWrite(path, content) {
     writeFileSync2(descriptor, content);
     fsyncSync(descriptor);
   } finally {
-    closeSync(descriptor);
+    closeSync2(descriptor);
   }
-  fsyncDirectory(dirname3(resolve2(path)));
+  fsyncDirectory(dirname4(resolve2(path)));
 }
 function durableCopy(source, target) {
   copyFileSync(source, target);
   fsyncFile(target);
-  fsyncDirectory(dirname3(resolve2(target)));
+  fsyncDirectory(dirname4(resolve2(target)));
 }
 function durableRename(source, target) {
-  const sourceParent = dirname3(resolve2(source));
-  const targetParent = dirname3(resolve2(target));
+  const sourceParent = dirname4(resolve2(source));
+  const targetParent = dirname4(resolve2(target));
   renameSync2(source, target);
   fsyncDirectory(targetParent);
   if (sourceParent !== targetParent) fsyncDirectory(sourceParent);
 }
 function durableRemove(path, options) {
-  const parent = dirname3(resolve2(path));
+  const parent = dirname4(resolve2(path));
   rmSync2(path, options);
   fsyncDirectory(parent);
 }
 
 // packages/tickets/lib/manifest-segments.mjs
 import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
-import { join as join5 } from "node:path";
+import { join as join6 } from "node:path";
 
 // packages/tickets/lib/manifest-primitives.mjs
 import {
   existsSync as existsSync4,
-  lstatSync as lstatSync4,
+  lstatSync as lstatSync5,
   readdirSync as readdirSync2,
   readFileSync as readFileSync3,
   writeFileSync as writeFileSync3,
-  openSync as openSync3,
-  readSync as readSync2,
-  closeSync as closeSync3,
+  openSync as openSync4,
+  readSync as readSync3,
+  closeSync as closeSync4,
   unlinkSync as unlinkSync2,
   mkdirSync as mkdirSync3,
-  constants as fsConstants2
+  constants as fsConstants3
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
-import { dirname as dirname4, isAbsolute, join as join4, relative, resolve as resolve3, sep } from "node:path";
+import { dirname as dirname5, isAbsolute, join as join5, relative, resolve as resolve3, sep } from "node:path";
 
 // packages/tickets/lib/manifest-crypto.mjs
 import {
-  lstatSync as lstatSync3,
-  fstatSync,
-  openSync as openSync2,
-  readSync,
-  closeSync as closeSync2,
-  constants as fsConstants
+  lstatSync as lstatSync4,
+  fstatSync as fstatSync2,
+  openSync as openSync3,
+  readSync as readSync2,
+  closeSync as closeSync3,
+  constants as fsConstants2
 } from "node:fs";
 import {
   createHash as createHash2,
@@ -770,7 +935,7 @@ import {
   sign as cryptoSign,
   verify as cryptoVerify
 } from "node:crypto";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 var ADMIN_PUB_FILENAME = "admin.pub";
 var ED25519_PRIV_PREFIX = "ed25519-priv:";
 var SIG_ALG_ED25519 = "ed25519";
@@ -844,10 +1009,10 @@ function verifyEntryEd25519(publicKeyOrPrivateKey, entry) {
   }
 }
 function readAdminPublicKey(dir = ".adlc") {
-  const filePath = join3(dir, ADMIN_PUB_FILENAME);
+  const filePath = join4(dir, ADMIN_PUB_FILENAME);
   let st;
   try {
-    st = lstatSync3(filePath);
+    st = lstatSync4(filePath);
   } catch (err) {
     if (err?.code === "ENOENT") return { status: "absent", publicKey: null };
     return { status: "error", reason: `cannot stat ${ADMIN_PUB_FILENAME}: ${err.message}` };
@@ -863,14 +1028,14 @@ function readAdminPublicKey(dir = ".adlc") {
   }
   let fd;
   try {
-    fd = openSync2(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    fd = openSync3(filePath, fsConstants2.O_RDONLY | fsConstants2.O_NOFOLLOW);
   } catch (err) {
     if (err?.code === "ENOENT") return { status: "absent", publicKey: null };
     if (err?.code === "ELOOP") return { status: "error", reason: `${ADMIN_PUB_FILENAME} is a symlink` };
     return { status: "error", reason: `cannot open ${ADMIN_PUB_FILENAME}: ${err.message}` };
   }
   try {
-    const fst = fstatSync(fd);
+    const fst = fstatSync2(fd);
     if (!fst.isFile()) {
       return { status: "error", reason: `${ADMIN_PUB_FILENAME} is not a regular file` };
     }
@@ -880,7 +1045,7 @@ function readAdminPublicKey(dir = ".adlc") {
     const buf = Buffer.alloc(MAX_ADMIN_PUB_BYTES + 1);
     let total = 0;
     while (total <= MAX_ADMIN_PUB_BYTES) {
-      const n = readSync(fd, buf, total, buf.length - total, total);
+      const n = readSync2(fd, buf, total, buf.length - total, total);
       if (n === 0) break;
       total += n;
     }
@@ -898,7 +1063,7 @@ function readAdminPublicKey(dir = ".adlc") {
   } catch (err) {
     return { status: "error", reason: `cannot read ${ADMIN_PUB_FILENAME}: ${err.message}` };
   } finally {
-    closeSync2(fd);
+    closeSync3(fd);
   }
 }
 
@@ -918,16 +1083,16 @@ var ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 var OVERSIZED_FIRST_ENTRY = /* @__PURE__ */ Symbol("oversized-first-entry");
 var MALFORMED_FIRST_ENTRY = /* @__PURE__ */ Symbol("malformed-first-entry");
 function segmentDirPath(dir = ".adlc") {
-  return join4(dir, SEGMENT_DIRNAME);
+  return join5(dir, SEGMENT_DIRNAME);
 }
 function segmentPath(dir = ".adlc", name) {
-  return join4(segmentDirPath(dir), name);
+  return join5(segmentDirPath(dir), name);
 }
 function markerPath(dir = ".adlc") {
-  return join4(segmentDirPath(dir), MARKER_NAME);
+  return join5(segmentDirPath(dir), MARKER_NAME);
 }
 function lineagePath(dir = ".adlc") {
-  return join4(segmentDirPath(dir), LINEAGE_NAME);
+  return join5(segmentDirPath(dir), LINEAGE_NAME);
 }
 function looksLikeGenuineLedgerLock(path, size) {
   if (size === 0) return true;
@@ -942,7 +1107,7 @@ function looksLikeGenuineLedgerLock(path, size) {
 function isSymlinkOrOtherNonRegular(path) {
   let st;
   try {
-    st = lstatSync4(path);
+    st = lstatSync5(path);
   } catch {
     return false;
   }
@@ -951,26 +1116,26 @@ function isSymlinkOrOtherNonRegular(path) {
 function readBoundedJsonNoFollow(path) {
   let st;
   try {
-    st = lstatSync4(path);
+    st = lstatSync5(path);
   } catch {
     return null;
   }
   if (!st.isFile()) return null;
   let fd;
   try {
-    fd = openSync3(path, fsConstants2.O_RDONLY | fsConstants2.O_NOFOLLOW);
+    fd = openSync4(path, fsConstants3.O_RDONLY | fsConstants3.O_NOFOLLOW);
   } catch {
     return null;
   }
   try {
     const buf = Buffer.alloc(MAX_LOCAL_JSON_BYTES);
-    const bytesRead = readSync2(fd, buf, 0, MAX_LOCAL_JSON_BYTES, 0);
+    const bytesRead = readSync3(fd, buf, 0, MAX_LOCAL_JSON_BYTES, 0);
     if (bytesRead >= MAX_LOCAL_JSON_BYTES) return null;
     return JSON.parse(buf.subarray(0, bytesRead).toString("utf8"));
   } catch {
     return null;
   } finally {
-    closeSync3(fd);
+    closeSync4(fd);
   }
 }
 function hasActivationMarker(dir = ".adlc") {
@@ -978,7 +1143,7 @@ function hasActivationMarker(dir = ".adlc") {
   return Boolean(parsed) && typeof parsed === "object" && parsed.format === MARKER_FORMAT && parsed.version === MARKER_VERSION;
 }
 function rootEndsInCutover(dir = ".adlc") {
-  const rootPath = join4(dir, "manifest.jsonl");
+  const rootPath = join5(dir, "manifest.jsonl");
   if (!existsSync4(rootPath)) return false;
   let content;
   try {
@@ -1002,7 +1167,7 @@ function discoverSegments(dir = ".adlc") {
   const segDir = segmentDirPath(dir);
   let dirStat;
   try {
-    dirStat = lstatSync4(segDir);
+    dirStat = lstatSync5(segDir);
   } catch {
     return { valid: [], invalid: [] };
   }
@@ -1023,10 +1188,10 @@ function discoverSegments(dir = ".adlc") {
   }
   for (const name of names) {
     if (RESERVED_NAMES.has(name)) continue;
-    const full = join4(segDir, name);
+    const full = join5(segDir, name);
     let st;
     try {
-      st = lstatSync4(full);
+      st = lstatSync5(full);
     } catch (err) {
       invalid3.push({ name, reason: `cannot stat: ${err.message}` });
       continue;
@@ -1109,22 +1274,22 @@ function writeLineageToken(dir = ".adlc", token) {
   mkdirSync3(segmentDirPath(dir), { recursive: true });
   const p = lineagePath(dir);
   if (isSymlinkOrOtherNonRegular(p)) unlinkSync2(p);
-  const fd = openSync3(p, fsConstants2.O_WRONLY | fsConstants2.O_CREAT | fsConstants2.O_TRUNC | fsConstants2.O_NOFOLLOW);
+  const fd = openSync4(p, fsConstants3.O_WRONLY | fsConstants3.O_CREAT | fsConstants3.O_TRUNC | fsConstants3.O_NOFOLLOW);
   try {
     writeFileSync3(fd, JSON.stringify(token));
   } finally {
-    closeSync3(fd);
+    closeSync4(fd);
   }
 }
 function normalizeManifestDirAndCwd(dir = ".adlc", opts = {}) {
   const effectiveDir = dir ?? ".adlc";
   if (opts?.cwd === void 0 || opts?.cwd === null) {
     const resolvedDir2 = resolve3(effectiveDir);
-    const defaultCwd = effectiveDir === ".adlc" ? process.cwd() : dirname4(resolvedDir2);
+    const defaultCwd = effectiveDir === ".adlc" ? process.cwd() : dirname5(resolvedDir2);
     return { dir: resolvedDir2, cwd: defaultCwd };
   }
   const resolvedCwd = resolve3(opts.cwd);
-  const resolvedDir = isAbsolute(effectiveDir) ? resolve3(effectiveDir) : effectiveDir !== ".adlc" && resolve3(dirname4(effectiveDir)) === resolvedCwd ? resolve3(effectiveDir) : resolve3(resolvedCwd, effectiveDir);
+  const resolvedDir = isAbsolute(effectiveDir) ? resolve3(effectiveDir) : effectiveDir !== ".adlc" && resolve3(dirname5(effectiveDir)) === resolvedCwd ? resolve3(effectiveDir) : resolve3(resolvedCwd, effectiveDir);
   return { dir: resolvedDir, cwd: resolvedCwd };
 }
 function peekOpenSegment(dir = ".adlc", opts = {}) {
@@ -1143,13 +1308,13 @@ function peekOpenSegment(dir = ".adlc", opts = {}) {
 function firstEntryOf(dir = ".adlc", segmentName) {
   let fd;
   try {
-    fd = openSync3(segmentPath(dir, segmentName), fsConstants2.O_RDONLY);
+    fd = openSync4(segmentPath(dir, segmentName), fsConstants3.O_RDONLY);
   } catch {
     return MALFORMED_FIRST_ENTRY;
   }
   try {
     const buf = Buffer.alloc(MAX_FIRST_LINE_BYTES);
-    const bytesRead = readSync2(fd, buf, 0, MAX_FIRST_LINE_BYTES, 0);
+    const bytesRead = readSync3(fd, buf, 0, MAX_FIRST_LINE_BYTES, 0);
     const chunk = buf.subarray(0, bytesRead).toString("utf8");
     const newlineIndex = chunk.indexOf("\n");
     if (newlineIndex === -1 && bytesRead >= MAX_FIRST_LINE_BYTES) return OVERSIZED_FIRST_ENTRY;
@@ -1159,7 +1324,7 @@ function firstEntryOf(dir = ".adlc", segmentName) {
   } catch {
     return MALFORMED_FIRST_ENTRY;
   } finally {
-    closeSync3(fd);
+    closeSync4(fd);
   }
 }
 function recoverOpenSegment(dir = ".adlc", opts = {}) {
@@ -1334,7 +1499,7 @@ function validateForestMarker(dir = ".adlc") {
   const path = markerPath(dir);
   let st;
   try {
-    st = lstatSync4(path);
+    st = lstatSync5(path);
   } catch (err) {
     if (err?.code === "ENOENT") return { ok: true, present: false, auth: null };
     return { ok: false, reason: `cannot stat .store.json: ${err.message}` };
@@ -1614,7 +1779,7 @@ function verifyManifestForest(dir = ".adlc", { requireSignatures = true, require
   }
   const hasHmacKey = key !== null && !isEd25519PrivateKey(key);
   const hasEd25519Verifier = effectivePublicKey !== null || isEd25519PrivateKey(key);
-  const rootRaw = readRawLines(join4(dir, "manifest.jsonl"));
+  const rootRaw = readRawLines(join5(dir, "manifest.jsonl"));
   const { valid: segmentNames, invalid: invalidSegments } = discoverSegments(dir);
   if (invalidSegments.length > 0) {
     const first = invalidSegments[0];
@@ -1830,7 +1995,7 @@ function resolveOpenSegment(dir = ".adlc", opts = {}) {
     }
   }
   const branch = currentBranch(cwd);
-  const rootPath = join4(dir, "manifest.jsonl");
+  const rootPath = join5(dir, "manifest.jsonl");
   let rootLast = null;
   if (existsSync4(rootPath)) {
     const rootLines = readFileSync3(rootPath, "utf8").split("\n").filter((l) => l.trim() !== "");
@@ -1871,7 +2036,7 @@ function forestChainsIntact(dir, { key = null, publicKey = void 0 } = {}) {
   return verifyManifestForest(dir, { key, publicKey, requireSignatures: false }).valid;
 }
 function readForestEntries(dir) {
-  const root = parseLines(readRawLines2(join5(dir, "manifest.jsonl")));
+  const root = parseLines(readRawLines2(join6(dir, "manifest.jsonl")));
   const segments = discoverSegments(dir).valid.flatMap((name) => parseLines(readRawLines2(segmentPath(dir, name))));
   return [...root, ...segments];
 }
@@ -1889,12 +2054,12 @@ function validateKeyParam(key) {
 var sleep2 = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 function withManifestLock(path, fn, { retries = 400, delayMs = 5 } = {}) {
   const lockPath = `${path}.lock`;
-  mkdirSync4(dirname5(path), { recursive: true });
+  mkdirSync4(dirname6(path), { recursive: true });
   const owner = { version: 1, token: randomUUID2(), pid: process.pid, hostname: hostname2(), startedAt: (/* @__PURE__ */ new Date()).toISOString() };
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     let descriptor;
     try {
-      descriptor = openSync4(lockPath, "wx");
+      descriptor = openSync5(lockPath, "wx");
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
       if (attempt < retries) sleep2(delayMs);
@@ -1905,7 +2070,7 @@ function withManifestLock(path, fn, { retries = 400, delayMs = 5 } = {}) {
 `);
       fsyncSync2(descriptor);
     } finally {
-      closeSync4(descriptor);
+      closeSync5(descriptor);
     }
     try {
       return fn();
@@ -1917,7 +2082,7 @@ function withManifestLock(path, fn, { retries = 400, delayMs = 5 } = {}) {
       }
     }
   }
-  throw conflict("MANIFEST_LOCK_TIMEOUT", `could not acquire manifest lock: ${lockPath}`);
+  throw conflict2("MANIFEST_LOCK_TIMEOUT", `could not acquire manifest lock: ${lockPath}`);
 }
 function lastLine(content) {
   return content.split("\n").reverse().find((line) => line.trim()) ?? null;
@@ -1947,7 +2112,7 @@ function findMatchingEvidence(entries, { gate, data, operation, action, ticketId
     if (entry?.data?.transactionId === transactionId && entry?.data?.action === action) {
       if (key !== null && !entrySigValid(key, entry)) continue;
       const matches = entry.gate === gate && (entry.ticket ?? null) === ticketId && entry.data.operation === operation && (entry.data.ticketHash ?? null) === ticketHash2 && entry.data.storeHash === storeHash2 && (entry.data.archiveHash ?? null) === archiveHash && entry.data.bindingScope === (ticketId ? "ticket" : "store") && auditFieldsMatch(entry, data, acceptLegacyMatch);
-      if (!matches) throw conflict("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
+      if (!matches) throw conflict2("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
       return entry;
     }
   }
@@ -1958,38 +2123,38 @@ function assertEd25519KeyMatchesAdminPub(dir, key) {
   const derivedPub = derivePublicKeyPem(key);
   const adminPub = readAdminPublicKey(dir);
   if (adminPub.status === "error") {
-    throw conflict("INVALID_MANIFEST", `${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
+    throw conflict2("INVALID_MANIFEST", `${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
   }
   if (adminPub.status === "ok" && adminPub.publicKey !== derivedPub) {
-    throw conflict("KEY_MISMATCH", `Ed25519 private key does not match ${ADMIN_PUB_FILENAME}`);
+    throw conflict2("KEY_MISMATCH", `Ed25519 private key does not match ${ADMIN_PUB_FILENAME}`);
   }
 }
 function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key, acceptLegacyMatch = false }) {
   assertEd25519KeyMatchesAdminPub(dir, key);
   return withManifestLock(lineagePath(dir), () => {
     if (!forestChainsIntact(dir, { key })) {
-      throw conflict("INVALID_MANIFEST", "manifest forest is invalid: a segment or root chain is broken, or an entry is unsigned/forged \u2014 refusing to append or trust the idempotency scan");
+      throw conflict2("INVALID_MANIFEST", "manifest forest is invalid: a segment or root chain is broken, or an entry is unsigned/forged \u2014 refusing to append or trust the idempotency scan");
     }
     const existing = findMatchingEvidence(readForestEntries(dir), { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key, acceptLegacyMatch });
     if (existing) return existing;
-    const resolved = resolveOpenSegment(dir, { cwd: dirname5(dir), key });
+    const resolved = resolveOpenSegment(dir, { cwd: dirname6(dir), key });
     const targetPath = segmentPath(dir, resolved.name);
-    mkdirSync4(dirname5(targetPath), { recursive: true });
+    mkdirSync4(dirname6(targetPath), { recursive: true });
     return withManifestLock(targetPath, () => {
       const content = existsSync6(targetPath) ? readFileSync5(targetPath, "utf8") : "";
       const rawLines = content.split("\n").filter((line) => line.trim() !== "");
       if (resolved.isNew && rawLines.length > 0) {
-        throw conflict("INVALID_MANIFEST", `segment ${resolved.name} was expected to be new but already has content`);
+        throw conflict2("INVALID_MANIFEST", `segment ${resolved.name} was expected to be new but already has content`);
       }
       if (!resolved.isNew && rawLines.length === 0) {
-        throw conflict("INVALID_MANIFEST", `segment ${resolved.name} was expected to already be open with content but is empty or missing`);
+        throw conflict2("INVALID_MANIFEST", `segment ${resolved.name} was expected to already be open with content but is empty or missing`);
       }
       let previous = null;
       for (const line of rawLines) {
         try {
           previous = JSON.parse(line);
         } catch {
-          throw conflict("INVALID_MANIFEST", `segment ${resolved.name} contains malformed JSON`);
+          throw conflict2("INVALID_MANIFEST", `segment ${resolved.name} contains malformed JSON`);
         }
       }
       const prevRawLine = rawLines.at(-1) ?? null;
@@ -2016,15 +2181,15 @@ function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operati
           entry.sig = signV2(key, entry);
         }
       }
-      const descriptor = openSync4(targetPath, "a");
+      const descriptor = openSync5(targetPath, "a");
       try {
         writeFileSync4(descriptor, `${JSON.stringify(entry)}
 `);
         fsyncSync2(descriptor);
       } finally {
-        closeSync4(descriptor);
+        closeSync5(descriptor);
       }
-      fsyncDirectory(dirname5(targetPath));
+      fsyncDirectory(dirname6(targetPath));
       return entry;
     });
   });
@@ -2046,7 +2211,7 @@ function recordTicketEvidence(root, {
   acceptLegacyMatch = false
 } = {}) {
   const signingKey = validateKeyParam(key);
-  const dir = join6(root, ".adlc");
+  const dir = join7(root, ".adlc");
   const data = {
     operation,
     action,
@@ -2071,12 +2236,12 @@ function recordTicketEvidence(root, {
     return recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key: signingKey, acceptLegacyMatch });
   }
   assertEd25519KeyMatchesAdminPub(dir, signingKey);
-  const path = join6(root, ".adlc/manifest.jsonl");
+  const path = join7(root, ".adlc/manifest.jsonl");
   return withManifestLock(path, () => {
     const content = existsSync6(path) ? readFileSync5(path, "utf8") : "";
     const lines = content.split("\n").filter((line) => line.trim());
     if (isSegmentedRepo(dir)) {
-      throw conflict("MANIFEST_FROZEN", "manifest chain is frozen; this repo uses .adlc/manifest.d/ \u2014 upgrade adlc if you are seeing this locally");
+      throw conflict2("MANIFEST_FROZEN", "manifest chain is frozen; this repo uses .adlc/manifest.d/ \u2014 upgrade adlc if you are seeing this locally");
     }
     for (const line of lines) {
       try {
@@ -2084,12 +2249,12 @@ function recordTicketEvidence(root, {
         if (entry2.data?.transactionId === transactionId && entry2.data?.action === action) {
           if (signingKey !== null && !entrySigValid(signingKey, entry2)) continue;
           const matches = entry2.gate === gate && (entry2.ticket ?? null) === ticketId && entry2.data.operation === operation && (entry2.data.ticketHash ?? null) === ticketHash2 && entry2.data.storeHash === storeHash2 && (entry2.data.archiveHash ?? null) === archiveHash && entry2.data.bindingScope === (ticketId ? "ticket" : "store") && auditFieldsMatch(entry2, data, acceptLegacyMatch);
-          if (!matches) throw conflict("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
+          if (!matches) throw conflict2("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
           return entry2;
         }
       } catch (error) {
         if (error?.code === "EVIDENCE_IDEMPOTENCY_CONFLICT") throw error;
-        throw conflict("INVALID_MANIFEST", "cannot append ticket evidence to a malformed manifest");
+        throw conflict2("INVALID_MANIFEST", "cannot append ticket evidence to a malformed manifest");
       }
     }
     if (lines.length === 0) {
@@ -2100,7 +2265,7 @@ function recordTicketEvidence(root, {
         hasExistingSegments = false;
       }
       if (hasExistingSegments) {
-        throw conflict("MANIFEST_FROZEN", "refusing to create the root manifest: manifest.d/ already holds segment(s) anchored to nothing (anchor: null), legal only in a rootless forest \u2014 this usually means the activation marker (.adlc/manifest.d/.store.json) was lost or corrupted");
+        throw conflict2("MANIFEST_FROZEN", "refusing to create the root manifest: manifest.d/ already holds segment(s) anchored to nothing (anchor: null), legal only in a rootless forest \u2014 this usually means the activation marker (.adlc/manifest.d/.store.json) was lost or corrupted");
       }
     }
     const previous = lastLine(content);
@@ -2123,33 +2288,33 @@ function recordTicketEvidence(root, {
         entry.sig = sign(signingKey, entry);
       }
     }
-    const descriptor = openSync4(path, "a");
+    const descriptor = openSync5(path, "a");
     try {
       writeFileSync4(descriptor, `${JSON.stringify(entry)}
 `);
       fsyncSync2(descriptor);
     } finally {
-      closeSync4(descriptor);
+      closeSync5(descriptor);
     }
-    fsyncDirectory(dirname5(path));
+    fsyncDirectory(dirname6(path));
     return entry;
   });
 }
 
 // packages/tickets/lib/trust-root.mjs
-import { existsSync as existsSync7, lstatSync as lstatSync5, readFileSync as readFileSync6, readdirSync as readdirSync3 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync7, lstatSync as lstatSync6, readFileSync as readFileSync6, readdirSync as readdirSync3 } from "node:fs";
+import { join as join8 } from "node:path";
 var STORE_MARKER = ".store.json";
 function assertNotSymlink(path) {
   let stat;
   try {
-    stat = lstatSync5(path);
+    stat = lstatSync6(path);
   } catch (error) {
     if (error?.code === "ENOENT") return;
     throw operational("TRUST_ROOT_PATH_UNREADABLE", `cannot determine whether ${path} holds trust-root evidence: ${error.message}`);
   }
   if (stat.isSymbolicLink()) {
-    throw invalid("UNSAFE_STORE_PATH", `${path} must be a real path, not a symlink \u2014 trust-root evidence read through a link is not this repo's own`);
+    throw invalid2("UNSAFE_STORE_PATH", `${path} must be a real path, not a symlink \u2014 trust-root evidence read through a link is not this repo's own`);
   }
 }
 function storeDeclaresRails(tickets) {
@@ -2163,8 +2328,8 @@ function storeDeclaresRails(tickets) {
   });
 }
 function archiveDeclaresRails(root) {
-  const directory = join7(root, ARCHIVE_DIRECTORY);
-  const legacy = join7(root, LEGACY_ARCHIVE_FILE);
+  const directory = join8(root, ARCHIVE_DIRECTORY);
+  const legacy = join8(root, LEGACY_ARCHIVE_FILE);
   assertNotSymlink(directory);
   assertNotSymlink(legacy);
   if (existsSync7(directory)) {
@@ -2178,7 +2343,7 @@ function archiveDeclaresRails(root) {
     for (const entry of entries) {
       if (entry.name === STORE_MARKER) {
         try {
-          const marker = JSON.parse(readFileSync6(join7(directory, entry.name), "utf8"));
+          const marker = JSON.parse(readFileSync6(join8(directory, entry.name), "utf8"));
           if (!marker || typeof marker !== "object" || typeof marker.format !== "string") return true;
           sawMarker = true;
         } catch {
@@ -2186,11 +2351,11 @@ function archiveDeclaresRails(root) {
         }
         continue;
       }
-      if (entry.isSymbolicLink()) assertNotSymlink(join7(directory, entry.name));
+      if (entry.isSymbolicLink()) assertNotSymlink(join8(directory, entry.name));
       if (!entry.isFile()) return true;
       let parsed;
       try {
-        parsed = JSON.parse(readFileSync6(join7(directory, entry.name), "utf8"));
+        parsed = JSON.parse(readFileSync6(join8(directory, entry.name), "utf8"));
       } catch {
         return true;
       }
@@ -2210,16 +2375,16 @@ function archiveDeclaresRails(root) {
   return false;
 }
 function manifestRecordsBypass(root) {
-  const rootManifest = join7(root, ".adlc", "manifest.jsonl");
-  const segments = join7(root, ".adlc", "manifest.d");
+  const rootManifest = join8(root, ".adlc", "manifest.jsonl");
+  const segments = join8(root, ".adlc", "manifest.d");
   assertNotSymlink(rootManifest);
   assertNotSymlink(segments);
   const files = [rootManifest];
   if (existsSync7(segments)) {
     try {
       for (const entry of readdirSync3(segments, { withFileTypes: true })) {
-        if (entry.isSymbolicLink()) assertNotSymlink(join7(segments, entry.name));
-        if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(join7(segments, entry.name));
+        if (entry.isSymbolicLink()) assertNotSymlink(join8(segments, entry.name));
+        if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(join8(segments, entry.name));
       }
     } catch {
       return true;
@@ -2247,7 +2412,7 @@ function manifestRecordsBypass(root) {
   return false;
 }
 function repoDeclaresRails(root, tickets) {
-  assertNotSymlink(join7(root, ".adlc"));
+  assertNotSymlink(join8(root, ".adlc"));
   return storeDeclaresRails(tickets) || archiveDeclaresRails(root) || manifestRecordsBypass(root);
 }
 function assertWriteIsSignable({ key, allowUnsigned = false } = {}) {
@@ -2293,17 +2458,17 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
   validateTickets(tickets);
   const transactionId = randomUUID3();
   const lock = existingLock ?? acquireTicketLock(root, { transactionId, command: `ticket:${operation}` });
-  const transactionRoot = join8(root, TRANSACTION_DIRECTORY, transactionId);
+  const transactionRoot = join9(root, TRANSACTION_DIRECTORY, transactionId);
   try {
     const before = store.load();
-    if (expectedSnapshotHash && before.hash !== expectedSnapshotHash) throw conflict("STALE_SNAPSHOT", `expected ${expectedSnapshotHash}, found ${before.hash}`);
+    if (expectedSnapshotHash && before.hash !== expectedSnapshotHash) throw conflict2("STALE_SNAPSHOT", `expected ${expectedSnapshotHash}, found ${before.hash}`);
     const bypassAudit = transactionChangesAnything(before, tickets, []) ? bypassAuditPlan(before, { operation, evidenceRequired, key, allowUnsigned, root }) : null;
     const target = resolve4(store.path);
     const recordedTarget = journalPath(root, target);
-    const stage = join8(transactionRoot, "stage", basename(store.path));
-    const backup = join8(transactionRoot, "backup", basename(store.path));
-    durableMkdir(dirname6(stage));
-    durableMkdir(dirname6(backup));
+    const stage = join9(transactionRoot, "stage", basename(store.path));
+    const backup = join9(transactionRoot, "backup", basename(store.path));
+    durableMkdir(dirname7(stage));
+    durableMkdir(dirname7(backup));
     durableWrite(stage, prettyCanonicalJson({ tickets }));
     durableCopy(target, backup);
     const afterHash = storeHash(tickets);
@@ -2331,7 +2496,7 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
         afterHash: fileHash(stage)
       }]
     };
-    durableWrite(join8(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
+    durableWrite(join9(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
 `);
     faultInjector?.("journal-prepared", { transactionId, operations: 1 });
     const temporary = `${target}.txn-${transactionId}`;
@@ -2339,7 +2504,7 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
     durableRename(temporary, target);
     faultInjector?.("operation-applied:1", { transactionId, operation: journal.operations[0] });
     const after = store.load();
-    if (after.hash !== afterHash) throw invalid("TRANSACTION_VERIFY_FAILED", `transaction produced ${after.hash}, expected ${afterHash}`);
+    if (after.hash !== afterHash) throw invalid2("TRANSACTION_VERIFY_FAILED", `transaction produced ${after.hash}, expected ${afterHash}`);
     if (evidenceRequired || bypassAudit) recordTicketEvidence(root, {
       key,
       transactionId,
@@ -2350,12 +2515,12 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
       ...bypassAudit ? { gate: bypassAudit.gate, bypass: true, storeHashBefore: bypassAudit.storeHashBefore } : {}
     });
     journal.state = "complete";
-    durableWrite(join8(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
+    durableWrite(join9(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
 `);
     durableRemove(transactionRoot, { recursive: true, force: true });
     return after;
   } catch (error) {
-    if (!existsSync8(join8(transactionRoot, "journal.json")) && existsSync8(transactionRoot)) durableRemove(transactionRoot, { recursive: true, force: true });
+    if (!existsSync8(join9(transactionRoot, "journal.json")) && existsSync8(transactionRoot)) durableRemove(transactionRoot, { recursive: true, force: true });
     throw error;
   } finally {
     if (!existingLock) releaseTicketLock(lock);
@@ -2365,11 +2530,11 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
 // packages/tickets/lib/stores/legacy.mjs
 function repositoryRootFor(path, explicit) {
   if (explicit !== null && explicit !== void 0) return explicit;
-  const parent = dirname7(path);
-  if (basename2(path) === basename2(LEGACY_FILE) && basename2(parent) === dirname7(LEGACY_FILE)) {
-    return dirname7(parent);
+  const parent = dirname8(path);
+  if (basename2(path) === basename2(LEGACY_FILE) && basename2(parent) === dirname8(LEGACY_FILE)) {
+    return dirname8(parent);
   }
-  throw invalid(
+  throw invalid2(
     "AMBIGUOUS_STORE_ROOT",
     `cannot infer which repository governs ${path}: it is not the canonical <root>/${LEGACY_FILE} layout, so the trust-root evidence (archive, manifest, recorded overrides) would be read from the wrong directory and a frozen store could be written keylessly. Pass an explicit { root }.`
   );
@@ -2398,18 +2563,18 @@ var LegacyTicketStore = class {
   }
   load() {
     if (!this.exists()) throw operational("STORE_NOT_FOUND", `tickets file not found: ${this.path}`);
-    const stat = lstatSync6(this.path);
-    if (stat.isSymbolicLink() || !stat.isFile()) throw invalid("UNSAFE_STORE_PATH", `${this.path} must be a regular file`);
-    const parentStat = lstatSync6(dirname7(this.path));
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${dirname7(this.path)} must be a real directory`);
+    const stat = lstatSync7(this.path);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw invalid2("UNSAFE_STORE_PATH", `${this.path} must be a regular file`);
+    const parentStat = lstatSync7(dirname8(this.path));
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid2("UNSAFE_STORE_PATH", `${dirname8(this.path)} must be a real directory`);
     let parsed;
     try {
       parsed = JSON.parse(readFileSync8(this.path, "utf8"));
     } catch (error) {
-      throw invalid("INVALID_JSON", `invalid JSON in ${this.path}: ${error.message}`);
+      throw invalid2("INVALID_JSON", `invalid JSON in ${this.path}: ${error.message}`);
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(parsed.tickets)) {
-      throw invalid("INVALID_ENVELOPE", `${this.path} must contain { "tickets": [...] }`);
+      throw invalid2("INVALID_ENVELOPE", `${this.path} must contain { "tickets": [...] }`);
     }
     validateTickets(parsed.tickets);
     return new TicketSnapshot({ backend: "legacy", formatVersion: 0, tickets: parsed.tickets });
@@ -2417,19 +2582,19 @@ var LegacyTicketStore = class {
 };
 
 // packages/tickets/lib/store.mjs
-var rooted = (root, path) => isAbsolute3(path) ? path : join9(root, path);
+var rooted = (root, path) => isAbsolute3(path) ? path : join10(root, path);
 function pendingTransactions(root = ".") {
-  const path = join9(root, TRANSACTION_DIRECTORY);
+  const path = join10(root, TRANSACTION_DIRECTORY);
   if (!existsSync10(path)) return [];
-  const stat = lstatSync7(path);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw conflict("RECOVERY_REQUIRED", `${path} is not a safe transaction directory`);
+  const stat = lstatSync8(path);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw conflict2("RECOVERY_REQUIRED", `${path} is not a safe transaction directory`);
   return readdirSync4(path).filter((entry) => !entry.startsWith(".")).sort();
 }
 function resolveStoreOverride({ root = ".", ticketStore, legacyTickets, env = process.env } = {}) {
   const modern = ticketStore ?? env.ADLC_TICKET_STORE;
   const legacy = legacyTickets ?? env.ADLC_TICKETS;
   if (modern && legacy && resolve5(rooted(root, modern)) !== resolve5(rooted(root, legacy))) {
-    throw conflict("CONFLICTING_STORE_OVERRIDE", "ADLC_TICKET_STORE/--ticket-store conflicts with ADLC_TICKETS/--tickets");
+    throw conflict2("CONFLICTING_STORE_OVERRIDE", "ADLC_TICKET_STORE/--ticket-store conflicts with ADLC_TICKETS/--tickets");
   }
   return modern ?? legacy ?? null;
 }
@@ -2437,7 +2602,7 @@ function detectTicketStore(options = {}) {
   const { root = ".", allowRecovery = false } = options;
   if (!allowRecovery) {
     const pending = pendingTransactions(root);
-    if (pending.length) throw conflict("RECOVERY_REQUIRED", `unfinished ticket transaction(s): ${pending.join(", ")}`);
+    if (pending.length) throw conflict2("RECOVERY_REQUIRED", `unfinished ticket transaction(s): ${pending.join(", ")}`);
   }
   const override = resolveStoreOverride(options);
   if (override) {
@@ -2445,9 +2610,9 @@ function detectTicketStore(options = {}) {
     if (path.endsWith(".json")) return new LegacyTicketStore(path);
     return new DirectoryTicketStore(path);
   }
-  const legacy = new LegacyTicketStore(join9(root, LEGACY_FILE));
-  const directory = new DirectoryTicketStore(join9(root, ACTIVE_DIRECTORY));
-  if (legacy.exists() && directory.exists()) throw conflict("AMBIGUOUS_STORE", "both .adlc/tickets.json and .adlc/tickets/ exist; complete or roll back migration");
+  const legacy = new LegacyTicketStore(join10(root, LEGACY_FILE));
+  const directory = new DirectoryTicketStore(join10(root, ACTIVE_DIRECTORY));
+  if (legacy.exists() && directory.exists()) throw conflict2("AMBIGUOUS_STORE", "both .adlc/tickets.json and .adlc/tickets/ exist; complete or roll back migration");
   if (directory.exists()) return directory;
   if (legacy.exists()) return legacy;
   throw operational("STORE_NOT_FOUND", `no ticket store found under ${resolve5(root)}`);
@@ -2479,7 +2644,7 @@ import { StringDecoder as StringDecoder2 } from "node:string_decoder";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync as rmSync3 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 var CLAUDE_CLI_MODELS = Object.freeze({
   cheap: "claude-haiku-4-5",
@@ -2515,7 +2680,7 @@ function runCliCommand(bin, args, input, opts = {}) {
   const spawnFn = isTest && typeof envSource.__adlcCliSpawn === "function" ? envSource.__adlcCliSpawn : spawn;
   const env = sanitizeProviderEnv(envSource);
   const timeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 12e4;
-  const isolatedCwd = mkdtempSync(join10(tmpdir(), "adlc-cli-cwd-"));
+  const isolatedCwd = mkdtempSync(join11(tmpdir(), "adlc-cli-cwd-"));
   const cleanupCwd = () => {
     try {
       rmSync3(isolatedCwd, { recursive: true, force: true });
@@ -2867,8 +3032,8 @@ var SECRET_PATTERNS = [
 ];
 
 // packages/core/lib/tickets.mjs
-import { existsSync as existsSync11, lstatSync as lstatSync8 } from "node:fs";
-import { dirname as dirname8, isAbsolute as isAbsolute4, join as join11 } from "node:path";
+import { existsSync as existsSync11, lstatSync as lstatSync9 } from "node:fs";
+import { dirname as dirname9, isAbsolute as isAbsolute4, join as join12 } from "node:path";
 
 // packages/core/lib/glob.mjs
 var SLASH2 = "/".charCodeAt(0);
@@ -2881,8 +3046,8 @@ var TICKET_TRUST_ROOT_RAILS = Object.freeze([
   ".adlc/current-ticket.json"
 ]);
 function ticketStoreExists(root = ".", override = null) {
-  if (override) return existsSync11(isAbsolute4(override) ? override : join11(root, override));
-  return existsSync11(join11(root, ".adlc/tickets.json")) || existsSync11(join11(root, ".adlc/tickets/.store.json"));
+  if (override) return existsSync11(isAbsolute4(override) ? override : join12(root, override));
+  return existsSync11(join12(root, ".adlc/tickets.json")) || existsSync11(join12(root, ".adlc/tickets/.store.json"));
 }
 
 // packages/core/lib/revision.mjs
@@ -3498,175 +3663,6 @@ var WORKDIR_CONTAINERS = Object.freeze([
   "arguments"
 ]);
 
-// plugins/adlc-cursor/generated-active-ticket.mjs
-import { lstatSync as lstatSync9, openSync as openSync5, fstatSync as fstatSync2, readSync as readSync3, closeSync as closeSync5, constants as fsConstants3 } from "node:fs";
-import { dirname as dirname9, join as join12 } from "node:path";
-var CURRENT_TICKET_FILE2 = ".adlc/current-ticket.json";
-var MAX_POINTER_BYTES2 = 64 * 1024;
-var ABSENT = /* @__PURE__ */ Symbol("pointer-absent");
-function readPointerFileBounded(path) {
-  let parentLst;
-  try {
-    parentLst = lstatSync9(dirname9(path));
-  } catch (err) {
-    return err && err.code === "ENOENT" ? ABSENT : null;
-  }
-  if (!parentLst.isDirectory()) return null;
-  let lst;
-  try {
-    lst = lstatSync9(path);
-  } catch (err) {
-    return err && err.code === "ENOENT" ? ABSENT : null;
-  }
-  if (!lst.isFile() || lst.size > MAX_POINTER_BYTES2) return null;
-  let fd;
-  try {
-    fd = openSync5(path, fsConstants3.O_RDONLY | fsConstants3.O_NONBLOCK | fsConstants3.O_NOFOLLOW);
-  } catch {
-    return null;
-  }
-  try {
-    const stat = fstatSync2(fd);
-    if (!stat.isFile() || stat.size > MAX_POINTER_BYTES2) return null;
-    if (lst.dev !== 0 && lst.ino !== 0 && (stat.dev !== lst.dev || stat.ino !== lst.ino)) return null;
-    const length = stat.size;
-    const buf = Buffer.allocUnsafe(length);
-    let read = 0;
-    while (read < length) {
-      const n = readSync3(fd, buf, read, length - read, read);
-      if (n === 0) break;
-      read += n;
-    }
-    return buf.toString("utf8", 0, read);
-  } catch {
-    return null;
-  } finally {
-    try {
-      closeSync5(fd);
-    } catch {
-    }
-  }
-}
-var CANONICAL_ID_KEY = "id";
-var DEPRECATED_ID_KEYS2 = Object.freeze(["ticket", "ticketId"]);
-var ok = (value) => ({ ok: true, value });
-var fail = (kind, code, message) => ({ ok: false, kind, code, message });
-var invalid2 = (code, message) => fail("invalid", code, message);
-var conflict2 = (code, message) => fail("conflict", code, message);
-var isPlainObject2 = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-var trimmed = (value) => typeof value === "string" ? value.trim() : "";
-function conflictMessage(envId, fileId) {
-  return `ADLC_TICKET ("${envId}") conflicts with ${CURRENT_TICKET_FILE2} ("${fileId}"): they name different tickets. The active ticket is per-worktree state \u2014 ADLC supports exactly one active ticket per worktree, and parallel work on a second ticket needs its own worktree (git worktree add <path> -b <branch>), not a second pointer in this one. Failing closed: which ticket governs this build cannot be determined.`;
-}
-function readActiveTicketPointer2(root = ".") {
-  const path = join12(root, CURRENT_TICKET_FILE2);
-  const raw = readPointerFileBounded(path);
-  if (raw === ABSENT) return ok({ present: false });
-  if (raw === null) {
-    return fail("operational", "INVALID_CURRENT_TICKET", `cannot read ${CURRENT_TICKET_FILE2} as a bounded regular file`);
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    return invalid2("INVALID_CURRENT_TICKET", `cannot parse ${CURRENT_TICKET_FILE2}: ${error.message}`);
-  }
-  if (typeof parsed === "string") {
-    const id2 = parsed.trim();
-    if (!id2) return invalid2("INVALID_CURRENT_TICKET", `${CURRENT_TICKET_FILE2} is an empty string pointer`);
-    return ok({ present: true, id: id2, ticketHash: null, legacyString: true });
-  }
-  if (!isPlainObject2(parsed)) {
-    return invalid2(
-      "INVALID_CURRENT_TICKET",
-      `${CURRENT_TICKET_FILE2} must be an object like {"id":"T1","ticketHash":"<64 hex>"} (got ${Array.isArray(parsed) ? "an array" : JSON.stringify(parsed)}). To deactivate, delete the file.`
-    );
-  }
-  let usedKey = null;
-  for (const key of [CANONICAL_ID_KEY, ...DEPRECATED_ID_KEYS2]) {
-    if (Object.hasOwn(parsed, key)) {
-      usedKey = key;
-      break;
-    }
-  }
-  if (usedKey === null) {
-    const found = Object.keys(parsed);
-    return invalid2(
-      "INVALID_CURRENT_TICKET",
-      `${CURRENT_TICKET_FILE2} declares no ticket id: expected "${CANONICAL_ID_KEY}" (or deprecated ${DEPRECATED_ID_KEYS2.map((k) => `"${k}"`).join("/")}), found ${found.length ? found.map((k) => `"${k}"`).join(", ") : "no keys"}. Failing closed rather than treating an unrecognized pointer as "no active ticket". To deactivate, delete the file.`
-    );
-  }
-  const id = trimmed(parsed[usedKey]);
-  if (!id) {
-    return invalid2(
-      "INVALID_CURRENT_TICKET",
-      `${CURRENT_TICKET_FILE2} has a "${usedKey}" that is not a non-empty string`
-    );
-  }
-  const value = { present: true, id, ticketHash: trimmed(parsed.ticketHash) || null, legacyString: false };
-  if (usedKey !== CANONICAL_ID_KEY) value.deprecatedAlias = usedKey;
-  return ok(value);
-}
-function resolveActiveTicketId2({ root = ".", env = process.env } = {}) {
-  const pointer = readActiveTicketPointer2(root);
-  if (!pointer.ok) return pointer;
-  const envId = trimmed(env.ADLC_TICKET) || null;
-  const file = pointer.value;
-  const fileId = file.present ? file.id : null;
-  if (envId && fileId && envId !== fileId) return conflict2("ACTIVE_TICKET_CONFLICT", conflictMessage(envId, fileId));
-  const id = envId ?? fileId;
-  if (!id) return ok(null);
-  return ok({
-    id,
-    pointerPresent: file.present,
-    ticketHash: file.present ? file.ticketHash : null,
-    legacyString: file.present ? Boolean(file.legacyString) : false,
-    ...file.deprecatedAlias ? { deprecatedAlias: file.deprecatedAlias } : {}
-  });
-}
-function resolveActiveTicketAgainst2(snapshot, { root = ".", env = process.env, allowLegacyPointer = false } = {}) {
-  const resolved = resolveActiveTicketId2({ root, env });
-  if (!resolved.ok) return resolved;
-  if (resolved.value === null) return ok(null);
-  const { id, pointerPresent, ticketHash: ticketHash2, legacyString, deprecatedAlias } = resolved.value;
-  const ticket = snapshot.get(id);
-  if (!ticket) {
-    return invalid2("ACTIVE_TICKET_MISSING", `active ticket "${id}" is not in the ticket store`);
-  }
-  const expected = snapshot.ticketHashes[id];
-  const warnings = [];
-  if (deprecatedAlias) {
-    warnings.push(
-      `${CURRENT_TICKET_FILE2} uses the deprecated "${deprecatedAlias}" key; rewrite it as {"id":"${id}","ticketHash":"${expected}"} ("${deprecatedAlias}" is removed in 2.0).`
-    );
-  }
-  if (pointerPresent) {
-    if (!ticketHash2) {
-      const detail = legacyString ? "a legacy bare-string pointer pins no ticketHash" : `${CURRENT_TICKET_FILE2} pins no ticketHash`;
-      if (!allowLegacyPointer) {
-        return invalid2(
-          "ACTIVE_TICKET_HASH_MISSING",
-          `${detail}; it must pin ticketHash so a ticket changing after selection is detectable. Expected {"id":"${id}","ticketHash":"${expected}"}.`
-        );
-      }
-      warnings.push(`${detail}; a ticket changing after selection cannot be detected. Expected ticketHash "${expected}". Strict in 2.0.`);
-    } else if (ticketHash2 !== expected) {
-      return conflict2(
-        "ACTIVE_TICKET_STALE",
-        `active ticket "${id}" changed after selection (pointer pins ${ticketHash2}, store has ${expected}). Re-select the ticket to confirm you intend to build against the new contract.`
-      );
-    }
-  }
-  return ok({
-    id,
-    ticket,
-    ticketHash: expected,
-    storeHash: snapshot.hash,
-    warnings,
-    ...deprecatedAlias ? { deprecatedAlias } : {}
-  });
-}
-
 // plugins/adlc-cursor/constants.mjs
 var SESSION_TTL_MS = 30 * 60 * 1e3;
 
@@ -3771,7 +3767,7 @@ function classifyRoot(root, env = process.env) {
       message: err?.message || String(err)
     };
   }
-  const against = resolveActiveTicketAgainst2(snapshot, { root, env, allowLegacyPointer: true });
+  const against = resolveActiveTicketAgainst(snapshot, { root, env, allowLegacyPointer: true });
   if (!against.ok) {
     return { kind: "error-bearing", root, code: against.code, message: against.message };
   }
