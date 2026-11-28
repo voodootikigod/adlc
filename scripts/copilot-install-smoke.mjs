@@ -76,12 +76,12 @@ function checkHooks() {
   ok('hooks.json uses camelCase events + bash/timeoutSec + COPILOT_PLUGIN_ROOT (no CC command/timeout shape)');
 }
 
-// --- 4. referenced hook adapters + generated readers exist ----------------
+// --- 4. referenced hook adapters exist (compiled standalone bundles) ------
 function checkHookFiles() {
-  for (const f of ['adlc-rails-guard.mjs', 'adlc-build-gate.mjs', 'adlc-lifecycle.mjs', 'generated-ticket-reader.mjs', 'generated-active-ticket.mjs']) {
+  for (const f of ['adlc-rails-guard.mjs', 'adlc-build-gate.mjs', 'adlc-lifecycle.mjs']) {
     if (!existsSync(join(plugin, 'hooks', f))) fail(`missing hooks/${f}`);
   }
-  ok('all hook adapters + generated canonical readers present');
+  ok('all compiled standalone hook bundles present');
 }
 
 // --- 5. skills ------------------------------------------------------------

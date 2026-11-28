@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from '@adlc/core/test-kit';
@@ -94,4 +94,19 @@ test('codex-install-smoke runs git under codex with foreground auto-maintenance,
   assert.match(r.stderr, /codex plugin marketplace add .* failed/);
   assert.equal(readFileSync(seen, 'utf8').trim(), 'autoDetach=false');
   assert.deepEqual(readdirSync(privateTmp), [], 'a codex temp root survived the run');
+});
+
+test('copilot-install-smoke requires all 3 compiled hook bundles and removes its fixture', (t) => {
+  const privateTmp = tmp(t, 'teardown-copilot-smoke-tmp-');
+  const pass = runScript('copilot-install-smoke.mjs', [REPO], { ...process.env, TMPDIR: privateTmp });
+  assert.equal(pass.status, 0, `${pass.stdout}\n${pass.stderr}`);
+  assert.deepEqual(readdirSync(privateTmp), [], 'copilot-install-smoke fixture survived');
+
+  const brokenRepo = tmp(t, 'teardown-copilot-smoke-broken-');
+  cpSync(join(REPO, '.github', 'plugin'), join(brokenRepo, '.github', 'plugin'), { recursive: true });
+  cpSync(join(REPO, 'plugins', 'adlc-copilot'), join(brokenRepo, 'plugins', 'adlc-copilot'), { recursive: true });
+  rmSync(join(brokenRepo, 'plugins', 'adlc-copilot', 'hooks', 'adlc-lifecycle.mjs'));
+  const failRun = runScript('copilot-install-smoke.mjs', [brokenRepo], { ...process.env, TMPDIR: privateTmp });
+  assert.notEqual(failRun.status, 0);
+  assert.match(failRun.stderr, /missing hooks\/adlc-lifecycle\.mjs/);
 });

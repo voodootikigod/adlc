@@ -31,10 +31,6 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const GENERATED_READERS = [
   'plugins/adlc-codex/hooks/generated-active-ticket.mjs',
   'plugins/adlc-claude-code/hooks/generated-active-ticket.mjs',
-  'plugins/adlc-opencode/generated-active-ticket.mjs',
-  'plugins/adlc-cursor/generated-active-ticket.mjs',
-  'plugins/adlc-pi/lib/generated-active-ticket.mjs',
-  'plugins/adlc-copilot/hooks/generated-active-ticket.mjs',
   'plugins/adlc-herdr/lib/generated-active-ticket.mjs',
 ];
 

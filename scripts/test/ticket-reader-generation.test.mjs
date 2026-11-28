@@ -28,7 +28,6 @@ test('every shipped glob matcher is the canonical one, byte for byte', () => {
   for (const output of [
     'plugins/adlc-codex/hooks/generated-glob-match.mjs',
     'plugins/adlc-claude-code/hooks/generated-glob-match.mjs',
-    'plugins/adlc-copilot/hooks/generated-glob-match.mjs',
     'packages/tickets/lib/generated-glob-match.mjs',
     'packages/core/lib/generated-glob-match.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
@@ -40,7 +39,6 @@ test('every shipped shell helper is the canonical one, byte for byte', () => {
   for (const output of [
     'plugins/adlc-claude-code/hooks/generated-shell.mjs',
     'plugins/adlc-codex/hooks/generated-shell.mjs',
-    'plugins/adlc-copilot/hooks/generated-shell.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
 
@@ -49,7 +47,6 @@ test('every shipped risk-tier classifier is the canonical one, byte for byte', (
     .replace('// GENERATED-RISK-TIER SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
   for (const output of [
     'plugins/adlc-codex/hooks/generated-risk-tier.mjs',
-    'plugins/adlc-copilot/hooks/generated-risk-tier.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
 
@@ -59,7 +56,6 @@ test('every shipped trusted-binary resolver is the canonical one, byte for byte'
   for (const output of [
     'plugins/adlc-claude-code/hooks/generated-trusted-binary.mjs',
     'plugins/adlc-codex/hooks/generated-trusted-binary.mjs',
-    'plugins/adlc-copilot/hooks/generated-trusted-binary.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
 
@@ -68,7 +64,6 @@ test('every shipped rail-path resolver is the canonical one, byte for byte', () 
     .replace('// GENERATED-RAILPATH SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
   for (const output of [
     'plugins/adlc-codex/hooks/generated-railpath.mjs',
-    'plugins/adlc-copilot/hooks/generated-railpath.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
 
@@ -78,7 +73,6 @@ test('every shipped workspace-root resolver is the canonical one, byte for byte'
   for (const output of [
     'plugins/adlc-claude-code/hooks/generated-workspace-root.mjs',
     'plugins/adlc-codex/hooks/generated-workspace-root.mjs',
-    'plugins/adlc-copilot/hooks/generated-workspace-root.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
 
@@ -113,7 +107,6 @@ test('every shipped glob matcher answers a repeated-globstar rail in bounded tim
     'packages/core/lib/glob.mjs',
     'plugins/adlc-codex/hooks/generated-glob-match.mjs',
     'plugins/adlc-claude-code/hooks/generated-glob-match.mjs',
-    'plugins/adlc-copilot/hooks/generated-glob-match.mjs',
     'packages/tickets/lib/generated-glob-match.mjs',
   ]) {
     const { globMatch } = await import(join(ROOT, copy));

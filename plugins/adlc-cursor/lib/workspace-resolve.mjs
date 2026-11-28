@@ -2,9 +2,8 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, resolve as pathResolve } from 'node:path';
-import { detectTicketStore } from '@adlc/tickets';
+import { detectTicketStore, resolveActiveTicketAgainst } from '@adlc/tickets';
 import { ticketStoreExists } from '@adlc/core';
-import { resolveActiveTicketAgainst } from '../generated-active-ticket.mjs';
 import { SESSION_TTL_MS } from '../constants.mjs';
 import { resolveStateDir, withStateLock } from './session-state.mjs';
 import { sessionSafeId } from './session-identity.mjs';

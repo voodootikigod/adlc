@@ -33,6 +33,24 @@ export const DEFAULT_HOOK_TARGETS = Object.freeze([
     output: 'plugins/adlc-gemini/hooks/adlc-rails-guard.bundle.mjs',
     format: 'esm',
   },
+  {
+    name: 'adlc-copilot-rails-guard',
+    entry: 'plugins/adlc-copilot/hooks/src/adlc-rails-guard.mjs',
+    output: 'plugins/adlc-copilot/hooks/adlc-rails-guard.mjs',
+    format: 'esm',
+  },
+  {
+    name: 'adlc-copilot-build-gate',
+    entry: 'plugins/adlc-copilot/hooks/src/adlc-build-gate.mjs',
+    output: 'plugins/adlc-copilot/hooks/adlc-build-gate.mjs',
+    format: 'esm',
+  },
+  {
+    name: 'adlc-copilot-lifecycle',
+    entry: 'plugins/adlc-copilot/hooks/src/adlc-lifecycle.mjs',
+    output: 'plugins/adlc-copilot/hooks/adlc-lifecycle.mjs',
+    format: 'esm',
+  },
 ]);
 
 function readJson(filePath) {
