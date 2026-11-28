@@ -38,7 +38,7 @@
 import { existsSync, readFileSync, openSync, fstatSync, readSync, closeSync, writeSync, realpathSync, lstatSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { isAbsolute, join, dirname, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
 import {
@@ -726,7 +726,15 @@ async function main() {
 // percent-encoded character) made this comparison always false — main()
 // silently never ran and the hook exited 0 (allow) unconditionally,
 // regardless of ticket risk or session degradation (Round-5 review).
-const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+function isDirectEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+const isMain = isDirectEntry();
 if (isMain) {
   main().catch((err) => {
     // Enforcing hook — a crash must fail closed, never fall through to allow.

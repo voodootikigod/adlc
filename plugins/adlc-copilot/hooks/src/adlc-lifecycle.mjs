@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { readActiveTicketPointer, resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
 import {
@@ -331,7 +331,15 @@ async function main() {
 // percent-encoded character) made this comparison always false — main()
 // silently never ran and every lifecycle hook it backs exited 0 with no
 // output, indistinguishable from "nothing to report".
-const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+function isDirectEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+const isMain = isDirectEntry();
 if (isMain) {
   main().catch((error) => {
     process.stdout.write(`${JSON.stringify({ systemMessage: `ADLC advisory hook could not complete: ${error.message}` })}\n`);

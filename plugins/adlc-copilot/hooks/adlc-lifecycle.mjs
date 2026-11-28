@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync as existsSync2, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname as dirname3, join as join3, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
@@ -719,7 +719,15 @@ async function main() {
   if (output) process.stdout.write(`${JSON.stringify(output)}
 `);
 }
-var isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+function isDirectEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+var isMain = isDirectEntry();
 if (isMain) {
   main().catch((error) => {
     process.stdout.write(`${JSON.stringify({ systemMessage: `ADLC advisory hook could not complete: ${error.message}` })}

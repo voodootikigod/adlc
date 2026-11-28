@@ -3,7 +3,7 @@
 // plugins/adlc-copilot/hooks/src/adlc-rails-guard.mjs
 import { existsSync as existsSync3, realpathSync as realpathSync3, writeSync } from "node:fs";
 import { isAbsolute as isAbsolute4, relative as relative3, resolve as resolve2, dirname as dirname4, basename as basename2, join as join5 } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
@@ -1598,7 +1598,15 @@ async function main() {
   }
   process.exit(0);
 }
-var isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve2(process.argv[1])).href;
+function isDirectEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync3(fileURLToPath(import.meta.url)) === realpathSync3(resolve2(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+var isMain = isDirectEntry();
 if (isMain) {
   await main();
 }

@@ -4,7 +4,7 @@
 import { existsSync as existsSync3, readFileSync as readFileSync2, openSync as openSync3, fstatSync as fstatSync3, readSync as readSync3, closeSync as closeSync3, writeSync, realpathSync as realpathSync3, lstatSync as lstatSync5, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { isAbsolute as isAbsolute4, join as join5, dirname as dirname5, relative as relative2, resolve as resolve2 } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
@@ -1219,7 +1219,15 @@ async function main() {
   }
   process.exit(0);
 }
-var isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+function isDirectEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync3(fileURLToPath(import.meta.url)) === realpathSync3(resolve2(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+var isMain = isDirectEntry();
 if (isMain) {
   main().catch((err) => {
     fail2(`build-gate hook errored (${err?.message ?? "unknown"}) \u2014 failing closed`);

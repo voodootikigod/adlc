@@ -6,7 +6,9 @@
 // across @adlc/core, adlc-codex, and adlc-copilot.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildHooks } from '../../../scripts/build-hooks.mjs';
@@ -70,6 +72,25 @@ test('copilot and codex hooks use canonical @adlc/core shell and risk-tier modul
       Buffer.from(readFileSync(join(REPO_ROOT, rel))).equals(built.bundles[rel]),
       `${rel} drifted from hooks/src/; run node scripts/build-hooks.mjs`,
     );
+  }
+
+  // Symlink invocation of compiled rails-guard must still run main() and fail-closed on malformed JSON.
+  const tmpDir = mkdtempSync(join(tmpdir(), 'adlc-copilot-symlink-'));
+  try {
+    const linkPath = join(tmpDir, 'linked-rails-guard.mjs');
+    symlinkSync(join(REPO_ROOT, 'plugins', 'adlc-copilot', 'hooks', 'adlc-rails-guard.mjs'), linkPath);
+    const res = spawnSync(process.execPath, [linkPath], {
+      input: '{not-valid-json',
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout.trim());
+    assert.match(out.reason, /malformed hook payload JSON/);
+  } catch (err) {
+    if (err.code !== 'EPERM') throw err;
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 
   // adlc-codex still imports ./generated-shell.mjs and ./generated-risk-tier.mjs

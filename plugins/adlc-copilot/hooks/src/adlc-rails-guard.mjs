@@ -34,7 +34,7 @@
 // @adlc/core.
 import { existsSync, realpathSync, writeSync } from 'node:fs';
 import { isAbsolute, relative, resolve, dirname, basename, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveRailPath } from '../../../../packages/core/lib/railpath.mjs';
 import {
@@ -772,7 +772,15 @@ if (primaryTargets.some((t) => !t.isShellVerb) && !primaryState.active && explic
 process.exit(0);
 }
 
-const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+function isDirectEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+const isMain = isDirectEntry();
 if (isMain) {
   await main();
 }
