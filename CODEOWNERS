@@ -48,6 +48,9 @@
 # version of the store; this file is the store manifest trust root.
 /.adlc/tickets/.store.json                            @voodootikigod
 
+# The repository Ed25519 public key for asymmetric manifest verification (#1431).
+/.adlc/admin.pub                                      @voodootikigod
+
 # A required CI gate whose own source and test otherwise controlled both the
 # enforcement logic and the tests that verify it in the same change.
 /scripts/check-reviewer-directed-comments.mjs         @voodootikigod
