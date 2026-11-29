@@ -15,7 +15,7 @@ function makeFakeAdlcOnPath(t, logFile) {
   const bin = join(binDir, 'adlc');
   writeFileSync(
     bin,
-    `#!/usr/bin/env node\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nif (process.argv[3] === 'verify') process.stdout.write(JSON.stringify({ valid: true }));\nprocess.exit(0);\n`,
+    `#!/usr/bin/env node\nconst { appendFileSync } = require('node:fs');\nappendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nif (process.argv[3] === 'verify') process.stdout.write(JSON.stringify({ valid: true }));\nprocess.exit(0);\n`,
     'utf8'
   );
   chmodSync(bin, 0o755);
