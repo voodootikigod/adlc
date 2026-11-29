@@ -5,8 +5,8 @@ import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { existsSync as existsSync15, realpathSync as realpathSync6, lstatSync as lstatSync16 } from "node:fs";
-import { dirname as dirname12, isAbsolute as isAbsolute11, join as join19, parse as parse2, relative as relative9, resolve as resolve11 } from "node:path";
+import { existsSync as existsSync17, realpathSync as realpathSync6, lstatSync as lstatSync17 } from "node:fs";
+import { dirname as dirname15, isAbsolute as isAbsolute11, join as join21, parse as parse2, relative as relative9, resolve as resolve11 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 
 // packages/core/lib/llm.mjs
@@ -387,6 +387,19 @@ var CLI_PROVIDER_NAMES = Object.freeze(ALL_PROVIDERS.filter((p) => p.isCli).map(
 // packages/core/lib/git.mjs
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
+// packages/core/lib/cli.mjs
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || proto === Object.prototype;
+}
+
+// packages/core/lib/ledger.mjs
+import { closeSync as closeSync2, existsSync, fsyncSync, mkdirSync, openSync as openSync2, readFileSync as readFileSync2, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
+import { dirname as dirname2, join as join3 } from "node:path";
+
 // packages/tickets/lib/canonical.mjs
 import { createHash } from "node:crypto";
 
@@ -460,7 +473,7 @@ var ok = (value) => ({ ok: true, value });
 var fail = (kind, code, message) => ({ ok: false, kind, code, message });
 var invalid2 = (code, message) => fail("invalid", code, message);
 var conflict2 = (code, message) => fail("conflict", code, message);
-var isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+var isPlainObject2 = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 var trimmed = (value) => typeof value === "string" ? value.trim() : "";
 function conflictMessage(envId, fileId) {
   return `ADLC_TICKET ("${envId}") conflicts with ${CURRENT_TICKET_FILE} ("${fileId}"): they name different tickets. The active ticket is per-worktree state \u2014 ADLC supports exactly one active ticket per worktree, and parallel work on a second ticket needs its own worktree (git worktree add <path> -b <branch>), not a second pointer in this one. Failing closed: which ticket governs this build cannot be determined.`;
@@ -483,7 +496,7 @@ function readActiveTicketPointer(root = ".") {
     if (!id2) return invalid2("INVALID_CURRENT_TICKET", `${CURRENT_TICKET_FILE} is an empty string pointer`);
     return ok({ present: true, id: id2, ticketHash: null, legacyString: true });
   }
-  if (!isPlainObject(parsed)) {
+  if (!isPlainObject2(parsed)) {
     return invalid2(
       "INVALID_CURRENT_TICKET",
       `${CURRENT_TICKET_FILE} must be an object like {"id":"T1","ticketHash":"<64 hex>"} (got ${Array.isArray(parsed) ? "an array" : JSON.stringify(parsed)}). To deactivate, delete the file.`
@@ -639,6 +652,224 @@ var SECRET_PATTERNS = [
   [INLINE_ASSIGNMENT, "an inline credential assignment"],
   [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, "a JWT"]
 ];
+function tokenEntropy(s) {
+  const freq = /* @__PURE__ */ new Map();
+  for (const ch of s) freq.set(ch, (freq.get(ch) ?? 0) + 1);
+  let bits = 0;
+  for (const n of freq.values()) {
+    const p = n / s.length;
+    bits -= p * Math.log2(p);
+  }
+  return bits;
+}
+var TOKEN_SEPARATORS = /[\s"'`(){}\[\],:]+/;
+function isRandomSecretToken(token) {
+  if (token.length < 32) return false;
+  if (/^[0-9a-f]{1,40}$/i.test(token)) return false;
+  if (/^[0-9a-f]{41,}$/i.test(token)) return true;
+  if (!/[a-z]/.test(token) || !/[A-Z0-9]/.test(token)) return false;
+  return tokenEntropy(token) >= 4;
+}
+function looksLikeRandomSecret(text) {
+  return String(text).split(TOKEN_SEPARATORS).some(isRandomSecretToken);
+}
+
+// packages/core/lib/proc.mjs
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+function pidAlive(pid) {
+  if (typeof pid !== "number") return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+function procStartTimeOf(pid, { platform = process.platform, readFile = readFileSync, execFile = execFileSync } = {}) {
+  if (typeof pid !== "number") return null;
+  try {
+    if (platform === "linux") {
+      const stat = readFile("/proc/" + pid + "/stat", "utf8");
+      const after = stat.slice(stat.lastIndexOf(")") + 2);
+      const fields = after.split(" ");
+      return fields[19] || null;
+    }
+    const out = execFile("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+    return out.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+// packages/core/lib/ledger.mjs
+var ADLC_DIR = ".adlc";
+function ledgerPath(name, dir = ADLC_DIR) {
+  return join3(dir, `${name}.jsonl`);
+}
+var LOCK_RETRY_DELAY_MS = 5;
+var LOCK_MAX_RETRIES = 400;
+var LOCK_STALE_MS = 6e4;
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function isStaleLockOwner(current, { isPidAlive: isPidAlive2, procStartTime = procStartTimeOf, staleMs, now }) {
+  if (!isPlainObject(current)) return false;
+  if (current.hostname === hostname() && typeof current.pid === "number") {
+    if (!isPidAlive2(current.pid)) return true;
+    if (current.pidStartTime != null) {
+      const liveStart = procStartTime(current.pid);
+      if (liveStart != null && String(liveStart) !== String(current.pidStartTime)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return typeof current.startedAt === "string" && now() - Date.parse(current.startedAt) > staleMs;
+}
+function withLedgerLock(target, fn, { retries = LOCK_MAX_RETRIES, delayMs = LOCK_RETRY_DELAY_MS, staleMs = LOCK_STALE_MS, isPidAlive: isPidAlive2 = pidAlive, procStartTime = procStartTimeOf, now = Date.now } = {}) {
+  const lockPath = `${target}.lock`;
+  mkdirSync(dirname2(target), { recursive: true });
+  const owner = {
+    version: 1,
+    token: randomUUID(),
+    pid: process.pid,
+    pidStartTime: procStartTime(process.pid),
+    hostname: hostname(),
+    startedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  for (let i = 0; i <= retries; i++) {
+    let fd;
+    try {
+      fd = openSync2(lockPath, "wx");
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      try {
+        const current = JSON.parse(readFileSync2(lockPath, "utf8"));
+        if (isStaleLockOwner(current, { isPidAlive: isPidAlive2, procStartTime, staleMs, now })) unlinkSync(lockPath);
+      } catch {
+      }
+      if (i < retries) sleepSync(delayMs);
+      continue;
+    }
+    try {
+      writeFileSync(fd, `${JSON.stringify(owner)}
+`);
+      fsyncSync(fd);
+    } finally {
+      closeSync2(fd);
+    }
+    try {
+      return fn();
+    } finally {
+      try {
+        const current = JSON.parse(readFileSync2(lockPath, "utf8"));
+        if (current.token === owner.token) unlinkSync(lockPath);
+      } catch {
+      }
+    }
+  }
+  throw new Error(
+    `could not acquire ledger lock: ${lockPath} (held > ${retries * delayMs}ms) \u2014 a previous writer may have been killed; remove ${lockPath} if no ADLC process is running`
+  );
+}
+function parseLedger(content) {
+  const entries = [];
+  const skipped = [];
+  const rawLines = [];
+  for (const [i, line] of content.split("\n").entries()) {
+    if (!line.trim()) continue;
+    rawLines.push(line);
+    try {
+      entries.push(JSON.parse(line));
+    } catch (err) {
+      skipped.push({ line: i + 1, error: String(err.message ?? err) });
+    }
+  }
+  return { entries, skipped, rawLines, lastRawLine: rawLines.at(-1) ?? null };
+}
+var FINDINGS_LEDGER = "findings";
+var MAX_FINDING_DESC = 600;
+var MAX_FINDING_ENTRY = 4e3;
+var MAX_FINDING_LINES = 10;
+function countEntryNewlines(value) {
+  if (typeof value === "string") return (value.match(/[\r\n]/g) || []).length;
+  if (Array.isArray(value)) return value.reduce((n, v) => n + countEntryNewlines(v), 0);
+  if (value && typeof value === "object") return Object.values(value).reduce((n, v) => n + countEntryNewlines(v), 0);
+  return 0;
+}
+function assertPublishableFinding(entry) {
+  if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error("findings ledger: entry must be a finding object (a non-null, non-array object) \u2014 a bare null/scalar/array crashes the distillation pipeline (ADR 0014)");
+  }
+  if (typeof entry.desc !== "string" || entry.desc.trim().length === 0) {
+    throw new Error("findings ledger: entry must carry a non-empty string `desc` (the clustering key) \u2014 an entry without it starves lesson-foundry (ADR 0014)");
+  }
+  const serialized = JSON.stringify(entry);
+  for (const [pattern, what] of SECRET_PATTERNS) {
+    if (pattern.test(serialized)) {
+      throw new Error(`findings ledger: refusing to record \u2014 the entry appears to contain ${what}. This ledger is committed to git; describe the failure class instead of quoting the value (ADR 0014)`);
+    }
+  }
+  if (looksLikeRandomSecret(serialized)) {
+    throw new Error("findings ledger: refusing to record \u2014 the entry contains a long, high-entropy token that looks like a key or secret. This ledger is committed to git; describe the failure class instead of quoting the value (ADR 0014)");
+  }
+  const desc = typeof entry?.desc === "string" ? entry.desc : "";
+  if (/[\r\n]/.test(desc)) {
+    throw new Error("findings ledger: desc must be a single line of curated prose \u2014 raw multi-line tool output is not recordable (ADR 0014)");
+  }
+  if (desc.length > MAX_FINDING_DESC) {
+    throw new Error(`findings ledger: desc is ${desc.length} chars; curated descriptions are capped at ${MAX_FINDING_DESC} to keep dumps out of the committed ledger (ADR 0014)`);
+  }
+  if (serialized.length > MAX_FINDING_ENTRY) {
+    throw new Error(`findings ledger: entry is ${serialized.length} bytes serialized; curated findings are capped at ${MAX_FINDING_ENTRY} to keep raw dumps out of the committed, append-only ledger (ADR 0014)`);
+  }
+  const newlines = countEntryNewlines(entry);
+  if (newlines > MAX_FINDING_LINES) {
+    throw new Error(`findings ledger: entry spans ${newlines} lines across its fields; a curated finding is near-single-line, so this looks like a raw multi-line dump (transcript, diff hunk, stack trace, log paste) \u2014 describe the failure class instead (ADR 0014)`);
+  }
+}
+function appendEntries(name, entriesOrFactory, dir = ADLC_DIR) {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const p = ledgerPath(name, dir);
+  return withLedgerLock(p, () => {
+    const additions = typeof entriesOrFactory === "function" ? entriesOrFactory(parseLedger(existsSync(p) ? readFileSync2(p, "utf8") : "")) : entriesOrFactory;
+    if (!Array.isArray(additions)) throw new TypeError("ledger append batch must be an array");
+    if (additions.length === 0) return [];
+    if (name === FINDINGS_LEDGER) for (const entry of additions) assertPublishableFinding(entry);
+    const descriptor = openSync2(p, "a");
+    try {
+      writeFileSync(descriptor, additions.map((entry) => `${JSON.stringify(entry)}
+`).join(""));
+      fsyncSync(descriptor);
+    } finally {
+      closeSync2(descriptor);
+    }
+    if (process.platform !== "win32") {
+      const directory = openSync2(dirname2(p), "r");
+      try {
+        fsyncSync(directory);
+      } finally {
+        closeSync2(directory);
+      }
+    }
+    return additions;
+  });
+}
+function sha2562(content) {
+  return sha256(content);
+}
+function hashFiles(paths, readFile = (p) => readFileSync2(p)) {
+  const out = {};
+  for (const p of paths) {
+    try {
+      out[p] = sha2562(readFile(p));
+    } catch {
+      out[p] = null;
+    }
+  }
+  return out;
+}
 
 // packages/tickets/lib/filename.mjs
 function ticketSlug(id) {
@@ -903,12 +1134,12 @@ var TicketSnapshot = class {
 };
 
 // packages/tickets/lib/store.mjs
-import { existsSync as existsSync10, lstatSync as lstatSync8, readdirSync as readdirSync4 } from "node:fs";
-import { isAbsolute as isAbsolute3, join as join11, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync11, lstatSync as lstatSync8, readdirSync as readdirSync4 } from "node:fs";
+import { isAbsolute as isAbsolute3, join as join12, resolve as resolve5 } from "node:path";
 
 // packages/tickets/lib/stores/directory.mjs
-import { existsSync, lstatSync as lstatSync2, readFileSync, readdirSync } from "node:fs";
-import { dirname as dirname2, join as join3, resolve } from "node:path";
+import { existsSync as existsSync2, lstatSync as lstatSync2, readFileSync as readFileSync3, readdirSync } from "node:fs";
+import { dirname as dirname3, join as join4, resolve } from "node:path";
 function assertRealDirectory(path) {
   let stat;
   try {
@@ -918,7 +1149,7 @@ function assertRealDirectory(path) {
     throw operational("STORE_READ_FAILED", `cannot inspect ${path}: ${error.message}`);
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${path} must be a real directory`);
-  const parent = dirname2(path);
+  const parent = dirname3(path);
   if (parent !== path) {
     const parentStat = lstatSync2(parent);
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${parent} must be a real directory`);
@@ -930,7 +1161,7 @@ var DirectoryTicketStore = class {
     this.archive = archive;
   }
   exists() {
-    return existsSync(this.path);
+    return existsSync2(this.path);
   }
   load() {
     assertRealDirectory(this.path);
@@ -942,7 +1173,7 @@ var DirectoryTicketStore = class {
     if (!manifestEntry || !manifestEntry.isFile() || manifestEntry.isSymbolicLink()) throw invalid("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
     let manifest;
     try {
-      manifest = JSON.parse(readFileSync(join3(this.path, ".store.json"), "utf8"));
+      manifest = JSON.parse(readFileSync3(join4(this.path, ".store.json"), "utf8"));
     } catch (error) {
       throw invalid("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
     }
@@ -956,12 +1187,12 @@ var DirectoryTicketStore = class {
       if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith(".json")) {
         throw invalid("UNRECOGNIZED_STORE_ENTRY", `unrecognized or unsafe ticket store entry: ${entry.name}`);
       }
-      const fullPath = join3(this.path, entry.name);
+      const fullPath = join4(this.path, entry.name);
       const stat = lstatSync2(fullPath);
       if (!stat.isFile() || stat.isSymbolicLink()) throw invalid("UNSAFE_SHARD", `${entry.name} must be a regular file`);
       let ticket;
       try {
-        ticket = JSON.parse(readFileSync(fullPath, "utf8"));
+        ticket = JSON.parse(readFileSync3(fullPath, "utf8"));
       } catch (error) {
         throw invalid("INVALID_JSON", `invalid JSON in ${entry.name}: ${error.message}`);
       }
@@ -979,7 +1210,7 @@ var DirectoryTicketStore = class {
     if (typeof id !== "string" || id.length === 0) return null;
     assertRealDirectory(this.path);
     const expectedManifest = this.archive ? ARCHIVE_MANIFEST : ACTIVE_MANIFEST;
-    const manifestPath = join3(this.path, ".store.json");
+    const manifestPath = join4(this.path, ".store.json");
     let manifestStat;
     try {
       manifestStat = lstatSync2(manifestPath);
@@ -991,7 +1222,7 @@ var DirectoryTicketStore = class {
     }
     let manifest;
     try {
-      manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      manifest = JSON.parse(readFileSync3(manifestPath, "utf8"));
     } catch (error) {
       throw invalid("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
     }
@@ -1000,7 +1231,7 @@ var DirectoryTicketStore = class {
       throw invalid("UNSUPPORTED_STORE_FORMAT", `unsupported ticket store manifest (${hint})`, manifest);
     }
     const name = ticketFilename(id);
-    const fullPath = join3(this.path, name);
+    const fullPath = join4(this.path, name);
     let stat;
     try {
       stat = lstatSync2(fullPath);
@@ -1011,7 +1242,7 @@ var DirectoryTicketStore = class {
     if (!stat.isFile() || stat.isSymbolicLink()) throw invalid("UNSAFE_SHARD", `${name} must be a regular file`);
     let ticket;
     try {
-      ticket = JSON.parse(readFileSync(fullPath, "utf8"));
+      ticket = JSON.parse(readFileSync3(fullPath, "utf8"));
     } catch (error) {
       throw invalid("INVALID_JSON", `invalid JSON in ${name}: ${error.message}`);
     }
@@ -1027,19 +1258,19 @@ var DirectoryTicketStore = class {
 };
 
 // packages/tickets/lib/stores/legacy.mjs
-import { existsSync as existsSync9, lstatSync as lstatSync7, readFileSync as readFileSync8 } from "node:fs";
-import { basename as basename2, dirname as dirname8 } from "node:path";
+import { existsSync as existsSync10, lstatSync as lstatSync7, readFileSync as readFileSync10 } from "node:fs";
+import { basename as basename2, dirname as dirname9 } from "node:path";
 
 // packages/tickets/lib/transaction.mjs
-import { existsSync as existsSync8, readFileSync as readFileSync7 } from "node:fs";
-import { basename, dirname as dirname7, isAbsolute as isAbsolute2, join as join10, relative as relative2, resolve as resolve4 } from "node:path";
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { existsSync as existsSync9, readFileSync as readFileSync9 } from "node:fs";
+import { basename, dirname as dirname8, isAbsolute as isAbsolute2, join as join11, relative as relative2, resolve as resolve4 } from "node:path";
+import { randomUUID as randomUUID5 } from "node:crypto";
 
 // packages/tickets/lib/lock.mjs
-import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, rmSync as rmSync2, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { hostname } from "node:os";
-import { dirname as dirname3, join as join4 } from "node:path";
+import { existsSync as existsSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync4, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { hostname as hostname2 } from "node:os";
+import { dirname as dirname4, join as join5 } from "node:path";
 var sleep = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 function defaultPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -1053,7 +1284,7 @@ function defaultPidAlive(pid) {
 function defaultProcStartTimeOf(pid) {
   if (!Number.isInteger(pid) || pid <= 0 || process.platform !== "linux") return null;
   try {
-    const stat = readFileSync2(`/proc/${pid}/stat`, "utf8");
+    const stat = readFileSync4(`/proc/${pid}/stat`, "utf8");
     const closeParen = stat.lastIndexOf(")");
     if (closeParen < 0) return null;
     const fields = stat.slice(closeParen + 2).trim().split(/\s+/);
@@ -1085,19 +1316,19 @@ function acquireTicketLock(root = ".", {
   now = Date.now,
   isPidAlive: isPidAlive2 = defaultPidAlive,
   procStartTime = defaultProcStartTimeOf,
-  host = hostname(),
-  writeOwner = writeFileSync,
+  host = hostname2(),
+  writeOwner = writeFileSync2,
   removeLock = rmSync2,
-  makeLockDirectory = mkdirSync
+  makeLockDirectory = mkdirSync2
 } = {}) {
-  const path = join4(root, LOCK_DIRECTORY);
+  const path = join5(root, LOCK_DIRECTORY);
   if (!isLockMetadata({ version: 1, pid: process.pid, hostname: "", startedAt: "", command, transactionId })) {
     throw invalid(
       "INVALID_LOCK_OPTIONS",
       "acquireTicketLock requires a string command and a string-or-null transactionId; a lock written from other values could not be released by its own owner."
     );
   }
-  mkdirSync(dirname3(path), { recursive: true });
+  mkdirSync2(dirname4(path), { recursive: true });
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     let created = false;
     try {
@@ -1115,7 +1346,7 @@ function acquireTicketLock(root = ".", {
 `;
       makeLockDirectory(path);
       created = true;
-      writeOwner(join4(path, "owner.json"), serialized, { flag: "wx" });
+      writeOwner(join5(path, "owner.json"), serialized, { flag: "wx" });
       return { path, metadata };
     } catch (error) {
       if (created) {
@@ -1130,12 +1361,12 @@ function acquireTicketLock(root = ".", {
       }
       if (error.code !== "EEXIST") throw operational("LOCK_FAILED", `cannot acquire ticket lock: ${error.message}`);
       if (staleMs !== void 0) {
-        const currentOwner = readLockMetadata(join4(path, "owner.json"));
+        const currentOwner = readLockMetadata(join5(path, "owner.json"));
         if (isStaleTicketLock(currentOwner, { staleMs, now, isPidAlive: isPidAlive2, procStartTime, host })) {
-          const staleDir = `${path}.stale-${process.pid}-${randomUUID()}`;
+          const staleDir = `${path}.stale-${process.pid}-${randomUUID2()}`;
           try {
             renameSync(path, staleDir);
-            const movedOwner = readLockMetadata(join4(staleDir, "owner.json"));
+            const movedOwner = readLockMetadata(join5(staleDir, "owner.json"));
             const sameOwner = currentOwner === null ? movedOwner === null : movedOwner !== null && movedOwner.pid === currentOwner.pid && movedOwner.startedAt === currentOwner.startedAt && movedOwner.hostname === currentOwner.hostname;
             if (!sameOwner) {
               try {
@@ -1167,19 +1398,19 @@ function isLockMetadata(value) {
 function readLockMetadata(path) {
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync2(path, "utf8"));
+    parsed = JSON.parse(readFileSync4(path, "utf8"));
   } catch {
     return null;
   }
   return isLockMetadata(parsed) ? parsed : null;
 }
 function readTicketLock(root = ".") {
-  return readLockMetadata(join4(root, LOCK_DIRECTORY, "owner.json"));
+  return readLockMetadata(join5(root, LOCK_DIRECTORY, "owner.json"));
 }
 function releaseTicketLock(lock, { removeLock = rmSync2 } = {}) {
   if (!lock?.path) return { released: false, reason: "no-lock" };
-  if (!existsSync2(lock.path)) return { released: false, reason: "no-lock" };
-  const owner = readLockMetadata(join4(lock.path, "owner.json"));
+  if (!existsSync3(lock.path)) return { released: false, reason: "no-lock" };
+  const owner = readLockMetadata(join5(lock.path, "owner.json"));
   if (!owner) return { released: false, reason: "unverifiable", code: "LOCK_STRANDED", path: lock.path };
   if (owner.pid !== lock.metadata?.pid || owner.startedAt !== lock.metadata?.startedAt) {
     return { released: false, reason: "not-ours", path: lock.path };
@@ -1193,63 +1424,63 @@ function releaseTicketLock(lock, { removeLock = rmSync2 } = {}) {
 }
 
 // packages/tickets/lib/evidence.mjs
-import { closeSync as closeSync5, existsSync as existsSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync4, openSync as openSync5, readFileSync as readFileSync5, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
-import { createHmac as createHmac2, randomUUID as randomUUID3 } from "node:crypto";
-import { hostname as hostname2 } from "node:os";
-import { dirname as dirname6, join as join8 } from "node:path";
+import { closeSync as closeSync6, existsSync as existsSync7, fsyncSync as fsyncSync3, mkdirSync as mkdirSync5, openSync as openSync6, readFileSync as readFileSync7, unlinkSync as unlinkSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { createHmac as createHmac2, randomUUID as randomUUID4 } from "node:crypto";
+import { hostname as hostname3 } from "node:os";
+import { dirname as dirname7, join as join9 } from "node:path";
 
 // packages/tickets/lib/durability.mjs
 import {
-  closeSync as closeSync2,
+  closeSync as closeSync3,
   constants,
   copyFileSync,
-  existsSync as existsSync3,
-  fsyncSync,
+  existsSync as existsSync4,
+  fsyncSync as fsyncSync2,
   lstatSync as lstatSync3,
-  mkdirSync as mkdirSync2,
-  openSync as openSync2,
+  mkdirSync as mkdirSync3,
+  openSync as openSync3,
   renameSync as renameSync2,
   rmSync as rmSync3,
-  unlinkSync,
-  writeFileSync as writeFileSync2
+  unlinkSync as unlinkSync2,
+  writeFileSync as writeFileSync3
 } from "node:fs";
-import { randomUUID as randomUUID2 } from "node:crypto";
-import { dirname as dirname4, resolve as resolve2 } from "node:path";
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { dirname as dirname5, resolve as resolve2 } from "node:path";
 function fsyncFile(path) {
-  const descriptor = openSync2(path, "r+");
+  const descriptor = openSync3(path, "r+");
   try {
-    fsyncSync(descriptor);
+    fsyncSync2(descriptor);
   } finally {
-    closeSync2(descriptor);
+    closeSync3(descriptor);
   }
 }
 function fsyncDirectory(path) {
   if (process.platform === "win32") return false;
-  const descriptor = openSync2(path, "r");
+  const descriptor = openSync3(path, "r");
   try {
-    fsyncSync(descriptor);
+    fsyncSync2(descriptor);
   } finally {
-    closeSync2(descriptor);
+    closeSync3(descriptor);
   }
   return true;
 }
 function durableMkdir(path) {
   const missing = [];
   let cursor = resolve2(path);
-  while (!existsSync3(cursor)) {
+  while (!existsSync4(cursor)) {
     missing.push(cursor);
-    const parent = dirname4(cursor);
+    const parent = dirname5(cursor);
     if (parent === cursor) break;
     cursor = parent;
   }
-  mkdirSync2(path, { recursive: true });
+  mkdirSync3(path, { recursive: true });
   if (missing.length === 0) {
     fsyncDirectory(resolve2(path));
     return;
   }
   for (const directory of missing.reverse()) {
     fsyncDirectory(directory);
-    fsyncDirectory(dirname4(directory));
+    fsyncDirectory(dirname5(directory));
   }
 }
 function durableWrite(path, content) {
@@ -1265,18 +1496,18 @@ function durableWrite(path, content) {
   const openFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
   let descriptor;
   try {
-    descriptor = openSync2(path, openFlags, 438);
+    descriptor = openSync3(path, openFlags, 438);
   } catch (err) {
     if (err?.code === "ELOOP") throw new Error("refusing to write through symlink: " + path);
     throw err;
   }
   try {
-    writeFileSync2(descriptor, content);
-    fsyncSync(descriptor);
+    writeFileSync3(descriptor, content);
+    fsyncSync2(descriptor);
   } finally {
-    closeSync2(descriptor);
+    closeSync3(descriptor);
   }
-  fsyncDirectory(dirname4(resolve2(path)));
+  fsyncDirectory(dirname5(resolve2(path)));
 }
 function writeFileAtomic(filePath, content, options = {}) {
   let st = null;
@@ -1288,25 +1519,25 @@ function writeFileAtomic(filePath, content, options = {}) {
     throw new Error("refusing to write through symlink: " + filePath);
   }
   const mode = options.mode ?? (st ? st.mode & 511 : 384);
-  const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID2()}`;
+  const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID3()}`;
   let fd = null;
   let closed = false;
   try {
-    fd = openSync2(tmpPath, "wx", mode);
-    writeFileSync2(fd, content);
-    fsyncSync(fd);
-    closeSync2(fd);
+    fd = openSync3(tmpPath, "wx", mode);
+    writeFileSync3(fd, content);
+    fsyncSync2(fd);
+    closeSync3(fd);
     closed = true;
     renameSync2(tmpPath, filePath);
   } catch (err) {
     if (fd !== null && !closed) {
       try {
-        closeSync2(fd);
+        closeSync3(fd);
       } catch {
       }
     }
     try {
-      unlinkSync(tmpPath);
+      unlinkSync2(tmpPath);
     } catch {
     }
     throw err;
@@ -1315,50 +1546,50 @@ function writeFileAtomic(filePath, content, options = {}) {
 function durableCopy(source, target) {
   copyFileSync(source, target);
   fsyncFile(target);
-  fsyncDirectory(dirname4(resolve2(target)));
+  fsyncDirectory(dirname5(resolve2(target)));
 }
 function durableRename(source, target) {
-  const sourceParent = dirname4(resolve2(source));
-  const targetParent = dirname4(resolve2(target));
+  const sourceParent = dirname5(resolve2(source));
+  const targetParent = dirname5(resolve2(target));
   renameSync2(source, target);
   fsyncDirectory(targetParent);
   if (sourceParent !== targetParent) fsyncDirectory(sourceParent);
 }
 function durableRemove(path, options) {
-  const parent = dirname4(resolve2(path));
+  const parent = dirname5(resolve2(path));
   rmSync3(path, options);
   fsyncDirectory(parent);
 }
 
 // packages/tickets/lib/manifest-segments.mjs
-import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync6 } from "node:fs";
+import { join as join8 } from "node:path";
 
 // packages/tickets/lib/manifest-primitives.mjs
 import {
-  existsSync as existsSync4,
+  existsSync as existsSync5,
   lstatSync as lstatSync5,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync3,
-  writeFileSync as writeFileSync3,
-  openSync as openSync4,
+  readFileSync as readFileSync5,
+  writeFileSync as writeFileSync4,
+  openSync as openSync5,
   readSync as readSync3,
-  closeSync as closeSync4,
-  unlinkSync as unlinkSync2,
-  mkdirSync as mkdirSync3,
+  closeSync as closeSync5,
+  unlinkSync as unlinkSync3,
+  mkdirSync as mkdirSync4,
   constants as fsConstants3
 } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync as execFileSync2 } from "node:child_process";
 import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
-import { dirname as dirname5, isAbsolute, join as join6, relative, resolve as resolve3, sep } from "node:path";
+import { dirname as dirname6, isAbsolute, join as join7, relative, resolve as resolve3, sep } from "node:path";
 
 // packages/tickets/lib/manifest-crypto.mjs
 import {
   lstatSync as lstatSync4,
   fstatSync as fstatSync2,
-  openSync as openSync3,
+  openSync as openSync4,
   readSync as readSync2,
-  closeSync as closeSync3,
+  closeSync as closeSync4,
   constants as fsConstants2
 } from "node:fs";
 import {
@@ -1369,7 +1600,7 @@ import {
   sign as cryptoSign,
   verify as cryptoVerify
 } from "node:crypto";
-import { join as join5 } from "node:path";
+import { join as join6 } from "node:path";
 var ADMIN_PUB_FILENAME = "admin.pub";
 var PRIVATE_KEY_ENV = "ADLC_MANIFEST_PRIVATE_KEY";
 var ED25519_PRIV_PREFIX = "ed25519-priv:";
@@ -1444,7 +1675,7 @@ function verifyEntryEd25519(publicKeyOrPrivateKey, entry) {
   }
 }
 function readAdminPublicKey(dir = ".adlc") {
-  const filePath = join5(dir, ADMIN_PUB_FILENAME);
+  const filePath = join6(dir, ADMIN_PUB_FILENAME);
   let st;
   try {
     st = lstatSync4(filePath);
@@ -1463,7 +1694,7 @@ function readAdminPublicKey(dir = ".adlc") {
   }
   let fd;
   try {
-    fd = openSync3(filePath, fsConstants2.O_RDONLY | fsConstants2.O_NOFOLLOW);
+    fd = openSync4(filePath, fsConstants2.O_RDONLY | fsConstants2.O_NOFOLLOW);
   } catch (err) {
     if (err?.code === "ENOENT") return { status: "absent", publicKey: null };
     if (err?.code === "ELOOP") return { status: "error", reason: `${ADMIN_PUB_FILENAME} is a symlink` };
@@ -1498,7 +1729,7 @@ function readAdminPublicKey(dir = ".adlc") {
   } catch (err) {
     return { status: "error", reason: `cannot read ${ADMIN_PUB_FILENAME}: ${err.message}` };
   } finally {
-    closeSync3(fd);
+    closeSync4(fd);
   }
 }
 
@@ -1518,23 +1749,23 @@ var ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 var OVERSIZED_FIRST_ENTRY = /* @__PURE__ */ Symbol("oversized-first-entry");
 var MALFORMED_FIRST_ENTRY = /* @__PURE__ */ Symbol("malformed-first-entry");
 function segmentDirPath(dir = ".adlc") {
-  return join6(dir, SEGMENT_DIRNAME);
+  return join7(dir, SEGMENT_DIRNAME);
 }
 function segmentPath(dir = ".adlc", name) {
-  return join6(segmentDirPath(dir), name);
+  return join7(segmentDirPath(dir), name);
 }
 function markerPath(dir = ".adlc") {
-  return join6(segmentDirPath(dir), MARKER_NAME);
+  return join7(segmentDirPath(dir), MARKER_NAME);
 }
 function lineagePath(dir = ".adlc") {
-  return join6(segmentDirPath(dir), LINEAGE_NAME);
+  return join7(segmentDirPath(dir), LINEAGE_NAME);
 }
 function looksLikeGenuineLedgerLock(path, size) {
   if (size === 0) return true;
   if (size >= MAX_LOCK_OWNER_BYTES) return false;
   let parsed = null;
   try {
-    parsed = JSON.parse(readFileSync3(path, "utf8").trim());
+    parsed = JSON.parse(readFileSync5(path, "utf8").trim());
   } catch {
   }
   return Boolean(parsed) && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.token === "string" && typeof parsed.pid === "number" && typeof parsed.hostname === "string" && typeof parsed.startedAt === "string";
@@ -1558,7 +1789,7 @@ function readBoundedJsonNoFollow(path) {
   if (!st.isFile()) return null;
   let fd;
   try {
-    fd = openSync4(path, fsConstants3.O_RDONLY | fsConstants3.O_NOFOLLOW);
+    fd = openSync5(path, fsConstants3.O_RDONLY | fsConstants3.O_NOFOLLOW);
   } catch {
     return null;
   }
@@ -1570,7 +1801,7 @@ function readBoundedJsonNoFollow(path) {
   } catch {
     return null;
   } finally {
-    closeSync4(fd);
+    closeSync5(fd);
   }
 }
 function hasActivationMarker(dir = ".adlc") {
@@ -1578,11 +1809,11 @@ function hasActivationMarker(dir = ".adlc") {
   return Boolean(parsed) && typeof parsed === "object" && parsed.format === MARKER_FORMAT && parsed.version === MARKER_VERSION;
 }
 function rootEndsInCutover(dir = ".adlc") {
-  const rootPath = join6(dir, "manifest.jsonl");
-  if (!existsSync4(rootPath)) return false;
+  const rootPath = join7(dir, "manifest.jsonl");
+  if (!existsSync5(rootPath)) return false;
   let content;
   try {
-    content = readFileSync3(rootPath, "utf8");
+    content = readFileSync5(rootPath, "utf8");
   } catch {
     return false;
   }
@@ -1623,7 +1854,7 @@ function discoverSegments(dir = ".adlc") {
   }
   for (const name of names) {
     if (RESERVED_NAMES.has(name)) continue;
-    const full = join6(segDir, name);
+    const full = join7(segDir, name);
     let st;
     try {
       st = lstatSync5(full);
@@ -1689,7 +1920,7 @@ function deriveSlug(branchName) {
 }
 function currentBranch(cwd = process.cwd()) {
   try {
-    const out = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+    const out = execFileSync2("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"]
@@ -1706,25 +1937,25 @@ function readLineageToken(dir = ".adlc") {
   return token;
 }
 function writeLineageToken(dir = ".adlc", token) {
-  mkdirSync3(segmentDirPath(dir), { recursive: true });
+  mkdirSync4(segmentDirPath(dir), { recursive: true });
   const p = lineagePath(dir);
-  if (isSymlinkOrOtherNonRegular(p)) unlinkSync2(p);
-  const fd = openSync4(p, fsConstants3.O_WRONLY | fsConstants3.O_CREAT | fsConstants3.O_TRUNC | fsConstants3.O_NOFOLLOW);
+  if (isSymlinkOrOtherNonRegular(p)) unlinkSync3(p);
+  const fd = openSync5(p, fsConstants3.O_WRONLY | fsConstants3.O_CREAT | fsConstants3.O_TRUNC | fsConstants3.O_NOFOLLOW);
   try {
-    writeFileSync3(fd, JSON.stringify(token));
+    writeFileSync4(fd, JSON.stringify(token));
   } finally {
-    closeSync4(fd);
+    closeSync5(fd);
   }
 }
 function normalizeManifestDirAndCwd(dir = ".adlc", opts = {}) {
   const effectiveDir = dir ?? ".adlc";
   if (opts?.cwd === void 0 || opts?.cwd === null) {
     const resolvedDir2 = resolve3(effectiveDir);
-    const defaultCwd = effectiveDir === ".adlc" ? process.cwd() : dirname5(resolvedDir2);
+    const defaultCwd = effectiveDir === ".adlc" ? process.cwd() : dirname6(resolvedDir2);
     return { dir: resolvedDir2, cwd: defaultCwd };
   }
   const resolvedCwd = resolve3(opts.cwd);
-  const resolvedDir = isAbsolute(effectiveDir) ? resolve3(effectiveDir) : effectiveDir !== ".adlc" && resolve3(dirname5(effectiveDir)) === resolvedCwd ? resolve3(effectiveDir) : resolve3(resolvedCwd, effectiveDir);
+  const resolvedDir = isAbsolute(effectiveDir) ? resolve3(effectiveDir) : effectiveDir !== ".adlc" && resolve3(dirname6(effectiveDir)) === resolvedCwd ? resolve3(effectiveDir) : resolve3(resolvedCwd, effectiveDir);
   return { dir: resolvedDir, cwd: resolvedCwd };
 }
 function peekOpenSegment(dir = ".adlc", opts = {}) {
@@ -1743,7 +1974,7 @@ function peekOpenSegment(dir = ".adlc", opts = {}) {
 function firstEntryOf(dir = ".adlc", segmentName) {
   let fd;
   try {
-    fd = openSync4(segmentPath(dir, segmentName), fsConstants3.O_RDONLY);
+    fd = openSync5(segmentPath(dir, segmentName), fsConstants3.O_RDONLY);
   } catch {
     return MALFORMED_FIRST_ENTRY;
   }
@@ -1759,7 +1990,7 @@ function firstEntryOf(dir = ".adlc", segmentName) {
   } catch {
     return MALFORMED_FIRST_ENTRY;
   } finally {
-    closeSync4(fd);
+    closeSync5(fd);
   }
 }
 function recoverOpenSegment(dir = ".adlc", opts = {}) {
@@ -1809,7 +2040,7 @@ function assertSegmentPathCommittable(dir = ".adlc", name, opts = {}) {
   delete env.GIT_INDEX_FILE;
   const run = (args) => {
     try {
-      execFileSync("git", args, { cwd: probeCwd, env, stdio: "ignore" });
+      execFileSync2("git", args, { cwd: probeCwd, env, stdio: "ignore" });
       return 0;
     } catch (err) {
       if (err.code === "ENOENT") return "no-git";
@@ -1853,8 +2084,8 @@ function entrySigValid(key, entry, { publicKey = null } = {}) {
   return timingSafeEqual(a, b);
 }
 function readRawLines(filePath) {
-  if (!existsSync4(filePath)) return [];
-  const content = readFileSync3(filePath, "utf8");
+  if (!existsSync5(filePath)) return [];
+  const content = readFileSync5(filePath, "utf8");
   return content.split("\n").map((line, i) => ({ line, lineNo: i + 1 })).filter(({ line }) => line.trim() !== "");
 }
 function resolveAnchor(anchor, chainsBySeq, rootExists) {
@@ -2214,7 +2445,7 @@ function verifyManifestForest(dir = ".adlc", { requireSignatures = true, require
   }
   const hasHmacKey = key !== null && !isEd25519PrivateKey(key);
   const hasEd25519Verifier = effectivePublicKey !== null || isEd25519PrivateKey(key);
-  const rootRaw = readRawLines(join6(dir, "manifest.jsonl"));
+  const rootRaw = readRawLines(join7(dir, "manifest.jsonl"));
   const { valid: segmentNames, invalid: invalidSegments } = discoverSegments(dir);
   if (invalidSegments.length > 0) {
     const first = invalidSegments[0];
@@ -2400,8 +2631,8 @@ function resolveOpenSegment(dir = ".adlc", opts = {}) {
     if (recovered) {
       let lines = [];
       const segFile = segmentPath(dir, recovered.name);
-      if (existsSync4(segFile)) {
-        lines = readFileSync3(segFile, "utf8").split("\n").filter((l) => l.trim() !== "");
+      if (existsSync5(segFile)) {
+        lines = readFileSync5(segFile, "utf8").split("\n").filter((l) => l.trim() !== "");
       }
       let first = null;
       try {
@@ -2430,10 +2661,10 @@ function resolveOpenSegment(dir = ".adlc", opts = {}) {
     }
   }
   const branch = currentBranch(cwd);
-  const rootPath = join6(dir, "manifest.jsonl");
+  const rootPath = join7(dir, "manifest.jsonl");
   let rootLast = null;
-  if (existsSync4(rootPath)) {
-    const rootLines = readFileSync3(rootPath, "utf8").split("\n").filter((l) => l.trim() !== "");
+  if (existsSync5(rootPath)) {
+    const rootLines = readFileSync5(rootPath, "utf8").split("\n").filter((l) => l.trim() !== "");
     rootLast = rootLines.at(-1) ?? null;
   }
   let anchor = null;
@@ -2455,8 +2686,8 @@ function resolveOpenSegment(dir = ".adlc", opts = {}) {
 
 // packages/tickets/lib/manifest-segments.mjs
 function readRawLines2(filePath) {
-  if (!existsSync5(filePath)) return [];
-  return readFileSync4(filePath, "utf8").split("\n").filter((line) => line.trim() !== "");
+  if (!existsSync6(filePath)) return [];
+  return readFileSync6(filePath, "utf8").split("\n").filter((line) => line.trim() !== "");
 }
 function parseLines(lines) {
   return lines.map((line) => {
@@ -2471,7 +2702,7 @@ function forestChainsIntact(dir, { key = null, publicKey = void 0 } = {}) {
   return verifyManifestForest(dir, { key, publicKey, requireSignatures: false }).valid;
 }
 function readForestEntries(dir) {
-  const root = parseLines(readRawLines2(join7(dir, "manifest.jsonl")));
+  const root = parseLines(readRawLines2(join8(dir, "manifest.jsonl")));
   const segments = discoverSegments(dir).valid.flatMap((name) => parseLines(readRawLines2(segmentPath(dir, name))));
   return [...root, ...segments];
 }
@@ -2497,30 +2728,30 @@ function resolveKeyFromEnv(env = process.env) {
 var sleep2 = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 function withManifestLock(path, fn, { retries = 400, delayMs = 5 } = {}) {
   const lockPath = `${path}.lock`;
-  mkdirSync4(dirname6(path), { recursive: true });
-  const owner = { version: 1, token: randomUUID3(), pid: process.pid, hostname: hostname2(), startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  mkdirSync5(dirname7(path), { recursive: true });
+  const owner = { version: 1, token: randomUUID4(), pid: process.pid, hostname: hostname3(), startedAt: (/* @__PURE__ */ new Date()).toISOString() };
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     let descriptor;
     try {
-      descriptor = openSync5(lockPath, "wx");
+      descriptor = openSync6(lockPath, "wx");
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
       if (attempt < retries) sleep2(delayMs);
       continue;
     }
     try {
-      writeFileSync4(descriptor, `${JSON.stringify(owner)}
+      writeFileSync5(descriptor, `${JSON.stringify(owner)}
 `);
-      fsyncSync2(descriptor);
+      fsyncSync3(descriptor);
     } finally {
-      closeSync5(descriptor);
+      closeSync6(descriptor);
     }
     try {
       return fn();
     } finally {
       try {
-        const current = JSON.parse(readFileSync5(lockPath, "utf8"));
-        if (current.token === owner.token) unlinkSync3(lockPath);
+        const current = JSON.parse(readFileSync7(lockPath, "utf8"));
+        if (current.token === owner.token) unlinkSync4(lockPath);
       } catch {
       }
     }
@@ -2580,11 +2811,11 @@ function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operati
     }
     const existing = findMatchingEvidence(readForestEntries(dir), { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key, acceptLegacyMatch });
     if (existing) return existing;
-    const resolved = resolveOpenSegment(dir, { cwd: dirname6(dir), key });
+    const resolved = resolveOpenSegment(dir, { cwd: dirname7(dir), key });
     const targetPath = segmentPath(dir, resolved.name);
-    mkdirSync4(dirname6(targetPath), { recursive: true });
+    mkdirSync5(dirname7(targetPath), { recursive: true });
     return withManifestLock(targetPath, () => {
-      const content = existsSync6(targetPath) ? readFileSync5(targetPath, "utf8") : "";
+      const content = existsSync7(targetPath) ? readFileSync7(targetPath, "utf8") : "";
       const rawLines = content.split("\n").filter((line) => line.trim() !== "");
       if (resolved.isNew && rawLines.length > 0) {
         throw conflict("INVALID_MANIFEST", `segment ${resolved.name} was expected to be new but already has content`);
@@ -2624,15 +2855,15 @@ function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operati
           entry.sig = signV2(key, entry);
         }
       }
-      const descriptor = openSync5(targetPath, "a");
+      const descriptor = openSync6(targetPath, "a");
       try {
-        writeFileSync4(descriptor, `${JSON.stringify(entry)}
+        writeFileSync5(descriptor, `${JSON.stringify(entry)}
 `);
-        fsyncSync2(descriptor);
+        fsyncSync3(descriptor);
       } finally {
-        closeSync5(descriptor);
+        closeSync6(descriptor);
       }
-      fsyncDirectory(dirname6(targetPath));
+      fsyncDirectory(dirname7(targetPath));
       return entry;
     });
   });
@@ -2654,7 +2885,7 @@ function recordTicketEvidence(root, {
   acceptLegacyMatch = false
 } = {}) {
   const signingKey = validateKeyParam(key);
-  const dir = join8(root, ".adlc");
+  const dir = join9(root, ".adlc");
   const data = {
     operation,
     action,
@@ -2679,9 +2910,9 @@ function recordTicketEvidence(root, {
     return recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key: signingKey, acceptLegacyMatch });
   }
   assertEd25519KeyMatchesAdminPub(dir, signingKey);
-  const path = join8(root, ".adlc/manifest.jsonl");
+  const path = join9(root, ".adlc/manifest.jsonl");
   return withManifestLock(path, () => {
-    const content = existsSync6(path) ? readFileSync5(path, "utf8") : "";
+    const content = existsSync7(path) ? readFileSync7(path, "utf8") : "";
     const lines = content.split("\n").filter((line) => line.trim());
     if (isSegmentedRepo(dir)) {
       throw conflict("MANIFEST_FROZEN", "manifest chain is frozen; this repo uses .adlc/manifest.d/ \u2014 upgrade adlc if you are seeing this locally");
@@ -2731,22 +2962,22 @@ function recordTicketEvidence(root, {
         entry.sig = sign(signingKey, entry);
       }
     }
-    const descriptor = openSync5(path, "a");
+    const descriptor = openSync6(path, "a");
     try {
-      writeFileSync4(descriptor, `${JSON.stringify(entry)}
+      writeFileSync5(descriptor, `${JSON.stringify(entry)}
 `);
-      fsyncSync2(descriptor);
+      fsyncSync3(descriptor);
     } finally {
-      closeSync5(descriptor);
+      closeSync6(descriptor);
     }
-    fsyncDirectory(dirname6(path));
+    fsyncDirectory(dirname7(path));
     return entry;
   });
 }
 
 // packages/tickets/lib/trust-root.mjs
-import { existsSync as existsSync7, lstatSync as lstatSync6, readFileSync as readFileSync6, readdirSync as readdirSync3 } from "node:fs";
-import { join as join9 } from "node:path";
+import { existsSync as existsSync8, lstatSync as lstatSync6, readFileSync as readFileSync8, readdirSync as readdirSync3 } from "node:fs";
+import { join as join10 } from "node:path";
 var STORE_MARKER = ".store.json";
 function assertNotSymlink(path) {
   let stat;
@@ -2771,11 +3002,11 @@ function storeDeclaresRails(tickets) {
   });
 }
 function archiveDeclaresRails(root) {
-  const directory = join9(root, ARCHIVE_DIRECTORY);
-  const legacy = join9(root, LEGACY_ARCHIVE_FILE);
+  const directory = join10(root, ARCHIVE_DIRECTORY);
+  const legacy = join10(root, LEGACY_ARCHIVE_FILE);
   assertNotSymlink(directory);
   assertNotSymlink(legacy);
-  if (existsSync7(directory)) {
+  if (existsSync8(directory)) {
     let entries;
     try {
       entries = readdirSync3(directory, { withFileTypes: true });
@@ -2786,7 +3017,7 @@ function archiveDeclaresRails(root) {
     for (const entry of entries) {
       if (entry.name === STORE_MARKER) {
         try {
-          const marker = JSON.parse(readFileSync6(join9(directory, entry.name), "utf8"));
+          const marker = JSON.parse(readFileSync8(join10(directory, entry.name), "utf8"));
           if (!marker || typeof marker !== "object" || typeof marker.format !== "string") return true;
           sawMarker = true;
         } catch {
@@ -2794,11 +3025,11 @@ function archiveDeclaresRails(root) {
         }
         continue;
       }
-      if (entry.isSymbolicLink()) assertNotSymlink(join9(directory, entry.name));
+      if (entry.isSymbolicLink()) assertNotSymlink(join10(directory, entry.name));
       if (!entry.isFile()) return true;
       let parsed;
       try {
-        parsed = JSON.parse(readFileSync6(join9(directory, entry.name), "utf8"));
+        parsed = JSON.parse(readFileSync8(join10(directory, entry.name), "utf8"));
       } catch {
         return true;
       }
@@ -2807,9 +3038,9 @@ function archiveDeclaresRails(root) {
     }
     if (!sawMarker) return true;
   }
-  if (existsSync7(legacy)) {
+  if (existsSync8(legacy)) {
     try {
-      const parsed = JSON.parse(readFileSync6(legacy, "utf8"));
+      const parsed = JSON.parse(readFileSync8(legacy, "utf8"));
       if (storeDeclaresRails(parsed?.tickets)) return true;
     } catch {
       return true;
@@ -2818,26 +3049,26 @@ function archiveDeclaresRails(root) {
   return false;
 }
 function manifestRecordsBypass(root) {
-  const rootManifest = join9(root, ".adlc", "manifest.jsonl");
-  const segments = join9(root, ".adlc", "manifest.d");
+  const rootManifest = join10(root, ".adlc", "manifest.jsonl");
+  const segments = join10(root, ".adlc", "manifest.d");
   assertNotSymlink(rootManifest);
   assertNotSymlink(segments);
   const files = [rootManifest];
-  if (existsSync7(segments)) {
+  if (existsSync8(segments)) {
     try {
       for (const entry of readdirSync3(segments, { withFileTypes: true })) {
-        if (entry.isSymbolicLink()) assertNotSymlink(join9(segments, entry.name));
-        if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(join9(segments, entry.name));
+        if (entry.isSymbolicLink()) assertNotSymlink(join10(segments, entry.name));
+        if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(join10(segments, entry.name));
       }
     } catch {
       return true;
     }
   }
   for (const file of files) {
-    if (!existsSync7(file)) continue;
+    if (!existsSync8(file)) continue;
     let text;
     try {
-      text = readFileSync6(file, "utf8");
+      text = readFileSync8(file, "utf8");
     } catch {
       return true;
     }
@@ -2855,7 +3086,7 @@ function manifestRecordsBypass(root) {
   return false;
 }
 function repoDeclaresRails(root, tickets) {
-  assertNotSymlink(join9(root, ".adlc"));
+  assertNotSymlink(join10(root, ".adlc"));
   return storeDeclaresRails(tickets) || archiveDeclaresRails(root) || manifestRecordsBypass(root);
 }
 function assertWriteIsSignable({ key, allowUnsigned = false } = {}) {
@@ -2873,7 +3104,7 @@ function assertSignableTrustRootWrite(tickets, { key, allowUnsigned = false, roo
 }
 
 // packages/tickets/lib/transaction.mjs
-var fileHash = (path) => sha256(readFileSync7(path));
+var fileHash = (path) => sha256(readFileSync9(path));
 function journalPath(root, path) {
   const absolute = resolve4(path);
   const rel = relative2(resolve4(root), absolute);
@@ -2899,19 +3130,19 @@ function bypassAuditPlan(before, { operation, evidenceRequired, key, allowUnsign
 function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operation = "update", evidenceRequired = false, ticketId = null, beforeTicketId = null, root = ".", faultInjector = null, lock: existingLock = null, key = null, allowUnsigned = false } = {}) {
   key = validateKeyParam(key);
   validateTickets(tickets);
-  const transactionId = randomUUID4();
+  const transactionId = randomUUID5();
   const lock = existingLock ?? acquireTicketLock(root, { transactionId, command: `ticket:${operation}` });
-  const transactionRoot = join10(root, TRANSACTION_DIRECTORY, transactionId);
+  const transactionRoot = join11(root, TRANSACTION_DIRECTORY, transactionId);
   try {
     const before = store.load();
     if (expectedSnapshotHash && before.hash !== expectedSnapshotHash) throw conflict("STALE_SNAPSHOT", `expected ${expectedSnapshotHash}, found ${before.hash}`);
     const bypassAudit = transactionChangesAnything(before, tickets, []) ? bypassAuditPlan(before, { operation, evidenceRequired, key, allowUnsigned, root }) : null;
     const target = resolve4(store.path);
     const recordedTarget = journalPath(root, target);
-    const stage = join10(transactionRoot, "stage", basename(store.path));
-    const backup = join10(transactionRoot, "backup", basename(store.path));
-    durableMkdir(dirname7(stage));
-    durableMkdir(dirname7(backup));
+    const stage = join11(transactionRoot, "stage", basename(store.path));
+    const backup = join11(transactionRoot, "backup", basename(store.path));
+    durableMkdir(dirname8(stage));
+    durableMkdir(dirname8(backup));
     durableWrite(stage, prettyCanonicalJson({ tickets }));
     durableCopy(target, backup);
     const afterHash = storeHash(tickets);
@@ -2939,7 +3170,7 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
         afterHash: fileHash(stage)
       }]
     };
-    durableWrite(join10(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
+    durableWrite(join11(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
 `);
     faultInjector?.("journal-prepared", { transactionId, operations: 1 });
     const temporary = `${target}.txn-${transactionId}`;
@@ -2958,12 +3189,12 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
       ...bypassAudit ? { gate: bypassAudit.gate, bypass: true, storeHashBefore: bypassAudit.storeHashBefore } : {}
     });
     journal.state = "complete";
-    durableWrite(join10(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
+    durableWrite(join11(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
 `);
     durableRemove(transactionRoot, { recursive: true, force: true });
     return after;
   } catch (error) {
-    if (!existsSync8(join10(transactionRoot, "journal.json")) && existsSync8(transactionRoot)) durableRemove(transactionRoot, { recursive: true, force: true });
+    if (!existsSync9(join11(transactionRoot, "journal.json")) && existsSync9(transactionRoot)) durableRemove(transactionRoot, { recursive: true, force: true });
     throw error;
   } finally {
     if (!existingLock) releaseTicketLock(lock);
@@ -2973,9 +3204,9 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
 // packages/tickets/lib/stores/legacy.mjs
 function repositoryRootFor(path, explicit) {
   if (explicit !== null && explicit !== void 0) return explicit;
-  const parent = dirname8(path);
-  if (basename2(path) === basename2(LEGACY_FILE) && basename2(parent) === dirname8(LEGACY_FILE)) {
-    return dirname8(parent);
+  const parent = dirname9(path);
+  if (basename2(path) === basename2(LEGACY_FILE) && basename2(parent) === dirname9(LEGACY_FILE)) {
+    return dirname9(parent);
   }
   throw invalid(
     "AMBIGUOUS_STORE_ROOT",
@@ -2987,7 +3218,7 @@ var LegacyTicketStore = class {
     this.path = path;
   }
   exists() {
-    return existsSync9(this.path);
+    return existsSync10(this.path);
   }
   /**
    * `root` is where the trust-root evidence is read from — the archive, the manifest,
@@ -3008,11 +3239,11 @@ var LegacyTicketStore = class {
     if (!this.exists()) throw operational("STORE_NOT_FOUND", `tickets file not found: ${this.path}`);
     const stat = lstatSync7(this.path);
     if (stat.isSymbolicLink() || !stat.isFile()) throw invalid("UNSAFE_STORE_PATH", `${this.path} must be a regular file`);
-    const parentStat = lstatSync7(dirname8(this.path));
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${dirname8(this.path)} must be a real directory`);
+    const parentStat = lstatSync7(dirname9(this.path));
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${dirname9(this.path)} must be a real directory`);
     let parsed;
     try {
-      parsed = JSON.parse(readFileSync8(this.path, "utf8"));
+      parsed = JSON.parse(readFileSync10(this.path, "utf8"));
     } catch (error) {
       throw invalid("INVALID_JSON", `invalid JSON in ${this.path}: ${error.message}`);
     }
@@ -3025,10 +3256,10 @@ var LegacyTicketStore = class {
 };
 
 // packages/tickets/lib/store.mjs
-var rooted = (root, path) => isAbsolute3(path) ? path : join11(root, path);
+var rooted = (root, path) => isAbsolute3(path) ? path : join12(root, path);
 function pendingTransactions(root = ".") {
-  const path = join11(root, TRANSACTION_DIRECTORY);
-  if (!existsSync10(path)) return [];
+  const path = join12(root, TRANSACTION_DIRECTORY);
+  if (!existsSync11(path)) return [];
   const stat = lstatSync8(path);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw conflict("RECOVERY_REQUIRED", `${path} is not a safe transaction directory`);
   return readdirSync4(path).filter((entry) => !entry.startsWith(".")).sort();
@@ -3053,8 +3284,8 @@ function detectTicketStore(options = {}) {
     if (path.endsWith(".json")) return new LegacyTicketStore(path);
     return new DirectoryTicketStore(path);
   }
-  const legacy = new LegacyTicketStore(join11(root, LEGACY_FILE));
-  const directory = new DirectoryTicketStore(join11(root, ACTIVE_DIRECTORY));
+  const legacy = new LegacyTicketStore(join12(root, LEGACY_FILE));
+  const directory = new DirectoryTicketStore(join12(root, ACTIVE_DIRECTORY));
   if (legacy.exists() && directory.exists()) throw conflict("AMBIGUOUS_STORE", "both .adlc/tickets.json and .adlc/tickets/ exist; complete or roll back migration");
   if (directory.exists()) return directory;
   if (legacy.exists()) return legacy;
@@ -3072,8 +3303,8 @@ var GIT_MAX_BUFFER2 = 256 * 1024 * 1024;
 
 // packages/tickets/lib/rail-index.mjs
 import { createHmac as createHmac3 } from "node:crypto";
-import { lstatSync as lstatSync9, readFileSync as readFileSync9, readdirSync as readdirSync5 } from "node:fs";
-import { dirname as dirname9, join as join12, resolve as resolve6 } from "node:path";
+import { lstatSync as lstatSync9, readFileSync as readFileSync11, readdirSync as readdirSync5 } from "node:fs";
+import { dirname as dirname10, join as join13, resolve as resolve6 } from "node:path";
 var ACTIVE_RAIL_INDEX_FILE = ".adlc/.active-rail-index.json";
 var MAX_INDEX_BYTES = 1024 * 1024;
 var MAX_MEMORY_CACHE_ENTRIES = 64;
@@ -3114,7 +3345,7 @@ function computeDirectoryStoreFingerprint(storePath) {
       lowerNames.add(lower);
       if (entry.name === ".store.json") sawManifest = true;
       else if (!entry.name.endsWith(".json")) return null;
-      const stat = lstatSync9(join12(storePath, entry.name));
+      const stat = lstatSync9(join13(storePath, entry.name));
       if (stat.isSymbolicLink() || !stat.isFile()) return null;
       lines.push(`${entry.name}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
     }
@@ -3125,7 +3356,7 @@ function computeDirectoryStoreFingerprint(storePath) {
   }
 }
 function resolveVerifier(root, key, env) {
-  const adminPub = readAdminPublicKey(join12(root, ".adlc"));
+  const adminPub = readAdminPublicKey(join13(root, ".adlc"));
   const publicKey = adminPub.status === "ok" ? adminPub.publicKey : null;
   const verifyKey = key !== void 0 ? key : resolveKeyFromEnv(env);
   return { verifyKey, publicKey };
@@ -3133,12 +3364,12 @@ function resolveVerifier(root, key, env) {
 function tryReadSignedIndex(root, expectedFingerprint, verifyKey, publicKey) {
   if (!verifyKey && !publicKey) return null;
   try {
-    const indexPath = join12(root, ACTIVE_RAIL_INDEX_FILE);
-    const parentStat = lstatSync9(dirname9(indexPath));
+    const indexPath = join13(root, ACTIVE_RAIL_INDEX_FILE);
+    const parentStat = lstatSync9(dirname10(indexPath));
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
     const stat = lstatSync9(indexPath);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_INDEX_BYTES) return null;
-    const doc = JSON.parse(readFileSync9(indexPath, "utf8"));
+    const doc = JSON.parse(readFileSync11(indexPath, "utf8"));
     if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
     if (doc.version !== 1 || doc.sigVersion !== 2 || doc.storeFingerprint !== expectedFingerprint) return null;
     if (!Array.isArray(doc.rails) || !Array.isArray(doc.activeTickets)) return null;
@@ -3152,8 +3383,8 @@ function tryReadSignedIndex(root, expectedFingerprint, verifyKey, publicKey) {
 function tryWriteSignedIndex(root, fingerprint, activeTickets2, rails, key) {
   if (typeof key !== "string" || key.length === 0) return;
   try {
-    const indexPath = join12(root, ACTIVE_RAIL_INDEX_FILE);
-    const parentStat = lstatSync9(dirname9(indexPath));
+    const indexPath = join13(root, ACTIVE_RAIL_INDEX_FILE);
+    const parentStat = lstatSync9(dirname10(indexPath));
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return;
     const doc = isEd25519PrivateKey(key) ? { version: 1, storeFingerprint: fingerprint, activeTickets: activeTickets2, rails, sigVersion: 2, sigAlg: SIG_ALG_ED25519 } : { version: 1, storeFingerprint: fingerprint, activeTickets: activeTickets2, rails, sigVersion: 2 };
     doc.sig = isEd25519PrivateKey(key) ? signEntryEd25519(key, doc) : createHmac3("sha256", key).update(canonicalEntryBytes(doc)).digest("hex");
@@ -3641,7 +3872,7 @@ function classifyShellCommand(text) {
 
 // packages/core/lib/railpath.mjs
 import { lstatSync as lstatSync10, readlinkSync, realpathSync } from "node:fs";
-import { isAbsolute as isAbsolute4, join as join13, parse, relative as relative3 } from "node:path";
+import { isAbsolute as isAbsolute4, join as join14, parse, relative as relative3 } from "node:path";
 var MAX_SYMLINK_HOPS = 40;
 function realpathOr(p) {
   try {
@@ -3676,10 +3907,10 @@ function walk(start, segments) {
     const seg = queue.shift();
     if (seg === ".") continue;
     if (seg === "..") {
-      cur = join13(cur, "..");
+      cur = join14(cur, "..");
       continue;
     }
-    const next = join13(cur, seg);
+    const next = join14(cur, seg);
     const st = exists ? lstatOrNull(next) : null;
     if (st?.isSymbolicLink()) {
       const target = ++hops > MAX_SYMLINK_HOPS ? null : readlinkOrNull(next);
@@ -3696,7 +3927,7 @@ function walk(start, segments) {
 function resolveRailPath(filePath, root) {
   const realRoot = realpathOr(root);
   const start = isAbsolute4(filePath) ? parse(filePath).root : realRoot;
-  const final = walk(start, segmentsOf(filePath)) ?? (isAbsolute4(filePath) ? filePath : join13(realRoot, filePath));
+  const final = walk(start, segmentsOf(filePath)) ?? (isAbsolute4(filePath) ? filePath : join14(realRoot, filePath));
   return relative3(realRoot, final).split("\\").join("/");
 }
 
@@ -4042,11 +4273,50 @@ var ARRAY_LITERAL_RE = new RegExp(
 import { fileURLToPath } from "node:url";
 
 // packages/core/lib/primitives.mjs
+import {
+  closeSync as closeSync7,
+  constants as fsConstants4,
+  fstatSync as fstatSync3,
+  fsyncSync as fsyncSync4,
+  lstatSync as lstatSync11,
+  mkdirSync as mkdirSync6,
+  openSync as openSync7,
+  readFileSync as readFileSync12,
+  readSync as readSync4,
+  renameSync as renameSync3,
+  rmdirSync,
+  rmSync as rmSync4,
+  unlinkSync as unlinkSync5,
+  writeFileSync as writeFileSync6
+} from "node:fs";
 var SECRET_REDACT_RULES = SECRET_PATTERNS.map(([pattern]) => [
   new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`),
   pattern === INLINE_ASSIGNMENT ? "$1[REDACTED]" : "[REDACTED]"
 ]);
 var VALID_ATTESTATION_MODES = Object.freeze(["self-context", "headless-cli", "api"]);
+function readBoundedRegularFile(path, maxBytes = 8 * 1024 * 1024, { openSync: open = openSync7, fstatSync: fstat = fstatSync3, readSync: read = readSync4, closeSync: close = closeSync7 } = {}) {
+  const fd = open(path, fsConstants4.O_RDONLY | fsConstants4.O_NOFOLLOW | fsConstants4.O_NONBLOCK);
+  try {
+    const st = fstat(fd);
+    if (!st.isFile()) throw new Error("not a regular file");
+    if (st.size > maxBytes) throw new Error(`${st.size} bytes exceeds ${maxBytes}`);
+    const buf = Buffer.alloc(maxBytes + 1);
+    let total = 0;
+    for (; ; ) {
+      const n = read(fd, buf, total, buf.length - total, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error(`more than ${maxBytes} bytes (the file grew while it was read)`);
+      if (total === buf.length) break;
+    }
+    return buf.subarray(0, total).toString("utf8");
+  } finally {
+    try {
+      close(fd);
+    } catch {
+    }
+  }
+}
 
 // packages/core/lib/sandbox-runner.mjs
 var SENSITIVE_HOME_DIRS = Object.freeze([
@@ -4200,9 +4470,9 @@ var SHAPE_RULES = SECRET_PATTERNS.filter(([pattern]) => pattern !== INLINE_ASSIG
 var MASK_RULES = [...ASSIGNMENT_RULES, ...SHAPE_RULES];
 
 // packages/core/lib/workspace-root.mjs
-import { existsSync as existsSync11, lstatSync as lstatSync11, readFileSync as readFileSync10, readlinkSync as readlinkSync2, realpathSync as realpathSync2, statSync } from "node:fs";
+import { existsSync as existsSync12, lstatSync as lstatSync12, readFileSync as readFileSync13, readlinkSync as readlinkSync2, realpathSync as realpathSync2, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename as basename3, dirname as dirname10, isAbsolute as isAbsolute5, join as join14, relative as relative4, resolve as resolve7 } from "node:path";
+import { basename as basename3, dirname as dirname11, isAbsolute as isAbsolute5, join as join15, relative as relative4, resolve as resolve7 } from "node:path";
 var GITDIR_POINTER_MAX_BYTES = 4096;
 var SHELL_WORKDIR_KEYS = Object.freeze([
   "Cwd",
@@ -4229,16 +4499,16 @@ var WORKDIR_CONTAINERS = Object.freeze([
 ]);
 function readSmallRegularFile(filePath) {
   try {
-    const st = lstatSync11(filePath);
+    const st = lstatSync12(filePath);
     if (!st.isFile() || st.size > GITDIR_POINTER_MAX_BYTES) return null;
-    return readFileSync10(filePath, "utf8");
+    return readFileSync13(filePath, "utf8");
   } catch {
     return null;
   }
 }
 function extractAllToolWorkdirs(args) {
   if (!args || typeof args !== "object" || Array.isArray(args)) return [];
-  const record = (
+  const record2 = (
     /** @type {Record<string, unknown>} */
     args
   );
@@ -4252,10 +4522,10 @@ function extractAllToolWorkdirs(args) {
     out.push(trimmed2);
   };
   for (const key of SHELL_WORKDIR_KEYS) {
-    pushVal(record[key]);
+    pushVal(record2[key]);
   }
   for (const containerKey of WORKDIR_CONTAINERS) {
-    const nested = record[containerKey];
+    const nested = record2[containerKey];
     if (!nested || typeof nested !== "object" || Array.isArray(nested)) continue;
     const nestedRecord = (
       /** @type {Record<string, unknown>} */
@@ -4287,19 +4557,19 @@ function canonicalizePath(targetPath) {
   for (let guard = 0; guard < 64; guard += 1) {
     try {
       const realBase = realpathSync2(cur);
-      return pending.length === 0 ? realBase : join14(realBase, ...pending);
+      return pending.length === 0 ? realBase : join15(realBase, ...pending);
     } catch {
       if (seen.has(cur)) return abs;
       seen.add(cur);
       try {
-        if (lstatSync11(cur).isSymbolicLink()) {
-          cur = resolve7(dirname10(cur), readlinkSync2(cur));
+        if (lstatSync12(cur).isSymbolicLink()) {
+          cur = resolve7(dirname11(cur), readlinkSync2(cur));
           continue;
         }
       } catch {
       }
-      const parent = dirname10(cur);
-      if (parent === cur) return pending.length === 0 ? cur : join14(cur, ...pending);
+      const parent = dirname11(cur);
+      if (parent === cur) return pending.length === 0 ? cur : join15(cur, ...pending);
       pending.unshift(basename3(cur));
       cur = parent;
     }
@@ -4314,22 +4584,22 @@ function isPathInside(childPath, parentPath) {
 }
 function inspectGitCheckout(dir) {
   if (typeof dir !== "string" || !dir.trim()) return null;
-  const gitEntry = join14(dir, ".git");
+  const gitEntry = join15(dir, ".git");
   let stats;
   try {
-    stats = lstatSync11(gitEntry);
+    stats = lstatSync12(gitEntry);
   } catch {
     return null;
   }
   if (stats.isDirectory()) {
-    if (!existsSync11(join14(gitEntry, "HEAD"))) return null;
+    if (!existsSync12(join15(gitEntry, "HEAD"))) return null;
     const realGitDir = canonicalizePath(gitEntry);
     return { kind: "repo", gitDir: realGitDir, commonGitDir: realGitDir };
   }
   if (!stats.isFile() || stats.size > GITDIR_POINTER_MAX_BYTES) return null;
   let content;
   try {
-    content = readFileSync10(gitEntry, "utf8");
+    content = readFileSync13(gitEntry, "utf8");
   } catch {
     return null;
   }
@@ -4342,26 +4612,26 @@ function inspectGitCheckout(dir) {
   try {
     const realGitDir = realpathSync2(resolvedGitDir);
     const realDir = realpathSync2(dir);
-    const backRaw = readSmallRegularFile(join14(realGitDir, "gitdir"));
-    const commonRaw = readSmallRegularFile(join14(realGitDir, "commondir"));
+    const backRaw = readSmallRegularFile(join15(realGitDir, "gitdir"));
+    const commonRaw = readSmallRegularFile(join15(realGitDir, "commondir"));
     if (backRaw && commonRaw) {
       const backTrimmed = backRaw.trim();
       const commonTrimmed = commonRaw.trim();
       if (backTrimmed && commonTrimmed) {
-        const realBackDir = realpathSync2(dirname10(resolve7(realGitDir, backTrimmed)));
+        const realBackDir = realpathSync2(dirname11(resolve7(realGitDir, backTrimmed)));
         const realCommon = realpathSync2(resolve7(realGitDir, commonTrimmed));
-        const realWorktrees = realpathSync2(join14(realCommon, "worktrees"));
+        const realWorktrees = realpathSync2(join15(realCommon, "worktrees"));
         const relWt = relative4(realWorktrees, realGitDir);
         const underWorktrees = relWt !== "" && !relWt.startsWith("..") && !isAbsolute5(relWt);
-        if (realBackDir === realDir && underWorktrees && existsSync11(join14(realCommon, "HEAD"))) {
+        if (realBackDir === realDir && underWorktrees && existsSync12(join15(realCommon, "HEAD"))) {
           return { kind: "worktree", gitDir: realGitDir, commonGitDir: realCommon };
         }
       }
-      if (existsSync11(join14(realGitDir, "HEAD")) || existsSync11(join14(realGitDir, "commondir"))) {
+      if (existsSync12(join15(realGitDir, "HEAD")) || existsSync12(join15(realGitDir, "commondir"))) {
         return { kind: "gitfile", gitDir: realGitDir, commonGitDir: null };
       }
     }
-    if (existsSync11(join14(realGitDir, "HEAD")) || existsSync11(join14(realGitDir, "commondir"))) {
+    if (existsSync12(join15(realGitDir, "HEAD")) || existsSync12(join15(realGitDir, "commondir"))) {
       return { kind: "gitfile", gitDir: realGitDir, commonGitDir: null };
     }
   } catch {
@@ -4372,12 +4642,12 @@ function inspectGitCheckout(dir) {
 function hasTicketStoreAt(dir, storeOverride = null) {
   if (typeof dir !== "string" || !dir.trim()) return false;
   if (typeof storeOverride === "string" && storeOverride.trim() && !isAbsolute5(storeOverride)) {
-    return existsSync11(join14(dir, storeOverride.trim()));
+    return existsSync12(join15(dir, storeOverride.trim()));
   }
-  return existsSync11(join14(dir, ".adlc", "tickets", ".store.json")) || existsSync11(join14(dir, ".adlc", "tickets.json"));
+  return existsSync12(join15(dir, ".adlc", "tickets", ".store.json")) || existsSync12(join15(dir, ".adlc", "tickets.json"));
 }
 function hasExternalAbsoluteStore(storeOverride) {
-  return typeof storeOverride === "string" && storeOverride.trim().length > 0 && isAbsolute5(storeOverride.trim()) && existsSync11(storeOverride.trim());
+  return typeof storeOverride === "string" && storeOverride.trim().length > 0 && isAbsolute5(storeOverride.trim()) && existsSync12(storeOverride.trim());
 }
 function findInnermostCheckoutRoot(startPath, options = {}) {
   if (typeof startPath !== "string" || !startPath.trim()) return null;
@@ -4401,11 +4671,11 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
     if (!isDir) {
       let isSym = false;
       try {
-        isSym = lstatSync11(startLexical).isSymbolicLink();
+        isSym = lstatSync12(startLexical).isSymbolicLink();
       } catch {
         isSym = false;
       }
-      startLexical = isSym ? dirname10(canonicalizePath(startLexical)) : dirname10(startLexical);
+      startLexical = isSym ? dirname11(canonicalizePath(startLexical)) : dirname11(startLexical);
     }
   }
   if (pluginDir && isPathInside(startLexical, pluginDir)) return null;
@@ -4431,7 +4701,7 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
       info,
       checkout: info?.kind === "repo" || info?.kind === "worktree"
     });
-    const parent = dirname10(rawCur);
+    const parent = dirname11(rawCur);
     if (parent === rawCur || atHome && !rememberedRoots) break;
     rawCur = parent;
   }
@@ -4815,16 +5085,16 @@ function evaluatePreTool({
 
 // packages/hook-engine/lib/flail-transcript.mjs
 import {
-  openSync as openSync6,
-  readSync as readSync4,
-  closeSync as closeSync6,
-  lstatSync as lstatSync12,
-  fstatSync as fstatSync3,
+  openSync as openSync8,
+  readSync as readSync5,
+  closeSync as closeSync8,
+  lstatSync as lstatSync13,
+  fstatSync as fstatSync4,
   readdirSync as readdirSync6,
   realpathSync as realpathSync3,
-  constants as fsConstants4
+  constants as fsConstants5
 } from "node:fs";
-import { join as join15, relative as relative5, isAbsolute as isAbsolute7, basename as basename4 } from "node:path";
+import { join as join16, relative as relative5, isAbsolute as isAbsolute7, basename as basename4 } from "node:path";
 import { homedir as homedir2 } from "node:os";
 import { createHash as createHash3 } from "node:crypto";
 var DEFAULT_FLAIL_THRESHOLD = 3;
@@ -4888,7 +5158,7 @@ function detectEditChurn(logLines, threshold = DEFAULT_FLAIL_THRESHOLD) {
 }
 function checkRegularTranscriptInside(candidatePath, realRoot) {
   try {
-    const lst = lstatSync12(candidatePath);
+    const lst = lstatSync13(candidatePath);
     if (lst.isSymbolicLink() || !lst.isFile()) return null;
     const real = realpathSync3(candidatePath);
     const rel = relative5(realRoot, real);
@@ -4901,13 +5171,13 @@ function findNestedTranscript(dir, cid, realAppRoot, depth, state) {
   if (depth > MAX_BRAIN_SEARCH_DEPTH || state.visited >= MAX_BRAIN_DIRS_VISITED) return null;
   state.visited += 1;
   try {
-    const lst = lstatSync12(dir);
+    const lst = lstatSync13(dir);
     if (lst.isSymbolicLink() || !lst.isDirectory()) return null;
   } catch {
     return null;
   }
   for (const fname of TRANSCRIPT_FILES) {
-    const found = checkRegularTranscriptInside(join15(dir, cid, ".system_generated", "logs", fname), realAppRoot);
+    const found = checkRegularTranscriptInside(join16(dir, cid, ".system_generated", "logs", fname), realAppRoot);
     if (found) return found;
   }
   let entries;
@@ -4918,7 +5188,7 @@ function findNestedTranscript(dir, cid, realAppRoot, depth, state) {
   }
   for (const entry of entries) {
     if (entry.isSymbolicLink() || !entry.isDirectory() || entry.name === cid || entry.name === ".system_generated") continue;
-    const found = findNestedTranscript(join15(dir, entry.name), cid, realAppRoot, depth + 1, state);
+    const found = findNestedTranscript(join16(dir, entry.name), cid, realAppRoot, depth + 1, state);
     if (found) return found;
   }
   return null;
@@ -4929,8 +5199,8 @@ function resolveTranscriptPath({ payload, conversationId, env = process.env } = 
     env?.ANTIGRAVITY_APP_DATA_DIR,
     env?.JETSKI_APP_DATA_DIR,
     env?.GEMINI_CLI_DATA_DIR,
-    join15(effectiveHome, ".gemini", "antigravity-cli"),
-    join15(effectiveHome, ".gemini", "jetski")
+    join16(effectiveHome, ".gemini", "antigravity-cli"),
+    join16(effectiveHome, ".gemini", "jetski")
   ].filter((d) => typeof d === "string" && d.trim()))];
   const direct = payload?.transcriptPath ?? payload?.transcript_path ?? payload?.logPath ?? payload?.log_path;
   const cidFromPayload = payload?.conversationId ?? payload?.conversation_id ?? payload?.conversationID ?? payload?.sessionID ?? payload?.sessionId ?? payload?.params?.conversationId ?? payload?.params?.conversation_id;
@@ -4964,9 +5234,9 @@ function resolveTranscriptPath({ payload, conversationId, env = process.env } = 
     } catch {
       continue;
     }
-    const brainDir = join15(appDir, "brain");
+    const brainDir = join16(appDir, "brain");
     for (const fname of TRANSCRIPT_FILES) {
-      const found = checkRegularTranscriptInside(join15(brainDir, cid, ".system_generated", "logs", fname), realAppRoot);
+      const found = checkRegularTranscriptInside(join16(brainDir, cid, ".system_generated", "logs", fname), realAppRoot);
       if (found) return found;
     }
     const nested = findNestedTranscript(brainDir, cid, realAppRoot, 0, { visited: 0 });
@@ -4991,12 +5261,12 @@ function parseTranscriptRecords(filePath, options = {}) {
   if (!filePath) return [];
   let fd;
   try {
-    fd = openSync6(filePath, fsConstants4.O_RDONLY | fsConstants4.O_NONBLOCK);
+    fd = openSync8(filePath, fsConstants5.O_RDONLY | fsConstants5.O_NONBLOCK);
   } catch {
     return [];
   }
   try {
-    const stat = fstatSync3(fd);
+    const stat = fstatSync4(fd);
     if (!stat.isFile()) return [];
     const records = [];
     if (readFull) {
@@ -5005,7 +5275,7 @@ function parseTranscriptRecords(filePath, options = {}) {
       let pos2 = 0;
       let totalBytes = 0;
       while (pos2 < stat.size) {
-        const bytesRead = readSync4(fd, buf2, 0, Math.min(buf2.length, stat.size - pos2), pos2);
+        const bytesRead = readSync5(fd, buf2, 0, Math.min(buf2.length, stat.size - pos2), pos2);
         if (bytesRead <= 0) break;
         pos2 += bytesRead;
         totalBytes += bytesRead;
@@ -5036,7 +5306,7 @@ function parseTranscriptRecords(filePath, options = {}) {
     let pos = 0;
     const start = stat.size > maxScanBytes ? stat.size - maxScanBytes : 0;
     while (pos < readLen) {
-      const n = readSync4(fd, buf, pos, readLen - pos, start + pos);
+      const n = readSync5(fd, buf, pos, readLen - pos, start + pos);
       if (n <= 0) break;
       pos += n;
     }
@@ -5053,7 +5323,7 @@ function parseTranscriptRecords(filePath, options = {}) {
     return [];
   } finally {
     try {
-      closeSync6(fd);
+      closeSync8(fd);
     } catch {
     }
   }
@@ -5149,9 +5419,9 @@ function flailMessage({ path, count }) {
 }
 
 // packages/hook-engine/lib/command-verify.mjs
-import { existsSync as existsSync12, lstatSync as lstatSync13, realpathSync as realpathSync4 } from "node:fs";
+import { existsSync as existsSync13, lstatSync as lstatSync14, realpathSync as realpathSync4 } from "node:fs";
 import { homedir as homedir3, tmpdir as tmpdir2 } from "node:os";
-import { basename as basename5, dirname as dirname11, isAbsolute as isAbsolute8, join as join16, relative as relative6, resolve as resolve9 } from "node:path";
+import { basename as basename5, dirname as dirname12, isAbsolute as isAbsolute8, join as join17, relative as relative6, resolve as resolve9 } from "node:path";
 var TRUST_ROOT_RAILS = [
   ".adlc",
   ".adlc/**",
@@ -5173,6 +5443,7 @@ var TRUST_ROOT_RAILS = [
   ".env.local*"
 ];
 var MUTATING_TOOL_HINTS = ["write", "edit", "replace", "patch", "create", "delete", "remove", "rename", "move", "apply", "insert", "append", "modify"];
+var NON_FS_UI_TOOL_NAMES2 = /* @__PURE__ */ new Set(["updatesteps", "todowrite", "taskboundary", "enterplanmode", "exitplanmode"]);
 var PURE_READS = /* @__PURE__ */ new Set([
   "read",
   "readfile",
@@ -5342,6 +5613,9 @@ function hasMutatingPayloadDeep(args, depth = 0) {
   }
   return false;
 }
+function isNonFsUiTool(name, args = null) {
+  return NON_FS_UI_TOOL_NAMES2.has(normalizeToolName(name)) && !hasMutatingPayloadDeep(args) && !hasCommandLineArgs(args) && !hasCodeExecutionArgs(args);
+}
 function classifyTool(name, args = null) {
   const n = normalizeToolName(name);
   if (!n) return "other";
@@ -5361,16 +5635,16 @@ function classifyTool(name, args = null) {
 }
 var caseSensitivityCache = /* @__PURE__ */ new Map();
 function isCaseInsensitiveFs(root, fns) {
-  const ex = fns?.existsSync ?? existsSync12;
+  const ex = fns?.existsSync ?? existsSync13;
   const rp = fns?.realpathSync ?? realpathSync4;
   if (!fns && caseSensitivityCache.has(root)) return caseSensitivityCache.get(root);
   let res = false;
   try {
-    const target = ex(join16(root, ".adlc")) ? join16(root, ".adlc") : root;
+    const target = ex(join17(root, ".adlc")) ? join17(root, ".adlc") : root;
     const leaf = basename5(target);
     const flipped = [...leaf].map((c) => c.toLowerCase() === c.toUpperCase() ? c : c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()).join("");
     if (flipped !== leaf) {
-      const cand = join16(dirname11(target), flipped);
+      const cand = join17(dirname12(target), flipped);
       res = ex(cand) && rp(cand) === rp(target);
     }
   } catch {
@@ -5389,7 +5663,7 @@ function tokenizeCommand2(cmd) {
 }
 var realpathOr2 = (p) => {
   try {
-    return existsSync12(p) ? realpathSync4(p) : p;
+    return existsSync13(p) ? realpathSync4(p) : p;
   } catch {
     return p;
   }
@@ -5482,7 +5756,7 @@ function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd = root, 
     const lex = canonicalizePath(abs);
     let real = lex;
     try {
-      if (existsSync12(abs) || lstatSync13(abs).isSymbolicLink()) real = realpathSync4(abs);
+      if (existsSync13(abs) || lstatSync14(abs).isSymbolicLink()) real = realpathSync4(abs);
     } catch {
     }
     if (isSecretStatePath(abs, env) || isSecretStatePath(lex, env) || isSecretStatePath(real, env)) return true;
@@ -5498,8 +5772,8 @@ function hasShellSymlinkOrSecretEscape(cmd, { root = process.cwd(), cwd = root, 
   for (const { rawToken: t, isOutRedirect, isCommandToken } of collectShellCandidateTokens(cmd)) {
     const abs = isAbsolute8(t) ? t : resolve9(effCwd, t);
     try {
-      const isSym = lstatSync13(abs).isSymbolicLink();
-      if (isSym || existsSync12(abs)) {
+      const isSym = lstatSync14(abs).isSymbolicLink();
+      if (isSym || existsSync13(abs)) {
         const can = realpathSync4(abs);
         if (isSecretStatePath(can, env)) return true;
         if ((isOutRedirect || !isCommandToken && !simpleRead) && isTrustRootOrSecretPath(can, env)) return true;
@@ -5507,7 +5781,7 @@ function hasShellSymlinkOrSecretEscape(cmd, { root = process.cwd(), cwd = root, 
       }
     } catch {
       try {
-        if (lstatSync13(abs).isSymbolicLink()) return true;
+        if (lstatSync14(abs).isSymbolicLink()) return true;
       } catch {
       }
     }
@@ -5550,14 +5824,14 @@ function isReadonlyCommand(cmd, { root = process.cwd(), cwd = root, env = proces
       const rel = relative6(root, res);
       if (rel.startsWith("..") || isAbsolute8(rel) || isTrustRootSecretAccess(res)) return false;
       try {
-        if (existsSync12(res) || lstatSync13(res).isSymbolicLink()) {
+        if (existsSync13(res) || lstatSync14(res).isSymbolicLink()) {
           const real = realpathSync4(res);
           const rr = relative6(root, real);
           if (rr.startsWith("..") || isAbsolute8(rr) || isTrustRootSecretAccess(real)) return false;
         }
       } catch {
         try {
-          if (lstatSync13(res).isSymbolicLink()) return false;
+          if (lstatSync14(res).isSymbolicLink()) return false;
         } catch {
         }
       }
@@ -5597,15 +5871,15 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
   }
   const isNodeBin = tokens.length >= 2 && (/^node$/i.test(tokens[0]) || isTrustedNodeExec(tokens[0].replace(/\\/g, "/")));
   if (isNodeBin && tokens[1] === "--test" && (tokens.length === 2 || tokens.length === 3 && /^(test|tests|spec)\/?$/i.test(tokens[2]))) {
-    return !(root && ["node", "node.exe", join16("node_modules", ".bin", "node"), join16("node_modules", ".bin", "node.exe")].some((p) => existsSync12(join16(root, p))));
+    return !(root && ["node", "node.exe", join17("node_modules", ".bin", "node"), join17("node_modules", ".bin", "node.exe")].some((p) => existsSync13(join17(root, p))));
   }
   return false;
 }
 
 // packages/hook-engine/lib/session-tracker.mjs
 import { createHash as createHash4, createHmac as createHmac4, randomBytes as randomBytes2 } from "node:crypto";
-import { existsSync as existsSync13, readFileSync as readFileSync11, writeFileSync as writeFileSync5, renameSync as renameSync3, mkdirSync as mkdirSync5, statSync as statSync2, rmSync as rmSync4, lstatSync as lstatSync14, unlinkSync as unlinkSync4, openSync as openSync7, readSync as readSync5, writeSync, closeSync as closeSync7, fstatSync as fstatSync4, readdirSync as readdirSync7, realpathSync as realpathSync5, constants as fsConstants5 } from "node:fs";
-import { isAbsolute as isAbsolute9, join as join17, relative as relative7 } from "node:path";
+import { existsSync as existsSync14, readFileSync as readFileSync14, writeFileSync as writeFileSync7, renameSync as renameSync4, mkdirSync as mkdirSync7, statSync as statSync2, rmSync as rmSync5, lstatSync as lstatSync15, unlinkSync as unlinkSync6, openSync as openSync9, readSync as readSync6, writeSync, closeSync as closeSync9, fstatSync as fstatSync5, readdirSync as readdirSync7, realpathSync as realpathSync5, constants as fsConstants6 } from "node:fs";
+import { isAbsolute as isAbsolute9, join as join18, relative as relative7 } from "node:path";
 var DEFAULT_DEPTH_THRESHOLD = 50;
 var MAX_TRACKED_SESSIONS = 100;
 var LOCK_TTL_MS = 5e3;
@@ -5621,8 +5895,8 @@ var inMemorySessionSnapshots = /* @__PURE__ */ new Map();
 function ticketStoreExists(root, env = process.env) {
   if (!root || typeof root !== "string") return false;
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
-  if (ov && typeof ov === "string" && ov.trim() && existsSync13(isAbsolute9(ov.trim()) ? ov.trim() : join17(root, ov.trim()))) return true;
-  return existsSync13(join17(root, ".adlc", "tickets.json")) || existsSync13(join17(root, ".adlc", "tickets", ".store.json"));
+  if (ov && typeof ov === "string" && ov.trim() && existsSync14(isAbsolute9(ov.trim()) ? ov.trim() : join18(root, ov.trim()))) return true;
+  return existsSync14(join18(root, ".adlc", "tickets.json")) || existsSync14(join18(root, ".adlc", "tickets", ".store.json"));
 }
 var loadStoreSnapshot = (root, env = process.env) => detectTicketStore({ root, ticketStore: env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || void 0, allowRecovery: true, env }).load();
 function sleepSyncWithJitter(baseMs = 5) {
@@ -5648,11 +5922,11 @@ function computePrefixHash(filePath, targetBytes, maxBytes = MAX_TRANSCRIPT_HASH
   let rem = Math.min(targetBytes, maxBytes);
   let fd;
   try {
-    fd = openSync7(filePath, fsConstants5.O_RDONLY | fsConstants5.O_NONBLOCK);
+    fd = openSync9(filePath, fsConstants6.O_RDONLY | fsConstants6.O_NONBLOCK);
     const hash = createHash4("sha256");
     const buf = Buffer.allocUnsafe(Math.min(64 * 1024, rem));
     while (rem > 0) {
-      const n = readSync5(fd, buf, 0, Math.min(buf.length, rem), null);
+      const n = readSync6(fd, buf, 0, Math.min(buf.length, rem), null);
       if (n <= 0) break;
       hash.update(buf.subarray(0, n));
       rem -= n;
@@ -5662,7 +5936,7 @@ function computePrefixHash(filePath, targetBytes, maxBytes = MAX_TRANSCRIPT_HASH
     return null;
   } finally {
     if (fd !== void 0) try {
-      closeSync7(fd);
+      closeSync9(fd);
     } catch {
     }
   }
@@ -5670,15 +5944,15 @@ function computePrefixHash(filePath, targetBytes, maxBytes = MAX_TRANSCRIPT_HASH
 function readTranscriptPrefixBounded(filePath, maxBytes = 64 * 1024) {
   let fd;
   try {
-    fd = openSync7(filePath, fsConstants5.O_RDONLY | fsConstants5.O_NONBLOCK);
+    fd = openSync9(filePath, fsConstants6.O_RDONLY | fsConstants6.O_NONBLOCK);
     const buf = Buffer.allocUnsafe(maxBytes);
-    const n = readSync5(fd, buf, 0, maxBytes, 0);
+    const n = readSync6(fd, buf, 0, maxBytes, 0);
     return { prefixHash: createHash4("sha256").update(buf.subarray(0, n)).digest("hex"), prefixLength: n };
   } catch {
     return { prefixHash: null, prefixLength: 0 };
   } finally {
     if (fd !== void 0) try {
-      closeSync7(fd);
+      closeSync9(fd);
     } catch {
     }
   }
@@ -5686,14 +5960,14 @@ function readTranscriptPrefixBounded(filePath, maxBytes = 64 * 1024) {
 function readTextFileBounded(filePath, maxBytes = 1024 * 1024) {
   let fd;
   try {
-    fd = openSync7(filePath, fsConstants5.O_RDONLY | fsConstants5.O_NONBLOCK);
+    fd = openSync9(filePath, fsConstants6.O_RDONLY | fsConstants6.O_NONBLOCK);
     const buf = Buffer.allocUnsafe(maxBytes);
-    return buf.toString("utf8", 0, readSync5(fd, buf, 0, maxBytes, 0));
+    return buf.toString("utf8", 0, readSync6(fd, buf, 0, maxBytes, 0));
   } catch {
     return null;
   } finally {
     if (fd !== void 0) try {
-      closeSync7(fd);
+      closeSync9(fd);
     } catch {
     }
   }
@@ -5733,37 +6007,37 @@ function resolveSessionId({ payload, env = process.env } = {}) {
   return typeof c === "string" && c.trim() ? sanitizeSessionId(c) : "default_session";
 }
 function readValidKeyFile(p, uid) {
-  if (!existsSync13(p)) return null;
-  const st = lstatSync14(p);
+  if (!existsSync14(p)) return null;
+  const st = lstatSync15(p);
   if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 || uid !== null && st.uid !== uid || (st.mode & 63) !== 0) return null;
-  const raw = readFileSync11(p, "utf8").trim();
+  const raw = readFileSync14(p, "utf8").trim();
   return raw.length >= 32 ? raw : null;
 }
 function getMasterKeyRaw(env = process.env) {
   const h = resolveUserHome(env);
   const uid = typeof process.getuid === "function" ? process.getuid() : null;
   try {
-    return readValidKeyFile(join17(h, ".config", "adlc", "secrets", ".auth-key"), uid) ?? readValidKeyFile(join17(h, ".adlc", ".master-key"), uid);
+    return readValidKeyFile(join18(h, ".config", "adlc", "secrets", ".auth-key"), uid) ?? readValidKeyFile(join18(h, ".adlc", ".master-key"), uid);
   } catch {
     return null;
   }
 }
 function rotateMasterKey(env = process.env) {
   const h = resolveUserHome(env);
-  const dir = join17(h, ".config", "adlc", "secrets");
-  const file = join17(dir, ".auth-key");
+  const dir = join18(h, ".config", "adlc", "secrets");
+  const file = join18(dir, ".auth-key");
   try {
-    const l = join17(h, ".adlc", ".master-key");
-    if (existsSync13(l)) unlinkSync4(l);
+    const l = join18(h, ".adlc", ".master-key");
+    if (existsSync14(l)) unlinkSync6(l);
   } catch {
   }
   loadedSecretCache.clear();
   try {
-    if (!existsSync13(dir)) mkdirSync5(dir, { recursive: true, mode: 448 });
+    if (!existsSync14(dir)) mkdirSync7(dir, { recursive: true, mode: 448 });
     const nk = randomBytes2(32).toString("hex");
     const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
-    writeFileSync5(tmp, nk, { mode: 384 });
-    renameSync3(tmp, file);
+    writeFileSync7(tmp, nk, { mode: 384 });
+    renameSync4(tmp, file);
     return nk;
   } catch {
     return null;
@@ -5775,12 +6049,12 @@ function getOrCreateSessionSecret(root, env = process.env) {
   if (loadedSecretCache.has(key)) return loadedSecretCache.get(key);
   let mk = getMasterKeyRaw(env);
   if (!mk) {
-    const dir = join17(h, ".config", "adlc", "secrets");
-    const file = join17(dir, ".auth-key");
+    const dir = join18(h, ".config", "adlc", "secrets");
+    const file = join18(dir, ".auth-key");
     try {
-      if (!existsSync13(dir)) mkdirSync5(dir, { recursive: true, mode: 448 });
+      if (!existsSync14(dir)) mkdirSync7(dir, { recursive: true, mode: 448 });
       const nk = randomBytes2(32).toString("hex");
-      writeFileSync5(file, nk, { mode: 384, flag: "wx" });
+      writeFileSync7(file, nk, { mode: 384, flag: "wx" });
       mk = nk;
     } catch (err) {
       if (err.code === "EEXIST") mk = getMasterKeyRaw(env);
@@ -5824,9 +6098,9 @@ function getTestFilesMap(root) {
       return;
     }
     for (const e of entries) {
-      const fp = join17(dir, e.name);
+      const fp = join18(dir, e.name);
       try {
-        if (lstatSync14(fp).isSymbolicLink()) {
+        if (lstatSync15(fp).isSymbolicLink()) {
           const r = relative7(realRoot, realpathSync5(fp));
           if (r.startsWith("..") || isAbsolute9(r)) continue;
         }
@@ -5835,7 +6109,7 @@ function getTestFilesMap(root) {
           if (!IGNORED.has(e.name)) scan(fp, depth + 1, next);
         } else if (st.isFile()) {
           const rp = relative7(root, fp).replace(/\\/g, "/");
-          if (isNodeTestFile(e.name, rp)) map[rp] = createHash4("sha256").update(readFileSync11(fp)).digest("hex");
+          if (isNodeTestFile(e.name, rp)) map[rp] = createHash4("sha256").update(readFileSync14(fp)).digest("hex");
         }
       } catch {
       }
@@ -5868,7 +6142,7 @@ function verifyPreExistingTestFiles(root, initialTestFiles, ticket = null) {
 }
 var lockStat = (d) => {
   try {
-    const st = lstatSync14(d);
+    const st = lstatSync15(d);
     return { ino: st.ino, mtimeMs: st.mtimeMs };
   } catch {
     return null;
@@ -5876,7 +6150,7 @@ var lockStat = (d) => {
 };
 var readOwnerRaw = (d) => {
   try {
-    return readFileSync11(join17(d, "owner.json"), "utf8");
+    return readFileSync14(join18(d, "owner.json"), "utf8");
   } catch {
     return null;
   }
@@ -5896,7 +6170,7 @@ function judgeStaleLock(lockDir, now = Date.now()) {
 function reclaimJudgedLock(lockDir, judged) {
   const claimed = `${lockDir}.stale-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   try {
-    renameSync3(lockDir, claimed);
+    renameSync4(lockDir, claimed);
   } catch {
     return false;
   }
@@ -5904,13 +6178,13 @@ function reclaimJudgedLock(lockDir, judged) {
   const now = ownerRaw === null ? lockStat(claimed) : null;
   if (!(ownerRaw === judged.ownerRaw && (ownerRaw !== null || Boolean(now && judged.stat && now.ino === judged.stat.ino && now.mtimeMs === judged.stat.mtimeMs)))) {
     try {
-      renameSync3(claimed, lockDir);
+      renameSync4(claimed, lockDir);
     } catch {
     }
     return false;
   }
   try {
-    rmSync4(claimed, { recursive: true, force: true });
+    rmSync5(claimed, { recursive: true, force: true });
   } catch {
   }
   return true;
@@ -5921,30 +6195,30 @@ function computeBaselineSig(sessionID, s, root, env) {
   return createHmac4("sha256", k).update(JSON.stringify({ sessionID, t: s?.initialActiveTicket ?? null, h: s?.initialStoreHash ?? null, p: s?.initialPointer ?? null, tr: s?.initialTranscript ?? null, tf: s?.initialTestFiles ?? null, depth: s?.depth ?? 0, totalCalls: s?.totalCalls ?? 0, mutatingCalls: s?.mutatingCalls ?? 0, compacted: Boolean(s?.compacted), ended: Boolean(s?.ended), inv: Boolean(s?.invalidated), edits: Array.isArray(s?.edits) ? s.edits : [], warned: Array.isArray(s?.warned) ? s.warned : [], flailStatus: s?.flailStatus ? { verdict: s.flailStatus.verdict ?? "", summary: s.flailStatus.summary ?? "" } : null, lastTranscriptSize: s?.lastTranscriptSize ?? null, lastTranscriptHash: s?.lastTranscriptHash ?? null, lastExitCode: typeof s?.lastExitCode === "number" ? s.lastExitCode : null, ledgerSeq: s?.ledgerSeq ?? 0, ledgerMac: s?.ledgerMac ?? null })).digest("hex");
 }
 function openVerifiedRegular(filePath, maxBytes) {
-  const ls = lstatSync14(filePath);
+  const ls = lstatSync15(filePath);
   if (ls.isSymbolicLink() || !ls.isFile() || ls.size > maxBytes) return null;
-  const fd = openSync7(filePath, fsConstants5.O_RDONLY | fsConstants5.O_NONBLOCK | (fsConstants5.O_NOFOLLOW ?? 0));
+  const fd = openSync9(filePath, fsConstants6.O_RDONLY | fsConstants6.O_NONBLOCK | (fsConstants6.O_NOFOLLOW ?? 0));
   try {
-    const st = fstatSync4(fd);
+    const st = fstatSync5(fd);
     if (!st.isFile() || st.ino !== ls.ino || st.dev !== ls.dev || st.size > maxBytes) {
-      closeSync7(fd);
+      closeSync9(fd);
       return null;
     }
     return { fd, size: st.size };
   } catch {
     try {
-      closeSync7(fd);
+      closeSync9(fd);
     } catch {
     }
     return null;
   }
 }
 function createPersistentTracker(root = process.cwd(), env = process.env) {
-  const adlcDir = join17(root, ".adlc");
-  const storePath = join17(adlcDir, "sessions.json");
-  const ledgerPath = join17(adlcDir, "session-ledger.jsonl");
-  const lockDir = join17(adlcDir, "sessions.lock");
-  const ownerFile = join17(lockDir, "owner.json");
+  const adlcDir = join18(root, ".adlc");
+  const storePath = join18(adlcDir, "sessions.json");
+  const ledgerPath2 = join18(adlcDir, "session-ledger.jsonl");
+  const lockDir = join18(adlcDir, "sessions.lock");
+  const ownerFile = join18(lockDir, "owner.json");
   const lockFailures = /* @__PURE__ */ new Set();
   const snapKey = (sid) => `${root}:${sid}`;
   const corruptStore = () => Object.assign(/* @__PURE__ */ Object.create(null), { _corrupted: true });
@@ -5952,17 +6226,17 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
   function withLock(sid, fn, fallback) {
     if (!ticketStoreExists(root, env)) return fn();
     try {
-      mkdirSync5(adlcDir, { recursive: true });
+      mkdirSync7(adlcDir, { recursive: true });
     } catch {
     }
     const nonce = `${process.pid}-${Date.now()}-${Math.random()}`;
     let acq = false;
     for (let i = 0; i < 250; i++) {
       try {
-        mkdirSync5(lockDir);
+        mkdirSync7(lockDir);
         const tmp = `${lockDir}/owner.json.tmp.${process.pid}.${Date.now()}`;
-        writeFileSync5(tmp, JSON.stringify({ pid: process.pid, nonce, time: Date.now() }));
-        renameSync3(tmp, ownerFile);
+        writeFileSync7(tmp, JSON.stringify({ pid: process.pid, nonce, time: Date.now() }));
+        renameSync4(tmp, ownerFile);
         acq = true;
         break;
       } catch (err) {
@@ -5981,24 +6255,24 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       return fn();
     } finally {
       try {
-        if (existsSync13(ownerFile) && JSON.parse(readFileSync11(ownerFile, "utf8")).nonce === nonce) {
+        if (existsSync14(ownerFile) && JSON.parse(readFileSync14(ownerFile, "utf8")).nonce === nonce) {
           const t = `${lockDir}.rel-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          renameSync3(lockDir, t);
-          rmSync4(t, { recursive: true, force: true });
+          renameSync4(lockDir, t);
+          rmSync5(t, { recursive: true, force: true });
         }
       } catch {
       }
     }
   }
   function replayLedger() {
-    if (!existsSync13(ledgerPath)) return null;
+    if (!existsSync14(ledgerPath2)) return null;
     let op;
     try {
-      op = openVerifiedRegular(ledgerPath, HARD_MAX_LEDGER_BYTES);
+      op = openVerifiedRegular(ledgerPath2, HARD_MAX_LEDGER_BYTES);
       if (!op) return corruptStore();
       if (!op.size) return null;
       const buf = Buffer.alloc(op.size);
-      readSync5(op.fd, buf, 0, op.size, 0);
+      readSync6(op.fd, buf, 0, op.size, 0);
       const store = /* @__PURE__ */ Object.create(null);
       let seq = 1;
       let prev = ZERO_MAC;
@@ -6048,7 +6322,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       return corruptStore();
     } finally {
       if (op) try {
-        closeSync7(op.fd);
+        closeSync9(op.fd);
       } catch {
       }
     }
@@ -6056,15 +6330,15 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
   function appendLedger(entry) {
     if (!ticketStoreExists(root, env)) return null;
     try {
-      if (!existsSync13(adlcDir)) mkdirSync5(adlcDir, { recursive: true });
+      if (!existsSync14(adlcDir)) mkdirSync7(adlcDir, { recursive: true });
       let lastSeq = 0;
       let lastMac = ZERO_MAC;
-      if (existsSync13(ledgerPath)) {
-        const op = openVerifiedRegular(ledgerPath, HARD_MAX_LEDGER_BYTES);
+      if (existsSync14(ledgerPath2)) {
+        const op = openVerifiedRegular(ledgerPath2, HARD_MAX_LEDGER_BYTES);
         if (!op) {
           try {
-            const ls = lstatSync14(ledgerPath);
-            if (!ls.isSymbolicLink() && ls.isFile() && ls.size > HARD_MAX_LEDGER_BYTES) writeFileSync5(join17(adlcDir, ".ledger-quarantine"), JSON.stringify({ quarantinedAt: Date.now(), reason: "oversized_corrupt_ledger" }), { mode: 384 });
+            const ls = lstatSync15(ledgerPath2);
+            if (!ls.isSymbolicLink() && ls.isFile() && ls.size > HARD_MAX_LEDGER_BYTES) writeFileSync7(join18(adlcDir, ".ledger-quarantine"), JSON.stringify({ quarantinedAt: Date.now(), reason: "oversized_corrupt_ledger" }), { mode: 384 });
           } catch {
           }
           return null;
@@ -6073,7 +6347,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
           if (op.size > 0) {
             const rs = Math.min(op.size, 64 * 1024);
             const buf = Buffer.alloc(rs);
-            readSync5(op.fd, buf, 0, rs, op.size - rs);
+            readSync6(op.fd, buf, 0, rs, op.size - rs);
             const lines = buf.toString("utf8").split("\n").filter(Boolean);
             const last = lines.length ? JSON.parse(lines[lines.length - 1]) : null;
             if (last && typeof last.seq === "number" && typeof last.mac === "string") {
@@ -6083,7 +6357,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
           }
         } finally {
           try {
-            closeSync7(op.fd);
+            closeSync9(op.fd);
           } catch {
           }
         }
@@ -6091,14 +6365,14 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       const seq = lastSeq + 1;
       const payload = { t: Date.now(), ...entry };
       const mac = macOf(lastMac, seq, payload);
-      const record = JSON.stringify({ seq, prevMac: lastMac, mac, payload }) + "\n";
-      if (Buffer.byteLength(record, "utf8") > MAX_LEDGER_RECORD_BYTES) return null;
-      const fd = openSync7(ledgerPath, fsConstants5.O_WRONLY | fsConstants5.O_APPEND | fsConstants5.O_CREAT | (fsConstants5.O_NOFOLLOW ?? 0), 384);
+      const record2 = JSON.stringify({ seq, prevMac: lastMac, mac, payload }) + "\n";
+      if (Buffer.byteLength(record2, "utf8") > MAX_LEDGER_RECORD_BYTES) return null;
+      const fd = openSync9(ledgerPath2, fsConstants6.O_WRONLY | fsConstants6.O_APPEND | fsConstants6.O_CREAT | (fsConstants6.O_NOFOLLOW ?? 0), 384);
       try {
-        writeSync(fd, record);
+        writeSync(fd, record2);
       } finally {
         try {
-          closeSync7(fd);
+          closeSync9(fd);
         } catch {
         }
       }
@@ -6108,7 +6382,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
     }
   }
   function readStore() {
-    if (!existsSync13(storePath)) {
+    if (!existsSync14(storePath)) {
       const f = replayLedger();
       return f && Object.keys(f).length ? f : /* @__PURE__ */ Object.create(null);
     }
@@ -6117,7 +6391,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       op = openVerifiedRegular(storePath, 1024 * 1024);
       if (!op) return corruptStore();
       const buf = Buffer.alloc(op.size);
-      readSync5(op.fd, buf, 0, op.size, 0);
+      readSync6(op.fd, buf, 0, op.size, 0);
       const parsed = JSON.parse(buf.toString("utf8"));
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed._corrupted) return corruptStore();
       const store = /* @__PURE__ */ Object.create(null);
@@ -6131,7 +6405,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       return corruptStore();
     } finally {
       if (op) try {
-        closeSync7(op.fd);
+        closeSync9(op.fd);
       } catch {
       }
     }
@@ -6139,17 +6413,17 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
   function writeStore(data, curSid) {
     if (!ticketStoreExists(root, env)) return;
     try {
-      if (!existsSync13(adlcDir)) mkdirSync5(adlcDir, { recursive: true });
+      if (!existsSync14(adlcDir)) mkdirSync7(adlcDir, { recursive: true });
       const keys = Object.keys(data).filter((k) => k !== "_corrupted");
       for (const k of keys) if (data[k] && typeof data[k] === "object") data[k].baselineSig = computeBaselineSig(k, data[k], root, env);
       if (keys.length > MAX_TRACKED_SESSIONS) {
         const sorted = keys.filter((k) => k !== curSid).sort((a, b) => Boolean(data[a]?.ended) === Boolean(data[b]?.ended) ? (data[a]?.updatedAt ?? 0) - (data[b]?.updatedAt ?? 0) : data[a]?.ended ? -1 : 1);
         for (const k of sorted.slice(0, keys.length - MAX_TRACKED_SESSIONS)) delete data[k];
       }
-      if (existsSync13(storePath) && lstatSync14(storePath).isSymbolicLink()) return;
+      if (existsSync14(storePath) && lstatSync15(storePath).isSymbolicLink()) return;
       const tmp = `${storePath}.tmp.${process.pid}.${Date.now()}`;
-      writeFileSync5(tmp, JSON.stringify(data, null, 2));
-      renameSync3(tmp, storePath);
+      writeFileSync7(tmp, JSON.stringify(data, null, 2));
+      renameSync4(tmp, storePath);
     } catch {
     }
   }
@@ -6196,9 +6470,9 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
         s.initialActiveTicket = activeTicketId;
         s.initialStoreHash = storeHash2 ?? null;
         s.initialTestFiles = getTestFilesMap(root);
-        const cf = join17(root, ".adlc", "current-ticket.json");
-        if (existsSync13(cf)) try {
-          const st = lstatSync14(cf);
+        const cf = join18(root, ".adlc", "current-ticket.json");
+        if (existsSync14(cf)) try {
+          const st = lstatSync15(cf);
           ptr = { exists: true, ino: st.ino, dev: st.dev, size: st.size };
           s.initialPointer = ptr;
         } catch {
@@ -6209,7 +6483,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
     recordTranscript(sid, tp) {
       if (!tp) return;
       try {
-        const st = lstatSync14(tp);
+        const st = lstatSync15(tp);
         mutate(sid, (s) => {
           const h = computePrefixHash(tp, st.size);
           if (!s.initialTranscript) s.initialTranscript = { path: tp.slice(0, 512), ino: st.ino, dev: st.dev, hash: h, size: st.size };
@@ -6223,7 +6497,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
     recordToolResult(sid, { exitCode, transcriptPath } = {}) {
       let st = null;
       if (transcriptPath) try {
-        st = lstatSync14(transcriptPath);
+        st = lstatSync15(transcriptPath);
       } catch {
       }
       mutate(sid, (s) => {
@@ -6275,15 +6549,15 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       return s ? { initial: s.initialTranscript ?? null, lastHash: s.lastTranscriptHash ?? null, lastSize: s.lastTranscriptSize ?? null } : null;
     },
     hasSnapshot: (sid) => Boolean(sid && inMemorySessionSnapshots.has(snapKey(sid))),
-    isCorrupted: () => existsSync13(join17(adlcDir, ".ledger-quarantine")) || Boolean(readStore()._corrupted),
-    isInvalidated: (sid) => Boolean(sid && (existsSync13(join17(adlcDir, ".ledger-quarantine")) || readStore()[sid]?.invalidated || inMemorySessionSnapshots.get(snapKey(sid))?.invalidated || replayLedger()?.[sid]?.invalidated)),
+    isCorrupted: () => existsSync14(join18(adlcDir, ".ledger-quarantine")) || Boolean(readStore()._corrupted),
+    isInvalidated: (sid) => Boolean(sid && (existsSync14(join18(adlcDir, ".ledger-quarantine")) || readStore()[sid]?.invalidated || inMemorySessionSnapshots.get(snapKey(sid))?.invalidated || replayLedger()?.[sid]?.invalidated)),
     validateBaseline(sid) {
       if (!sid) return true;
       const store = readStore();
       if (store._corrupted && env?.ADLC_P4_ENFORCEMENT === "1") return false;
       const sn = inMemorySessionSnapshots.get(snapKey(sid));
       const s = store[sid];
-      if (sn && (!s || !existsSync13(storePath) || s.invalidated || sn.invalidated || (s.depth ?? 0) < (sn.depth ?? 0) || (s.mutatingCalls ?? 0) < (sn.mutatingCalls ?? 0) || (s.totalCalls ?? 0) < (sn.totalCalls ?? 0) || sn.compacted && !s.compacted)) return false;
+      if (sn && (!s || !existsSync14(storePath) || s.invalidated || sn.invalidated || (s.depth ?? 0) < (sn.depth ?? 0) || (s.mutatingCalls ?? 0) < (sn.mutatingCalls ?? 0) || (s.totalCalls ?? 0) < (sn.totalCalls ?? 0) || sn.compacted && !s.compacted)) return false;
       if (!s) {
         const l = replayLedger()?.[sid];
         return !(l && ((l.mutatingCalls ?? 0) > 0 || (l.totalCalls ?? 0) > 0));
@@ -6294,8 +6568,8 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
     },
     validateLedger(sid) {
       if (!ticketStoreExists(root, env)) return true;
-      if (!existsSync13(ledgerPath)) {
-        if (!existsSync13(storePath)) return true;
+      if (!existsSync14(ledgerPath2)) {
+        if (!existsSync14(storePath)) return true;
         const st = readStore();
         const e = sid ? st[sid] : null;
         return !st._corrupted && !(e && (e.ledgerSeq > 0 || e.depth > 0 || e.totalCalls > 0));
@@ -6343,7 +6617,7 @@ function checkBuildGate({ sessionID, tracker, root = process.cwd(), env = proces
   const { tier } = computeRiskTier(ticket);
   const depth = tracker?.depth?.(sessionID) ?? 0;
   if (sessionID && sessionID !== "default_session" && depth === 0) {
-    const tp = resolveTranscriptPath({ conversationId: sessionID, env }) || (existsSync13(join17(root, "transcript.jsonl")) ? join17(root, "transcript.jsonl") : null);
+    const tp = resolveTranscriptPath({ conversationId: sessionID, env }) || (existsSync14(join18(root, "transcript.jsonl")) ? join18(root, "transcript.jsonl") : null);
     if (tp && parseTranscriptRecords(tp).some((r) => (r?.tool_calls ?? (r?.toolCall ? [r.toolCall] : [])).some((c) => {
       const n = c?.name ?? "";
       const a = c?.args ?? {};
@@ -6359,9 +6633,494 @@ function checkBuildGate({ sessionID, tracker, root = process.cwd(), env = proces
 }
 
 // packages/hook-engine/lib/gemini-stop-verify.mjs
-import { existsSync as existsSync14, lstatSync as lstatSync15 } from "node:fs";
-import { isAbsolute as isAbsolute10, join as join18, relative as relative8, resolve as resolve10 } from "node:path";
+import { existsSync as existsSync16, lstatSync as lstatSync16 } from "node:fs";
+import { isAbsolute as isAbsolute10, join as join20, relative as relative8, resolve as resolve10 } from "node:path";
 import { homedir as homedir4 } from "node:os";
+
+// packages/gate-manifest/lib/session-usage.mjs
+import { closeSync as closeSync11, constants as fsConstants7, fstatSync as fstatSync6, openSync as openSync11, readSync as readSync7 } from "node:fs";
+import { join as join19 } from "node:path";
+
+// packages/gate-manifest/lib/record.mjs
+import { dirname as dirname14 } from "node:path";
+
+// packages/gate-manifest/lib/sign.mjs
+import { createHmac as createHmac5 } from "node:crypto";
+function signEntry(key, entry) {
+  if (isEd25519PrivateKey(key)) {
+    return signEntryEd25519(key, entry);
+  }
+  return createHmac5("sha256", key).update(canonicalEntryBytes(entry)).digest("hex");
+}
+function assertEd25519KeyMatchesAdminPub2(dir, key) {
+  if (!isEd25519PrivateKey(key)) return;
+  const derivedPub = derivePublicKeyPem(key);
+  const adminPub = readAdminPublicKey(dir);
+  if (adminPub.status === "error") {
+    throw new Error(`${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
+  }
+  if (adminPub.status === "ok" && adminPub.publicKey !== derivedPub) {
+    throw new Error(`Ed25519 private key does not match ${ADMIN_PUB_FILENAME}`);
+  }
+}
+
+// packages/gate-manifest/lib/verify.mjs
+function verify(dir = ADLC_DIR, { requireSignatures = true, requireEntries = false, key: keyParam, publicKey } = {}) {
+  const key = validateKeyParam(keyParam);
+  return verifyManifestForest(dir, { requireSignatures, requireEntries, key, publicKey });
+}
+
+// packages/gate-manifest/lib/segment-writer.mjs
+import { existsSync as existsSync15, readFileSync as readFileSync15, mkdirSync as mkdirSync8, openSync as openSync10, writeFileSync as writeFileSync8, fsyncSync as fsyncSync5, closeSync as closeSync10 } from "node:fs";
+import { dirname as dirname13 } from "node:path";
+function appendToSegment(payload, dir, { signatureVersion, cwd, key }) {
+  ({ dir, cwd } = normalizeManifestDirAndCwd(dir, { cwd }));
+  if (!isSegmentedRepo(dir)) {
+    throw new Error(`refusing to append segment entry to non-segmented manifest directory: ${dir}`);
+  }
+  return withLedgerLock(lineagePath(dir), () => appendWithinLedgerLock(payload, dir, { signatureVersion, cwd, key }));
+}
+function appendWithinLedgerLock(payload, dir, { signatureVersion, cwd, key }) {
+  assertEd25519KeyMatchesAdminPub2(dir, key);
+  const integrity = verify(dir, { requireSignatures: false, key });
+  if (!integrity.valid) {
+    throw new Error(`manifest forest is invalid: ${integrity.message}`);
+  }
+  const resolved = resolveOpenSegment(dir, { cwd, key });
+  const targetPath = segmentPath(dir, resolved.name);
+  mkdirSync8(segmentDirPath(dir), { recursive: true });
+  return withLedgerLock(targetPath, () => appendLockedEntry(payload, resolved, targetPath, signatureVersion, key));
+}
+function appendLockedEntry(payload, resolved, targetPath, signatureVersion, key) {
+  const content = existsSync15(targetPath) ? readFileSync15(targetPath, "utf8") : "";
+  const rawLines = content.split("\n").filter((line) => line.trim() !== "");
+  if (resolved.isNew && rawLines.length > 0) {
+    throw new Error(`segment ${resolved.name} was expected to be new but already has content \u2014 refusing to append`);
+  }
+  if (!resolved.isNew && rawLines.length === 0) {
+    throw new Error(`segment ${resolved.name} was expected to already be open with content but is empty or missing \u2014 refusing to append without an anchor`);
+  }
+  const entries = rawLines.map((line, i) => {
+    try {
+      return JSON.parse(line);
+    } catch {
+      throw new Error(`segment ${resolved.name} contains malformed JSON at line ${i + 1}`);
+    }
+  });
+  const previous = entries.at(-1) ?? null;
+  if (previous && (!Number.isInteger(previous.seq) || previous.seq < 1)) {
+    throw new Error(`segment ${resolved.name} tail is not hash-chain compatible: missing positive seq`);
+  }
+  const prevRawLine = rawLines.at(-1) ?? null;
+  const normalized = {
+    ...payload,
+    gate: payload.gate ?? payload.type ?? "evidence",
+    ts: payload.ts ?? (/* @__PURE__ */ new Date()).toISOString(),
+    files: payload.files ?? {}
+  };
+  const chained = {
+    seq: previous ? previous.seq + 1 : 1,
+    ...normalized,
+    // `anchor`/`branch` spread AFTER `...normalized`, not before (adversarial-
+    // review finding, T-MANIFEST-FOREST fourth round): `RESERVED_CHAIN_FIELDS`
+    // in record.mjs already rejects a payload that supplies either field
+    // outright, but constructing these writer-owned structural fields LAST is
+    // defense-in-depth — a payload can never overwrite them regardless of
+    // what upstream validation does or doesn't catch. `branch` is the EXACT
+    // git branch that minted this segment, recorded once on the first entry
+    // alongside `anchor` — a non-lossy identity recoverOpenSegment matches on,
+    // unlike the derived filename slug (see lineage.mjs's recoverOpenSegment
+    // doc). Omitted (not `anchor`-style `null`) when resolveOpenSegment minted
+    // this segment from a detached HEAD, which has no branch identity.
+    ...resolved.isNew ? { anchor: resolved.anchor, ...resolved.branch !== void 0 ? { branch: resolved.branch } : {} } : {},
+    prev: prevRawLine === null ? null : sha2562(prevRawLine)
+  };
+  const effectiveSignatureVersion = resolved.isNew ? 2 : signatureVersion;
+  if (key) {
+    if (isEd25519PrivateKey(key)) {
+      chained.sigVersion = 2;
+      chained.sigAlg = SIG_ALG_ED25519;
+    } else if (effectiveSignatureVersion === 2) {
+      chained.sigVersion = 2;
+    }
+    chained.sig = signEntry(key, chained);
+  }
+  const fd = openSync10(targetPath, "a");
+  try {
+    writeFileSync8(fd, `${JSON.stringify(chained)}
+`);
+    fsyncSync5(fd);
+  } finally {
+    closeSync10(fd);
+  }
+  if (process.platform !== "win32") {
+    const dirFd = openSync10(dirname13(targetPath), "r");
+    try {
+      fsyncSync5(dirFd);
+    } finally {
+      closeSync10(dirFd);
+    }
+  }
+  return chained;
+}
+
+// packages/gate-manifest/lib/record.mjs
+var RESERVED_CHAIN_FIELDS = ["seq", "prev", "sig", "sigVersion", "sigAlg", "segment", "anchor", "branch"];
+function appendManifestEntry(payload, dir = ADLC_DIR, { signatureVersion = 2, cwd = dirname14(dir), key } = {}) {
+  const signingKey = validateKeyParam(key);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new TypeError("manifest payload must be an object");
+  }
+  for (const field of RESERVED_CHAIN_FIELDS) {
+    if (Object.hasOwn(payload, field)) {
+      throw new Error(`manifest payload must not provide reserved chain field: ${field}`);
+    }
+  }
+  if (isSegmentedRepo(dir)) {
+    return appendToSegment(payload, dir, { signatureVersion, cwd, key: signingKey });
+  }
+  const [entry] = appendEntries("manifest", (state) => {
+    if (isSegmentedRepo(dir)) {
+      throw new Error("manifest chain is frozen; this repo uses .adlc/manifest.d/ \u2014 upgrade adlc if you are seeing this locally");
+    }
+    if (state.skipped.length > 0) {
+      throw new Error(`manifest contains malformed JSON at line ${state.skipped[0].line}`);
+    }
+    if (state.rawLines.length > 0) {
+      const integrity = verify(dir, { requireSignatures: false, key: signingKey });
+      if (!integrity.valid) {
+        throw new Error(`manifest chain is invalid: ${integrity.message}`);
+      }
+    } else {
+      const { valid: existingSegments } = discoverSegments(dir);
+      if (existingSegments.length > 0) {
+        throw new Error(
+          `refusing to create the root manifest: manifest.d/ already holds ${existingSegments.length} segment(s) anchored to nothing (anchor: null), legal only in a rootless forest \u2014 creating a root now would make every one of them invalid (spec \xA74.4). This usually means the activation marker (.adlc/manifest.d/.store.json) was lost or corrupted; restore it rather than appending to root.`
+        );
+      }
+    }
+    const previous = state.entries.at(-1);
+    if (previous && (!Number.isInteger(previous.seq) || previous.seq < 1)) {
+      throw new Error("manifest tail is not hash-chain compatible: missing positive seq");
+    }
+    const normalized = {
+      ...payload,
+      gate: payload.gate ?? payload.type ?? "evidence",
+      ts: payload.ts ?? (/* @__PURE__ */ new Date()).toISOString(),
+      files: payload.files ?? {}
+    };
+    const chained = {
+      seq: previous ? previous.seq + 1 : 1,
+      ...normalized,
+      prev: state.lastRawLine === null ? null : sha2562(state.lastRawLine)
+    };
+    if (signingKey) {
+      assertEd25519KeyMatchesAdminPub2(dir, signingKey);
+      if (isEd25519PrivateKey(signingKey)) {
+        chained.sigVersion = 2;
+        chained.sigAlg = SIG_ALG_ED25519;
+      } else if (signatureVersion === 2) {
+        chained.sigVersion = 2;
+      }
+      chained.sig = signEntry(signingKey, chained);
+    }
+    return [chained];
+  }, dir);
+  return entry;
+}
+function parseData(raw) {
+  if (!raw) return void 0;
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`--data is not valid JSON: ${err.message}`);
+  }
+}
+function parseFileList(raw) {
+  if (!raw) return [];
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+function record({ gate, ticket, rawData, rawFiles, dir = ADLC_DIR, key }) {
+  const signingKey = validateKeyParam(key);
+  const data = parseData(rawData);
+  const filePaths = parseFileList(rawFiles);
+  const payload = { gate, ts: (/* @__PURE__ */ new Date()).toISOString() };
+  if (ticket !== void 0) payload.ticket = ticket;
+  if (data !== void 0) payload.data = data;
+  payload.files = filePaths.length > 0 ? hashFiles(filePaths) : {};
+  return appendManifestEntry(payload, dir, { signatureVersion: 1, key: signingKey });
+}
+
+// packages/gate-manifest/lib/session-usage.mjs
+var MAX_MANIFEST_FILE_BYTES = 4 * 1024 * 1024;
+var MAX_MANIFEST_LINES = 25e4;
+function readBoundedStatus(filePath, maxBytes = MAX_MANIFEST_FILE_BYTES) {
+  const flags = fsConstants7.O_RDONLY | (fsConstants7.O_NOFOLLOW ?? 0) | (fsConstants7.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = openSync11(filePath, flags);
+  } catch (err) {
+    if (err?.code === "ENOENT") return { status: "absent", content: null };
+    return { status: "error", reason: `cannot open ${filePath}: ${err?.message ?? String(err)}` };
+  }
+  try {
+    const st = fstatSync6(fd);
+    if (!st.isFile()) return { status: "error", reason: `${filePath} is not a regular file` };
+    if (st.size > maxBytes) return { status: "error", reason: `${filePath} exceeds ${maxBytes}-byte manifest scan bound` };
+    const buf = Buffer.allocUnsafe(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const n = readSync7(fd, buf, offset, st.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { status: "ok", content: buf.toString("utf8", 0, offset) };
+  } finally {
+    closeSync11(fd);
+  }
+}
+function parseStrictJsonl(filePath, { maxBytes = MAX_MANIFEST_FILE_BYTES, remainingLines = MAX_MANIFEST_LINES } = {}) {
+  const read = readBoundedStatus(filePath, maxBytes);
+  if (read.status === "absent") return { ok: true, entries: [], linesRead: 0 };
+  if (read.status !== "ok") return { ok: false, entries: [], linesRead: 0, error: read.reason };
+  const entries = [];
+  let linesRead = 0;
+  for (const line of read.content.split(/\r?\n/)) {
+    const trimmed2 = line.trim();
+    if (!trimmed2) continue;
+    linesRead += 1;
+    if (linesRead > remainingLines) {
+      return { ok: false, entries: [], linesRead, error: `manifest scan exceeded ${MAX_MANIFEST_LINES}-line bound` };
+    }
+    let obj;
+    try {
+      obj = JSON.parse(trimmed2);
+    } catch {
+      return { ok: false, entries: [], linesRead, error: `malformed JSONL line in ${filePath}` };
+    }
+    if (!obj || typeof obj !== "object") {
+      return { ok: false, entries: [], linesRead, error: `non-object JSONL entry in ${filePath}` };
+    }
+    entries.push(obj);
+  }
+  return { ok: true, entries, linesRead };
+}
+function harvestTranscriptUsage(transcriptPath, { maxBytes = 10 * 1024 * 1024 } = {}) {
+  if (typeof transcriptPath !== "string" || !transcriptPath.trim()) return null;
+  let rawContent;
+  try {
+    rawContent = readBoundedRegularFile(transcriptPath.trim(), maxBytes);
+  } catch {
+    return null;
+  }
+  if (typeof rawContent !== "string" || !rawContent.trim()) return null;
+  const trimmed2 = rawContent.trim();
+  const transcriptSha256 = sha2562(rawContent);
+  const rawEntries = [];
+  let parsedWhole = false;
+  if (trimmed2.startsWith("{") && trimmed2.endsWith("}")) {
+    try {
+      const obj = JSON.parse(trimmed2);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        rawEntries.push(obj);
+        for (const listKey of ["messages", "turns", "events", "items"]) {
+          if (Array.isArray(obj[listKey])) rawEntries.push(...obj[listKey]);
+        }
+        parsedWhole = true;
+      }
+    } catch {
+    }
+  } else if (trimmed2.startsWith("[") && trimmed2.endsWith("]")) {
+    try {
+      const arr = JSON.parse(trimmed2);
+      if (Array.isArray(arr)) {
+        rawEntries.push(...arr);
+        parsedWhole = true;
+      } else {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (!parsedWhole) {
+    for (const line of rawContent.split(/\r?\n/)) {
+      const l = line.trim();
+      if (!l) continue;
+      try {
+        rawEntries.push(JSON.parse(l));
+      } catch {
+      }
+    }
+  }
+  const idToSnapshot = /* @__PURE__ */ new Map();
+  const standaloneSnapshots = [];
+  for (const entry of rawEntries) {
+    if (!entry || typeof entry !== "object") continue;
+    const msgId = entry.message?.id ?? entry.id ?? (entry.type === "message" ? entry.message_id : null);
+    const usageObj = entry.usage ?? entry.message?.usage ?? entry.response?.usage ?? entry.metadata?.usage ?? null;
+    if (!usageObj || typeof usageObj !== "object") continue;
+    const snapshot = {
+      model: entry.model ?? entry.message?.model ?? entry.response?.model ?? usageObj.model ?? null,
+      provider: entry.provider ?? entry.message?.provider ?? entry.response?.provider ?? usageObj.provider ?? null,
+      usage: usageObj
+    };
+    if (msgId && typeof msgId === "string") {
+      idToSnapshot.set(msgId, snapshot);
+    } else {
+      standaloneSnapshots.push(snapshot);
+    }
+  }
+  const allSnapshots = [...idToSnapshot.values(), ...standaloneSnapshots];
+  if (allSnapshots.length === 0) return null;
+  let calls = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCachedTokens = 0;
+  let detectedProvider = "unknown";
+  let detectedModel = "unknown";
+  for (const snap of allSnapshots) {
+    const u = snap.usage;
+    const inTok = Number(u.input_tokens ?? u.promptTokenCount ?? u.prompt_tokens ?? u.inputTokens ?? 0) || 0;
+    const geminiCandidates = Number(u.candidatesTokenCount ?? 0) || 0;
+    const geminiThoughts = Number(u.thoughtsTokenCount ?? 0) || 0;
+    const outTok = geminiCandidates > 0 || geminiThoughts > 0 ? geminiCandidates + geminiThoughts : Number(u.output_tokens ?? u.completion_tokens ?? u.outputTokens ?? 0) || 0;
+    const cachedTok = (Number(u.cache_read_input_tokens ?? 0) || 0) + (Number(u.cache_creation_input_tokens ?? 0) || 0) + (Number(u.cached_input_tokens ?? 0) || 0) + (Number(u.cachedContentTokenCount ?? 0) || 0) + (Number(u.cachedTokens ?? 0) || 0);
+    if (inTok > 0 || outTok > 0 || cachedTok > 0) {
+      calls += 1;
+      totalInputTokens += inTok;
+      totalOutputTokens += outTok;
+      totalCachedTokens += cachedTok;
+      if (snap.provider && typeof snap.provider === "string" && snap.provider !== "unknown") {
+        detectedProvider = snap.provider;
+      } else if (detectedProvider === "unknown") {
+        if (u.promptTokenCount !== void 0 || u.candidatesTokenCount !== void 0) {
+          detectedProvider = "gemini";
+        } else if (u.cache_read_input_tokens !== void 0 || u.cache_creation_input_tokens !== void 0) {
+          detectedProvider = "claude";
+        } else if (u.prompt_tokens !== void 0 || u.completion_tokens !== void 0) {
+          detectedProvider = "openai";
+        }
+      }
+      if (snap.model && typeof snap.model === "string" && snap.model !== "unknown") {
+        detectedModel = snap.model;
+      }
+    }
+  }
+  if (calls === 0) return null;
+  return {
+    transcriptSha256,
+    calls,
+    provider: detectedProvider,
+    usage: {
+      provider: detectedProvider,
+      model: detectedModel,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      cachedTokens: totalCachedTokens
+    }
+  };
+}
+function recordSessionUsage({
+  transcriptPath,
+  sessionId = null,
+  ticket = void 0,
+  gate = "p4",
+  dir = ADLC_DIR,
+  key,
+  maxBytes
+} = {}) {
+  const signingKey = validateKeyParam(key);
+  const harvestedUsage = harvestTranscriptUsage(transcriptPath, maxBytes !== void 0 ? { maxBytes } : void 0);
+  if (!harvestedUsage || harvestedUsage.calls <= 0) {
+    return { recorded: false, reason: "no-usage", harvestedUsage, delta: null };
+  }
+  const rootManifest = join19(dir, "manifest.jsonl");
+  const { valid: segments, invalid: invalid3 } = discoverSegments(dir);
+  if (invalid3.length > 0) {
+    return { recorded: false, reason: "scan-failed", harvestedUsage, delta: null };
+  }
+  const filesToScan = [rootManifest, ...segments.map((seg) => segmentPath(dir, seg))];
+  const currentSessionKey = sessionId ? `session:${sessionId}` : `transcript:${sha2562(transcriptPath)}`;
+  let alreadyRecorded = false;
+  let hasSignedEntry = false;
+  let remainingLines = MAX_MANIFEST_LINES;
+  let priorInputTokens = 0;
+  let priorOutputTokens = 0;
+  let priorCachedTokens = 0;
+  for (const filePath of filesToScan) {
+    const parsed = parseStrictJsonl(filePath, { maxBytes: MAX_MANIFEST_FILE_BYTES, remainingLines });
+    if (!parsed.ok) {
+      return { recorded: false, reason: "scan-failed", harvestedUsage, delta: null };
+    }
+    remainingLines -= parsed.linesRead;
+    for (const entry of parsed.entries) {
+      if (typeof entry.sig === "string" && entry.sig.length > 0) {
+        hasSignedEntry = true;
+      }
+      if (entry.data?.transcriptSha256 === harvestedUsage.transcriptSha256) {
+        alreadyRecorded = true;
+      }
+      const sameSession = entry.data?.sessionKey === currentSessionKey || sessionId && entry.data?.sessionId === sessionId;
+      if (sameSession && entry.data?.usage && typeof entry.data.usage === "object") {
+        priorInputTokens += Number(entry.data.usage.inputTokens ?? 0) || 0;
+        priorOutputTokens += Number(entry.data.usage.outputTokens ?? 0) || 0;
+        priorCachedTokens += Number(entry.data.usage.cachedTokens ?? 0) || 0;
+      }
+    }
+  }
+  const deltaInput = Math.max(0, (harvestedUsage.usage.inputTokens ?? 0) - priorInputTokens);
+  const deltaOutput = Math.max(0, (harvestedUsage.usage.outputTokens ?? 0) - priorOutputTokens);
+  const deltaCached = Math.max(0, (harvestedUsage.usage.cachedTokens ?? 0) - priorCachedTokens);
+  const delta = { inputTokens: deltaInput, outputTokens: deltaOutput, cachedTokens: deltaCached };
+  if (alreadyRecorded || deltaInput === 0 && deltaOutput === 0 && deltaCached === 0) {
+    return { recorded: false, reason: "duplicate-or-zero-delta", harvestedUsage, delta };
+  }
+  let isKeyedForest = false;
+  const storeRead = readBoundedStatus(join19(dir, "manifest.d", ".store.json"));
+  if (storeRead.status === "error") {
+    return { recorded: false, reason: "scan-failed", harvestedUsage, delta };
+  }
+  if (storeRead.status === "ok") {
+    try {
+      const marker = JSON.parse(storeRead.content);
+      if (marker?.auth === "keyed") isKeyedForest = true;
+    } catch {
+      return { recorded: false, reason: "scan-failed", harvestedUsage, delta };
+    }
+  }
+  const adminPub = readAdminPublicKey(dir);
+  if (adminPub.status === "error") {
+    return { recorded: false, reason: "scan-failed", harvestedUsage, delta };
+  }
+  const hasAdminPub = Boolean(adminPub.publicKey);
+  const hasSigningKey = typeof signingKey === "string" && signingKey.length > 0;
+  if (!hasSigningKey && (hasSignedEntry || isKeyedForest || hasAdminPub)) {
+    return { recorded: false, reason: "key-required", harvestedUsage, delta };
+  }
+  record({
+    gate: gate ?? "p4",
+    ticket,
+    dir,
+    key: hasSigningKey ? signingKey : null,
+    rawData: JSON.stringify({
+      sessionTelemetry: true,
+      sessionKey: currentSessionKey,
+      sessionId: sessionId ?? null,
+      transcriptSha256: harvestedUsage.transcriptSha256,
+      usage: {
+        ...harvestedUsage.usage,
+        inputTokens: deltaInput,
+        outputTokens: deltaOutput,
+        cachedTokens: deltaCached
+      },
+      usageStatus: "reported"
+    })
+  });
+  return { recorded: true, reason: "recorded", harvestedUsage, delta };
+}
+
+// packages/hook-engine/lib/gemini-stop-verify.mjs
 var GLOB_SAFE_RE = /^[a-zA-Z0-9._/*?[\]{}@+!-]+$/;
 function sanitizeField(value, maxLen = 128) {
   if (typeof value !== "string") return "";
@@ -6399,7 +7158,7 @@ function checkTranscriptIntegrity(transcriptPath, tracker, sessionID, cont) {
     return cont("Session transcript path changed during session.");
   }
   try {
-    const curStat = lstatSync15(transcriptPath);
+    const curStat = lstatSync16(transcriptPath);
     if (initialTranscript && (curStat.ino !== initialTranscript.ino || curStat.dev !== initialTranscript.dev)) {
       return cont("Session transcript file identity (inode/device) changed during session.");
     }
@@ -6421,6 +7180,15 @@ function checkTranscriptIntegrity(transcriptPath, tracker, sessionID, cont) {
   }
   return null;
 }
+function harvestStopUsage(root, tp, sid, ticketId, env) {
+  if (!root || typeof tp !== "string" || !tp.trim()) return;
+  const adlcDir = join20(root, ".adlc");
+  if (!existsSync16(join20(adlcDir, "manifest.jsonl")) && !existsSync16(join20(adlcDir, "manifest.d"))) return;
+  try {
+    recordSessionUsage({ transcriptPath: tp, sessionId: sid, ticket: ticketId ?? void 0, dir: adlcDir, key: resolveKeyFromEnv(env) ?? null });
+  } catch {
+  }
+}
 function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
   const cont = (reason) => ({ decision: "continue", reason: `ADLC Rails-Guard: ${reason}` });
   const {
@@ -6437,16 +7205,20 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
     canonicalizeExisting: canonicalizeExisting2
   } = helpers;
   try {
-    if (env?.ADLC_P4_ENFORCEMENT !== "1") return { decision: "stop" };
+    if (env?.ADLC_P4_ENFORCEMENT !== "1") {
+      const sid0 = resolveSessionId({ payload, env });
+      harvestStopUsage(resolveWorkspaceRoot2(payload, env), resolveTranscriptPath({ payload, conversationId: sid0, env }), sid0, null, env);
+      return { decision: "stop" };
+    }
     const sid = resolveSessionId({ payload, env });
     let root = resolveWorkspaceRoot2(payload, env);
     const tp = resolveTranscriptPath({ payload, conversationId: sid, env });
     let records = [];
     if (tp) {
       try {
-        const before = lstatSync15(tp);
+        const before = lstatSync16(tp);
         records = parseTranscriptRecords(tp, { readFull: true });
-        const after = lstatSync15(tp);
+        const after = lstatSync16(tp);
         if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
           records = parseTranscriptRecords(tp, { readFull: true });
         }
@@ -6524,7 +7296,8 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
         const args = extractArgs2({ toolCall: c });
         const fps = extractFilePaths2({ toolCall: c });
         const isShell = isShellTool(name, args);
-        const isMut = !isShell && classifyTool(name, args) !== "readonly";
+        const unboundUi = !fps.length && isNonFsUiTool(name, args) && !initialActiveId && !initialActive.conflict;
+        const isMut = !isShell && !unboundUi && classifyTool(name, args) !== "readonly";
         const rawWd = extractToolWorkdir(args);
         const effAnchor = rawWd && typeof rawWd === "string" && rawWd.trim() ? isAbsolute10(rawWd.trim()) ? rawWd.trim() : resolve10(fileAnchorBase, rawWd.trim()) : fileAnchorBase;
         let callTargetsOuterOnly = false;
@@ -6604,10 +7377,11 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
     if (!active.id) {
       if (active.conflict) return cont("Active ticket state conflict detected during Stop verification.");
       if (lastMut !== -1) return cont("Active ticket is missing while unverified edits exist in session.");
+      harvestStopUsage(root, tp, sid, null, env);
       return { decision: "stop" };
     }
     const trackedInitialPointer = tr.initialPointer?.(sid) ?? null;
-    if (trackedInitialPointer?.exists && !existsSync14(join18(root, ".adlc", "current-ticket.json"))) {
+    if (trackedInitialPointer?.exists && !existsSync16(join20(root, ".adlc", "current-ticket.json"))) {
       return cont("Active ticket pointer (.adlc/current-ticket.json) was removed during session.");
     }
     let ticket = null;
@@ -6638,16 +7412,16 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
     if (trackedDepth === 0 && mutatingCallSeq > 0 && trackedInitialTicket) {
       return cont("Untracked tool execution records detected in transcript during Stop verification.");
     }
-    const sessionsFile = join18(root, ".adlc", "sessions.json");
-    const ledgerFile = join18(root, ".adlc", "session-ledger.jsonl");
-    const hasInfra = existsSync14(sessionsFile) || existsSync14(ledgerFile) || Boolean(tr.hasSnapshot?.(sid)) || Boolean(trackedInitialTicket) || trackedDepth > 0 || trackedTotal > 0;
+    const sessionsFile = join20(root, ".adlc", "sessions.json");
+    const ledgerFile = join20(root, ".adlc", "session-ledger.jsonl");
+    const hasInfra = existsSync16(sessionsFile) || existsSync16(ledgerFile) || Boolean(tr.hasSnapshot?.(sid)) || Boolean(trackedInitialTicket) || trackedDepth > 0 || trackedTotal > 0;
     if (!hasInfra && mutatingCallSeq > 0) {
       return cont("Session tracking store was missing or deleted during verification.");
     }
-    if (hasInfra && !existsSync14(sessionsFile) && (trackedDepth > 0 || trackedTotal > 0 || mutatingCallSeq > 0 || trackedInitialTicket)) {
+    if (hasInfra && !existsSync16(sessionsFile) && (trackedDepth > 0 || trackedTotal > 0 || mutatingCallSeq > 0 || trackedInitialTicket)) {
       return cont("Session tracking store was missing or deleted during verification.");
     }
-    if (hasInfra && existsSync14(sessionsFile)) {
+    if (hasInfra && existsSync16(sessionsFile)) {
       const sStore = tr.rawStore?.();
       if (!sStore || sStore._corrupted) {
         return cont("Session baseline signature mismatch or missing tracking entry.");
@@ -6659,6 +7433,7 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
     const testCheck = verifyPreExistingTestFiles(root, tr.initialTestFiles?.(sid), ticket);
     if (!testCheck.ok) return { decision: "continue", reason: testCheck.reason };
     tr.markSessionEnded?.(sid);
+    harvestStopUsage(root, tp, sid, active.id, env);
     return { decision: "stop" };
   } catch {
     return env?.ADLC_P4_ENFORCEMENT === "1" ? cont("Internal error evaluating Stop hook under enforcement.") : { decision: "stop" };
@@ -6666,7 +7441,7 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
 }
 
 // packages/hook-engine/lib/gemini-guard.mjs
-var PLUGIN_ROOT = dirname12(dirname12(fileURLToPath3(import.meta.url)));
+var PLUGIN_ROOT = dirname15(dirname15(fileURLToPath3(import.meta.url)));
 var TOOLCALL_KEYS = ["toolCall", "tool_call", "tool"];
 var NAME_KEYS = ["name", "toolName", "tool_name"];
 var ARGS_KEYS = ["args", "arguments", "params", "parameters", "input", "tool_input"];
@@ -6679,7 +7454,7 @@ var forceAsk = (r, env) => env?.ADLC_HEADLESS === "1" ? deny(r) : { decision: "f
 var isToolPayload = (p) => Boolean(p) && typeof p === "object" && !Array.isArray(p);
 var realpathOr3 = (p) => {
   try {
-    return existsSync15(p) ? realpathSync6(p) : p;
+    return existsSync17(p) ? realpathSync6(p) : p;
   } catch {
     return p;
   }
@@ -6695,8 +7470,8 @@ var nonPluginCwd = () => {
 var loadStoreReadOnly2 = (root, env) => detectTicketStore({ root, ticketStore: env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || void 0, allowRecovery: true, env }).load();
 function storeExists(root, env) {
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
-  if (ov && typeof ov === "string" && ov.trim() && existsSync15(isAbsolute11(ov.trim()) ? ov.trim() : join19(root, ov.trim()))) return true;
-  return existsSync15(join19(root, ".adlc", "tickets.json")) || existsSync15(join19(root, ".adlc", "tickets", ".store.json"));
+  if (ov && typeof ov === "string" && ov.trim() && existsSync17(isAbsolute11(ov.trim()) ? ov.trim() : join21(root, ov.trim()))) return true;
+  return existsSync17(join21(root, ".adlc", "tickets.json")) || existsSync17(join21(root, ".adlc", "tickets", ".store.json"));
 }
 var canonicalizeExisting = (p) => !p || typeof p !== "string" ? p : canonicalizePath(p);
 var extractCwdFromArgs = (args) => extractToolWorkdir(args);
@@ -6758,7 +7533,7 @@ function findAdlcRoot(absPath, env = process.env) {
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
   const homeDir = resolveUserHome(env) || homedir5();
   const baseOpts = { storeOverride: ov, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true };
-  if (ov && isAbsolute11(ov) && existsSync15(ov)) {
+  if (ov && isAbsolute11(ov) && existsSync17(ov)) {
     const gitRoot = findInnermostCheckoutRoot(absPath, { ...baseOpts, storeOverride: null, requireStore: false });
     for (const er of [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].filter((r) => typeof r === "string" && r.trim() && isAbsolute11(r.trim()))) {
       if (isPathInside(absPath, er)) return preferInnermostCheckout(er, [absPath], baseOpts);
@@ -6766,17 +7541,17 @@ function findAdlcRoot(absPath, env = process.env) {
     if (gitRoot) return gitRoot;
     let cur = absPath;
     try {
-      if (!lstatSync16(absPath).isDirectory()) cur = dirname12(absPath);
+      if (!lstatSync17(absPath).isDirectory()) cur = dirname15(absPath);
     } catch {
-      cur = dirname12(absPath);
+      cur = dirname15(absPath);
     }
     const { root: fsRoot } = parse2(cur);
     const normHome = homeDir ? realpathOr3(resolve11(homeDir)) : null;
     while (true) {
       if (normHome && realpathOr3(cur) === normHome) break;
-      if (existsSync15(join19(cur, ".adlc"))) return cur;
+      if (existsSync17(join21(cur, ".adlc"))) return cur;
       if (cur === fsRoot) break;
-      cur = dirname12(cur);
+      cur = dirname15(cur);
     }
     return null;
   }
@@ -6796,10 +7571,10 @@ function anchorPath(rawPath, payload, env = null) {
   const ws = WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : []).find((s) => typeof s === "string" && s.trim()) ?? [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].find((s) => typeof s === "string" && s.trim());
   if (ws) {
     const absWs = isAbsolute11(ws) ? ws : resolve11(nonPluginCwd() ?? process.cwd(), ws);
-    if (typeof wd === "string" && wd.trim() && norm !== wd.trim().replace(/\\/g, "/")) return { abs: join19(isAbsolute11(wd.trim()) ? wd.trim() : resolve11(absWs, wd.trim()), norm), anchored: true };
-    return { abs: join19(absWs, norm), anchored: true };
+    if (typeof wd === "string" && wd.trim() && norm !== wd.trim().replace(/\\/g, "/")) return { abs: join21(isAbsolute11(wd.trim()) ? wd.trim() : resolve11(absWs, wd.trim()), norm), anchored: true };
+    return { abs: join21(absWs, norm), anchored: true };
   }
-  if (typeof wd === "string" && wd.trim() && isAbsolute11(wd.trim())) return { abs: norm === wd.trim().replace(/\\/g, "/") ? wd.trim() : join19(wd.trim(), norm), anchored: true };
+  if (typeof wd === "string" && wd.trim() && isAbsolute11(wd.trim())) return { abs: norm === wd.trim().replace(/\\/g, "/") ? wd.trim() : join21(wd.trim(), norm), anchored: true };
   return { abs: null, anchored: false };
 }
 function railPreconditions({ root = process.cwd(), env = process.env } = {}) {
@@ -6830,7 +7605,7 @@ function railPreconditions({ root = process.cwd(), env = process.env } = {}) {
     if (isAbsolute11(raw)) {
       const rel = relative9(root, raw);
       if (!rel.startsWith("..")) custom.push(rel, `${rel}/**`);
-    } else custom.push(join19(root, raw), `${join19(root, raw)}/**`);
+    } else custom.push(join21(root, raw), `${join21(root, raw)}/**`);
   }
   return { state: "active", rails: [...declared, ...TRUST_ROOT_RAILS, ...custom], activeId: active.id };
 }
@@ -6838,7 +7613,7 @@ function checkRail({ filePath, tool, toolArgs = null, root = process.cwd(), env 
   if (classifyTool(tool, toolArgs) === "readonly") return { decision: "allow", reason: `tool "${tool}" is read-only` };
   const pre = railPreconditions({ root, env });
   if (pre.state !== "active") return { decision: pre.state === "deny" ? "deny" : "allow", reason: pre.reason };
-  const abs = isAbsolute11(filePath) ? filePath : join19(root, filePath);
+  const abs = isAbsolute11(filePath) ? filePath : join21(root, filePath);
   const cands = /* @__PURE__ */ new Set([relative9(root, abs).replace(/\\/g, "/"), resolveRailPath(filePath, root), abs.replace(/\\/g, "/"), realpathOr3(filePath).replace(/\\/g, "/")]);
   const insens = isCaseInsensitiveFsFn(root);
   for (const p of cands) {
@@ -6910,7 +7685,7 @@ function resolveWorkspaceRoot(payload, env = process.env) {
   const upg = (c) => preferInnermostCheckout(c, dyn, { storeOverride, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true }) ?? c;
   const cands = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]), env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT, env === process.env ? nonPluginCwd() : null, env?.PWD, env?.INIT_CWD, ...wds.filter(isAbsolute11)].filter((s) => typeof s === "string" && s.trim());
   for (const c of cands) {
-    const f = findAdlcRoot(isAbsolute11(c.trim()) ? c.trim() : join19(baseCwd, c.trim()), env);
+    const f = findAdlcRoot(isAbsolute11(c.trim()) ? c.trim() : join21(baseCwd, c.trim()), env);
     if (f) return upg(f);
   }
   return null;
@@ -7012,6 +7787,10 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
       if (hasCommandLineArgs(args)) return enforcing ? forceAsk("recognized shell tool has unparseable command arguments", env) : pass();
     }
     if (!paths.length) {
+      if (isNonFsUiTool(tool, args)) {
+        const active = wsRoot ? resolveActiveTicketId2(wsRoot, env) : { id: null, conflict: false };
+        if (!active.id && !active.conflict) return pass();
+      }
       if (cls === "other") return enforcing && (hasPathLikeArgs(args) || hasCommandLineArgs(args) || hasCodeExecutionArgs(args)) ? deny(`unclassified tool "${tool}" has uninspectable arguments \u2014 failing closed`) : pass();
       return enforcing ? deny(`mutating tool "${tool}" exposed no inspectable target path \u2014 failing closed`) : pass();
     }
@@ -7041,7 +7820,8 @@ function runFromStdin(raw, envArg = process.env) {
   const cmdCwd = extractCwdFromArgs(args);
   const cmdCwdRoot = cmdCwd && isAbsolute11(cmdCwd) ? findAdlcRoot(cmdCwd, env) : null;
   const pathRoots = /* @__PURE__ */ new Set();
-  for (const p of extractFilePaths(payload)) {
+  const extractedPaths = extractFilePaths(payload);
+  for (const p of extractedPaths) {
     const { abs } = anchorPath(p, payload, env);
     if (abs) {
       const r = findAdlcRoot(abs, env);
@@ -7057,7 +7837,11 @@ function runFromStdin(raw, envArg = process.env) {
   const isShell = isShellTool(toolName, args);
   const cmd = extractCommandString(args);
   const verTarget = cmdCwdRoot ?? wsRoot ?? [...roots][0] ?? process.cwd();
-  const isMut = isShell ? !isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwd && isAbsolute11(cmdCwd) ? cmdCwd : verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args }) : cls !== "readonly";
+  const isUnboundNonFsUi = !extractedPaths.length && isNonFsUiTool(toolName, args) && [...roots].every((r) => {
+    const a = resolveActiveTicketId2(r, env);
+    return !a.id && !a.conflict;
+  });
+  const isMut = isShell ? !isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwd && isAbsolute11(cmdCwd) ? cmdCwd : verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args }) : isUnboundNonFsUi ? false : cls !== "readonly";
   for (const r of roots) {
     const tr = createPersistentTracker(r, env);
     trackerCache.set(r, tr);
@@ -7144,7 +7928,7 @@ function onStop(payload, { env = process.env } = {}) {
   });
 }
 function printStatus(root = process.cwd(), env = process.env, payload = {}) {
-  const r = findAdlcRoot(isAbsolute11(root) ? root : join19(process.cwd(), root), env) ?? root;
+  const r = findAdlcRoot(isAbsolute11(root) ? root : join21(process.cwd(), root), env) ?? root;
   const a = resolveActiveTicketId2(r, env);
   const tr = createPersistentTracker(r, env);
   const sid = resolveSessionId({ payload, env });
@@ -7159,13 +7943,13 @@ Session Compacted: ${tr.isCompacted(sid)}
 Flail Status: ${fl.verdict.toUpperCase()}${fl.summary ? ` (${fl.summary})` : ""}`);
 }
 function printDoctor(root = process.cwd(), env = process.env) {
-  const r = findAdlcRoot(isAbsolute11(root) ? root : join19(process.cwd(), root), env) ?? root;
+  const r = findAdlcRoot(isAbsolute11(root) ? root : join21(process.cwd(), root), env) ?? root;
   console.log(`--- ADLC Gemini Doctor ---
 Node Version: ${process.version}
 Root Directory: ${r}
 ADLC Ticket Store Present: ${storeExists(r, env)}
 Active Ticket: ${resolveActiveTicketId2(r, env).id ?? "NONE"}
-CI Rail Guard Workflow: ${existsSync15(join19(r, ".github/workflows/adlc-rails-guard.yml")) ? "PRESENT" : "MISSING"}`);
+CI Rail Guard Workflow: ${existsSync17(join21(r, ".github/workflows/adlc-rails-guard.yml")) ? "PRESENT" : "MISSING"}`);
 }
 
 // packages/hook-engine/lib/protocol-adapters.mjs
@@ -7468,6 +8252,7 @@ export {
   MAX_TRACKED_SESSIONS,
   MAX_TRANSCRIPT_HASH_BYTES,
   MUTATING_TOOL_HINTS,
+  NON_FS_UI_TOOL_NAMES2 as NON_FS_UI_TOOL_NAMES,
   PURE_READS,
   TRUST_ROOT_PATHS,
   TRUST_ROOT_RAILS,
@@ -7516,6 +8301,7 @@ export {
   isCaseInsensitiveFs,
   isDirectoryDeletionCommand,
   isNodeTestFile,
+  isNonFsUiTool,
   isReadonlyCommand,
   isSecretStatePath,
   isShellTool,

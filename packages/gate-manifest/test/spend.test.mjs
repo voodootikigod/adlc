@@ -254,3 +254,61 @@ describe('spend documentation in packages/gate-manifest/README.md', () => {
     assert.match(readme, /P5\/P7 ratio/);
   });
 });
+
+describe('renderSpendReport barbell metrics block', () => {
+  it('renders barbellRatio, p4Share, cacheHitRate, and measuredCallShare for measured spend', () => {
+    const entries = [
+      { gate: 'spec-lint', data: { usage: usage({ inputTokens: 600, outputTokens: 200, cachedTokens: 200 }) } },
+      { gate: 'p4', data: { usage: usage({ inputTokens: 200, outputTokens: 200, cachedTokens: 100 }) } },
+      { gate: 'prosecute', data: { usageStatus: 'unreported' } },
+    ];
+    const agg = aggregateSpend(entries);
+    const out = renderSpendReport(agg).join('\n');
+    assert.match(out, /barbell metrics \(ADLC\.md §6\):/);
+    assert.match(out, /barbellRatio:\s+2\.00x \(\(P1\+P2\+P5\)\/P4\)/);
+    assert.match(out, /p4Share:\s+33\.3%/);
+    assert.match(out, /cacheHitRate:\s+27\.3%/);
+    assert.match(out, /measuredCallShare:\s+66\.7% \(2\/3\)/);
+  });
+
+  it('computes barbell metrics fallback when aggregate.metrics is omitted and handles zero P4 spend', () => {
+    const entries = [
+      { gate: 'spec-lint', data: { usage: usage({ inputTokens: 500, outputTokens: 100, cachedTokens: 0 }) } },
+    ];
+    const agg = aggregateSpend(entries);
+    delete agg.metrics;
+    const out = renderSpendReport(agg).join('\n');
+    assert.match(out, /barbellRatio:\s+n\/a \(no measured P4 spend\)/);
+    assert.match(out, /p4Share:\s+0\.0%/);
+    assert.match(out, /cacheHitRate:\s+0\.0%/);
+    assert.match(out, /measuredCallShare:\s+100\.0% \(1\/1\)/);
+  });
+
+  it('renders honest n/a metrics with zero % and zero 0 tokens on all-unmeasured ledgers', () => {
+    const entries = [
+      { gate: 'spec-lint', data: { usageStatus: 'unreported' } },
+      { gate: 'prosecute', data: { usageStatus: 'unreported' } },
+    ];
+    const agg = aggregateSpend(entries);
+    const out = renderSpendReport(agg).join('\n');
+    assert.match(out, /barbell metrics \(ADLC\.md §6\):/);
+    assert.match(out, /barbellRatio:\s+n\/a \(no measured P4 spend\)/);
+    assert.match(out, /p4Share:\s+n\/a/);
+    assert.match(out, /cacheHitRate:\s+n\/a/);
+    assert.match(out, /measuredCallShare:\s+0\/2 measured \(tokens unknown\)/);
+    assert.doesNotMatch(out, /%/);
+    assert.doesNotMatch(out, /\b0 tokens\b/);
+  });
+
+  it('defaults omitted aggregate.unmeasuredCalls to 0 in measuredCallShare denominator', () => {
+    const agg = {
+      byPhase: { P1: { calls: 1, inputTokens: 100, outputTokens: 50, cachedTokens: 0, unmeasuredCalls: 0 } },
+      byGate: {},
+      total: { calls: 1, inputTokens: 100, outputTokens: 50, cachedTokens: 0, unmeasuredCalls: 0 },
+      entriesWithUsage: 1,
+      entriesTotal: 1,
+    };
+    const out = renderSpendReport(agg).join('\n');
+    assert.match(out, /measuredCallShare:\s+100\.0% \(1\/1\)/);
+  });
+});

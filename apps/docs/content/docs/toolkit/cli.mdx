@@ -32,6 +32,8 @@ npm install -g @adlc/cli
 adlc <tool> [args...]        # run any ADLC gate (argv forwarded verbatim)
 adlc run <phase> [args...]   # assert phase evidence via the runner
 adlc accept [args...]        # record P6 acceptance evidence via the runner
+adlc triage [args...]        # classify change proportionality track (P0)
+adlc simplify [args...]      # audit and prune unnecessary complexity (P7)
 adlc --help                  # list all tools, grouped
 adlc --version               # print the dispatcher version
 ```
@@ -43,6 +45,7 @@ Every tool listed on the [Toolkit landing page](/docs/toolkit) is reachable as
 | --- | --- |
 | `adlc <tool>` | Resolves the local `@adlc/<tool>` bin and runs it with the remaining args. |
 | `adlc run` / `adlc accept` | Runner verbs that route to `@adlc/runner` to assert phase evidence (`run`) or record P6 acceptance (`accept`). |
+| `adlc triage` / `adlc simplify` | Proportionality track classifier (`triage`, P0) and post-land complexity audit (`simplify`, P7) dispatched through `@adlc/runner`. |
 | `adlc review` | External passthrough that shells out to `npx adversarial-review`, the model-judged reviewer that `prosecute` records evidence for but never runs itself. |
 | `adlc ticket` | Unified local-store commands (`list`, `create`, `update`, archive, migration) plus external sync verbs (`pull`, `push`, `sync`, `doctor`). |
 

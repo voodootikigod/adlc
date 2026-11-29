@@ -23,15 +23,19 @@ provenance that agentic code was checked before it shipped.
 
 ```sh
 adlc gate-manifest record <gate-name> [--ticket id] [--data '{json}'] [--files a,b,c] [--dir path] [--json]
+adlc gate-manifest record-session-usage --transcript <path> [--session-id <id>] [--ticket <id>] [--gate <phaseGate>] [--dir path] [--json]
 adlc gate-manifest verify [--json] [--dir path] [--allow-legacy-unsigned]
 adlc gate-manifest show   [--ticket id] [--json] [--dir path]
 adlc gate-manifest attest [--ticket id] [--dir path]
 adlc gate-manifest repair-chain --reason "..." [--write] [--attest-unsigned] [--json] [--dir path]
+adlc spend [--ticket id] [--dir path] [--json]
 ```
 
 | Verb / Flag | Description |
 | --- | --- |
 | `record <gate-name>` | Append one entry to the ledger; signs it when `ADLC_MANIFEST_KEY` is set. |
+| `record-session-usage` | Harvest idempotent per-session token deltas from a host-harness transcript (`--transcript <path>`) into the manifest ledger. |
+| `adlc spend` | Aggregate per-phase token usage, §6 barbell metrics (`barbellRatio`, `p4Share`, `cacheHitRate`, `measuredCallShare`), and diagnostics. |
 | `verify` | Walk the raw lines and validate the hash chain (and signatures, when keyed). |
 | `--allow-legacy-unsigned` | Tolerate a missing signature on the contiguous legacy prefix (entries before the first signed entry) only — a missing sig after that point, or any invalid signature anywhere, still fails. |
 | `repair-chain` | Preserve and rechain a ledger produced by an older incompatible writer; dry-run unless `--write` is supplied. Refuses (exit 1) in a segmented repository: the frozen root is what every segment anchors to, so use `migrate-branch` or `adopt` there. |

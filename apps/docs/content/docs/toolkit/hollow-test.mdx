@@ -23,7 +23,7 @@ the run in seconds-to-minutes instead of the hours whole-codebase mutation testi
 ## Usage
 
 ```sh
-adlc hollow-test --test-cmd "node --test test/" [--base <ref>] [--max <n>] [--timeout-ms <n>] [--target <file>] [--rails <ticket-file>] [--json]
+adlc hollow-test --test-cmd "node --test test/" [--base <ref>] [--max <n>] [--timeout-ms <n>] [--target <file>] [--rails <ticket-file>] [--audit-rails] [--structural] [--polyglot] [--json]
 ```
 
 | Flag | Description |
@@ -34,6 +34,9 @@ adlc hollow-test --test-cmd "node --test test/" [--base <ref>] [--max <n>] [--ti
 | `--timeout-ms <n>` | Per-mutant test-command timeout (default `120000`). |
 | `--target <file>` | Mutate this file whole, independent of the diff (repeatable). For rails-authoring / characterization tickets where the behavior file itself did not change. |
 | `--rails <ticket-file>` | Expand a ticket's declared `rails` globs against tracked files and mutate them (repeatable). |
+| `--audit-rails` | Audit declared rail files for hollow or zero-assertion coverage. |
+| `--structural` | Enable structural assertion analysis alongside mutation checks. |
+| `--polyglot` | Enable cross-language structural/assertion auditing (JS/TS, Python, Go, Rust). |
 | `--json` | Machine-readable output for orchestrators. |
 | `--help` | Show usage and exit 0. |
 

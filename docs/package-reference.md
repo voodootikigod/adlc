@@ -21,8 +21,8 @@ Follow each README for full options, output schemas, examples, and implementatio
 | `@adlc/flail-detector` | `flail-detector` | Detects repeated errors, scope violations, edit churn, oversized session logs, and token spend past the ticket budget. | [`packages/flail-detector/README.md`](../packages/flail-detector/README.md) |
 | `@adlc/fleet` | `adlc-fleet` | Orchestrates parallel ticket execution — dispatches ready tickets to sandboxed workers, then gates, prosecutes, and merges to an integration branch. Operator-local extension flags (`--no-pr`, `--no-complete`, `--max-strikes`, `--wall-clock-minutes`, `--pre-strike-argv`, bounded reads, git mirror, egress allowlist, `--worker-deps`) and a `--json` result with a closed `reason` set let an orchestrator such as the issue autopilot compose it. | [`packages/fleet/README.md`](../packages/fleet/README.md) |
 | `@adlc/gate-fuzzing` | `gate-fuzzing` | Runs hostile candidates against gate suites to find defeats and calibration gaps. | [`packages/gate-fuzzing/README.md`](../packages/gate-fuzzing/README.md) |
-| `@adlc/gate-manifest` | `gate-manifest` | Records, verifies, shows, and attests append-only gate evidence. | [`packages/gate-manifest/README.md`](../packages/gate-manifest/README.md) |
-| `@adlc/gate-manifest` | `adlc-spend` | Aggregates recorded token usage into per-phase spend, the barbell shape, and the §6 diagnostics. Invoke as `adlc spend`. | [`packages/gate-manifest/README.md`](../packages/gate-manifest/README.md) |
+| `@adlc/gate-manifest` | `gate-manifest` | Records, verifies, shows, attests append-only gate evidence, and harvests session transcript usage (`record-session-usage`). | [`packages/gate-manifest/README.md`](../packages/gate-manifest/README.md) |
+| `@adlc/gate-manifest` | `adlc-spend` | Aggregates recorded token usage into per-phase spend, the barbell shape (`barbellRatio`, `p4Share`, `cacheHitRate`, `measuredCallShare`), and the §6 diagnostics. Invoke as `adlc spend`. | [`packages/gate-manifest/README.md`](../packages/gate-manifest/README.md) |
 | `@adlc/hollow-test` | `hollow-test` | Mutates changed code to find tests that pass without testing the intended behavior. | [`packages/hollow-test/README.md`](../packages/hollow-test/README.md) |
 | `@adlc/hook-engine` | none | Shared ADLC harness hook runtime (PreToolUse rails, PostToolUse flail detection, Stop build-gate/manifest checks, SessionStart context, and 7-harness protocol adapters). | [`packages/hook-engine/README.md`](../packages/hook-engine/README.md) |
 | `@adlc/init` | `adlc-init` | Idempotently bootstraps `.adlc/` state and project-scoped harness configuration. Invoke as `adlc init`. | [`packages/init/README.md`](../packages/init/README.md) |
@@ -33,12 +33,12 @@ Follow each README for full options, output schemas, examples, and implementatio
 | `@adlc/parallax` | `parallax` | Fans out readers to expose spec ambiguity, edge conflicts, or route conflicts. | [`packages/parallax/README.md`](../packages/parallax/README.md) |
 | `@adlc/preflight` | `preflight` | Checks baseline environment readiness before fan-out. | [`packages/preflight/README.md`](../packages/preflight/README.md) |
 | `@adlc/premortem` | `premortem` | Stress-tests an approved spec before implementation. | [`packages/premortem/README.md`](../packages/premortem/README.md) |
-| `@adlc/prosecute` | `adlc-prosecute` | Records ticket- and revision-scoped P5 review evidence and asserts distinct reviewer-produced dry lenses. Invoke as `adlc prosecute` in normal workflows. | [`packages/prosecute/README.md`](../packages/prosecute/README.md) |
+| `@adlc/prosecute` | `adlc-prosecute` | Records ticket- and revision-scoped P5 review evidence, asserts distinct reviewer-produced dry lenses, and verifies finding reproductions (`verify-repro`). Invoke as `adlc prosecute` in normal workflows. | [`packages/prosecute/README.md`](../packages/prosecute/README.md) |
 | `@adlc/quartermaster` | none | Operator-local channel registry and lifecycle-job routing — no LLM calls and no repo-side channel selection. | [`packages/quartermaster/README.md`](../packages/quartermaster/README.md) |
 | `@adlc/rails-guard` | `rails-guard` | Enforces frozen rails, declared suppressions, and manifest recording. | [`packages/rails-guard/README.md`](../packages/rails-guard/README.md) |
 | `@adlc/rejection-mining` | `rejection-mining` | Mines review rejections into reusable review lenses. | [`packages/rejection-mining/README.md`](../packages/rejection-mining/README.md) |
 | `@adlc/review-calibration` | `review-calibration` | Measures reviewer recall by applying mutants and scoring whether review catches them. | [`packages/review-calibration/README.md`](../packages/review-calibration/README.md) |
-| `@adlc/runner` | `adlc-runner` | Asserts phase completion from manifest artifacts rather than command success alone. Normal workflows reach it through `adlc run` and `adlc accept`. | [`packages/runner/README.md`](../packages/runner/README.md) |
+| `@adlc/runner` | `adlc-runner` | Asserts phase completion from manifest artifacts rather than command success alone, plus proportionality triage and post-land simplification. Normal workflows reach it through `adlc run`, `adlc accept`, `adlc triage`, and `adlc simplify`. | [`packages/runner/README.md`](../packages/runner/README.md) |
 | `@adlc/skill-rot` | `skill-rot` | Checks skill files for stale validation metadata and optional freshness stamping. | [`packages/skill-rot/README.md`](../packages/skill-rot/README.md) |
 | `@adlc/spec-lint` | `spec-lint` | Gates specs for wishes, unverifiable acceptance criteria, and LLM-only verification. | [`packages/spec-lint/README.md`](../packages/spec-lint/README.md) |
 | `@adlc/ticket-prune` | `ticket-prune` | Reports and tombstones (`completed: true` in place) stale, already-shipped tickets in `.adlc/tickets.json`. | [`packages/ticket-prune/README.md`](../packages/ticket-prune/README.md) |
@@ -59,29 +59,33 @@ adlc decision evaluate --mode shadow --provider <ai-gateway|jev|mock> --model <i
 adlc flail-detector <log-file> [--scope <glob>...] [--max-repeat <n>] [--max-bytes <n>] [--spent-tokens <n>] [--budget <n>] [--json]
 adlc gate-fuzzing [--suite <path>] [--n <int>] [--tier cheap|mid] [--json]
 adlc gate-manifest record <gate-name> [--ticket id] [--data '{json}'] [--files a,b,c] [--dir path] [--json]
+adlc gate-manifest record-session-usage --transcript <path> [--session-id <id>] [--ticket <id>] [--gate <phaseGate>] [--dir path] [--json]
 adlc gate-manifest verify [--json] [--dir path] [--allow-legacy-unsigned]
 adlc gate-manifest show [--ticket id] [--json] [--dir path]
 adlc gate-manifest attest [--ticket id] [--dir path]
-adlc hollow-test --test-cmd "node --test test/" [options]
-adlc lesson-foundry [options]
+adlc hollow-test --test-cmd "node --test test/" [--audit-rails] [--structural] [--polyglot] [options]
+adlc lesson-foundry [--verify-checks] [options]
 adlc merge-forecast [options]
 adlc model-ratchet [--top <n>] [--review-cmd <cmd>] [--timeout-ms <n>] [--churn-limit <n>] [--dry-run] [--allow-empty] [--json]
-adlc model-router [--tickets <path>] [--floor <number>] [--json]
-adlc parallax --request "text"
-adlc parallax --file req.md
+adlc model-router [--tickets <path>] [--floor <number>] [--root <dir>] [--json]
+adlc parallax --request "text" [--repo <dir>]
+adlc parallax --file req.md [--repo <dir>]
 adlc preflight [--test-cmd "..."] [--gh] [--llm] [--worktrees] [--json]
 adlc premortem <spec.md> [--tier cheap|mid|frontier] [--out report.md] [--json] [--prompt-only] [--record-verdict <file|-> --ticket <id>]
 adlc prosecute --input p5-passes.json --ticket id [--target label] [--revision rev] [--dir .adlc] [--json]
+adlc prosecute verify-repro --input <findings.json> [--cwd <dir>] [--json]
 adlc rails-guard [--base <ref>] [--ticket <id>] [--tickets <path>] [--rails <glob>...] [--record] [--json]
 adlc build-gate <ticket-id> [--depth <n>] [--session-bytes <n>] [--transcript <path>] [--depth-threshold <n>] [--bytes-threshold <n>] [--tickets <path>] [--reason <text>] [--json]
 adlc rejection-mining [--limit N] [--min N] [--out-dir PATH] [--write] [--force] [--llm] [--prompt-only] [--json]
 adlc review-calibration --review-cmd "cmd with {base} placeholder" [options]
 adlc run <p0|p1|p2|p3|p4|p5|p6|p7> [--ticket id for p0-p1,p3-p6] [--revision rev for p5-p6] [--dir .adlc] [--json]
 adlc accept --ticket id --packet .adlc/packet.json [--before .adlc/before.json] [--after .adlc/after.json] [--revision rev] [--dir .adlc] [--json]
+adlc simplify [--base <ref>] [--json]
 adlc skill-rot [path ...] [--write] [--json]
 adlc spec-lint <spec.md> [--llm] [--json] [--prompt-only] [--record --ticket <id>]
 adlc spend [--ticket id] [--dir path] [--json]
 adlc ticket-prune [--tickets path] [--base-ref ref] [--write] [--json]
+adlc triage [--files a,b] [--ticket <id>] [--json]
 ```
 
 ## Package groups

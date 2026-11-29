@@ -50,7 +50,8 @@ on PATH. See ADR-0008 (adversarial-review coverage map) in the ADLC repo.
 ## The phases
 
 ### P0 — Triage → `/adlc:adlc-ticket`
-Turn a request into a self-contained ticket through the unified ticket service. New repositories
+Classify proportionality first with `adlc triage` (trivial / bounded / substantial /
+architectural track), then turn the request into a self-contained ticket through the unified ticket service. New repositories
 use one canonical shard per ticket under `.adlc/tickets/`; legacy
 `.adlc/tickets.json` remains supported until an approved migration. Everything
 downstream reads the logical store. The mechanism is **human interrogation
@@ -78,7 +79,8 @@ escape hatch. `/adlc:adlc-spec` runs the loop;
 - `adlc premortem SPEC.MD [--prompt-only]` — stress-test the approved spec for
   failure modes before implementation. Recording the verdict for Gate 1
   requires `--prompt-only --record-verdict FILE-OR-DASH --ticket ID`.
-- `adlc parallax --request "…"` (or `--file req.md`) — fan out readers to expose
+- `adlc parallax --request "…"` (or `--file req.md`, plus `--repo <dir>` for
+  repo-grounded file context) — fan out readers to expose
   ambiguity, edge conflicts, or route conflicts. The accuracy dial (D3).
   `--questions-json` emits the divergences as structured
   `{questions: [{point, options}]}` for the interrogation loop.
@@ -91,8 +93,8 @@ escape hatch. `/adlc:adlc-spec` runs the loop;
 - `adlc coldstart TICKET-ID --prompt-only` (or `--all`) — gate ticket
   executability. LLM-backed: in Claude, use `--prompt-only` and answer the
   printed audit yourself (the bare form needs an API key and exits 1 without one).
-- `adlc model-router [--floor N]` — assign tickets to frontier/direct/ladder
-  model strategies. The cost dial (D1).
+- `adlc model-router [--floor N] [--root <dir>]` — assign tickets to frontier/direct/ladder
+  model strategies (pass `--root <dir>` for assertion-weighted behavioral rail density). The cost dial (D1).
 - `adlc merge-forecast` — estimate fan-out width, dependency pressure, and merge
   backpressure. The time dial (D2).
 
@@ -123,12 +125,13 @@ escape hatch. `/adlc:adlc-spec` runs the loop;
   winner. Exploits the generator–verifier gap (E1).
 
 ### P5 — Prosecute (the change earns the merge)
-- `adlc hollow-test --test-cmd "node --test test/"` — mutate changed code to find
+- `adlc hollow-test --test-cmd "node --test test/" [--audit-rails] [--structural] [--polyglot]` — mutate changed code (or audit rail assertions structurally across JS/TS/Python/Go/Rust) to find
   tests that pass without actually testing the behavior.
 - `adlc behavior-diff capture …` / `compare before.json after.json` — make
   behavior change visible for the P6 human gate.
 - `adlc review-calibration --review-cmd "… {base} …"` — measure reviewer recall
   by scoring whether review catches injected mutants ("who reviews the reviewer").
+- `adlc prosecute verify-repro` — verify that prosecutor findings reproduce against the target revision before blocking.
 - `adversarial-review --providers A,B [--verify]` — ≥2 distinct providers, cross-model
   and fresh-context, on the risk gate; loop review→fix→re-review until `exit 0 = SHIP`.
 - **Cross-model is GATED (not just advised) for the trust-root tier.** If the change
@@ -144,12 +147,13 @@ escape hatch. `/adlc:adlc-spec` runs the loop;
 
 ### P6 — Integrate (the human gate)
 This gate is a human decision, not something an agent passes. Surface the
-evidence: `adlc gate-manifest show` and the `behavior-diff compare` output, then
+evidence: `adlc gate-manifest show`, `adlc spend` (with §6 barbell metrics), and the `behavior-diff compare` output, then
 let the human decide. Record outcomes with `adlc gate-manifest record GATE`.
 
 ### P7 — Distill (turn findings into defenses) → `/adlc:adlc-distill`
-- `adlc lesson-foundry --prompt-only` — mine repeated findings into deterministic
-  defenses (lint checks, skills). LLM-backed: answer the printed prompt yourself.
+- `adlc lesson-foundry --prompt-only [--verify-checks]` — mine repeated findings into deterministic
+  defenses (lint checks, skills) and verify generated check commands. LLM-backed: answer the printed prompt yourself.
+- `adlc simplify` — audit and prune unnecessary complexity across changed code after landing.
 - `adlc rejection-mining --prompt-only` — mine human PR rejections into reusable
   review lenses (needs the `gh` CLI). `/adlc:adlc-distill` runs both.
 

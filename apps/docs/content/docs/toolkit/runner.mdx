@@ -20,11 +20,13 @@ and Codex skills one stable command for asserting phase completion.
 ## Usage
 
 The runner ships as the `adlc-runner` binary and also dispatches through the
-umbrella CLI as `adlc run` and `adlc accept`.
+umbrella CLI as `adlc run`, `adlc accept`, `adlc triage`, and `adlc simplify`.
 
 ```sh
 adlc run <phase> [--dir .adlc] [--ticket <id>] [--revision <rev>] [--json]
 adlc accept --ticket <id> --packet .adlc/packet.json [--before .adlc/before.json] [--after .adlc/after.json] [--dir .adlc] [--revision <rev>] [--json]
+adlc triage [--files a,b] [--ticket <id>] [--json]
+adlc simplify [--base <ref>] [--json]
 ```
 
 | Flag | Description |

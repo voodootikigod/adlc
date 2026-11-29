@@ -69,6 +69,7 @@ export const READONLY_TOOLS = ['read', 'grep', 'glob', 'list', 'ls', 'webfetch',
 // so the ungated spoof guard is a no-op for it.
 // `subagent` is OpenCode v2's name for v1's `task`.
 export const UNGATED_TOOLS = ['task', 'subagent', 'skill', 'todowrite', 'question', 'adlc_gate', 'adlc_prosecute'];
+export const NON_FS_UI_TOOLS = new Set(['todo_write', 'update_steps', 'task_boundary', 'enter_plan_mode', 'exit_plan_mode']);
 
 // Gates that may run through adlc_gate while rails are FROZEN: read-only by
 // default ("writers default to dry-run" is the repo-wide gate contract; the
@@ -1139,6 +1140,9 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
   const conflictedSecondary = [...secondaryStates.values()].filter((s) => s.force.conflict);
 
   if (!force.active && activeSecondary.length === 0 && conflictedSecondary.length === 0) {
+    if (NON_FS_UI_TOOLS.has(name) && targets.length === 0) {
+      return { decision: 'allow', reason: 'unbound non-fs ui tool' };
+    }
     return { decision: 'allow', reason: force.reason };
   }
   if (hasConflictingToolWorkdirs(args, baseCwd)) {

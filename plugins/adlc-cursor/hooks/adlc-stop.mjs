@@ -101,7 +101,7 @@ export function gitChangedPaths(root, { spawnImpl = spawnSync, base } = {}) {
 /**
  * The stop-time audit. Advisory only. Returns { skipped, warnings: string[] }.
  */
-export function stopAudit(root, { spawnImpl = spawnSync, env = process.env, base } = {}) {
+export function stopAudit(root, { spawnImpl = spawnSync, env = process.env, base, payload = null } = {}) {
   if (!ticketStoreExists(root, env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null)) {
     return { skipped: true, warnings: [] }; // not ADLC-initialized → no-op
   }
@@ -112,6 +112,27 @@ export function stopAudit(root, { spawnImpl = spawnSync, env = process.env, base
   // see packages/gate-manifest/lib/verify.mjs.
   const hasManifest = existsSync(join(root, '.adlc', 'manifest.jsonl')) || existsSync(join(root, '.adlc', 'manifest.d'));
   if (hasManifest) {
+    const tp = payload?.transcript_path ?? payload?.transcriptPath;
+    if (typeof tp === 'string' && tp.trim() !== '') {
+      try {
+        const active = resolveActiveTicketId(root, env);
+        const ticketId = active.conflict ? null : active.id;
+        const sessionId = payload?.session_id ?? payload?.sessionId;
+        run(
+          spawnImpl,
+          'adlc',
+          [
+            'gate-manifest',
+            'record-session-usage',
+            '--transcript',
+            tp.trim(),
+            ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
+            ...(ticketId ? ['--ticket', ticketId] : []),
+          ],
+          root
+        );
+      } catch { /* advisory telemetry must never block stopAudit */ }
+    }
     const verify = run(spawnImpl, 'adlc', ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], root);
     if (!verify.error && verify.status !== 0) {
       warnings.push(`gate-manifest verify reported a problem: ${(verify.stderr || verify.stdout || '').trim().slice(0, 300)}`);
@@ -166,7 +187,7 @@ async function main() {
   }
   try {
     const root = resolveOwning(payload, undefined, undefined, process.env).root ?? process.cwd();
-    const { warnings } = stopAudit(root, { env: process.env });
+    const { warnings } = stopAudit(root, { env: process.env, payload });
     for (const w of warnings) process.stderr.write(`adlc-stop: ${w}\n`);
   } catch { /* advisory: never crash */ }
   // The stop event's stdout contract is unpinned; emit an empty no-op object.

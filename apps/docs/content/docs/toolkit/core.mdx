@@ -51,6 +51,7 @@ latency first, per ADR-0007), matching the first provider whose key is present:
 | 2 | `openai` | `OPENAI_API_KEY` |
 | 3 | `gemini` | `GEMINI_API_KEY` |
 | 4 | `agy` | `ADLC_AGY` (Antigravity CLI subprocess; feature-flag gated, last so API-key providers win) |
+| 5 | `claude-cli` / `codex-cli` | `ADLC_CLAUDE_CLI` / `ADLC_CODEX_CLI` (zero-API-key subscription CLI providers) |
 
 Force a specific provider with `ADLC_PROVIDER` (env) or a per-invocation
 `--provider` flag, which takes precedence over the env var. Model tiers
