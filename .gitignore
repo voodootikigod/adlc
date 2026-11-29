@@ -32,6 +32,7 @@ node_modules/
 !.adlc/ticket-archive/
 !.adlc/ticket-archive/**
 !.adlc/manifest.jsonl
+!.adlc/admin.pub
 # T-MANIFEST-FOREST segments (spec §4.8): trackable in repos that track evidence,
 # same as manifest.jsonl above — Fleet's segmented completion commits these
 # (packages/fleet/lib/complete.mjs). The lineage token stays untracked: it is
