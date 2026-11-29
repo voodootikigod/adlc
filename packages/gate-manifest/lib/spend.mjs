@@ -390,6 +390,29 @@ export function renderSpendReport(aggregate) {
     );
   }
 
+  const m = aggregate.metrics ?? computeBarbellMetrics(aggregate);
+  const unmeasuredTotal = aggregate.unmeasuredCalls ?? 0;
+  const barbellRatioText = m.barbellRatio !== null
+    ? `${m.barbellRatio.toFixed(2)}x ((P1+P2+P5)/P4)`
+    : 'n/a (no measured P4 spend)';
+  const p4ShareText = m.p4Share !== null
+    ? `${(m.p4Share * 100).toFixed(1)}%`
+    : 'n/a';
+  const cacheHitRateText = m.cacheHitRate !== null
+    ? `${(m.cacheHitRate * 100).toFixed(1)}%`
+    : 'n/a';
+  const measuredCallShareText = aggregate.total.calls > 0 && m.measuredCallShare !== null
+    ? `${(m.measuredCallShare * 100).toFixed(1)}% (${aggregate.total.calls}/${aggregate.total.calls + unmeasuredTotal})`
+    : `0/${unmeasuredTotal} measured (tokens unknown)`;
+  lines.push(
+    '',
+    'barbell metrics (ADLC.md §6):',
+    `  barbellRatio:      ${barbellRatioText}`,
+    `  p4Share:           ${p4ShareText}`,
+    `  cacheHitRate:      ${cacheHitRateText}`,
+    `  measuredCallShare: ${measuredCallShareText}`
+  );
+
   const diag = diagnostics(aggregate);
   if (diag.length > 0) {
     lines.push('', 'diagnostics (ADLC.md §6):');

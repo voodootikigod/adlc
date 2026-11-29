@@ -509,6 +509,21 @@ export function extractToolPaths(input, root, depth = 0) {
  * gate — for anything this extraction cannot see (deeper nesting, spoofed
  * read-only names), the CI rails-guard diff gate is the backstop.
  */
+export const NON_FS_UI_TOOLS = new Set(['update_steps', 'todo_write', 'task_boundary', 'enter_plan_mode', 'exit_plan_mode']);
+
+function hasExplicitPathKey(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 5) return false;
+  if (Array.isArray(obj)) return obj.some((item) => hasExplicitPathKey(item, depth + 1));
+  for (const [key, value] of Object.entries(obj)) {
+    if (PATH_KEY.test(key)) {
+      if (typeof value === 'string' && value.trim() !== '') return true;
+      if (Array.isArray(value) && value.some((v) => typeof v === 'string' && v.trim() !== '')) return true;
+    }
+    if (value && typeof value === 'object' && hasExplicitPathKey(value, depth + 1)) return true;
+  }
+  return false;
+}
+
 export function checkCustomTool(toolName, input, ticket, root, { cwd = root, env = process.env } = {}) {
   const name = String(toolName ?? '').toLowerCase();
   if (READONLY_TOOLS.includes(name)) {
@@ -522,6 +537,18 @@ export function checkCustomTool(toolName, input, ticket, root, { cwd = root, env
     };
   }
   const explicitWorkdirs = extractAllToolWorkdirs(input);
+  if (NON_FS_UI_TOOLS.has(name) && !hasExplicitPathKey(input) && explicitWorkdirs.length === 0) {
+    if (!ticket) {
+      return { decision: 'allow', reason: 'unbound non-fs ui tool' };
+    }
+    if (Array.isArray(ticket.rails) && ticket.rails.length > 0) {
+      return {
+        decision: 'deny',
+        reason: `custom tool "${toolName}" has no extractable file targets — failing closed while a railed ticket is active`,
+        unvetted: true,
+      };
+    }
+  }
   const effectiveCwd = explicitWorkdirs.length > 0 ? resolve(baseCwd, explicitWorkdirs[0]) : baseCwd;
   const paths = new Set([
     ...extractToolPaths(input, root),

@@ -4,6 +4,7 @@
 
 import { parseArgs, pass, gateFail, opError, printJson, reasonList } from '@adlc/core';
 import { record, parseData, parseFileList, ticketCompletionReminder } from '../lib/record.mjs';
+import { recordSessionUsage } from '../lib/session-usage.mjs';
 import { validateSpecApprovalRecord } from '../lib/spec-approval.mjs';
 import { validateRecordTicket } from '../lib/ticket-check.mjs';
 import { verify } from '../lib/verify.mjs';
@@ -29,7 +30,8 @@ const USAGE =
   '       enable [--write] [--json] [--allow-keyless]\n' +
   '       migrate --reason "..." [--write] [--attest-unsigned] [--json]\n' +
   '       migrate-branch [--from <ref>] [--write] [--attest-unsigned] [--json]\n' +
-  '       adopt  [segment-name] [--write] [--json]';
+  '       adopt  [segment-name] [--write] [--json]\n' +
+  '       record-session-usage --transcript <path> [--session-id <id>] [--ticket <id>] [--gate <phaseGate>] [--dir <adlcDir>] [--json]';
 
 const { values: flags, positionals } = parseArgs({
   usage: USAGE,
@@ -52,6 +54,9 @@ const { values: flags, positionals } = parseArgs({
     'allow-key-import': { type: 'boolean', default: false },
     'allow-keyless': { type: 'boolean', default: false },
     from: { type: 'string' },
+    transcript: { type: 'string' },
+    'session-id': { type: 'string' },
+    gate: { type: 'string' },
   },
 });
 
@@ -455,6 +460,53 @@ if (verb === 'adopt') {
   pass(`dry-run: would adopt ${out.segment} for branch ${out.branch} — re-run with --write to apply`);
 }
 
+// ── record-session-usage ────────────────────────────────────────────────────
+if (verb === 'record-session-usage') {
+  const transcriptPath = typeof flags.transcript === 'string' ? flags.transcript.trim() : '';
+  if (!transcriptPath) {
+    opError('record-session-usage requires a non-empty --transcript <path>');
+  }
+
+  let effectiveTicket = flags.ticket;
+  if (effectiveTicket !== undefined) {
+    const ticketCheck = validateRecordTicket({
+      ticket: effectiveTicket,
+      dir: flags.dir,
+      allowUnknownTicket: false,
+    });
+    if (!ticketCheck.ok) {
+      // Advisory telemetry: degrade stale or unknown ticket pointers rather than aborting.
+      effectiveTicket = undefined;
+    }
+  }
+
+  let result;
+  try {
+    result = recordSessionUsage({
+      transcriptPath,
+      sessionId: flags['session-id'] ?? null,
+      ticket: effectiveTicket,
+      gate: flags.gate ?? 'p4',
+      dir: flags.dir,
+      key: getKey(process.env),
+    });
+  } catch (err) {
+    opError(err.message);
+  }
+
+  if (flags.json) {
+    printJson(result);
+  } else if (result.recorded) {
+    console.log(
+      `recorded session usage: in=${result.delta.inputTokens} out=${result.delta.outputTokens} cached=${result.delta.cachedTokens}`
+    );
+  } else {
+    console.log(`session usage not recorded (${result.reason})`);
+  }
+
+  pass();
+}
+
 // Unknown verb
-const expectedVerbs = ['record', 'verify', 'show', 'attest', 'repair-chain', 'generate-key', 'enable', 'migrate', 'migrate-branch', 'adopt'].join(' | ');
+const expectedVerbs = ['record', 'verify', 'show', 'attest', 'repair-chain', 'generate-key', 'enable', 'migrate', 'migrate-branch', 'adopt', 'record-session-usage'].join(' | ');
 opError(`unknown verb: ${verb}. Expected: ${expectedVerbs}`);

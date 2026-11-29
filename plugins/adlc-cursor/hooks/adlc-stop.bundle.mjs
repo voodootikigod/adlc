@@ -4668,13 +4668,35 @@ function gitChangedPaths(root, { spawnImpl = spawnSync, base } = {}) {
   }
   return [...paths];
 }
-function stopAudit(root, { spawnImpl = spawnSync, env = process.env, base } = {}) {
+function stopAudit(root, { spawnImpl = spawnSync, env = process.env, base, payload = null } = {}) {
   if (!ticketStoreExists(root, env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null)) {
     return { skipped: true, warnings: [] };
   }
   const warnings = [];
   const hasManifest = existsSync15(join18(root, ".adlc", "manifest.jsonl")) || existsSync15(join18(root, ".adlc", "manifest.d"));
   if (hasManifest) {
+    const tp = payload?.transcript_path ?? payload?.transcriptPath;
+    if (typeof tp === "string" && tp.trim() !== "") {
+      try {
+        const active = resolveActiveTicketId2(root, env);
+        const ticketId = active.conflict ? null : active.id;
+        const sessionId = payload?.session_id ?? payload?.sessionId;
+        run(
+          spawnImpl,
+          "adlc",
+          [
+            "gate-manifest",
+            "record-session-usage",
+            "--transcript",
+            tp.trim(),
+            ...typeof sessionId === "string" && sessionId.trim() ? ["--session-id", sessionId.trim()] : [],
+            ...ticketId ? ["--ticket", ticketId] : []
+          ],
+          root
+        );
+      } catch {
+      }
+    }
     const verify = run(spawnImpl, "adlc", ["gate-manifest", "verify", "--json", "--allow-legacy-unsigned"], root);
     if (!verify.error && verify.status !== 0) {
       warnings.push(`gate-manifest verify reported a problem: ${(verify.stderr || verify.stdout || "").trim().slice(0, 300)}`);
@@ -4722,7 +4744,7 @@ async function main2() {
   }
   try {
     const root = resolveOwning(payload, void 0, void 0, process.env).root ?? process.cwd();
-    const { warnings } = stopAudit(root, { env: process.env });
+    const { warnings } = stopAudit(root, { env: process.env, payload });
     for (const w of warnings) process.stderr.write(`adlc-stop: ${w}
 `);
   } catch {

@@ -13,6 +13,7 @@ export const TRUST_ROOT_RAILS = [
   '.booster', '.booster/**', '.env.local', '.env.local*',
 ];
 export const MUTATING_TOOL_HINTS = ['write', 'edit', 'replace', 'patch', 'create', 'delete', 'remove', 'rename', 'move', 'apply', 'insert', 'append', 'modify'];
+export const NON_FS_UI_TOOL_NAMES = new Set(['updatesteps', 'todowrite', 'taskboundary', 'enterplanmode', 'exitplanmode']);
 export const PURE_READS = new Set([
   'read', 'readfile', 'readlints', 'grep', 'grepsearch', 'glob', 'globsearch', 'codebasesearch', 'semanticsearch',
   'filesearch', 'list', 'listdir', 'ls', 'cat', 'view', 'viewfile', 'webfetch', 'websearch', 'fetch', 'fetchrules',
@@ -117,6 +118,11 @@ export function hasMutatingPayloadDeep(args, depth = 0) {
     if (v && typeof v === 'object' && hasMutatingPayloadDeep(v, depth + 1)) return true;
   }
   return false;
+}
+
+export function isNonFsUiTool(name, args = null) {
+  return NON_FS_UI_TOOL_NAMES.has(normalizeToolName(name)) &&
+    !hasMutatingPayloadDeep(args) && !hasCommandLineArgs(args) && !hasCodeExecutionArgs(args);
 }
 
 export function classifyTool(name, args = null) {

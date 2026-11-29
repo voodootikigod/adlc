@@ -26,7 +26,8 @@ Note the binary is `adlc-prosecute` (registry `binName`) but it dispatches as `a
 ## Usage
 
 ```sh
-adlc-prosecute --input <passes.json> --ticket id [--target label] [--revision rev] [--dir .adlc] [--json]
+adlc prosecute --input <passes.json> --ticket id [--target label] [--revision rev] [--dir .adlc] [--json]
+adlc prosecute verify-repro --input <findings.json> [--cwd <dir>] [--json]
 ```
 
 | Flag | Description |
@@ -37,6 +38,7 @@ adlc-prosecute --input <passes.json> --ticket id [--target label] [--revision re
 | `--revision rev` | Reviewed revision string; defaults to `git-worktree:<hash>`. |
 | `--dir path` | Ledger directory (default `.adlc`). |
 | `--json` | Machine-readable result. |
+| `verify-repro` | Subcommand that executes finding reproduction commands against `--cwd` to verify or kill prosecutor findings deterministically. |
 | `--help` | Show usage and exit 0. |
 
 Evidence files (transcript, prompt, inputs) that resolve inside the worktree must live under

@@ -2,7 +2,7 @@
 /**
  * model-router — Deterministic per-ticket model assignment (ADLC D1).
  *
- * Usage: model-router [--tickets <path>] [--ticket <id>] [--floor <number>] [--json]
+ * Usage: model-router [--tickets <path>] [--ticket <id>] [--floor <number>] [--root <dir>] [--json]
  */
 
 import { parseArgs, pass, gateFail, opError, printJson } from '@adlc/core';
@@ -37,6 +37,7 @@ function parseFlags(argv) {
         tickets: { type: 'string' },
         ticket: { type: 'string' },
         floor: { type: 'string' },
+        root: { type: 'string' },
         json: { type: 'boolean', default: false },
       },
     }).values;
@@ -57,6 +58,10 @@ if (values.ticket !== undefined && values.ticket.trim() === '') {
   opError('--ticket requires a non-empty ticket id');
 }
 
+if (values.root !== undefined && values.root.trim() === '') {
+  opError('--root requires a non-empty directory path');
+}
+
 // (0, 1] only. `--floor 0` used to be accepted and silently disabled the P3
 // gate — every ticket set exited 0 and unrailed tickets left frontier (#697).
 const floor = values.floor !== undefined ? parseFloor(values.floor) : DEFAULT_FLOOR;
@@ -72,6 +77,7 @@ try {
     ticketsPath: values.tickets,
     floor,
     ticketId: values.ticket,
+    ...(values.root !== undefined ? { root: values.root } : {}),
   });
 } catch (err) {
   opError(err.message);

@@ -16,7 +16,10 @@ only after two consecutive dry passes with at least three distinct dry lenses.
 
 ```sh
 adlc-prosecute --input p5-passes.json --ticket T1 --dir .adlc --json
+adlc-prosecute verify-repro --input findings.json --cwd . --json
 ```
+
+`verify-repro` executes finding reproduction commands against the target checkout so unverifiable or stale findings can be killed deterministically before blocking merge. When invoking cross-model reviews via subscription CLIs without API keys, `@adlc/core` supports `ADLC_CLAUDE_CLI` and `ADLC_CODEX_CLI`.
 
 ## Input shape
 
@@ -101,7 +104,10 @@ only after two consecutive dry passes with at least three distinct dry lenses.
 
 ```sh
 adlc-prosecute --input p5-passes.json --ticket T1 --dir .adlc --json
+adlc-prosecute verify-repro --input findings.json --cwd . --json
 ```
+
+`verify-repro` executes finding reproduction commands against the target checkout so unverifiable or stale findings can be killed deterministically before blocking merge. When invoking cross-model reviews via subscription CLIs without API keys, `@adlc/core` supports `ADLC_CLAUDE_CLI` and `ADLC_CODEX_CLI`.
 
 ## Input shape
 

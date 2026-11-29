@@ -559,7 +559,7 @@ async function main() {
   if (MODE === 'preflight') return preflight();
   if (MODE === 'context') return context(input);
   if (MODE === 'flail') return flail(input);
-  if (MODE === 'manifest') return manifest();
+  if (MODE === 'manifest') return manifest(input);
   if (MODE === 'review') return review(input);
   if (MODE === 'rails') return rails(input);
   if (MODE === 'buildgate') return buildgate(input);
@@ -794,8 +794,27 @@ function flail(input) {
 // recorded before ADLC_MANIFEST_KEY was ever adopted) without weakening detection
 // of real tampering: a missing sig after the first signed entry, or any invalid
 // sig, still trips this warning. See packages/gate-manifest/lib/verify.mjs.
-function manifest() {
+function manifest(input = {}) {
   if (!existsSync(join('.adlc', 'manifest.jsonl')) && !existsSync(join('.adlc', 'manifest.d'))) return; // nothing recorded yet
+  const tp = input?.transcript_path ?? input?.transcriptPath;
+  if (typeof tp === 'string' && tp.trim() !== '') {
+    try {
+      const ticketId = resolveActiveTicketIdAdvisory();
+      runAdlc(
+        [
+          'gate-manifest',
+          'record-session-usage',
+          '--transcript',
+          tp.trim(),
+          ...(lastKnownSessionId ? ['--session-id', lastKnownSessionId] : []),
+          ...(ticketId ? ['--ticket', ticketId] : []),
+        ],
+        { keyed: true }
+      );
+    } catch {
+      /* advisory telemetry must never block Stop manifest audit */
+    }
+  }
   const r = runAdlc(['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], { keyed: true });
   if (!r) return emitUntrustedAdlc('gate-manifest verify');
   if (!r.stdout) return;

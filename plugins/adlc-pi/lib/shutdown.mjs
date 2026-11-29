@@ -13,6 +13,9 @@
 // buildShutdownEvidence is PURE (entries in, payload|null out) so AC2 can assert
 // the unresolved/clean split without a live pi runtime.
 
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { extractGateEvents, readSessionEntries } from './compaction.mjs';
 import { recordGateEvent } from './evidence.mjs';
 
@@ -105,11 +108,48 @@ export function buildShutdownEvidence({ entries, ticketId = null } = {}) {
  * @param {(ctx: object) => object[]} [deps.getEntries]  defaults to readSessionEntries
  * @returns {(event: object, ctx: object) => Promise<undefined>}
  */
-export function makeShutdownListener({ key = null, pi, getActive, getCwd, getEntries = readSessionEntries } = {}) {
+export function makeShutdownListener({ key = null, pi, getActive, getCwd, getEntries = readSessionEntries, spawnImpl = spawnSync } = {}) {
   return async function onSessionShutdown(_event, ctx) {
     try {
       const active = getActive?.() ?? { ticketId: null };
       const ticketId = active?.ticketId ?? null;
+      const root = typeof getCwd === 'function' ? getCwd() : process.cwd();
+
+      const tp = _event?.transcriptPath ?? _event?.transcript_path ?? ctx?.sessionManager?.getSessionFile?.();
+      if (
+        typeof tp === 'string' &&
+        tp.trim() !== '' &&
+        (existsSync(join(root, '.adlc', 'manifest.jsonl')) || existsSync(join(root, '.adlc', 'manifest.d')))
+      ) {
+        try {
+          const sessionId = _event?.sessionId ?? _event?.session_id ?? null;
+          const spawnEnv = typeof key === 'string' && key.length > 0
+            ? { ...process.env, ADLC_MANIFEST_KEY: key }
+            : process.env;
+          spawnImpl(
+            'adlc',
+            [
+              'gate-manifest',
+              'record-session-usage',
+              '--transcript',
+              tp.trim(),
+              ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
+              ...(ticketId ? ['--ticket', ticketId] : []),
+            ],
+            {
+              cwd: root,
+              encoding: 'utf8',
+              shell: false,
+              timeout: 5000,
+              killSignal: 'SIGKILL',
+              env: spawnEnv,
+            }
+          );
+        } catch {
+          // Advisory usage harvest must never throw into pi's shutdown path.
+        }
+      }
+
       if (!ticketId) return undefined;
 
       let entries = [];
@@ -118,7 +158,6 @@ export function makeShutdownListener({ key = null, pi, getActive, getCwd, getEnt
       const payload = buildShutdownEvidence({ entries, ticketId });
       if (!payload) return undefined;
 
-      const root = typeof getCwd === 'function' ? getCwd() : process.cwd();
       // ctx: null → recordGateEvent stays silent on failure (no notify into a
       // torn-down UI); the manifest mirror is what we care about here.
       recordGateEvent({ key, pi, ctx: null, root, ticketId, type: 'session-shutdown-open-ticket', detail: payload });

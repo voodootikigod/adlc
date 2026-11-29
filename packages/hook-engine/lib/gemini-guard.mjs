@@ -10,7 +10,7 @@ import { canonicalizePath as canonPath, extractAllToolWorkdirs, extractToolWorkd
 import { detectTicketStore } from '@adlc/tickets';
 import { resolveActiveTicketId } from './pretool.mjs';
 import { flailMessage, resolveTranscriptPath, parseTranscriptSteps, parseTranscriptRecords } from './flail-transcript.mjs';
-import { TRUST_ROOT_RAILS, classifyTool, isShellTool, hasCommandLineArgs, hasCodeExecutionArgs, extractCommandString, isCaseInsensitiveFs, isSecretStatePath, isTrustRootOrSecretPath, isUnauthorizedWorkspaceEscape, isTrustRootSecretAccess, hasShellTrustRootSecretAccess, hasShellSymlinkOrSecretEscape, isReadonlyCommand, isVerificationCommand, resolveUserHome } from './command-verify.mjs';
+import { TRUST_ROOT_RAILS, classifyTool, isNonFsUiTool, isShellTool, hasCommandLineArgs, hasCodeExecutionArgs, extractCommandString, isCaseInsensitiveFs, isSecretStatePath, isTrustRootOrSecretPath, isUnauthorizedWorkspaceEscape, isTrustRootSecretAccess, hasShellTrustRootSecretAccess, hasShellSymlinkOrSecretEscape, isReadonlyCommand, isVerificationCommand, resolveUserHome } from './command-verify.mjs';
 import { checkBuildGate, checkFlail, createPersistentTracker, resolveSessionId, getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey } from './session-tracker.mjs';
 import { evaluateGeminiStop, sanitizeField, sanitizeGlobList } from './gemini-stop-verify.mjs';
 
@@ -277,6 +277,10 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
       if (hasCommandLineArgs(args)) return enforcing ? forceAsk('recognized shell tool has unparseable command arguments', env) : pass();
     }
     if (!paths.length) {
+      if (isNonFsUiTool(tool, args)) {
+        const active = wsRoot ? resolveActiveTicketId(wsRoot, env) : { id: null, conflict: false };
+        if (!active.id && !active.conflict) return pass();
+      }
       if (cls === 'other') return enforcing && (hasPathLikeArgs(args) || hasCommandLineArgs(args) || hasCodeExecutionArgs(args)) ? deny(`unclassified tool "${tool}" has uninspectable arguments — failing closed`) : pass();
       return enforcing ? deny(`mutating tool "${tool}" exposed no inspectable target path — failing closed`) : pass();
     }
@@ -297,7 +301,8 @@ export function runFromStdin(raw, envArg = process.env) {
   const cmdCwd = extractCwdFromArgs(args);
   const cmdCwdRoot = cmdCwd && isAbsolute(cmdCwd) ? findAdlcRoot(cmdCwd, env) : null;
   const pathRoots = new Set();
-  for (const p of extractFilePaths(payload)) { const { abs } = anchorPath(p, payload, env); if (abs) { const r = findAdlcRoot(abs, env); if (r) pathRoots.add(r); } }
+  const extractedPaths = extractFilePaths(payload);
+  for (const p of extractedPaths) { const { abs } = anchorPath(p, payload, env); if (abs) { const r = findAdlcRoot(abs, env); if (r) pathRoots.add(r); } }
   const roots = new Set(cmdCwdRoot ? [cmdCwdRoot, ...pathRoots] : (pathRoots.size ? [...pathRoots] : [wsRoot].filter(Boolean)));
   const tp = resolveTranscriptPath({ payload, conversationId: sid, env });
   if (!roots.size && tp) {
@@ -306,7 +311,8 @@ export function runFromStdin(raw, envArg = process.env) {
   }
   const isShell = isShellTool(toolName, args); const cmd = extractCommandString(args);
   const verTarget = cmdCwdRoot ?? wsRoot ?? [...roots][0] ?? process.cwd();
-  const isMut = isShell ? (!isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwd && isAbsolute(cmdCwd) ? cmdCwd : verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args })) : cls !== 'readonly';
+  const isUnboundNonFsUi = !extractedPaths.length && isNonFsUiTool(toolName, args) && [...roots].every((r) => { const a = resolveActiveTicketId(r, env); return !a.id && !a.conflict; });
+  const isMut = isShell ? (!isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwd && isAbsolute(cmdCwd) ? cmdCwd : verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args })) : (isUnboundNonFsUi ? false : cls !== 'readonly');
   for (const r of roots) {
     const tr = createPersistentTracker(r, env); trackerCache.set(r, tr);
     tr.recordToolCall(sid, { isMutating: isMut }); if (tp) tr.recordTranscript(sid, tp);

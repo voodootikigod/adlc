@@ -277,6 +277,7 @@ function toolName(payload) {
 // this plugin ships); `todo_write`/`fetch` are common pathless planning/read
 // tools with no file-mutation argument in their contract.
 const NON_MUTATING_TOOL_NAMES = new Set(['adlc_gate', 'adlc_prosecute', 'todo_write', 'fetch']);
+const NON_FS_UI_TOOL_NAMES = new Set(['update_steps', 'todo_write', 'task_boundary', 'enter_plan_mode', 'exit_plan_mode']);
 
 function isShellToolName(name) {
   return /(^|\.)(bash|shell|exec|exec_command|run_command|run_shell_command|run_terminal_cmd|write_stdin)$/i.test(String(name));
@@ -643,6 +644,16 @@ for (const nr of nestedRoots) {
 }
 
 if (!primaryState.active && nestedStates.size === 0) {
+  if (
+    !shellTool &&
+    structuredTargets.length === 0 &&
+    !hasShellWorkdirConflict(payload, toolCwd) &&
+    NON_FS_UI_TOOL_NAMES.has(String(toolName(payload)).trim().toLowerCase()) &&
+    primaryState.reason === 'no-ticket' &&
+    [...allNestedStates.values()].every((st) => st.reason === 'no-ticket')
+  ) {
+    process.exit(0);
+  }
   if (explicitEnforcement === '1') {
     for (const st of allNestedStates.values()) {
       if (st.reason === 'no-ticket') fail('ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved');

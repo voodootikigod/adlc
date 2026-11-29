@@ -1194,6 +1194,7 @@ function toolName(payload) {
   return payload.tool_name ?? payload.toolName ?? payload.tool ?? payload.name ?? payload.recipient_name ?? "";
 }
 var NON_MUTATING_TOOL_NAMES = /* @__PURE__ */ new Set(["adlc_gate", "adlc_prosecute", "todo_write", "fetch"]);
+var NON_FS_UI_TOOL_NAMES = /* @__PURE__ */ new Set(["update_steps", "todo_write", "task_boundary", "enter_plan_mode", "exit_plan_mode"]);
 function isShellToolName(name) {
   return /(^|\.)(bash|shell|exec|exec_command|run_command|run_shell_command|run_terminal_cmd|write_stdin)$/i.test(String(name));
 }
@@ -1477,6 +1478,9 @@ async function main() {
     if (st.active) nestedStates.set(nr, st);
   }
   if (!primaryState.active && nestedStates.size === 0) {
+    if (!shellTool && structuredTargets.length === 0 && !hasShellWorkdirConflict(payload, toolCwd) && NON_FS_UI_TOOL_NAMES.has(String(toolName(payload)).trim().toLowerCase()) && primaryState.reason === "no-ticket" && [...allNestedStates.values()].every((st) => st.reason === "no-ticket")) {
+      process.exit(0);
+    }
     if (explicitEnforcement === "1") {
       for (const st of allNestedStates.values()) {
         if (st.reason === "no-ticket") fail2("ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved");

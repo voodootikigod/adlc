@@ -81,9 +81,29 @@ export function checkPreflight(root, { spawnImpl = spawnSync, env = process.env 
  * session.idle audit: is the gate-evidence chain intact? Advisory only.
  * Returns { ok, skipped, warning }.
  */
-export function auditGateManifest(root, { spawnImpl = spawnSync } = {}) {
+export function auditGateManifest(
+  root,
+  { spawnImpl = spawnSync, transcriptPath = null, sessionId = null, ticketId = null } = {}
+) {
   if (!existsSync(join(root, '.adlc', 'manifest.jsonl')) && !existsSync(join(root, '.adlc', 'manifest.d'))) {
     return { ok: true, skipped: true, warning: null }; // nothing recorded yet → no-op
+  }
+  if (typeof transcriptPath === 'string' && transcriptPath.trim() !== '') {
+    try {
+      run(
+        spawnImpl,
+        'adlc',
+        [
+          'gate-manifest',
+          'record-session-usage',
+          '--transcript',
+          transcriptPath.trim(),
+          ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
+          ...(typeof ticketId === 'string' && ticketId.trim() ? ['--ticket', ticketId.trim()] : []),
+        ],
+        root
+      );
+    } catch { /* advisory telemetry must never block idle audit */ }
   }
   // --allow-legacy-unsigned tolerates a repo's honest pre-signing history
   // without weakening detection of real tampering — see
