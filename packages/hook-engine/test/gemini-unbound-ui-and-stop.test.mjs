@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isNonFsUiTool, NON_FS_UI_TOOL_NAMES } from '../lib/command-verify.mjs';
 import { decide, onStop } from '../lib/gemini-guard.mjs';
+import { harvestStopUsage } from '../lib/gemini-stop-verify.mjs';
 import { record } from '@adlc/gate-manifest/lib/record.mjs';
 
 function makeRepo(t, { withTicket = false, withManifest = false } = {}) {
@@ -70,6 +71,8 @@ describe('hook-engine gemini unbound non-FS UI relief and stop usage harvest', (
 
     const noTp = onStop({ cwd: root, sessionId: 's-no-tp' }, { env });
     assert.equal(noTp.decision, 'stop');
+    assert.doesNotThrow(() => harvestStopUsage(null, tp, 's-null-root', null, env));
+    assert.doesNotThrow(() => harvestStopUsage(root, null, 's-null-tp', null, env));
 
     const withTp = onStop({ cwd: root, sessionId: 's-with-tp', transcriptPath: tp }, { env });
     assert.equal(withTp.decision, 'stop');

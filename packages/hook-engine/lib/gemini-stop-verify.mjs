@@ -86,7 +86,7 @@ function checkTranscriptIntegrity(transcriptPath, tracker, sessionID, cont) {
   return null;
 }
 
-function harvestStopUsage(root, tp, sid, ticketId, env) {
+export function harvestStopUsage(root, tp, sid, ticketId, env) {
   if (!root || typeof tp !== 'string' || !tp.trim()) return;
   const adlcDir = join(root, '.adlc');
   if (!existsSync(join(adlcDir, 'manifest.jsonl')) && !existsSync(join(adlcDir, 'manifest.d'))) return;
