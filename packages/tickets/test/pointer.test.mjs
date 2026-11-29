@@ -27,11 +27,8 @@ import { LegacyTicketStore } from '../lib/stores/legacy.mjs';
 // suite runs on the package's declared floor (engines.node >=18).
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 
-/** Every generated harness copy of the pointer module. Byte-identical by contract. */
-const GENERATED_READERS = [
-  'plugins/adlc-claude-code/hooks/generated-active-ticket.mjs',
-  'plugins/adlc-herdr/lib/generated-active-ticket.mjs',
-];
+/** Every generated harness copy of the pointer module (all plugins now import @adlc/tickets or compile via build-hooks.mjs). */
+const GENERATED_READERS = [];
 
 const TICKET = { id: 'T1', title: 'Pointer fixture', rails: ['test/**'] };
 const OTHER = { id: 'T2', title: 'Other fixture' };

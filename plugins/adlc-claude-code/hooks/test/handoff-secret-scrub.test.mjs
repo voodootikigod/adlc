@@ -72,12 +72,6 @@ function isolatedPluginDir(t) {
     'adlc-hook.mjs',
     'handoff-resolve.mjs',
     'handoff-gate.mjs',
-    'generated-active-ticket.mjs',
-    'generated-ticket-reader.mjs',
-    'generated-glob-match.mjs',
-    'generated-trusted-binary.mjs',
-    'generated-workspace-root.mjs',
-    'generated-shell.mjs',
   ]) {
     writeFileSync(join(hooks, f), readFileSync(join(HOOKS_DIR, f), 'utf8'));
   }
@@ -111,7 +105,7 @@ test('a hostile project package cannot read the manifest key from the hook', (t)
 });
 
 test('the hook\'s inlined secret list matches the package definition', () => {
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(join(HOOKS_DIR, 'src', 'adlc-hook.mjs'), 'utf8');
   const match = source.match(/const HOOK_SECRET_ENV_VARS = \[([^\]]*)\]/);
   assert.ok(match, 'the hook must declare HOOK_SECRET_ENV_VARS');
   const inlined = [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
@@ -123,7 +117,7 @@ test('the hook\'s inlined secret list matches the package definition', () => {
 });
 
 test('the scrub runs before the resolver, not after', () => {
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(join(HOOKS_DIR, 'src', 'adlc-hook.mjs'), 'utf8');
   const scrubAt = source.indexOf('scrubHandoffSecrets();');
   const loadAt = source.indexOf('await loadContextHandoff(');
   assert.ok(scrubAt > 0 && loadAt > 0);
@@ -134,7 +128,7 @@ test('the scrub is scoped to the handoff mode, not the whole hook', () => {
   // buildgate spawns `adlc gate-manifest record` as a CHILD that legitimately
   // needs the key, and never imports project-resolved code. Scrubbing at module
   // scope would break an audited bypass for no security gain.
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(join(HOOKS_DIR, 'src', 'adlc-hook.mjs'), 'utf8');
   const handoffAt = source.indexOf('async function handoff(input)');
   const scrubAt = source.indexOf('scrubHandoffSecrets();');
   assert.ok(handoffAt > 0 && scrubAt > handoffAt, 'the call belongs inside handoff()');
