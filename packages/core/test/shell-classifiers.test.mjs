@@ -12,7 +12,7 @@ import {
   shellIsPositivelyReadOnly,
 } from '../lib/shell.mjs';
 import * as copilotShell from '../../../plugins/adlc-copilot/hooks/adlc-rails-guard.mjs';
-import * as codexShell from '../../../plugins/adlc-codex/hooks/generated-shell.mjs';
+import * as codexShell from '../../../plugins/adlc-codex/hooks/adlc-rails-guard.mjs';
 
 test('shellHasOpaqueMutation flags subshells, dot-source, and inline interpreters while allowing ./script.sh', () => {
   // Subshells

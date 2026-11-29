@@ -214,7 +214,7 @@ test('MAX_SCAN_BYTES is exactly 8 MiB, matching DEFAULT_BYTES_THRESHOLD (Round-9
   // actual value, so an off-by-one drift there is invisible to it. Pin the
   // exact value directly.
   const src = readFileSync(HOOK, 'utf8');
-  const scan = src.match(/const MAX_SCAN_BYTES = ([^;]+);/);
+  const scan = src.match(/(?:const|var) MAX_SCAN_BYTES = ([^;]+);/);
   assert.ok(scan, 'scan-window constant present');
   const scanBytes = Function(`"use strict"; return (${scan[1]});`)();
   assert.equal(scanBytes, 8 * 1024 * 1024);

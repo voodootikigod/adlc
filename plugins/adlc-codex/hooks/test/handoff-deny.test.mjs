@@ -343,11 +343,6 @@ test('the direct-execution guard survives a path containing a space', (t) => {
     'adlc-handoff-gate.mjs',
     'handoff-resolve.mjs',
     'adlc-build-gate.mjs',
-    'generated-active-ticket.mjs',
-    'generated-ticket-reader.mjs',
-    'generated-glob-match.mjs',
-    'generated-trusted-binary.mjs',
-    'generated-workspace-root.mjs',
   ]) {
     copyFileSync(join(HOOKS_DIR, f), join(copyDir, f));
   }
@@ -763,7 +758,7 @@ test('recoveryDiagnostic degrades to the no-safe-session-id message when session
 });
 
 test('the top-level crash handler appends recoveryDiagnostic(lastKnownSessionId), not a bare error message (Round-5 Finding 4, source pin)', () => {
-  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'adlc-handoff-gate.mjs'), 'utf8');
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'adlc-handoff-gate.mjs'), 'utf8');
   assert.match(source, /let lastKnownSessionId = null;/);
   assert.match(source, /lastKnownSessionId = sessionId;/);
   assert.match(

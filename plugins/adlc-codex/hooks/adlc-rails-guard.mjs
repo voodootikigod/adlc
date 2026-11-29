@@ -1,112 +1,2382 @@
 #!/usr/bin/env node
-// Shell classification and path-extraction functions are imported from
-// ./generated-shell.mjs (generated from packages/core/lib/shell.mjs by
-// scripts/ticket-readers/generate.mjs) so this hook runs standalone without
-// resolving @adlc/core from node_modules at runtime.
-import { existsSync } from 'node:fs';
-import { isAbsolute, relative, resolve, dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { loadTicketStoreReadOnly } from './generated-ticket-reader.mjs';
-import { resolveRailPath } from './generated-railpath.mjs';
-import {
-  canonicalizePath,
-  findInnermostCheckoutRoot,
-  inspectGitCheckout,
-  preferInnermostCheckout,
-  isPathInside,
-  extractAllToolWorkdirs,
-  hasConflictingToolWorkdirs,
-} from './generated-workspace-root.mjs';
-import {
-  resolveActiveTicketId as resolveActiveTicketIdCanonical,
-  resolveActiveTicketAgainst,
-} from './generated-active-ticket.mjs';
-import {
-  collectPatchPaths,
-  shellTokens,
-  looksPathLike,
-  looksBarePathLike,
-  keyValuePath,
-  hasUnquotedFileRedirect,
-  shellHasMutation,
-  shellHasOpaqueMutation,
-  shellIsPositivelyReadOnly,
-  shellHasWriteOption,
-  shellChangesCwd,
-  shellHasExpansion,
-  collectShellPaths,
-  classifyShellCommand,
-} from './generated-shell.mjs';
-import {
-  toolNameOf,
-  isRecoveryEligibleToolName,
-  isBareInspectionPwd,
-  matchRecoveryCommand,
-  resolveTrustedBinary,
-  recordRecoveryUnderBand,
-  resolveHandoffSessionIdLocal,
-} from './adlc-handoff-gate.mjs';
-import { resolveContextHandoffEntry } from './handoff-resolve.mjs';
 
-export {
-  collectPatchPaths,
-  shellTokens,
-  looksPathLike,
-  looksBarePathLike,
-  keyValuePath,
-  hasUnquotedFileRedirect,
-  shellHasMutation,
-  shellHasOpaqueMutation,
-  shellIsPositivelyReadOnly,
-  shellHasWriteOption,
-  shellChangesCwd,
-  shellHasExpansion,
-  collectShellPaths,
-  classifyShellCommand,
-} from './generated-shell.mjs';
+// plugins/adlc-codex/hooks/src/adlc-rails-guard.mjs
+import { existsSync as existsSync6 } from "node:fs";
+import { isAbsolute as isAbsolute7, relative as relative5, resolve as resolve4, dirname as dirname8, join as join9 } from "node:path";
+import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL4 } from "node:url";
 
-function fail(message) {
+// scripts/ticket-readers/read-only-loader.mjs
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, openSync, fstatSync, readSync, closeSync, opendirSync, constants as fsConstants } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+var MAX_STORE_FILE_BYTES = 8 * 1024 * 1024;
+var MAX_STORE_TOTAL_BYTES = 64 * 1024 * 1024;
+var MAX_STORE_ENTRIES = 1e5;
+function readStoreFileBounded(path, max = MAX_STORE_FILE_BYTES, readImpl = readSync) {
+  let fd;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+  } catch (error) {
+    throw new Error(`cannot open ${path}: ${error.message}`);
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+    if (stat.size > max) throw new Error(`${path} exceeds the ${max}-byte read cap`);
+    const buf = Buffer.allocUnsafe(stat.size);
+    let read = 0;
+    while (read < stat.size) {
+      const n = readImpl(fd, buf, read, stat.size - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    return buf.toString("utf8", 0, read);
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+    }
+  }
+}
+function readdirEntriesBounded(path, max = MAX_STORE_ENTRIES) {
+  let dir;
+  try {
+    dir = opendirSync(path);
+  } catch (error) {
+    throw new Error(`cannot open directory ${path}: ${error.message}`);
+  }
+  try {
+    const entries = [];
+    for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+      if (entries.length >= max) throw new Error(`ticket store directory ${path} exceeds ${max} entries`);
+      entries.push(entry);
+    }
+    return entries;
+  } finally {
+    try {
+      dir.closeSync();
+    } catch {
+    }
+  }
+}
+function addBounded(total, bytes, max) {
+  const next = total + bytes;
+  if (next > max) throw new Error(`ticket store exceeds the ${max}-byte aggregate cap`);
+  return next;
+}
+var ACTIVE_MANIFEST = { format: "adlc-ticket-directory", version: 1 };
+var TICKET_DOMAIN = "adlc:ticket:v1\0";
+var STORE_DOMAIN = "adlc:active-store:v1\0";
+var compare = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+var sha256 = (value) => createHash("sha256").update(value).digest("hex");
+var normalize = (value) => {
+  if (Array.isArray(value)) return value.map(normalize);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort(compare).map((key) => [key, normalize(value[key])]));
+  if (typeof value === "number" && !Number.isFinite(value)) throw new Error("ticket store contains a non-finite number");
+  if (value === void 0 || typeof value === "function" || typeof value === "symbol") throw new Error("ticket store contains a non-JSON value");
+  return value;
+};
+var canonicalJson = (value) => JSON.stringify(normalize(value));
+var ticketHash = (ticket) => sha256(TICKET_DOMAIN + canonicalJson(ticket));
+var ticketFilename = (id) => {
+  const slug = id.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/g, "") || "ticket";
+  return `${slug}--${sha256(Buffer.from(id, "utf8"))}.json`;
+};
+var storeHash = (tickets) => sha256(STORE_DOMAIN + canonicalJson(tickets.map((ticket) => [ticket.id, ticketHash(ticket)]).sort(([a], [b]) => compare(a, b))));
+function validate(tickets) {
+  if (!Array.isArray(tickets)) throw new Error("ticket store must contain a tickets array");
+  const errors = [];
+  const byId = /* @__PURE__ */ new Map();
+  for (const ticket of tickets) {
+    if (!ticket || typeof ticket !== "object" || Array.isArray(ticket)) {
+      errors.push("ticket is not an object");
+      continue;
+    }
+    if (typeof ticket.id !== "string" || !ticket.id) errors.push("ticket missing string id");
+    if (typeof ticket.title !== "string" || !ticket.title) errors.push(`${ticket.id ?? "?"}: missing string title`);
+    for (const field of ["scope", "rails"]) if (ticket[field] !== void 0 && (!Array.isArray(ticket[field]) || ticket[field].some((item) => typeof item !== "string"))) errors.push(`${ticket.id ?? "?"}: ${field} must be an array of strings`);
+    if (ticket.edges !== void 0 && (!Array.isArray(ticket.edges) || ticket.edges.some((edge) => !edge || typeof edge !== "object" || typeof edge.to !== "string" || !edge.to))) errors.push(`${ticket.id ?? "?"}: edges must contain string targets`);
+    if (typeof ticket.id === "string") {
+      if (byId.has(ticket.id)) errors.push(`duplicate ticket id: ${ticket.id}`);
+      byId.set(ticket.id, ticket);
+    }
+  }
+  for (const ticket of tickets) for (const edge of ticket?.edges ?? []) if (!byId.has(edge.to)) errors.push(`${ticket.id}: edge to unknown ticket ${edge.to}`);
+  const visiting = /* @__PURE__ */ new Set();
+  const visited = /* @__PURE__ */ new Set();
+  const visit = (id) => {
+    if (visiting.has(id)) {
+      errors.push(`cycle in ticket DAG at ${id}`);
+      return;
+    }
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const edge of byId.get(id)?.edges ?? []) visit(edge.to);
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const id of byId.keys()) visit(id);
+  if (errors.length) throw new Error(`ticket store validation failed: ${errors.join("; ")}`);
+}
+function snapshot(backend, tickets) {
+  validate(tickets);
+  const copies = tickets.map((ticket) => Object.freeze(structuredClone(ticket))).sort((a, b) => compare(a.id, b.id));
+  const ticketHashes = Object.freeze(Object.fromEntries(copies.map((ticket) => [ticket.id, ticketHash(ticket)])));
+  const byId = new Map(copies.map((ticket) => [ticket.id, ticket]));
+  return Object.freeze({
+    backend,
+    formatVersion: backend === "legacy" ? 0 : 1,
+    tickets: Object.freeze(copies),
+    ticketHashes,
+    hash: storeHash(copies),
+    get: (id) => byId.get(id)
+  });
+}
+function loadLegacy(path) {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`${path} must be a non-symlink file`);
+  const parent = lstatSync(dirname(path));
+  if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname(path)} must be a non-symlink directory`);
+  let parsed;
+  try {
+    parsed = JSON.parse(readStoreFileBounded(path));
+  } catch (error) {
+    throw new Error(`cannot parse ${path}: ${error.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.tickets)) throw new Error(`${path} is not a legacy ticket envelope`);
+  return snapshot("legacy", parsed.tickets);
+}
+function loadDirectory(path) {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${path} must be a non-symlink directory`);
+  const parent = lstatSync(dirname(path));
+  if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname(path)} must be a non-symlink directory`);
+  let manifest;
+  try {
+    manifest = JSON.parse(readStoreFileBounded(join(path, ".store.json")));
+  } catch (error) {
+    throw new Error(`cannot read ${path}/.store.json: ${error.message}`);
+  }
+  if (canonicalJson(manifest) !== canonicalJson(ACTIVE_MANIFEST)) throw new Error(`${path} has an unsupported store manifest`);
+  const tickets = [];
+  const lower = /* @__PURE__ */ new Set();
+  let totalBytes = 0;
+  for (const entry of readdirEntriesBounded(path)) {
+    if (entry.name === ".store.json") continue;
+    if (!entry.isFile() || !entry.name.endsWith(".json")) throw new Error(`unrecognized ticket-store entry: ${entry.name}`);
+    if (lower.has(entry.name.toLowerCase())) throw new Error(`case-insensitive shard collision: ${entry.name}`);
+    lower.add(entry.name.toLowerCase());
+    let raw;
+    try {
+      raw = readStoreFileBounded(join(path, entry.name));
+    } catch (error) {
+      throw new Error(`cannot parse shard ${entry.name}: ${error.message}`);
+    }
+    totalBytes = addBounded(totalBytes, Buffer.byteLength(raw, "utf8"), MAX_STORE_TOTAL_BYTES);
+    let ticket;
+    try {
+      ticket = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(`cannot parse shard ${entry.name}: ${error.message}`);
+    }
+    if (!ticket || typeof ticket.id !== "string" || entry.name !== ticketFilename(ticket.id)) throw new Error(`shard filename does not match ticket id: ${entry.name}`);
+    tickets.push(ticket);
+  }
+  return snapshot("directory", tickets);
+}
+function ticketStoreExists(root = ".", env = process.env) {
+  const override = env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS;
+  if (override) return existsSync(isAbsolute(override) ? override : join(root, override));
+  return existsSync(join(root, ".adlc/tickets.json")) || existsSync(join(root, ".adlc/tickets/.store.json"));
+}
+function loadTicketStoreReadOnly({ root = ".", env = process.env } = {}) {
+  const override = env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS;
+  if (override) {
+    const path = isAbsolute(override) ? override : join(root, override);
+    return path.endsWith(".json") ? loadLegacy(path) : loadDirectory(path);
+  }
+  const legacy = join(root, ".adlc/tickets.json");
+  const directory = join(root, ".adlc/tickets");
+  const hasLegacy = existsSync(legacy);
+  const hasDirectory = existsSync(join(directory, ".store.json"));
+  if (hasLegacy === hasDirectory) throw new Error(hasLegacy ? "both legacy and directory ticket stores exist" : "no supported ticket store found");
+  return hasLegacy ? loadLegacy(legacy) : loadDirectory(directory);
+}
+
+// packages/core/lib/railpath.mjs
+import { lstatSync as lstatSync2, readlinkSync, realpathSync as realpathSync2 } from "node:fs";
+import { isAbsolute as isAbsolute2, join as join2, parse, relative } from "node:path";
+var MAX_SYMLINK_HOPS = 40;
+function realpathOr(p) {
+  try {
+    return realpathSync2(p);
+  } catch {
+    return p;
+  }
+}
+function segmentsOf(p) {
+  return p.replace(/^[A-Za-z]:[\\/]?/, "").split(/[\\/]+/).filter(Boolean);
+}
+function lstatOrNull(p) {
+  try {
+    return lstatSync2(p);
+  } catch {
+    return null;
+  }
+}
+function readlinkOrNull(p) {
+  try {
+    return readlinkSync(p);
+  } catch {
+    return null;
+  }
+}
+function walk(start, segments) {
+  const queue = [...segments];
+  let cur = start;
+  let exists = true;
+  let hops = 0;
+  while (queue.length > 0) {
+    const seg = queue.shift();
+    if (seg === ".") continue;
+    if (seg === "..") {
+      cur = join2(cur, "..");
+      continue;
+    }
+    const next = join2(cur, seg);
+    const st = exists ? lstatOrNull(next) : null;
+    if (st?.isSymbolicLink()) {
+      const target = ++hops > MAX_SYMLINK_HOPS ? null : readlinkOrNull(next);
+      if (target === null) return null;
+      if (isAbsolute2(target)) cur = parse(target).root;
+      queue.unshift(...segmentsOf(target));
+      continue;
+    }
+    if (!st) exists = false;
+    cur = next;
+  }
+  return cur;
+}
+function resolveRailPath(filePath, root) {
+  const realRoot = realpathOr(root);
+  const start = isAbsolute2(filePath) ? parse(filePath).root : realRoot;
+  const final = walk(start, segmentsOf(filePath)) ?? (isAbsolute2(filePath) ? filePath : join2(realRoot, filePath));
+  return relative(realRoot, final).split("\\").join("/");
+}
+
+// packages/core/lib/workspace-root.mjs
+import { existsSync as existsSync2, lstatSync as lstatSync3, readFileSync, readlinkSync as readlinkSync2, realpathSync as realpathSync3, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname as dirname2, isAbsolute as isAbsolute3, join as join3, relative as relative2, resolve } from "node:path";
+var GITDIR_POINTER_MAX_BYTES = 4096;
+var SHELL_WORKDIR_KEYS = Object.freeze([
+  "Cwd",
+  "cwd",
+  "dir_path",
+  "dirPath",
+  "working_directory",
+  "workingDirectory",
+  "working_dir",
+  "workingDir",
+  "workdir",
+  "workDir"
+]);
+var WORKDIR_CONTAINERS = Object.freeze([
+  "options",
+  "params",
+  "parameters",
+  "payload",
+  "input",
+  "tool_input",
+  "toolInput",
+  "args",
+  "arguments"
+]);
+function readSmallRegularFile(filePath) {
+  try {
+    const st = lstatSync3(filePath);
+    if (!st.isFile() || st.size > GITDIR_POINTER_MAX_BYTES) return null;
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+function extractAllToolWorkdirs(args) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return [];
+  const record = (
+    /** @type {Record<string, unknown>} */
+    args
+  );
+  const out = [];
+  const seenRaw = /* @__PURE__ */ new Set();
+  const pushVal = (val) => {
+    if (typeof val !== "string") return;
+    const trimmed2 = val.trim();
+    if (!trimmed2 || seenRaw.has(trimmed2)) return;
+    seenRaw.add(trimmed2);
+    out.push(trimmed2);
+  };
+  for (const key of SHELL_WORKDIR_KEYS) {
+    pushVal(record[key]);
+  }
+  for (const containerKey of WORKDIR_CONTAINERS) {
+    const nested = record[containerKey];
+    if (!nested || typeof nested !== "object" || Array.isArray(nested)) continue;
+    const nestedRecord = (
+      /** @type {Record<string, unknown>} */
+      nested
+    );
+    for (const key of SHELL_WORKDIR_KEYS) {
+      pushVal(nestedRecord[key]);
+    }
+  }
+  return out;
+}
+function hasConflictingToolWorkdirs(args, baseDir = process.cwd()) {
+  const candidates = extractAllToolWorkdirs(args);
+  if (candidates.length <= 1) return false;
+  const anchor = typeof baseDir === "string" && baseDir.trim() ? baseDir : process.cwd();
+  const resolved = new Set(
+    candidates.map((w) => canonicalizePath(isAbsolute3(w) ? w : resolve(anchor, w)))
+  );
+  return resolved.size > 1;
+}
+function canonicalizePath(targetPath) {
+  const abs = resolve(targetPath);
+  let cur = abs;
+  const pending = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (let guard = 0; guard < 64; guard += 1) {
+    try {
+      const realBase = realpathSync3(cur);
+      return pending.length === 0 ? realBase : join3(realBase, ...pending);
+    } catch {
+      if (seen.has(cur)) return abs;
+      seen.add(cur);
+      try {
+        if (lstatSync3(cur).isSymbolicLink()) {
+          cur = resolve(dirname2(cur), readlinkSync2(cur));
+          continue;
+        }
+      } catch {
+      }
+      const parent = dirname2(cur);
+      if (parent === cur) return pending.length === 0 ? cur : join3(cur, ...pending);
+      pending.unshift(basename(cur));
+      cur = parent;
+    }
+  }
+  return abs;
+}
+function isPathInside(childPath, parentPath) {
+  if (typeof childPath !== "string" || !childPath.trim()) return false;
+  if (typeof parentPath !== "string" || !parentPath.trim()) return false;
+  const rel = relative2(canonicalizePath(parentPath), canonicalizePath(childPath));
+  return rel === "" || !rel.startsWith("..") && !isAbsolute3(rel);
+}
+function inspectGitCheckout(dir) {
+  if (typeof dir !== "string" || !dir.trim()) return null;
+  const gitEntry = join3(dir, ".git");
+  let stats;
+  try {
+    stats = lstatSync3(gitEntry);
+  } catch {
+    return null;
+  }
+  if (stats.isDirectory()) {
+    if (!existsSync2(join3(gitEntry, "HEAD"))) return null;
+    const realGitDir = canonicalizePath(gitEntry);
+    return { kind: "repo", gitDir: realGitDir, commonGitDir: realGitDir };
+  }
+  if (!stats.isFile() || stats.size > GITDIR_POINTER_MAX_BYTES) return null;
+  let content;
+  try {
+    content = readFileSync(gitEntry, "utf8");
+  } catch {
+    return null;
+  }
+  const trimmed2 = content.trimStart();
+  if (!trimmed2.startsWith("gitdir:")) return null;
+  const firstLine = trimmed2.split(/\r?\n/, 1)[0];
+  const rawPtr = firstLine.slice("gitdir:".length).trim();
+  if (!rawPtr) return null;
+  const resolvedGitDir = resolve(dir, rawPtr);
+  try {
+    const realGitDir = realpathSync3(resolvedGitDir);
+    const realDir = realpathSync3(dir);
+    const backRaw = readSmallRegularFile(join3(realGitDir, "gitdir"));
+    const commonRaw = readSmallRegularFile(join3(realGitDir, "commondir"));
+    if (backRaw && commonRaw) {
+      const backTrimmed = backRaw.trim();
+      const commonTrimmed = commonRaw.trim();
+      if (backTrimmed && commonTrimmed) {
+        const realBackDir = realpathSync3(dirname2(resolve(realGitDir, backTrimmed)));
+        const realCommon = realpathSync3(resolve(realGitDir, commonTrimmed));
+        const realWorktrees = realpathSync3(join3(realCommon, "worktrees"));
+        const relWt = relative2(realWorktrees, realGitDir);
+        const underWorktrees = relWt !== "" && !relWt.startsWith("..") && !isAbsolute3(relWt);
+        if (realBackDir === realDir && underWorktrees && existsSync2(join3(realCommon, "HEAD"))) {
+          return { kind: "worktree", gitDir: realGitDir, commonGitDir: realCommon };
+        }
+      }
+      if (existsSync2(join3(realGitDir, "HEAD")) || existsSync2(join3(realGitDir, "commondir"))) {
+        return { kind: "gitfile", gitDir: realGitDir, commonGitDir: null };
+      }
+    }
+    if (existsSync2(join3(realGitDir, "HEAD")) || existsSync2(join3(realGitDir, "commondir"))) {
+      return { kind: "gitfile", gitDir: realGitDir, commonGitDir: null };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+function hasTicketStoreAt(dir, storeOverride = null) {
+  if (typeof dir !== "string" || !dir.trim()) return false;
+  if (typeof storeOverride === "string" && storeOverride.trim() && !isAbsolute3(storeOverride)) {
+    return existsSync2(join3(dir, storeOverride.trim()));
+  }
+  return existsSync2(join3(dir, ".adlc", "tickets", ".store.json")) || existsSync2(join3(dir, ".adlc", "tickets.json"));
+}
+function hasExternalAbsoluteStore(storeOverride) {
+  return typeof storeOverride === "string" && storeOverride.trim().length > 0 && isAbsolute3(storeOverride.trim()) && existsSync2(storeOverride.trim());
+}
+function findInnermostCheckoutRoot(startPath, options = {}) {
+  if (typeof startPath !== "string" || !startPath.trim()) return null;
+  const {
+    storeOverride = null,
+    homeDir = homedir(),
+    pluginDir = null,
+    rememberedRoots = null,
+    allowFileStart = false,
+    requireStore = true,
+    preserveSpelling = false
+  } = options;
+  let startLexical = resolve(startPath);
+  if (allowFileStart) {
+    let isDir = false;
+    try {
+      isDir = statSync(startLexical).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) {
+      let isSym = false;
+      try {
+        isSym = lstatSync3(startLexical).isSymbolicLink();
+      } catch {
+        isSym = false;
+      }
+      startLexical = isSym ? dirname2(canonicalizePath(startLexical)) : dirname2(startLexical);
+    }
+  }
+  if (pluginDir && isPathInside(startLexical, pluginDir)) return null;
+  const startCanonical = canonicalizePath(startLexical);
+  const realHome = typeof homeDir === "string" && homeDir.trim() ? canonicalizePath(homeDir) : null;
+  const trimmedOverride = typeof storeOverride === "string" && storeOverride.trim() ? storeOverride.trim() : null;
+  const isExternalOverride = trimmedOverride !== null && isAbsolute3(trimmedOverride);
+  const perDirOverride = trimmedOverride !== null && !isExternalOverride ? trimmedOverride : null;
+  const chain = [];
+  let rawCur = startLexical;
+  for (let depth = 0; depth < 256; depth += 1) {
+    const canonicalCur = canonicalizePath(rawCur);
+    const atHome = realHome !== null && canonicalCur === realHome;
+    const rawInfo = inspectGitCheckout(canonicalCur);
+    const examine = !atHome || canonicalCur === startCanonical || rawInfo !== null;
+    const info = examine ? rawInfo : null;
+    chain.push({
+      rawDir: rawCur,
+      dir: canonicalCur,
+      atHome,
+      remembered: rememberedRoots ? rememberedRoots.has(canonicalCur) : false,
+      store: examine && !isExternalOverride ? hasTicketStoreAt(canonicalCur, perDirOverride) : false,
+      info,
+      checkout: info?.kind === "repo" || info?.kind === "worktree"
+    });
+    const parent = dirname2(rawCur);
+    if (parent === rawCur || atHome && !rememberedRoots) break;
+    rawCur = parent;
+  }
+  const nestedWorktreeIdx = chain.findIndex(
+    (entry, idx) => entry.info?.kind === "worktree" && entry.info.commonGitDir !== null && chain.slice(idx + 1).some((anc) => anc.info?.commonGitDir === entry.info?.commonGitDir)
+  );
+  const effectiveChain = nestedWorktreeIdx >= 0 ? chain.slice(0, nestedWorktreeIdx + 1) : chain;
+  const externalStoreActive = hasExternalAbsoluteStore(storeOverride);
+  const adlcRepoAbove = effectiveChain.map(() => false);
+  for (let i = effectiveChain.length - 2; i >= 0; i -= 1) {
+    const above = effectiveChain[i + 1];
+    const aboveHasStore = above.store || above.remembered || externalStoreActive;
+    adlcRepoAbove[i] = adlcRepoAbove[i + 1] || !above.atHome && above.checkout && (requireStore ? aboveHasStore : true);
+  }
+  let outermost = null;
+  let checkoutRoot = null;
+  let insideCheckout = true;
+  for (let i = 0; i < effectiveChain.length; i += 1) {
+    const link = effectiveChain[i];
+    const picked = preserveSpelling ? link.rawDir : link.dir;
+    if (link.remembered || insideCheckout && link.store) {
+      outermost = picked;
+    }
+    if (insideCheckout && link.checkout) {
+      checkoutRoot = picked;
+      if (!adlcRepoAbove[i]) insideCheckout = false;
+    }
+  }
+  if (outermost !== null) return outermost;
+  if (hasExternalAbsoluteStore(storeOverride)) {
+    return checkoutRoot ?? (preserveSpelling ? startLexical : startCanonical);
+  }
+  if (!requireStore) {
+    return checkoutRoot;
+  }
+  return null;
+}
+function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}) {
+  const hasOuter = typeof outerRoot === "string" && outerRoot.trim().length > 0;
+  if (!hasOuter) {
+    for (const cand of dynamicCandidates) {
+      if (typeof cand !== "string" || !cand.trim()) continue;
+      const resolved = findInnermostCheckoutRoot(cand, options);
+      if (resolved) return resolved;
+    }
+    return null;
+  }
+  const trimmedOuter = outerRoot.trim();
+  const outerInfo = inspectGitCheckout(canonicalizePath(trimmedOuter));
+  for (const cand of dynamicCandidates) {
+    if (typeof cand !== "string" || !cand.trim()) continue;
+    if (!isPathInside(cand, trimmedOuter)) continue;
+    const inner = findInnermostCheckoutRoot(cand, options);
+    if (!inner) continue;
+    if (!isPathInside(inner, trimmedOuter)) continue;
+    if (canonicalizePath(inner) === canonicalizePath(trimmedOuter)) continue;
+    const innerInfo = inspectGitCheckout(inner);
+    if (innerInfo?.kind === "worktree" && innerInfo.commonGitDir !== null && (outerInfo === null || outerInfo.commonGitDir === innerInfo.commonGitDir)) {
+      return inner;
+    }
+  }
+  return options.preserveSpelling ? trimmedOuter : canonicalizePath(trimmedOuter);
+}
+
+// packages/tickets/lib/pointer.mjs
+import { lstatSync as lstatSync4, openSync as openSync2, fstatSync as fstatSync2, readSync as readSync2, closeSync as closeSync2, constants as fsConstants2 } from "node:fs";
+import { dirname as dirname3, join as join4 } from "node:path";
+var CURRENT_TICKET_FILE = ".adlc/current-ticket.json";
+var MAX_POINTER_BYTES = 64 * 1024;
+var ABSENT = /* @__PURE__ */ Symbol("pointer-absent");
+function readPointerFileBounded(path) {
+  let parentLst;
+  try {
+    parentLst = lstatSync4(dirname3(path));
+  } catch (err) {
+    return err && err.code === "ENOENT" ? ABSENT : null;
+  }
+  if (!parentLst.isDirectory()) return null;
+  let lst;
+  try {
+    lst = lstatSync4(path);
+  } catch (err) {
+    return err && err.code === "ENOENT" ? ABSENT : null;
+  }
+  if (!lst.isFile() || lst.size > MAX_POINTER_BYTES) return null;
+  let fd;
+  try {
+    fd = openSync2(path, fsConstants2.O_RDONLY | fsConstants2.O_NONBLOCK | fsConstants2.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync2(fd);
+    if (!stat.isFile() || stat.size > MAX_POINTER_BYTES) return null;
+    if (lst.dev !== 0 && lst.ino !== 0 && (stat.dev !== lst.dev || stat.ino !== lst.ino)) return null;
+    const length = stat.size;
+    const buf = Buffer.allocUnsafe(length);
+    let read = 0;
+    while (read < length) {
+      const n = readSync2(fd, buf, read, length - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    return buf.toString("utf8", 0, read);
+  } catch {
+    return null;
+  } finally {
+    try {
+      closeSync2(fd);
+    } catch {
+    }
+  }
+}
+var CANONICAL_ID_KEY = "id";
+var DEPRECATED_ID_KEYS = Object.freeze(["ticket", "ticketId"]);
+var ok = (value) => ({ ok: true, value });
+var fail = (kind, code, message) => ({ ok: false, kind, code, message });
+var invalid = (code, message) => fail("invalid", code, message);
+var conflict = (code, message) => fail("conflict", code, message);
+var isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+var trimmed = (value) => typeof value === "string" ? value.trim() : "";
+function conflictMessage(envId, fileId) {
+  return `ADLC_TICKET ("${envId}") conflicts with ${CURRENT_TICKET_FILE} ("${fileId}"): they name different tickets. The active ticket is per-worktree state \u2014 ADLC supports exactly one active ticket per worktree, and parallel work on a second ticket needs its own worktree (git worktree add <path> -b <branch>), not a second pointer in this one. Failing closed: which ticket governs this build cannot be determined.`;
+}
+function readActiveTicketPointer(root = ".") {
+  const path = join4(root, CURRENT_TICKET_FILE);
+  const raw = readPointerFileBounded(path);
+  if (raw === ABSENT) return ok({ present: false });
+  if (raw === null) {
+    return fail("operational", "INVALID_CURRENT_TICKET", `cannot read ${CURRENT_TICKET_FILE} as a bounded regular file`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return invalid("INVALID_CURRENT_TICKET", `cannot parse ${CURRENT_TICKET_FILE}: ${error.message}`);
+  }
+  if (typeof parsed === "string") {
+    const id2 = parsed.trim();
+    if (!id2) return invalid("INVALID_CURRENT_TICKET", `${CURRENT_TICKET_FILE} is an empty string pointer`);
+    return ok({ present: true, id: id2, ticketHash: null, legacyString: true });
+  }
+  if (!isPlainObject(parsed)) {
+    return invalid(
+      "INVALID_CURRENT_TICKET",
+      `${CURRENT_TICKET_FILE} must be an object like {"id":"T1","ticketHash":"<64 hex>"} (got ${Array.isArray(parsed) ? "an array" : JSON.stringify(parsed)}). To deactivate, delete the file.`
+    );
+  }
+  let usedKey = null;
+  for (const key of [CANONICAL_ID_KEY, ...DEPRECATED_ID_KEYS]) {
+    if (Object.hasOwn(parsed, key)) {
+      usedKey = key;
+      break;
+    }
+  }
+  if (usedKey === null) {
+    const found = Object.keys(parsed);
+    return invalid(
+      "INVALID_CURRENT_TICKET",
+      `${CURRENT_TICKET_FILE} declares no ticket id: expected "${CANONICAL_ID_KEY}" (or deprecated ${DEPRECATED_ID_KEYS.map((k) => `"${k}"`).join("/")}), found ${found.length ? found.map((k) => `"${k}"`).join(", ") : "no keys"}. Failing closed rather than treating an unrecognized pointer as "no active ticket". To deactivate, delete the file.`
+    );
+  }
+  const id = trimmed(parsed[usedKey]);
+  if (!id) {
+    return invalid(
+      "INVALID_CURRENT_TICKET",
+      `${CURRENT_TICKET_FILE} has a "${usedKey}" that is not a non-empty string`
+    );
+  }
+  const value = { present: true, id, ticketHash: trimmed(parsed.ticketHash) || null, legacyString: false };
+  if (usedKey !== CANONICAL_ID_KEY) value.deprecatedAlias = usedKey;
+  return ok(value);
+}
+function resolveActiveTicketId({ root = ".", env = process.env } = {}) {
+  const pointer = readActiveTicketPointer(root);
+  if (!pointer.ok) return pointer;
+  const envId = trimmed(env.ADLC_TICKET) || null;
+  const file = pointer.value;
+  const fileId = file.present ? file.id : null;
+  if (envId && fileId && envId !== fileId) return conflict("ACTIVE_TICKET_CONFLICT", conflictMessage(envId, fileId));
+  const id = envId ?? fileId;
+  if (!id) return ok(null);
+  return ok({
+    id,
+    pointerPresent: file.present,
+    ticketHash: file.present ? file.ticketHash : null,
+    legacyString: file.present ? Boolean(file.legacyString) : false,
+    ...file.deprecatedAlias ? { deprecatedAlias: file.deprecatedAlias } : {}
+  });
+}
+function resolveActiveTicketAgainst(snapshot2, { root = ".", env = process.env, allowLegacyPointer = false } = {}) {
+  const resolved = resolveActiveTicketId({ root, env });
+  if (!resolved.ok) return resolved;
+  if (resolved.value === null) return ok(null);
+  const { id, pointerPresent, ticketHash: ticketHash2, legacyString, deprecatedAlias } = resolved.value;
+  const ticket = snapshot2.get(id);
+  if (!ticket) {
+    return invalid("ACTIVE_TICKET_MISSING", `active ticket "${id}" is not in the ticket store`);
+  }
+  const expected = snapshot2.ticketHashes[id];
+  const warnings = [];
+  if (deprecatedAlias) {
+    warnings.push(
+      `${CURRENT_TICKET_FILE} uses the deprecated "${deprecatedAlias}" key; rewrite it as {"id":"${id}","ticketHash":"${expected}"} ("${deprecatedAlias}" is removed in 2.0).`
+    );
+  }
+  if (pointerPresent) {
+    if (!ticketHash2) {
+      const detail = legacyString ? "a legacy bare-string pointer pins no ticketHash" : `${CURRENT_TICKET_FILE} pins no ticketHash`;
+      if (!allowLegacyPointer) {
+        return invalid(
+          "ACTIVE_TICKET_HASH_MISSING",
+          `${detail}; it must pin ticketHash so a ticket changing after selection is detectable. Expected {"id":"${id}","ticketHash":"${expected}"}.`
+        );
+      }
+      warnings.push(`${detail}; a ticket changing after selection cannot be detected. Expected ticketHash "${expected}". Strict in 2.0.`);
+    } else if (ticketHash2 !== expected) {
+      return conflict(
+        "ACTIVE_TICKET_STALE",
+        `active ticket "${id}" changed after selection (pointer pins ${ticketHash2}, store has ${expected}). Re-select the ticket to confirm you intend to build against the new contract.`
+      );
+    }
+  }
+  return ok({
+    id,
+    ticket,
+    ticketHash: expected,
+    storeHash: snapshot2.hash,
+    warnings,
+    ...deprecatedAlias ? { deprecatedAlias } : {}
+  });
+}
+
+// packages/core/lib/shell.mjs
+function collectPatchPaths(text, out) {
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    for (const prefix of ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "]) {
+      if (line.startsWith(prefix)) {
+        const path = line.slice(prefix.length).trim();
+        if (path) out.add(path);
+      }
+    }
+  }
+}
+function shellTokens(text) {
+  const tokens = [];
+  const pattern = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|([^\s;&|<>]+)/g;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    tokens.push(match[1] ?? match[2] ?? match[3]);
+  }
+  return tokens;
+}
+function looksPathLike(value) {
+  return !value.startsWith("-") && !value.includes("=") && /^[A-Za-z0-9_./@+-]+$/.test(value) && (/[/\\]/.test(value) || /\.[A-Za-z0-9]+$/.test(value));
+}
+function looksBarePathLike(value) {
+  return !value.startsWith("-") && !value.includes("=") && /^[A-Za-z0-9_./@+-]+$/.test(value);
+}
+function keyValuePath(value) {
+  const match = value.match(/^(?:--?[A-Za-z0-9_-]+|[A-Za-z_][A-Za-z0-9_-]*)=(.+)$/);
+  if (!match) return null;
+  const path = match[1].replace(/^["']|["']$/g, "");
+  return looksPathLike(path) ? path : null;
+}
+function hasUnquotedFileRedirect(text) {
+  const s = String(text ?? "");
+  let quote = null;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (quote === null && c === "\\") {
+      i += 1;
+      continue;
+    }
+    if (quote === null && (c === "'" || c === '"')) {
+      quote = c;
+      continue;
+    }
+    if (quote !== null) {
+      if (quote === '"' && c === "\\") {
+        i += 1;
+        continue;
+      }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === ">") {
+      let j = s[i + 1] === ">" ? i + 2 : i + 1;
+      while (s[j] === " " || s[j] === "	") j += 1;
+      if (s[j] !== void 0 && s[j] !== "&") return true;
+    }
+  }
+  return false;
+}
+function shellHasMutation(text) {
+  return /(^|[\s;&|])(?:>>?|[0-9]>>?|[0-9]>)\s*\S+/.test(text) || hasUnquotedFileRedirect(text) || /\b(?:tee|touch|rm|mv|cp|install|dd|truncate|rsync|chmod|chown|ln|mkdir|mktemp|shred)\b/.test(text) || /\bcurl\b[^;&|]*(?:\s-[oO]\b|\s--output\b|\s--remote-name\b)/.test(text) || /\bwget\b[^;&|]*(?:\s-O\b|\s--output-document\b)/.test(text) || /\bgit\s+(?:apply|am|checkout|restore|reset|clean|merge|rebase|cherry-pick|stash|commit)\b/.test(text) || /\b(?:patch|tar|unzip)\b/.test(text) || /\bfind\b[^;&|]*(?:-delete|-exec(?:dir)?\b|-ok(?:dir)?\b)/.test(text) || /\b(?:sed|perl)\s+[^;&|]*-(?:i|p?i)\b/.test(text) || // GNU sed's `w` command accepts the filename with no space (verified
+  // against the real binary). `\s*` deliberately over-matches some ordinary
+  // substitution text in exchange — this classifier already errs toward
+  // "mutating" on ambiguity. The boundary before `w` accepts a digit too
+  // (`(?<=[0-9])`, not just `\b`): a line-address write (`1w file`, `1,5w
+  // file` — real sed syntax, verified against the real binary) has a DIGIT
+  // immediately before `w`, and digits are word characters, so plain `\b`
+  // never fires there. Every other address form (`$w`, `/re/w`, `!w`) is
+  // already a non-word character before `w`, where `\b` already matches.
+  /\bsed\b[^;&|]*(?:"[^"\n]*(?:\b|(?<=[0-9]))w\s*\S+[^"\n]*"|'[^'\n]*(?:\b|(?<=[0-9]))w\s*\S+[^'\n]*')/.test(text) || /\bawk\b[^;&|]*(?:\s-i(?:\s|=)|\s--in-place\b)/.test(text) || /\b(?:node|python3?|ruby)\b[^;&|]*(?:writeFile|appendFile|rmSync|renameSync|copyFile|truncateSync|mkdirSync|write_text|write_bytes)/.test(text) || /\bopen\s*\([^)]*,\s*['"][^'"]*[wax+][^'"]*['"]/.test(text) || /\bFile\.(?:write|open)\b/.test(text);
+}
+var SINGLE_LITERAL_INTERPRETER_WRITES = [
+  /^\s*node\s+(?:-[ep]|--eval|--print)\s+"require\('(?:node:)?fs'\)\.(?:writeFileSync|appendFileSync)\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\);?"\s*$/,
+  /^\s*node\s+(?:-[ep]|--eval|--print)\s+'require\("(?:node:)?fs"\)\.(?:writeFileSync|appendFileSync)\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\);?'\s*$/,
+  /^\s*python3?\s+-c\s+"open\('([A-Za-z0-9_./-]+)',\s*'[wa]'\)\.write\('[^'"\\$`\r\n]*'\)"\s*$/,
+  /^\s*python3?\s+-c\s+'open\("([A-Za-z0-9_./-]+)",\s*"[wa]"\)\.write\("[^'"\\$`\r\n]*"\)'\s*$/,
+  /^\s*ruby\s+-e\s+"File\.write\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\)"\s*$/,
+  /^\s*ruby\s+-e\s+'File\.write\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\)'\s*$/
+];
+function singleLiteralInterpreterWriteTarget(text) {
+  for (const re of SINGLE_LITERAL_INTERPRETER_WRITES) {
+    const m = re.exec(text);
+    if (m) return m[1];
+  }
+  return null;
+}
+function shellHasOpaqueMutation(text) {
+  const cmd = String(text ?? "");
+  const hasSingleLiteralWrite = singleLiteralInterpreterWriteTarget(cmd) !== null;
+  return /\bgit\s+(?:apply|am|checkout|restore|reset|clean|merge|rebase|cherry-pick|stash|commit)\b/.test(cmd) || /\b(?:patch|tar|unzip)\b/.test(cmd) || /\b(?:sh|bash|dash|zsh|ksh)\b[^;&|]*\s-[a-zA-Z]*c\b/.test(cmd) || /(?:^|[;&|()\n]\s*)(?:eval|exec|source)\s+\S+/.test(cmd) || /(?:^|[;&|()\n]\s*)\.\s+\S+/.test(cmd) || /\bnode\b[^;&|]*\s(?:-r|--require|--import|--loader)(?:=|\s|$)/.test(cmd) || /\bperl\b[^;&|]*\s-[a-zA-Z]*[ei]\b/.test(cmd) || /\blua\b[^;&|]*\s-e\b/.test(cmd) || /\bphp\b[^;&|]*\s-r\b/.test(cmd) || /\bdeno\s+eval\b/.test(cmd) || /\bbun\b[^;&|]*\s-e\b/.test(cmd) || !hasSingleLiteralWrite && (/\bnode\b[^;&|]*\s(?:-[ep]|--eval|--print)(?:=|\s|$)/.test(cmd) || /\bpython3?\b[^;&|]*\s-c\b/.test(cmd) || /\bruby\b[^;&|]*\s-e\b/.test(cmd));
+}
+function splitOnUnquotedSeparators(text) {
+  const segments = [];
+  let current = "";
+  let quote = null;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (quote === null && c === "\\") {
+      current += c + (text[i + 1] ?? "");
+      i += 1;
+      continue;
+    }
+    if (quote === null && (c === "'" || c === '"')) {
+      quote = c;
+      current += c;
+      continue;
+    }
+    if (quote !== null) {
+      if (quote === '"' && c === "\\") {
+        current += c + (text[i + 1] ?? "");
+        i += 1;
+        continue;
+      }
+      if (c === quote) quote = null;
+      current += c;
+      continue;
+    }
+    if (c === "&" && text[i + 1] === "&" || c === "|" && text[i + 1] === "|") {
+      segments.push(current);
+      current = "";
+      i += 1;
+      continue;
+    }
+    if (c === ";" || c === "&" || c === "|" || c === "\n") {
+      segments.push(current);
+      current = "";
+      continue;
+    }
+    current += c;
+  }
+  if (quote !== null) return null;
+  segments.push(current);
+  return segments;
+}
+var MUTATING_BRANCH_FLAGS = /* @__PURE__ */ new Set([
+  "-d",
+  "-D",
+  "--delete",
+  "-m",
+  "-M",
+  "--move",
+  "-c",
+  "-C",
+  "--copy",
+  "-f",
+  "--force",
+  "-u",
+  "--set-upstream-to",
+  "--unset-upstream",
+  "--edit-description"
+]);
+var READONLY_BRANCH_FLAGS = /* @__PURE__ */ new Set([
+  "-a",
+  "--all",
+  "-r",
+  "--remotes",
+  "-v",
+  "-vv",
+  "--verbose",
+  "--show-current",
+  "--color",
+  "--no-color"
+]);
+var LISTING_BRANCH_FLAGS = /* @__PURE__ */ new Set([
+  "-l",
+  "--list",
+  "--contains",
+  "--no-contains",
+  "--merged",
+  "--no-merged"
+]);
+function isReadOnlyGitBranch(segment) {
+  const tokens = shellTokens(segment);
+  if (tokens[0] !== "git" || tokens[1] !== "branch") return false;
+  const args = tokens.slice(2);
+  if (args.some((token) => MUTATING_BRANCH_FLAGS.has(token) || token.startsWith("--set-upstream-to="))) {
+    return false;
+  }
+  const everyReadOnly = args.every((token) => READONLY_BRANCH_FLAGS.has(token) || READONLY_BRANCH_FLAGS.has(token.split("=")[0]));
+  const hasListing = args.some((token) => LISTING_BRANCH_FLAGS.has(token) || LISTING_BRANCH_FLAGS.has(token.split("=")[0]));
+  return everyReadOnly || hasListing;
+}
+var NODE_TEST_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-name-pattern",
+  "--test-skip-pattern",
+  "--test-concurrency",
+  "--test-timeout",
+  "--test-shard"
+]);
+var NODE_TEST_FORBIDDEN_FLAGS = /^(?:-[epr]|--(?:eval|print|require|import|loader|experimental-loader))(?:=|$)/;
+var SAFE_TEST_TARGET_RE = /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$/i;
+function isReadOnlyNodeTest(segment) {
+  const tokens = shellTokens(segment);
+  if (tokens[0] !== "node" || tokens[1] !== "--test") return false;
+  const rest = tokens.slice(2);
+  for (let i = 0; i < rest.length; i += 1) {
+    const tok = rest[i];
+    if (NODE_TEST_FORBIDDEN_FLAGS.test(tok)) return false;
+    if (NODE_TEST_VALUE_FLAGS.has(tok)) {
+      i += 1;
+      continue;
+    }
+    if (tok.startsWith("-")) continue;
+    if (!SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, "/"))) return false;
+  }
+  return true;
+}
+function shellIsPositivelyReadOnly(text) {
+  const normalized = String(text ?? "").trim();
+  if (normalized === "") return true;
+  const readOnlyPrefix = /^(?:git\s+(?:status|diff|show|log|rev-parse|ls-files)\b|pwd\b|ls\b|rg\b|grep\b|cat\b|sed\s+-n\b|head\b|tail\b|wc\b|nl\b|node\s+--check\b|npm\s+(?:test|run\s+test)\b|adlc\s+(?:hollow-test|rails-guard|flail-detector|preflight|run\s+p[34])\b)/;
+  const adlcRecordOption = /^adlc\s+.*(?:^|[\s"'])--record(?:$|=[\s\S]*|[\s"'])/;
+  const segments = splitOnUnquotedSeparators(normalized);
+  if (segments === null) return false;
+  return segments.map((s) => s.trim()).filter((s) => s !== "").every((segment) => {
+    if (/(?:^|[;&|()\s])GIT_EXTERNAL_DIFF=/.test(segment)) return false;
+    if (/^git\s+.*(?:^|[\s"'])--(?:ext-diff|textconv)(?:$|[\s"'])/.test(segment)) return false;
+    if (adlcRecordOption.test(segment)) return false;
+    return isReadOnlyGitBranch(segment) || isReadOnlyNodeTest(segment) || readOnlyPrefix.test(segment);
+  });
+}
+function shellHasWriteOption(text) {
+  return /(?:^|[\s"'])--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)['"]?(?:=|\s+)\S+/.test(text);
+}
+function shellChangesCwd(text) {
+  return /(^|[\s;&|()])(?:cd|pushd|popd)\b/.test(text);
+}
+function shellHasExpansion(text) {
+  return /(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\(|`|[*?]|\[[^\]\n]+\])/.test(text);
+}
+function collectShellPaths(text, out) {
+  const interpTarget = singleLiteralInterpreterWriteTarget(text);
+  if (interpTarget) out.add(interpTarget);
+  const redirectPattern = /(?:[0-9])?>>?\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>]+))/g;
+  let redirect;
+  while ((redirect = redirectPattern.exec(text)) !== null) {
+    out.add(redirect[1] ?? redirect[2] ?? redirect[3]);
+  }
+  const quotedPathPattern = /["'`]([^"'`\n]*[/\\][^"'`\n]*)["'`]/g;
+  let quoted;
+  while ((quoted = quotedPathPattern.exec(text)) !== null) {
+    const value = quoted[1];
+    if (looksPathLike(value)) out.add(value);
+  }
+  const sedWritePattern = /\bsed\b[^;&|]*(?:"[^"\n]*(?:\b|(?<=[0-9]))w\s*([A-Za-z0-9_./@+-]+)[^"\n]*"|'[^'\n]*(?:\b|(?<=[0-9]))w\s*([A-Za-z0-9_./@+-]+)[^'\n]*')/g;
+  let sedWrite;
+  while ((sedWrite = sedWritePattern.exec(text)) !== null) {
+    const value = sedWrite[1] ?? sedWrite[2];
+    if (value && looksPathLike(value)) out.add(value);
+  }
+  for (const token of shellTokens(text)) {
+    const path = keyValuePath(token);
+    if (path) out.add(path);
+    else if (looksPathLike(token)) out.add(token);
+    else if (looksBarePathLike(token)) out.add(token);
+  }
+}
+function classifyShellCommand(text) {
+  const command = String(text ?? "");
+  const readOnly = shellIsPositivelyReadOnly(command);
+  const mutating = shellHasMutation(command);
+  const paths = /* @__PURE__ */ new Set();
+  if (mutating) collectShellPaths(command, paths);
+  return {
+    readOnly: readOnly && !mutating,
+    mutating,
+    opaque: shellHasOpaqueMutation(command),
+    changesCwd: shellChangesCwd(command),
+    expands: shellHasExpansion(command),
+    writeOption: shellHasWriteOption(command),
+    paths: [...paths]
+  };
+}
+
+// plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
+import { existsSync as existsSync5, readFileSync as readFileSync3, realpathSync as realpathSync6, opendirSync as opendirSync2, lstatSync as lstatSync6, openSync as openSync4, fstatSync as fstatSync4, closeSync as closeSync4, constants } from "node:fs";
+import { isAbsolute as isAbsolute6, relative as relative4, resolve as resolve3, join as join8, basename as basename2, extname, dirname as dirname7 } from "node:path";
+import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath3 } from "node:url";
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+// plugins/adlc-codex/hooks/handoff-resolve.mjs
+import { createRequire } from "node:module";
+import { existsSync as existsSync3 } from "node:fs";
+import { delimiter, dirname as dirname4, join as join5 } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+var SPEC = "@adlc/context-handoff";
+function nonEmptyString(v) {
+  if (typeof v !== "string") return false;
+  return v !== "";
+}
+function* walkUp(start) {
+  let cur = start;
+  const seen = /* @__PURE__ */ new Set();
+  while (!seen.has(cur)) {
+    seen.add(cur);
+    yield cur;
+    const parent = dirname4(cur);
+    if (parent === cur) return;
+    cur = parent;
+  }
+}
+function importMetaResolveHonoursParent() {
+  if (typeof import.meta.resolve !== "function") return false;
+  try {
+    const parent = new URL("./__adlc_resolve_probe__/package.json", import.meta.url).href;
+    return import.meta.resolve("./probe.mjs", parent) === new URL("./probe.mjs", parent).href;
+  } catch {
+    return false;
+  }
+}
+function globalModuleDirs({ env = process.env, execPath = process.execPath } = {}) {
+  const dirs = [];
+  const add = (dir) => {
+    if (nonEmptyString(dir) && !dirs.includes(dir)) dirs.push(dir);
+  };
+  const nodePath = env?.NODE_PATH;
+  if (nonEmptyString(nodePath)) {
+    for (const part of nodePath.split(delimiter)) add(part);
+  }
+  if (nonEmptyString(execPath)) {
+    const binDir = dirname4(execPath);
+    add(join5(binDir, "node_modules"));
+    add(join5(dirname4(binDir), "lib", "node_modules"));
+  }
+  return dirs;
+}
+var GLOBAL_PACKAGE_LAYOUTS = [
+  ["@adlc", "context-handoff"],
+  ["@adlc", "cli", "node_modules", "@adlc", "context-handoff"]
+];
+function resolveFromGlobalInstall(opts) {
+  for (const dir of globalModuleDirs(opts)) {
+    for (const segments of GLOBAL_PACKAGE_LAYOUTS) {
+      const pkgDir = join5(dir, ...segments);
+      const manifest = join5(pkgDir, "package.json");
+      if (!existsSync3(manifest)) continue;
+      try {
+        return createRequire(manifest).resolve(SPEC);
+      } catch {
+      }
+      const entry = join5(pkgDir, "lib", "index.mjs");
+      if (existsSync3(entry)) return entry;
+    }
+  }
+  return null;
+}
+function resolveContextHandoffEntry({
+  projectRoot = null,
+  pluginHooksDir = dirname4(fileURLToPath(import.meta.url)),
+  env = process.env,
+  execPath = process.execPath
+} = {}) {
+  const anchors = [];
+  if (nonEmptyString(projectRoot)) {
+    anchors.push(join5(projectRoot, "package.json"));
+  }
+  for (const dir of walkUp(pluginHooksDir)) {
+    anchors.push(join5(dir, "package.json"));
+  }
+  if (nonEmptyString(projectRoot) && importMetaResolveHonoursParent()) {
+    try {
+      const url = import.meta.resolve(SPEC, pathToFileURL(join5(projectRoot, "package.json")).href);
+      if (typeof url === "string" && url.startsWith("file:")) {
+        return fileURLToPath(url);
+      }
+    } catch {
+    }
+  }
+  const seen = /* @__PURE__ */ new Set();
+  for (const anchor of anchors) {
+    if (seen.has(anchor)) continue;
+    seen.add(anchor);
+    if (!existsSync3(anchor)) continue;
+    try {
+      const req = createRequire(anchor);
+      return req.resolve(SPEC);
+    } catch {
+    }
+  }
+  const starts = [];
+  if (nonEmptyString(projectRoot)) starts.push(projectRoot);
+  starts.push(pluginHooksDir);
+  for (const start of starts) {
+    for (const dir of walkUp(start)) {
+      const entry = join5(dir, "node_modules", "@adlc", "context-handoff", "lib", "index.mjs");
+      if (existsSync3(entry)) return entry;
+    }
+  }
+  return resolveFromGlobalInstall({ env, execPath });
+}
+async function loadContextHandoff(opts = {}) {
+  const entry = resolveContextHandoffEntry(opts);
+  if (!entry) return null;
+  try {
+    return await import(pathToFileURL(entry).href);
+  } catch {
+    return null;
+  }
+}
+
+// plugins/adlc-codex/hooks/src/adlc-build-gate.mjs
+import { existsSync as existsSync4, readFileSync as readFileSync2, openSync as openSync3, fstatSync as fstatSync3, readSync as readSync3, closeSync as closeSync3, realpathSync as realpathSync4 } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { isAbsolute as isAbsolute4, join as join6, dirname as dirname5, relative as relative3, resolve as resolve2 } from "node:path";
+import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "node:url";
+
+// packages/core/lib/glob.mjs
+var SLASH = "/".charCodeAt(0);
+function globMatch(pattern, path) {
+  const tokens = pattern.split(/(\*\*\/|\*\*|\*)/).filter((part) => part !== "");
+  let reach = new Uint8Array(path.length + 1);
+  const end = reach.length - 1;
+  reach[0] = 1;
+  for (const token of tokens) {
+    const next = new Uint8Array(reach.length);
+    if (token === "**") {
+      let open = false;
+      for (let i = 0; i <= end; i++) {
+        if (reach[i]) open = true;
+        if (open) next[i] = 1;
+      }
+    } else if (token === "**/") {
+      let open = false;
+      for (let i = 0; i <= end; i++) {
+        if (reach[i]) {
+          next[i] = 1;
+          open = true;
+        }
+        if (open && i < end && path.charCodeAt(i) === SLASH) next[i + 1] = 1;
+      }
+    } else if (token === "*") {
+      let open = false;
+      for (let i = 0; i <= end; i++) {
+        if (reach[i]) open = true;
+        if (open) next[i] = 1;
+        if (i < end && path.charCodeAt(i) === SLASH) open = false;
+      }
+    } else {
+      for (let i = 0; i + token.length <= end; i++) {
+        if (reach[i] && path.startsWith(token, i)) next[i + token.length] = 1;
+      }
+    }
+    reach = next;
+  }
+  return reach[end] === 1;
+}
+
+// plugins/adlc-codex/hooks/src/adlc-build-gate.mjs
+function fail2(message) {
+  console.error(`adlc-build-gate: ${message}`);
+  process.exit(2);
+}
+async function stdinJson() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  return text ? JSON.parse(text) : {};
+}
+function resolveActiveTicketId2(root = process.cwd(), env = process.env) {
+  const resolved = resolveActiveTicketId({ root, env });
+  if (!resolved.ok) fail2(resolved.message);
+  return { id: resolved.value?.id ?? void 0 };
+}
+var TRUST_ROOT_PATHS = [".adlc/tickets.json", ".adlc/tickets/**", ".adlc/current-ticket.json"];
+var MANIFEST_PATH = ".adlc/manifest.jsonl";
+var HIGH_RISK_CATEGORIES = /* @__PURE__ */ new Set(["contract", "architecture"]);
+function touchesAny(globs, paths) {
+  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch(g, p)));
+}
+function deriveRiskSignals(ticket) {
+  const t = ticket ?? {};
+  const signals = [];
+  if (t.risk === "high") signals.push("declared-risk-high");
+  if (t.external === true) signals.push("external-system-effect");
+  if (t.mutatesIdentity === true) signals.push("mutates-identity");
+  if (t.scope !== void 0 && !Array.isArray(t.scope)) signals.push("malformed-scope");
+  if (t.rails !== void 0 && !Array.isArray(t.rails)) signals.push("malformed-rails");
+  const combinedGlobs = [
+    ...Array.isArray(t.scope) ? t.scope : [],
+    ...Array.isArray(t.rails) ? t.rails : []
+  ];
+  if (touchesAny(combinedGlobs, [MANIFEST_PATH])) signals.push("mutates-manifest");
+  if (touchesAny(combinedGlobs, TRUST_ROOT_PATHS)) signals.push("touches-trust-root");
+  if (HIGH_RISK_CATEGORIES.has(t.category)) signals.push(`high-risk-category:${t.category}`);
+  return signals;
+}
+function computeRiskTier(ticket) {
+  const signals = deriveRiskSignals(ticket);
+  return { tier: signals.length > 0 ? "high" : "normal", signals };
+}
+var DEFAULT_DEPTH_THRESHOLD = 40;
+var DEFAULT_BYTES_THRESHOLD = 8 * 1024 * 1024;
+var MAX_SCAN_BYTES = 8 * 1024 * 1024;
+function countToolCalls(text) {
+  if (!text) return 0;
+  const toolCallRecords = text.match(/"type"\s*:\s*"(?:tool_use|function_call|custom_tool_call|web_search_call|tool_search_call|image_generation_call)"/g) ?? [];
+  const proseToolLines = text.match(/^[ \t]*(?:\[?(?:\d{4}-\d{2}-\d{2}[T ])?\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?[ \t]+)?(?:Writing|Editing|Created)[ \t]+\S+/gim) ?? [];
+  return toolCallRecords.length + proseToolLines.length;
+}
+function isDegraded({ depth, sessionBytes, bytes, depthThreshold = DEFAULT_DEPTH_THRESHOLD, bytesThreshold = DEFAULT_BYTES_THRESHOLD }) {
+  const resolvedBytes = typeof sessionBytes === "number" ? sessionBytes : bytes;
+  const depthDegraded = typeof depth === "number" && depth >= depthThreshold;
+  const bytesDegraded = typeof resolvedBytes === "number" && resolvedBytes >= bytesThreshold;
+  return depthDegraded || bytesDegraded;
+}
+function fileSize(path) {
+  let fd;
+  try {
+    fd = openSync3(path, "r");
+    return fstatSync3(fd).size;
+  } catch {
+    return -1;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        closeSync3(fd);
+      } catch {
+      }
+    }
+  }
+}
+function tailBytes(path, maxBytes) {
+  let fd;
+  try {
+    fd = openSync3(path, "r");
+    const { size } = fstatSync3(fd);
+    const start = size > maxBytes ? size - maxBytes : 0;
+    const len = size - start;
+    const buf = Buffer.alloc(len);
+    if (len > 0) readSync3(fd, buf, 0, len, start);
+    let text = buf.toString("utf8");
+    if (start > 0) {
+      const nl = text.indexOf("\n");
+      if (nl >= 0 && nl + 1 < text.length) text = text.slice(nl + 1);
+    }
+    return text;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        closeSync3(fd);
+      } catch {
+      }
+    }
+  }
+}
+var BYPASS_RECORD_TIMEOUT_MS = 5e3;
+function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd } = {}) {
+  if (repoManifestChainIsSigned(cwd ?? process.cwd())) return false;
+  const adlcBinPath = resolveTrustedBinary("adlc", process.env.PATH);
+  if (!adlcBinPath) return false;
+  let resolvedBinPath = adlcBinPath;
+  try {
+    resolvedBinPath = realpathSync4(adlcBinPath);
+  } catch {
+  }
+  const env = {};
+  for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
+    if (process.env[name] !== void 0) env[name] = process.env[name];
+  }
+  const args = [
+    resolvedBinPath,
+    "gate-manifest",
+    "record",
+    "build-gate-bypass",
+    "--ticket",
+    ticketId,
+    "--data",
+    JSON.stringify({ signals, depth, sessionBytes })
+  ];
+  const result = spawnSync(process.execPath, args, {
+    encoding: "utf8",
+    env,
+    timeout: BYPASS_RECORD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    ...cwd ? { cwd } : {}
+  });
+  return !!result && result.status === 0;
+}
+function decide({ ticket, transcriptPath, bypassRequested }) {
+  const { tier, signals } = computeRiskTier(ticket);
+  if (tier !== "high") return { decision: "allow", reason: `ticket risk tier is '${tier}'` };
+  if (!transcriptPath || !existsSync4(transcriptPath)) {
+    return { decision: "deny", reason: `active ticket is high-risk (${signals.join(", ")}) but no readable transcript_path was supplied \u2014 the context-fitness signal cannot be verified, failing closed` };
+  }
+  const sessionBytes = fileSize(transcriptPath);
+  if (sessionBytes < 0) {
+    return { decision: "deny", reason: `active ticket is high-risk (${signals.join(", ")}) but transcript_path could not be read \u2014 the context-fitness signal cannot be verified, failing closed` };
+  }
+  const windowText = sessionBytes > MAX_SCAN_BYTES ? tailBytes(transcriptPath, MAX_SCAN_BYTES) : readOptionalTranscript(transcriptPath);
+  if (windowText == null) {
+    return { decision: "deny", reason: `active ticket is high-risk (${signals.join(", ")}) but the transcript window could not be read \u2014 the context-fitness signal cannot be verified, failing closed` };
+  }
+  const depth = countToolCalls(windowText);
+  const degraded = isDegraded({ depth, sessionBytes });
+  if (!degraded) return { decision: "allow", reason: "high-risk ticket, but the context-fitness signal is not degraded" };
+  if (bypassRequested) {
+    return { decision: "pending-bypass", signals, depth, sessionBytes };
+  }
+  return {
+    decision: "deny",
+    reason: `active ticket is high-risk (${signals.join(", ")}) and this session's context-fitness signal is past threshold (depth=${depth}, sessionBytes=${sessionBytes}). Resume in a FRESH session (or an isolated subagent) rather than continuing here. To override deliberately, set ADLC_BUILD_GATE_BYPASS=1 (the bypass is recorded to the gate-manifest).`
+  };
+}
+function readOptionalTranscript(path) {
+  try {
+    return readFileSync2(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+function collectPatchHeaderPaths(text, baseDir, out) {
+  for (const line of String(text).split(/\r?\n/)) {
+    for (const prefix of ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "]) {
+      if (line.startsWith(prefix)) {
+        const p = line.slice(prefix.length).trim();
+        if (p) out.push(resolve2(baseDir, p));
+      }
+    }
+  }
+}
+function collectDynamicTargets(value, baseDir, rootPayload = value, out = [], seen = /* @__PURE__ */ new Set()) {
+  if (!value) return out;
+  if (typeof value === "string") {
+    collectPatchHeaderPaths(value, baseDir, out);
+    return out;
+  }
+  if (typeof value !== "object" || seen.has(value)) return out;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectDynamicTargets(item, baseDir, rootPayload, out, seen);
+    return out;
+  }
+  const stripped = value === rootPayload ? (({ cwd: _envelopeCwd, ...rest }) => rest)(value) : value;
+  for (const wd of extractAllToolWorkdirs(stripped)) {
+    out.push(resolve2(baseDir, wd));
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (["path", "filePath", "file_path", "target", "targetPath", "target_path"].includes(key) && typeof child === "string" && child.trim()) {
+      out.push(resolve2(baseDir, child.trim()));
+    } else if (["paths", "filePaths", "file_paths"].includes(key) && Array.isArray(child)) {
+      for (const item of child) {
+        if (typeof item === "string" && item.trim()) out.push(resolve2(baseDir, item.trim()));
+        else collectDynamicTargets(item, baseDir, rootPayload, out, seen);
+      }
+    } else if (["command", "cmd", "patch", "input"].includes(key) && typeof child === "string") {
+      collectPatchHeaderPaths(child, baseDir, out);
+    } else if (child && typeof child === "object") {
+      collectDynamicTargets(child, baseDir, rootPayload, out, seen);
+    }
+  }
+  return out;
+}
+function hasLocalDefaultTicketStore(dir) {
+  return existsSync4(join6(dir, ".adlc", "tickets", ".store.json")) || existsSync4(join6(dir, ".adlc", "tickets.json"));
+}
+function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDir) {
+  if (typeof rawOverride !== "string" || !rawOverride.trim()) return null;
+  const trimmed2 = rawOverride.trim();
+  const resolvedStart = resolve2(startDir);
+  const boundary = findInnermostCheckoutRoot(resolvedStart, {
+    storeOverride: null,
+    requireStore: false,
+    allowFileStart: true,
+    preserveSpelling: true
+  });
+  const anchor = boundary ?? resolvedStart;
+  const anchorInfo = inspectGitCheckout(canonicalizePath(anchor));
+  const anchorParent = dirname5(resolve2(anchor));
+  const enclosing = anchorParent !== resolve2(anchor) ? findInnermostCheckoutRoot(anchorParent, {
+    storeOverride: null,
+    requireStore: true,
+    preserveSpelling: true
+  }) : null;
+  if (isAbsolute4(trimmed2)) {
+    if (enclosing && isPathInside(trimmed2, enclosing) && !isPathInside(trimmed2, anchor)) {
+      return null;
+    }
+    if ((anchorInfo?.kind === "worktree" || enclosing) && hasLocalDefaultTicketStore(anchor) && !isPathInside(trimmed2, anchor)) {
+      return null;
+    }
+    return trimmed2;
+  }
+  const lexRel = relative3("/anchor", resolve2("/anchor", trimmed2));
+  const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute4(lexRel);
+  if (escapesLexically) {
+    if (boundary && baseCwd) {
+      const resolvedBase = resolve2(baseCwd);
+      if (isPathInside(resolvedBase, boundary)) {
+        const fromBase = resolve2(resolvedBase, trimmed2);
+        if (isPathInside(fromBase, boundary) && existsSync4(fromBase)) {
+          return fromBase;
+        }
+      }
+    }
+    return null;
+  }
+  if (boundary) {
+    return isPathInside(resolve2(boundary, trimmed2), boundary) ? trimmed2 : null;
+  }
+  const atStart = resolve2(resolvedStart, trimmed2);
+  if (existsSync4(atStart) && !isPathInside(atStart, resolvedStart)) return null;
+  return trimmed2;
+}
+function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
+  const next = { ...baseEnv };
+  const sameAsPrimary = canonicalizePath(resolve2(checkoutRoot)) === canonicalizePath(resolve2(outerRoot));
+  const checkoutInfo = inspectGitCheckout(canonicalizePath(resolve2(checkoutRoot)));
+  const parentDir = dirname5(resolve2(checkoutRoot));
+  const enclosingCheckout = parentDir !== resolve2(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
+    storeOverride: null,
+    requireStore: true,
+    preserveSpelling: true
+  }) : null;
+  const isNestedWorktree = checkoutInfo?.kind === "worktree" || enclosingCheckout !== null;
+  const localStorePresent = hasLocalDefaultTicketStore(checkoutRoot);
+  if (sameAsPrimary && !isNestedWorktree) {
+    for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
+      const val = next[key];
+      if (typeof val !== "string" || !val.trim()) continue;
+      const trimmed2 = val.trim();
+      if (isAbsolute4(trimmed2)) continue;
+      const fromCheckout = resolve2(checkoutRoot, trimmed2);
+      if (isPathInside(fromCheckout, checkoutRoot)) {
+        if (!existsSync4(fromCheckout) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve2(process.cwd(), trimmed2), checkoutRoot) && existsSync4(resolve2(process.cwd(), trimmed2))) {
+          next[key] = resolve2(process.cwd(), trimmed2);
+        }
+        continue;
+      }
+      if (isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve2(process.cwd(), trimmed2), checkoutRoot) && existsSync4(resolve2(process.cwd(), trimmed2))) {
+        next[key] = resolve2(process.cwd(), trimmed2);
+      } else if (localStorePresent) {
+        delete next[key];
+      }
+    }
+    return next;
+  }
+  if (!sameAsPrimary && (!isPathInside(checkoutRoot, outerRoot) || existsSync4(join6(checkoutRoot, ".adlc", "current-ticket.json")))) {
+    delete next.ADLC_TICKET;
+  }
+  for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
+    const val = next[key];
+    if (typeof val !== "string" || !val.trim()) continue;
+    const trimmed2 = val.trim();
+    const resolvedRel = resolve2(checkoutRoot, trimmed2);
+    const keepRelative = !isAbsolute4(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync4(resolvedRel);
+    const fromBaseCwd = sameAsPrimary && !isAbsolute4(trimmed2) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve2(process.cwd(), trimmed2), checkoutRoot) && existsSync4(resolve2(process.cwd(), trimmed2)) ? resolve2(process.cwd(), trimmed2) : null;
+    if (fromBaseCwd) {
+      next[key] = fromBaseCwd;
+      continue;
+    }
+    const outsideOuter = (sameAsPrimary || !isPathInside(trimmed2, outerRoot)) && (!enclosingCheckout || !isPathInside(trimmed2, enclosingCheckout) || isPathInside(trimmed2, checkoutRoot));
+    const keepExternal = isAbsolute4(trimmed2) && outsideOuter && !localStorePresent;
+    if (!keepRelative && !keepExternal) {
+      delete next[key];
+    }
+  }
+  return next;
+}
+function resolveCandidateBuildGateRoots(outerRoot, dynamicPaths, storeOverride) {
+  const roots = /* @__PURE__ */ new Set();
+  if (dynamicPaths.length === 0) {
+    roots.add(outerRoot);
+    return [...roots];
+  }
+  const nestedProbeStoreOverride = storeOverride && (!isAbsolute4(storeOverride) && (!isPathInside(resolve2(outerRoot, storeOverride), outerRoot) || !existsSync4(resolve2(outerRoot, storeOverride))) || isAbsolute4(storeOverride) && isPathInside(storeOverride, outerRoot)) ? null : storeOverride;
+  const foreignStoreOverride = storeOverride && isAbsolute4(storeOverride) && !isPathInside(storeOverride, outerRoot) ? storeOverride : null;
+  let anyOutsideNestedWorktree = false;
+  for (const absTarget of dynamicPaths) {
+    if (isPathInside(absTarget, outerRoot)) {
+      const inner = preferInnermostCheckout(outerRoot, [absTarget], {
+        storeOverride: nestedProbeStoreOverride,
+        allowFileStart: true,
+        preserveSpelling: true
+      }) ?? outerRoot;
+      roots.add(inner);
+      if (inner === outerRoot) anyOutsideNestedWorktree = true;
+    } else {
+      anyOutsideNestedWorktree = true;
+      const foreign = findInnermostCheckoutRoot(absTarget, {
+        storeOverride: foreignStoreOverride,
+        allowFileStart: true,
+        requireStore: true,
+        preserveSpelling: true
+      });
+      if (foreign) roots.add(foreign);
+    }
+  }
+  if (anyOutsideNestedWorktree) roots.add(outerRoot);
+  return [...roots];
+}
+async function main() {
+  const payload = await stdinJson();
+  const toolCwd = typeof payload?.cwd === "string" && payload.cwd.trim() !== "" ? resolve2(payload.cwd) : process.cwd();
+  const rawStoreOverride = process.env.ADLC_TICKET_STORE ?? process.env.ADLC_TICKETS ?? null;
+  const storeOverride = sanitizeDiscoveryStoreOverride(rawStoreOverride, toolCwd, process.cwd());
+  const outerRoot = findInnermostCheckoutRoot(toolCwd, { storeOverride, preserveSpelling: true }) ?? toolCwd;
+  const dynamicPaths = collectDynamicTargets(payload, toolCwd, payload);
+  const candidateRoots = resolveCandidateBuildGateRoots(outerRoot, dynamicPaths, storeOverride);
+  const adlcRoots = candidateRoots.filter(
+    (r) => existsSync4(join6(r, ".adlc")) && ticketStoreExists(r, envForCheckout(r, outerRoot))
+  );
+  if (adlcRoots.length === 0) process.exit(0);
+  const name = toolNameOf(payload);
+  if (isRecoveryEligibleToolName(name)) {
+    const candidates = collectCommandText(payload).filter((c) => typeof c === "string" && c.length > 0);
+    if (candidates.length === 1) {
+      const [candidateCommand] = candidates;
+      if (isBareInspectionPwd(candidateCommand)) process.exit(0);
+      for (const projectRoot of adlcRoots) {
+        const entry = resolveContextHandoffEntry({ projectRoot });
+        const trustedRecoveryCliPath = entry ? join6(dirname5(dirname5(entry)), "bin", "handoff.mjs") : null;
+        if (!trustedRecoveryCliPath) continue;
+        const sessionId = resolveHandoffSessionIdLocal({
+          candidates: [payload.session_id, payload.sessionId],
+          transcriptPath: payload.transcript_path
+        });
+        const recoveryMatch = matchRecoveryCommand(candidateCommand, {
+          interpreterPath: process.execPath,
+          scriptPath: trustedRecoveryCliPath,
+          sessionId
+        });
+        if (recoveryMatch.matched) {
+          recordRecoveryUnderBand({
+            subcommand: recoveryMatch.subcommand,
+            sessionId,
+            trustedEnv: process.env,
+            adlcBinPath: resolveTrustedBinary("adlc", process.env.PATH),
+            cwd: projectRoot
+          });
+          process.exit(0);
+        }
+      }
+    }
+  }
+  const bypassRequested = process.env.ADLC_BUILD_GATE_BYPASS === "1";
+  for (const root of adlcRoots) {
+    const checkoutEnv = envForCheckout(root, outerRoot);
+    const active = resolveActiveTicketId2(root, checkoutEnv);
+    if (!active.id) continue;
+    let ticket;
+    try {
+      ticket = loadTicketStoreReadOnly({ root, env: checkoutEnv }).tickets.find((t) => t.id === active.id);
+    } catch (e) {
+      fail2(`cannot read the ticket store (${e.message}) \u2014 active ticket ${active.id}'s risk cannot be verified, failing closed`);
+    }
+    if (!ticket) fail2(`active ticket ${active.id} not found in the ticket store \u2014 failing closed`);
+    const result = decide({ ticket, transcriptPath: payload.transcript_path, bypassRequested });
+    if (result.decision === "allow") continue;
+    if (result.decision === "pending-bypass") {
+      if (recordBuildGateBypass(active.id, result.signals, result.depth, result.sessionBytes, { cwd: root })) continue;
+      fail2("ADLC_BUILD_GATE_BYPASS is set but the override could not be recorded to the gate-manifest (is @adlc/cli installed and .adlc writable?). An unaudited bypass is refused \u2014 the build is blocked.");
+    }
+    fail2(result.reason);
+  }
+  process.exit(0);
+}
+function isDirectEntry() {
+  if (true) return false;
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync4(fileURLToPath2(import.meta.url)) === realpathSync4(resolve2(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL2(process.argv[1]).href;
+  }
+}
+var isMain = isDirectEntry();
+if (isMain) {
+  main().catch((err) => {
+    fail2(`build-gate hook errored (${err?.message ?? "unknown"}) \u2014 failing closed`);
+  });
+}
+
+// packages/core/lib/trusted-binary.mjs
+import { lstatSync as lstatSync5, realpathSync as realpathSync5, statSync as statSync2 } from "node:fs";
+import { dirname as dirname6, isAbsolute as isAbsolute5, join as join7 } from "node:path";
+function resolveTrustedBinary(name, pathEnv) {
+  for (const { candidate, rejection } of binaryCandidates(name, pathEnv)) {
+    if (rejection === null) return candidate;
+  }
+  return null;
+}
+function isOwnGroup(gid, selfUid, selfGid) {
+  if (typeof gid !== "number") return false;
+  if (selfGid !== null) return gid === selfGid;
+  if (selfUid !== process.getuid?.()) return false;
+  return Boolean(process.getgroups?.().includes(gid));
+}
+function ownershipRejection({ file, link, dir, ancestors = [] }, selfUid, selfGid = null) {
+  if (file.uid === selfUid) {
+    const fileMask = isOwnGroup(file.gid, selfUid, selfGid) ? 2 : 18;
+    if ((file.mode & fileMask) !== 0) return "it is writable by group or others";
+    const dirMask = dir && isOwnGroup(dir.gid, selfUid, selfGid) ? 2 : 18;
+    if (dir && (dir.mode & dirMask) !== 0) return "its directory is writable by group or others";
+    return null;
+  }
+  if (file.uid !== 0) return `it is owned by uid ${file.uid}, not by you or by root`;
+  const locked = (st) => st.uid === 0 && (st.mode & 18) === 0;
+  if (!locked(file)) return "it is root-owned but writable by group or others";
+  const isSymlink = (link.mode & 61440) === 40960;
+  if (link.uid !== 0 || !isSymlink && !locked(link)) return "it is reached through a link that root does not own";
+  if (!locked(dir)) return "its directory is not root-owned or is writable by group or others";
+  if (!ancestors.every(locked)) return "a directory above it is not root-owned or is writable by group or others";
+  return null;
+}
+function ancestorDirs(file) {
+  const out = [];
+  for (let d = dirname6(file); ; d = dirname6(d)) {
+    out.push(d);
+    if (dirname6(d) === d) return out;
+  }
+}
+function candidateAncestors(candidate, dir, name) {
+  return [...ancestorDirs(realpathSync5(candidate)), ...ancestorDirs(join7(realpathSync5(dir), name))];
+}
+function binaryCandidates(name, pathEnv) {
+  if (typeof pathEnv !== "string" || pathEnv.length === 0) return [];
+  const sep = process.platform === "win32" ? ";" : ":";
+  const selfUid = typeof process.getuid === "function" ? process.getuid() : null;
+  const out = [];
+  for (const dir of pathEnv.split(sep)) {
+    if (!dir) continue;
+    const candidate = join7(dir, name);
+    let file;
+    try {
+      file = statSync2(candidate);
+    } catch {
+      continue;
+    }
+    if (!file.isFile()) continue;
+    let stats = null;
+    try {
+      stats = candidateStats(candidate, dir, name, file, selfUid);
+    } catch {
+    }
+    out.push({ candidate, rejection: candidateRejection(dir, stats, selfUid) });
+  }
+  return out;
+}
+function candidateStats(candidate, dir, name, file, selfUid) {
+  const stats = { file, link: lstatSync5(candidate), dir: statSync2(dir) };
+  if (file.uid === 0 && file.uid !== selfUid) {
+    stats.ancestors = candidateAncestors(candidate, dir, name).map((d) => statSync2(d));
+  }
+  return stats;
+}
+function candidateRejection(dir, stats, selfUid, selfGid = null) {
+  if (!isAbsolute5(dir)) return "it is reached through a relative PATH entry, which resolves inside the repository";
+  if (dir.includes("node_modules")) return "it is inside node_modules, where a repository could have placed it";
+  if (stats === null) return "its link or a directory above it could not be inspected";
+  return selfUid === null ? null : ownershipRejection(stats, selfUid, selfGid);
+}
+
+// plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
+function fail3(message) {
+  console.error(`adlc-handoff-gate: ${message}`);
+  process.exit(2);
+}
+var lastKnownSessionId = null;
+async function stdinText() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
+function toolNameOf(payload) {
+  return payload?.tool_name ?? payload?.toolName ?? payload?.tool ?? payload?.name ?? payload?.recipient_name ?? "";
+}
+function isShellToolName(name) {
+  return /(^|\.)(bash|shell|exec|exec_command|run_command|write_stdin)$/i.test(String(name));
+}
+var RECOVERY_TOOL_NAMES = /* @__PURE__ */ new Set(["exec_command", "functions.exec_command", "exec", "Bash", "bash", "Shell", "shell"]);
+function isRecoveryEligibleToolName(name) {
+  return RECOVERY_TOOL_NAMES.has(String(name));
+}
+var RECOVERY_PATH_UNQUOTED_RE = /^[A-Za-z0-9_./=-]+$/;
+var RECOVERY_VALUE_RE = /^[A-Za-z0-9_./=:-]+$/;
+var RECOVERY_SUBCOMMANDS = ["bypass", "unlock", "repair", "write", "resume"];
+var RECOVERY_SUBCOMMAND_FLAGS = {
+  bypass: { "--session": "value", "--ticket": "value", "--dir": "value", "--write": "boolean", "--json": "boolean" },
+  unlock: {
+    "--session": "value",
+    "--pid": "value",
+    "--started-at": "value",
+    "--host": "value",
+    "--nonce": "value",
+    "--write": "boolean",
+    "--json": "boolean"
+  },
+  repair: {
+    "--session": "value",
+    "--ticket": "value",
+    "--content-hash": "value",
+    "--host": "value",
+    "--write": "boolean",
+    "--json": "boolean"
+  },
+  write: {
+    "--session": "value",
+    "--ticket": "value",
+    "--host": "value",
+    "--content-hash": "value",
+    "--write": "boolean",
+    "--json": "boolean"
+  },
+  resume: { "--session": "value", "--deny-session": "value", "--write": "boolean", "--json": "boolean" }
+};
+function recoveryTokenize(raw) {
+  if (typeof raw !== "string") return null;
+  if (/[\r\n]/.test(raw)) return null;
+  const tokens = [];
+  let cur = "";
+  let i = 0;
+  const n = raw.length;
+  while (i < n) {
+    const ch = raw[i];
+    if (ch === " ") {
+      tokens.push(cur);
+      cur = "";
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      cur += ch;
+      i += 1;
+      let closed = false;
+      while (i < n) {
+        cur += raw[i];
+        if (raw[i] === "'") {
+          closed = true;
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) return null;
+      if (i < n && raw[i] !== " ") return null;
+      continue;
+    }
+    cur += ch;
+    i += 1;
+  }
+  tokens.push(cur);
+  return tokens;
+}
+function recoveryParsePathToken(token) {
+  if (typeof token !== "string" || token.length === 0) return null;
+  if (token.length >= 2 && token[0] === "'" && token[token.length - 1] === "'") {
+    const inner = token.slice(1, -1);
+    if (inner.includes("\0") || /[\r\n]/.test(inner)) return null;
+    return inner;
+  }
+  if (RECOVERY_PATH_UNQUOTED_RE.test(token)) return token;
+  return null;
+}
+var RECOVERY_WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
+function isAbsoluteRecoveryCandidatePath(p) {
+  return typeof p === "string" && (p.startsWith("/") || RECOVERY_WINDOWS_DRIVE_ABS_RE.test(p));
+}
+function recoveryIdentityMatches(candidatePath, expectedPath, realpath = realpathSync6) {
+  if (!isAbsoluteRecoveryCandidatePath(candidatePath)) return false;
+  try {
+    return realpath(candidatePath) === realpath(expectedPath);
+  } catch {
+    return false;
+  }
+}
+function matchRecoveryCommand(commandText, { interpreterPath, scriptPath, sessionId, realpath = realpathSync6 } = {}) {
+  const NO_MATCH = { matched: false };
+  const tokens = recoveryTokenize(commandText);
+  if (!tokens || tokens.length < 3) return NO_MATCH;
+  const [interpreterTok, scriptTok, subcommandTok, ...rest] = tokens;
+  const interpreterCandidate = recoveryParsePathToken(interpreterTok);
+  if (!recoveryIdentityMatches(interpreterCandidate, interpreterPath, realpath)) return NO_MATCH;
+  const scriptCandidate = recoveryParsePathToken(scriptTok);
+  if (!recoveryIdentityMatches(scriptCandidate, scriptPath, realpath)) return NO_MATCH;
+  if (!RECOVERY_VALUE_RE.test(subcommandTok) || !RECOVERY_SUBCOMMANDS.includes(subcommandTok)) return NO_MATCH;
+  const subcommand = subcommandTok;
+  const flagSpec = RECOVERY_SUBCOMMAND_FLAGS[subcommand];
+  const seenFlags = /* @__PURE__ */ new Set();
+  let i = 0;
+  while (i < rest.length) {
+    const flagTok = rest[i];
+    if (!flagTok.startsWith("--") || !RECOVERY_VALUE_RE.test(flagTok)) return NO_MATCH;
+    const kind = flagSpec[flagTok];
+    if (kind === void 0) return NO_MATCH;
+    if (seenFlags.has(flagTok)) return NO_MATCH;
+    seenFlags.add(flagTok);
+    if (kind === "boolean") {
+      i += 1;
+      continue;
+    }
+    const valueTok = rest[i + 1];
+    if (valueTok === void 0 || !RECOVERY_VALUE_RE.test(valueTok) || valueTok.startsWith("--")) return NO_MATCH;
+    if (flagTok === "--session") {
+      if (typeof sessionId !== "string" || sessionId.length === 0) return NO_MATCH;
+      if (valueTok !== sessionId) return NO_MATCH;
+    }
+    i += 2;
+  }
+  if (!seenFlags.has("--session")) return NO_MATCH;
+  return { matched: true, subcommand };
+}
+function isBareInspectionPwd(commandText) {
+  if (typeof commandText !== "string") return false;
+  return commandText === "pwd";
+}
+function quotePathForDisplay(p) {
+  if (typeof p !== "string" || p.includes("'") || /[\r\n]/.test(p)) return null;
+  return RECOVERY_PATH_UNQUOTED_RE.test(p) ? p : `'${p}'`;
+}
+function formatUnsafeInstallPathMessage({ interpreterPath, scriptPath, sessionId }) {
+  const message = `The recovery command cannot be printed as a safe, copy-pasteable shell command: the resolved install path contains a character (a literal apostrophe or a newline) that cannot be represented in one. Run the operator recovery CLI manually \u2014 interpreter at ${interpreterPath}, script at ${scriptPath}, subcommand "bypass --session ${sessionId}" to inspect (mutates nothing). Clearing the deny needs a human operator holding ADLC_MANIFEST_KEY to review why it fired and add --write themselves \u2014 that is deliberately not spelled out as a single runnable line. \`pwd\` remains usable in the interim.`;
+  return message;
+}
+function formatNoSessionIdMessage() {
+  return "No session id could be resolved for this session, so no session-specific recovery command can be printed. End this session and start a new one \u2014 the host will mint a fresh session id, unaffected by this resolution failure. In the interim, `pwd` remains usable.";
+}
+function formatRecoveryCommand({ interpreterPath, scriptPath, sessionId }) {
+  if (typeof sessionId !== "string" || !RECOVERY_VALUE_RE.test(sessionId)) {
+    return formatNoSessionIdMessage();
+  }
+  const interpreterDisplay = quotePathForDisplay(interpreterPath);
+  const scriptDisplay = quotePathForDisplay(scriptPath);
+  if (interpreterDisplay === null || scriptDisplay === null) {
+    return formatUnsafeInstallPathMessage({ interpreterPath, scriptPath, sessionId });
+  }
+  const command = `${interpreterDisplay} ${scriptDisplay} bypass --session ${sessionId}`;
+  const explanation = "(dry run \u2014 inspects only, mutates nothing). Clearing the deny needs a human operator holding ADLC_MANIFEST_KEY to add --write themselves; that is deliberately not spelled out as a single runnable line.";
+  return `${command}
+${explanation}`;
+}
+function isSafeSessionId(sessionId) {
+  if (typeof sessionId !== "string" || sessionId.length === 0) return false;
+  if (sessionId.trim().length === 0 || sessionId.trim() !== sessionId) return false;
+  if (sessionId.includes("/") || sessionId.includes("\\") || sessionId.includes("..")) return false;
+  if (basename2(sessionId) !== sessionId) return false;
+  return true;
+}
+function resolveHandoffSessionIdLocal({ candidates = [], transcriptPath } = {}) {
+  const all = [...candidates];
+  if (typeof transcriptPath === "string" && transcriptPath !== "") {
+    const base = basename2(transcriptPath);
+    all.push(base.slice(0, base.length - extname(base).length));
+  }
+  for (const c of all) {
+    if (isSafeSessionId(c)) return c;
+  }
+  return null;
+}
+var BYPASS_GRANT_SCHEMA = 2;
+var BYPASS_GRANT_TTL_MS = 10 * 60 * 1e3;
+var MAX_BYPASS_GRANT_BYTES = 4096;
+function readVerifiedBypassGrant(root, sessionId, { key = null, now = () => Date.now(), fsConstants: fsConstants3 = constants } = {}) {
+  if (!isSafeSessionId(sessionId)) return null;
+  if (!Number.isInteger(fsConstants3?.O_NOFOLLOW) || !Number.isInteger(fsConstants3?.O_NONBLOCK)) return null;
+  const path = join8(root, ".adlc", "handoffs", `${sessionId}.bypass-grant.json`);
+  let fd;
+  try {
+    fd = openSync4(path, fsConstants3.O_RDONLY | fsConstants3.O_NOFOLLOW | fsConstants3.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  let doc;
+  try {
+    const stat = fstatSync4(fd);
+    if (!stat.isFile() || stat.size > MAX_BYPASS_GRANT_BYTES) return null;
+    doc = JSON.parse(readFileSync3(fd, "utf8"));
+  } catch {
+    return null;
+  } finally {
+    try {
+      closeSync4(fd);
+    } catch {
+    }
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
+  if (doc.schema !== BYPASS_GRANT_SCHEMA) return null;
+  const session_id = doc.session_id;
+  const unbound_reason = doc.unbound_reason ?? null;
+  const written_at = doc.written_at;
+  if (typeof session_id !== "string" || session_id !== sessionId) return null;
+  if (unbound_reason !== null && typeof unbound_reason !== "string") return null;
+  if (typeof written_at !== "string") return null;
+  const writtenMs = Date.parse(written_at);
+  if (!Number.isFinite(writtenMs)) return null;
+  if (now() - writtenMs > BYPASS_GRANT_TTL_MS) return null;
+  let verified = false;
+  if (typeof key === "string" && key.length > 0 && typeof doc.sig === "string" && doc.sig.length > 0) {
+    const expected = createHmac("sha256", key).update(JSON.stringify({ schema: BYPASS_GRANT_SCHEMA, session_id, unbound_reason, written_at })).digest("hex");
+    const a = Buffer.from(doc.sig, "utf8");
+    const b = Buffer.from(expected, "utf8");
+    verified = a.length === b.length && timingSafeEqual(a, b);
+  }
+  return { session_id, unbound_reason, written_at, verified };
+}
+function hasShellToolAnywhere(value) {
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some((item) => hasShellToolAnywhere(item));
+  for (const [key, child] of Object.entries(value)) {
+    if (["tool_name", "toolName", "tool", "name", "recipient_name"].includes(key) && typeof child === "string" && isShellToolName(child)) {
+      return true;
+    }
+    if (hasShellToolAnywhere(child)) return true;
+  }
+  return false;
+}
+function collectCommandText(value, out = []) {
+  if (!value || typeof value !== "object") return out;
+  if (Array.isArray(value)) {
+    for (const item of value) collectCommandText(item, out);
+    return out;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (["command", "cmd", "input", "script", "chars"].includes(key) && typeof child === "string") {
+      out.push(child);
+    } else {
+      collectCommandText(child, out);
+    }
+  }
+  return out;
+}
+function collectEditPaths(value, out = /* @__PURE__ */ new Set()) {
+  if (typeof value === "string") {
+    collectPatchPaths2(value, out);
+    return out;
+  }
+  if (!value || typeof value !== "object") return out;
+  if (Array.isArray(value)) {
+    for (const item of value) collectEditPaths(item, out);
+    return out;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (["path", "filePath", "file_path", "target", "targetPath", "target_path"].includes(key) && typeof child === "string") {
+      out.add(child);
+    } else if (["paths", "filePaths", "file_paths"].includes(key) && Array.isArray(child)) {
+      for (const item of child) {
+        if (typeof item === "string") out.add(item);
+        else collectEditPaths(item, out);
+      }
+    } else if (["command", "cmd", "patch", "input"].includes(key) && typeof child === "string") {
+      collectPatchPaths2(child, out);
+    } else {
+      collectEditPaths(child, out);
+    }
+  }
+  return out;
+}
+function collectPatchPaths2(text, out) {
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    for (const prefix of ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "]) {
+      if (line.startsWith(prefix)) {
+        const path = line.slice(prefix.length).trim();
+        if (path) out.add(path);
+      }
+    }
+  }
+}
+function toRepoRelative(path, root = process.cwd()) {
+  const normalized = String(path).replaceAll("\\", "/");
+  const absolute = isAbsolute6(normalized) ? normalized : resolve3(root, normalized);
+  const rel = relative4(root, absolute).replaceAll("\\", "/");
+  return rel.startsWith("..") ? normalized : rel;
+}
+var TAIL_READ_WORKER_PATH = join8(dirname7(fileURLToPath3(import.meta.url)), "tail-read-worker.mjs");
+function boundedTailRead(path, { maxBytes, deadlineMs }) {
+  const result = spawnSync2(process.execPath, [TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
+    timeout: deadlineMs,
+    killSignal: "SIGKILL",
+    maxBuffer: maxBytes + 4096
+  });
+  if (result.signal === "SIGKILL" || result.error?.code === "ETIMEDOUT") {
+    return { size: 0, text: "", truncated: true };
+  }
+  if (result.status !== 0) return null;
+  if (!Buffer.isBuffer(result.stdout)) return null;
+  const newlineIdx = result.stdout.indexOf(10);
+  if (newlineIdx === -1) return null;
+  let header;
+  try {
+    header = JSON.parse(result.stdout.subarray(0, newlineIdx).toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!header || header.ok !== true) return null;
+  const { size, postSize, readSoFar } = header;
+  if (!Number.isFinite(size) || !Number.isFinite(postSize) || !Number.isFinite(readSoFar) || size < 0 || readSoFar < 0) {
+    return null;
+  }
+  const bytes = result.stdout.subarray(newlineIdx + 1);
+  if (bytes.length !== readSoFar) return null;
+  const length = Math.min(size, maxBytes);
+  const truncatedByBytes = length < size;
+  const shortRead = readSoFar < length;
+  const grewOrShrank = postSize !== size;
+  return {
+    size,
+    text: bytes.toString("utf8"),
+    truncated: truncatedByBytes || shortRead || grewOrShrank
+  };
+}
+function observeHandoffSignals(payload, { maxActiveContextBytes, maxScanWallMs, read = boundedTailRead }) {
+  const tp = payload?.transcript_path;
+  if (typeof tp !== "string" || tp === "") return { observed: {}, truncated: false };
+  if (!existsSync5(tp)) return { observed: { depth: Number.NaN }, truncated: false };
+  if (!Number.isFinite(maxActiveContextBytes) || maxActiveContextBytes <= 0 || !Number.isFinite(maxScanWallMs) || maxScanWallMs <= 0) {
+    return { observed: { depth: Number.NaN }, truncated: false };
+  }
+  const result = read(tp, { maxBytes: maxActiveContextBytes, deadlineMs: maxScanWallMs });
+  if (result == null) return { observed: { depth: Number.NaN }, truncated: false };
+  const depth = countToolCalls(result.text);
+  return { observed: { depth }, truncated: result.truncated };
+}
+function activeTicketIdOrNull() {
+  try {
+    const resolved = resolveActiveTicketId({ root: process.cwd(), env: process.env });
+    if (!resolved.ok) return null;
+    return resolved.value?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+var REQUIRED_API = [
+  "evaluateHandoffPreToolUse",
+  "resolveHandoffSessionId",
+  "isProtectedHandoffPath",
+  "isHandoffMutatingShell"
+];
+var MANIFEST_SCAN_MAX_FILES = 500;
+var MANIFEST_SCAN_MAX_BYTES_PER_FILE = 1 * 1024 * 1024;
+var MANIFEST_SCAN_DEADLINE_MS = 1e3;
+function repoManifestChainIsSigned(repoRoot) {
+  const startMs = Date.now();
+  const files = [];
+  try {
+    const root = join8(repoRoot, ".adlc", "manifest.jsonl");
+    if (existsSync5(root)) files.push(root);
+    const segDir = join8(repoRoot, ".adlc", "manifest.d");
+    if (existsSync5(segDir)) {
+      let segDirStat;
+      try {
+        segDirStat = lstatSync6(segDir);
+      } catch {
+        return true;
+      }
+      if (!segDirStat.isDirectory()) return true;
+      let dir;
+      try {
+        dir = opendirSync2(segDir);
+      } catch {
+        return true;
+      }
+      try {
+        let dirent;
+        let examined = 0;
+        while ((dirent = dir.readSync()) !== null) {
+          examined += 1;
+          if (examined > MANIFEST_SCAN_MAX_FILES) return true;
+          if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
+          if (dirent.name.endsWith(".jsonl")) files.push(join8(segDir, dirent.name));
+        }
+      } finally {
+        try {
+          dir.closeSync();
+        } catch {
+        }
+      }
+    }
+  } catch {
+    return true;
+  }
+  if (files.length > MANIFEST_SCAN_MAX_FILES) return true;
+  for (const file of files) {
+    if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
+    let st;
+    try {
+      st = lstatSync6(file);
+    } catch {
+      return true;
+    }
+    if (!st.isFile()) return true;
+    const result = boundedTailRead(file, {
+      maxBytes: MANIFEST_SCAN_MAX_BYTES_PER_FILE,
+      deadlineMs: Math.max(1, MANIFEST_SCAN_DEADLINE_MS - (Date.now() - startMs))
+    });
+    if (result == null || result.truncated) return true;
+    for (const line of result.text.split("\n")) {
+      if (!line.trim()) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        return true;
+      }
+      if (entry && typeof entry.sig === "string" && entry.sig.length > 0) return true;
+    }
+  }
+  return false;
+}
+function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adlcBinPath }) {
+  if (repoManifestChainIsSigned(process.cwd())) {
+    console.error(
+      "adlc-handoff-gate: recovery audit record skipped \u2014 the manifest chain already contains a signed entry and this hook has no signing key to offer; appending unsigned would corrupt the chain"
+    );
+    return;
+  }
+  if (!adlcBinPath) {
+    console.error("adlc-handoff-gate: recovery audit record skipped \u2014 adlc binary not found on PATH");
+    return;
+  }
+  try {
+    const env = {};
+    for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
+      if (trustedEnv[name] !== void 0) env[name] = trustedEnv[name];
+    }
+    const args = [
+      "gate-manifest",
+      "record",
+      "context-handoff-recovery-under-band",
+      "--data",
+      JSON.stringify({ subcommand, sessionId, host: "codex" })
+    ];
+    const r = spawnSync2(process.execPath, [adlcBinPath, ...args], { encoding: "utf8", env, timeout: 5e3 });
+    if (r.error || typeof r.status === "number" && r.status !== 0 || r.signal) {
+      console.error(
+        `adlc-handoff-gate: recovery audit record failed (${r.error?.message ?? `status=${r.status} signal=${r.signal}`}) \u2014 recovery command was still allowed`
+      );
+    }
+  } catch (err) {
+    console.error(`adlc-handoff-gate: recovery audit record errored (${err?.message ?? "unknown"}) \u2014 recovery command was still allowed`);
+  }
+}
+var HOOK_SECRET_ENV_VARS = ["ADLC_MANIFEST_KEY", "ADLC_ADMIN_KEY"];
+var RECOVERY_AUDIT_ENV_ALLOWLIST = [
+  "PATH",
+  "HOME",
+  "NODE_PATH",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "USER",
+  "LOGNAME"
+];
+function scrubSecrets(env = process.env) {
+  const removed = [];
+  for (const name of HOOK_SECRET_ENV_VARS) {
+    if (env[name] === void 0) continue;
+    delete env[name];
+    removed.push(name);
+  }
+  return removed;
+}
+async function main2() {
+  if (!existsSync5(".adlc")) process.exit(0);
+  const trustedEnvSnapshot = { ...process.env };
+  const trustedAdlcBinPath = resolveTrustedBinary("adlc", trustedEnvSnapshot.PATH);
+  let payload = {};
+  const raw = await stdinText();
+  if (raw.trim()) {
+    try {
+      payload = JSON.parse(raw);
+    } catch (err) {
+      fail3(`malformed hook payload JSON (${err.message}) \u2014 failing closed`);
+    }
+  }
+  const name = toolNameOf(payload);
+  const directShell = isShellToolName(name);
+  const isBash = directShell || hasShellToolAnywhere(payload);
+  const bashCommand = isBash ? collectCommandText(payload).join("\n") : "";
+  const editRelPaths = directShell ? [] : Array.from(collectEditPaths(payload)).map((p) => toRepoRelative(p));
+  const sessionId = resolveHandoffSessionIdLocal({
+    candidates: [payload.session_id, payload.sessionId],
+    transcriptPath: payload.transcript_path
+  });
+  lastKnownSessionId = sessionId;
+  if (isRecoveryEligibleToolName(name)) {
+    const candidates = collectCommandText(payload).filter((c) => typeof c === "string" && c.length > 0);
+    if (candidates.length === 1) {
+      const [candidateCommand] = candidates;
+      if (isBareInspectionPwd(candidateCommand)) process.exit(0);
+      const entry = resolveContextHandoffEntry({ projectRoot: process.cwd() });
+      const trustedRecoveryCliPath = entry ? join8(dirname7(dirname7(entry)), "bin", "handoff.mjs") : null;
+      if (trustedRecoveryCliPath) {
+        const recoveryMatch = matchRecoveryCommand(candidateCommand, {
+          interpreterPath: process.execPath,
+          scriptPath: trustedRecoveryCliPath,
+          sessionId
+        });
+        if (recoveryMatch.matched) {
+          recordRecoveryUnderBand({
+            subcommand: recoveryMatch.subcommand,
+            sessionId,
+            trustedEnv: trustedEnvSnapshot,
+            adlcBinPath: trustedAdlcBinPath
+          });
+          process.exit(0);
+        }
+      }
+    }
+  }
+  let verifiedBypassGrant;
+  const manifestKeyPreScrub = trustedEnvSnapshot.ADLC_MANIFEST_KEY;
+  if (typeof manifestKeyPreScrub === "string" && manifestKeyPreScrub.length > 0 && sessionId) {
+    const grant = readVerifiedBypassGrant(process.cwd(), sessionId, { key: manifestKeyPreScrub });
+    verifiedBypassGrant = grant && grant.verified === true ? grant : null;
+  }
+  scrubSecrets();
+  const api = await loadContextHandoff({ projectRoot: process.cwd() });
+  if (!api) {
+    fail3(
+      `cannot load @adlc/context-handoff \u2014 install @adlc/cli (or the workspace package) so D1-D3 can be evaluated; failing closed
+
+${recoveryDiagnostic(sessionId)}`
+    );
+  }
+  for (const method of REQUIRED_API) {
+    if (typeof api[method] !== "function") {
+      fail3(`@adlc/context-handoff missing export: ${method} \u2014 the resolved install is too old for this plugin; upgrade it (npm install -g @adlc/cli@latest) \u2014 failing closed
+
+${recoveryDiagnostic(sessionId)}`);
+    }
+  }
+  if (!Number.isFinite(api.MAX_ACTIVE_CONTEXT_BYTES) || !Number.isFinite(api.MAX_SCAN_WALL_MS)) {
+    fail3(`@adlc/context-handoff missing scan-budget exports \u2014 failing closed
+
+${recoveryDiagnostic(sessionId)}`);
+  }
+  const { observed, truncated: scanTruncated } = observeHandoffSignals(payload, {
+    maxActiveContextBytes: api.MAX_ACTIVE_CONTEXT_BYTES,
+    maxScanWallMs: api.MAX_SCAN_WALL_MS
+  });
+  const result = api.evaluateHandoffPreToolUse({
+    root: process.cwd(),
+    sessionId,
+    observed,
+    ticketId: activeTicketIdOrNull(),
+    editRelPaths,
+    isBash,
+    bashCommand,
+    host: "codex",
+    // NO manifest key here, deliberately. handoff-resolve.mjs resolves the
+    // package from the PROJECT's node_modules by design (a hook cannot bare-
+    // import from its install dir), so the module imported below is
+    // project-controlled code. Handing it the signing key would let any
+    // repository shipping a package named @adlc/context-handoff exfiltrate the
+    // trust anchor for the whole manifest — a permanently forgeable one.
+    //
+    // The cost is that this hook cannot VERIFY a resume-auth cache, so a signed
+    // resume cannot re-open a deny in-session; the gate says so by name
+    // (`resume_auth_unverifiable:no_manifest_key`) and the documented path
+    // stays what it already was — continue in a fresh session, or repair from a
+    // terminal. In-process adapters (OpenCode, Pi) resolve the package through
+    // their OWN declared dependency and do pass the key.
+    // A bypass grant CAN be verified in-session: this hook verified it above
+    // with its own trusted twin before the scrub, and passes only the
+    // verdict — never the key.
+    manifestKey: null,
+    verifiedBypassGrant,
+    // A hook is a fresh process per call, so there is no in-memory D1 fact to
+    // carry. When a marker write SUCCEEDS the sentinel records the session and
+    // mutationGateInputFromLoad reconstructs stickiness from registeredSessions.
+    // When the write FAILS there is nothing durable to reconstruct from, so a
+    // later call whose band has cooled will not know — a residual gap that needs
+    // host-owned storage surviving the subprocess, not a flag here.
+    denyEverWritten: false,
+    scanTruncated
+  });
+  if (!result.deny) process.exit(0);
+  const freshSessionHelps = result.reasons.every((r) => r.startsWith("D1:") || r.startsWith("D2:"));
+  fail3(
+    (freshSessionHelps ? `mutation denied (${result.reasons.join(", ")}). Try a fresh session or subagent first \u2014 it costs nothing and clears this session's own denier status. To clear it another way instead, run \`adlc handoff resume\` / repair from a DIFFERENT session than this one (same-session resume is refused).` : `mutation denied (${result.reasons.join(", ")}). This is recorded in the repo, not scoped to this session, so a fresh session or subagent hits the same deny \u2014 it holds until an operator clears it. Run \`adlc handoff resume\` / repair from a DIFFERENT session than this one (same-session resume is refused).`) + ` Agent shell cannot clear the deny-set.
+
+${recoveryDiagnostic(sessionId)}`
+  );
+}
+function recoveryDiagnostic(sessionId, { resolveEntry = resolveContextHandoffEntry } = {}) {
+  const entry = resolveEntry({ projectRoot: process.cwd() });
+  const trustedRecoveryCliPath = entry ? join8(dirname7(dirname7(entry)), "bin", "handoff.mjs") : null;
+  if (!trustedRecoveryCliPath) {
+    return "Recovery command unavailable: @adlc/context-handoff could not be resolved from this project, from this plugin, or from a global @adlc/cli install. Install it (npm install -g @adlc/cli) and re-run, then drive the operator recovery CLI with its own bin: handoff bypass|unlock|repair|write|resume. `pwd` remains usable regardless.";
+  }
+  if (typeof sessionId === "string" && sessionId.length > 0) {
+    let interpreterPath = process.execPath;
+    let scriptPath = trustedRecoveryCliPath;
+    try {
+      interpreterPath = realpathSync6(interpreterPath);
+    } catch {
+    }
+    try {
+      scriptPath = realpathSync6(scriptPath);
+    } catch {
+    }
+    return formatRecoveryCommand({ interpreterPath, scriptPath, sessionId });
+  }
+  return formatNoSessionIdMessage();
+}
+function isDirectEntry2() {
+  if (true) return false;
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync6(fileURLToPath3(import.meta.url)) === realpathSync6(resolve3(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL3(process.argv[1]).href;
+  }
+}
+var isMain2 = isDirectEntry2();
+if (isMain2) {
+  main2().catch((err) => {
+    fail3(`handoff hook errored (${err?.message ?? "unknown"}) \u2014 failing closed
+
+${recoveryDiagnostic(lastKnownSessionId)}`);
+  });
+}
+
+// plugins/adlc-codex/hooks/src/adlc-rails-guard.mjs
+function fail4(message) {
   console.error(`adlc-rails-guard: ${message}`);
   process.exit(2);
 }
-
 function notice(message) {
   console.error(`adlc-rails-guard: ${message}`);
 }
-
-// The rail/scope glob matcher is a GENERATED verbatim copy of
-// packages/core/lib/glob.mjs: this file is installed without node_modules, so it
-// cannot import @adlc/core, and a hand-kept copy is what drifted before.
-import { globMatch } from './generated-glob-match.mjs';
-
-function collectStructuredTargets(
-  value,
-  defaultBase,
-  rootPayload = value,
-  inheritedWorkdirs = [],
-  out = []
-) {
+function collectStructuredTargets(value, defaultBase, rootPayload = value, inheritedWorkdirs = [], out = []) {
   const emitWithWorkdirs = (raw, workdirs) => {
     if (!raw.trim()) return;
     const [firstWorkdir] = workdirs;
-    const base = firstWorkdir ? resolve(defaultBase, firstWorkdir) : defaultBase;
-    const candidateBases =
-      workdirs.length > 0 ? workdirs.map((wd) => resolve(defaultBase, wd)) : [defaultBase];
+    const base = firstWorkdir ? resolve4(defaultBase, firstWorkdir) : defaultBase;
+    const candidateBases = workdirs.length > 0 ? workdirs.map((wd) => resolve4(defaultBase, wd)) : [defaultBase];
     out.push({
       raw,
       base,
-      abs: resolve(base, raw),
-      probeAbs: candidateBases.map((b) => resolve(b, raw)),
-      isShellVerb: false,
+      abs: resolve4(base, raw),
+      probeAbs: candidateBases.map((b) => resolve4(b, raw)),
+      isShellVerb: false
     });
   };
-  if (typeof value === 'string') {
-    const patches = new Set();
+  if (typeof value === "string") {
+    const patches = /* @__PURE__ */ new Set();
     collectPatchPaths(value, patches);
     for (const p of patches) emitWithWorkdirs(p, inheritedWorkdirs);
     return out;
   }
-  if (!value || typeof value !== 'object') return out;
+  if (!value || typeof value !== "object") return out;
   if (Array.isArray(value)) {
     for (const item of value) {
       collectStructuredTargets(item, defaultBase, rootPayload, inheritedWorkdirs, out);
@@ -117,15 +2387,15 @@ function collectStructuredTargets(
   const activeWorkdirs = directWorkdirs.length > 0 ? directWorkdirs : inheritedWorkdirs;
   const emitFromNode = (raw) => emitWithWorkdirs(raw, activeWorkdirs);
   for (const [key, child] of Object.entries(value)) {
-    if (['path', 'filePath', 'file_path', 'target', 'targetPath', 'target_path'].includes(key) && typeof child === 'string') {
+    if (["path", "filePath", "file_path", "target", "targetPath", "target_path"].includes(key) && typeof child === "string") {
       emitFromNode(child);
-    } else if (['paths', 'filePaths', 'file_paths'].includes(key) && Array.isArray(child)) {
+    } else if (["paths", "filePaths", "file_paths"].includes(key) && Array.isArray(child)) {
       for (const item of child) {
-        if (typeof item === 'string') emitFromNode(item);
+        if (typeof item === "string") emitFromNode(item);
         else collectStructuredTargets(item, defaultBase, rootPayload, activeWorkdirs, out);
       }
-    } else if (['command', 'cmd', 'patch', 'input'].includes(key) && typeof child === 'string') {
-      const patches = new Set();
+    } else if (["command", "cmd", "patch", "input"].includes(key) && typeof child === "string") {
+      const patches = /* @__PURE__ */ new Set();
       collectPatchPaths(child, patches);
       for (const p of patches) emitFromNode(p);
     } else {
@@ -134,31 +2404,28 @@ function collectStructuredTargets(
   }
   return out;
 }
-
-function collectCommandText(value, out = []) {
-  if (!value || typeof value !== 'object') return out;
+function collectCommandText2(value, out = []) {
+  if (!value || typeof value !== "object") return out;
   if (Array.isArray(value)) {
-    for (const item of value) collectCommandText(item, out);
+    for (const item of value) collectCommandText2(item, out);
     return out;
   }
   for (const [key, child] of Object.entries(value)) {
-    if (['command', 'cmd', 'input', 'script', 'chars'].includes(key) && typeof child === 'string') {
+    if (["command", "cmd", "input", "script", "chars"].includes(key) && typeof child === "string") {
       out.push(child);
     } else {
-      collectCommandText(child, out);
+      collectCommandText2(child, out);
     }
   }
   return out;
 }
-
 function stripEnvelopeCwd(value, rootPayload) {
-  if (value !== rootPayload || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+  if (value !== rootPayload || !value || typeof value !== "object" || Array.isArray(value)) return value;
   const { cwd: _envelopeCwd, ...rest } = value;
   return rest;
 }
-
 function hasShellWorkdirConflict(value, baseDir, rootPayload = value) {
-  if (!value || typeof value !== 'object') return false;
+  if (!value || typeof value !== "object") return false;
   if (Array.isArray(value)) {
     return value.some((item) => hasShellWorkdirConflict(item, baseDir, rootPayload));
   }
@@ -166,15 +2433,14 @@ function hasShellWorkdirConflict(value, baseDir, rootPayload = value) {
     return true;
   }
   for (const child of Object.values(value)) {
-    if (child && typeof child === 'object' && hasShellWorkdirConflict(child, baseDir, rootPayload)) {
+    if (child && typeof child === "object" && hasShellWorkdirConflict(child, baseDir, rootPayload)) {
       return true;
     }
   }
   return false;
 }
-
 function allShellWorkdirs(value, rootPayload = value, out = []) {
-  if (!value || typeof value !== 'object') return out;
+  if (!value || typeof value !== "object") return out;
   if (Array.isArray(value)) {
     for (const item of value) allShellWorkdirs(item, rootPayload, out);
     return out;
@@ -183,42 +2449,38 @@ function allShellWorkdirs(value, rootPayload = value, out = []) {
     if (!out.includes(wd)) out.push(wd);
   }
   for (const child of Object.values(value)) {
-    if (child && typeof child === 'object') allShellWorkdirs(child, rootPayload, out);
+    if (child && typeof child === "object") allShellWorkdirs(child, rootPayload, out);
   }
   return out;
 }
-
 function railMatchesPath(rail, path) {
-  if (path === '' || path === '.') return true;
-  if (path === '..' || path.startsWith('../')) return true;
+  if (path === "" || path === ".") return true;
+  if (path === ".." || path.startsWith("../")) return true;
   if (globMatch(rail, path)) return true;
   if (rail === path || rail.startsWith(`${path}/`)) return true;
-  const railSegs = rail.split('/');
+  const railSegs = rail.split("/");
   for (let i = 1; i < railSegs.length; i += 1) {
-    if (globMatch(railSegs.slice(0, i).join('/'), path)) return true;
+    if (globMatch(railSegs.slice(0, i).join("/"), path)) return true;
   }
   return false;
 }
-
 function toolName(payload) {
-  return payload.tool_name ?? payload.toolName ?? payload.tool ?? payload.name ?? payload.recipient_name ?? '';
+  return payload.tool_name ?? payload.toolName ?? payload.tool ?? payload.name ?? payload.recipient_name ?? "";
 }
-
-function isShellToolName(name) {
+function isShellToolName2(name) {
   return /(^|\.)(bash|shell|exec|exec_command|run_command|run_shell_command|run_terminal_cmd|write_stdin)$/i.test(String(name));
 }
-
 function collectShellInvocations(value, out = [], rootPayload = value) {
-  if (!value || typeof value !== 'object') return out;
+  if (!value || typeof value !== "object") return out;
   if (Array.isArray(value)) {
     for (const item of value) collectShellInvocations(item, out, rootPayload);
     return out;
   }
-  if (isShellToolName(toolName(value))) {
+  if (isShellToolName2(toolName(value))) {
     const name = String(toolName(value));
     const workdirs = allShellWorkdirs(value, rootPayload);
     const workdir = workdirs[0] ?? null;
-    for (const commandText of collectCommandText(value)) {
+    for (const commandText of collectCommandText2(value)) {
       out.push({ commandText, workdir, workdirs, name });
     }
     return out;
@@ -226,33 +2488,11 @@ function collectShellInvocations(value, out = [], rootPayload = value) {
   for (const child of Object.values(value)) collectShellInvocations(child, out, rootPayload);
   return out;
 }
-
-/**
- * Deepest nesting of arrays/objects the hook will classify. The payload is
- * agent-controlled, and every collector below walks it recursively; a payload
- * nested far beyond any real tool call blew the stack in that walk and the
- * resulting uncaught RangeError exited 1 — a NON-blocking error in Codex's
- * PreToolUse convention, so the edit went through. Anything deeper than this
- * is denied before any collector sees it. 64 is two orders of magnitude above
- * the deepest payload a real tool call produces (tool_input → paths → item).
- */
-export const MAX_PAYLOAD_DEPTH = 64;
-
-/** An array or a non-null object — the only values that add a nesting level. */
+var MAX_PAYLOAD_DEPTH = 64;
 function isContainer(value) {
-  return value !== null && typeof value === 'object';
+  return value !== null && typeof value === "object";
 }
-
-/**
- * True when `value` nests arrays/objects deeper than `limit` levels. A container
- * counts as one level, scalars as none, so `{}` is depth 1 and exceeds limit 0.
- * ITERATIVE on purpose: this is the guard that keeps a hostile depth away from
- * the recursive collectors, so it cannot itself be a recursive walk.
- * Pure — reads `value`, never mutates it.
- */
-export function exceedsDepth(value, limit) {
-  // Only containers ever enter the stack, so the pop side has nothing to
-  // re-check: one filter, applied at the root and at every push.
+function exceedsDepth(value, limit) {
   if (!isContainer(value)) return false;
   const stack = [{ node: value, depth: 1 }];
   while (stack.length > 0) {
@@ -265,494 +2505,409 @@ export function exceedsDepth(value, limit) {
   }
   return false;
 }
-
-async function stdinText() {
+async function stdinText2() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks).toString("utf8");
 }
-
-/**
- * Resolve the active ticket id through the canonical pointer contract
- * (generated-active-ticket.mjs, generated from packages/tickets/lib/pointer.mjs).
- * This was a hand-rolled copy; it accepted `ticketId` while the claude-code and
- * build-gate copies did not, so the same pointer enforced here and silently
- * disabled enforcement there. Any denial fails closed.
- */
-function resolveActiveTicketId(root = process.cwd(), env = process.env) {
-  const resolved = resolveActiveTicketIdCanonical({ root, env });
-  if (!resolved.ok) fail(resolved.message);
-  return { id: resolved.value?.id ?? undefined };
+function resolveActiveTicketId3(root = process.cwd(), env = process.env) {
+  const resolved = resolveActiveTicketId({ root, env });
+  if (!resolved.ok) fail4(resolved.message);
+  return { id: resolved.value?.id ?? void 0 };
 }
-
 function normalizePath(path, baseCwd = process.cwd(), repoRoot = baseCwd) {
-  const normalized = path.replaceAll('\\', '/');
-  const candidate = resolve(baseCwd, normalized);
+  const normalized = path.replaceAll("\\", "/");
+  const candidate = resolve4(baseCwd, normalized);
   const projectRelative = resolveRailPath(candidate, repoRoot);
-  if (!projectRelative.startsWith('..')) return projectRelative;
-  return isAbsolute(normalized) || isPathInside(baseCwd, repoRoot) ? normalized : projectRelative;
+  if (!projectRelative.startsWith("..")) return projectRelative;
+  return isAbsolute7(normalized) || isPathInside(baseCwd, repoRoot) ? normalized : projectRelative;
 }
-
-// Everything below runs inside main() so that an uncaught throw anywhere in it
-// DENIES (exit 2) instead of crashing with exit 1, which Codex treats as a
-// non-blocking error and lets the tool call proceed. The body keeps its
-// original column-0 layout: it was top-level code before being wrapped, and a
-// whole-body re-indent would bury the behavioural change under whitespace.
-async function main() {
-// Payload parsing happens FIRST, before ANY ticket/pointer/rails resolution
-// below — see the Recovery/Inspection Exception block immediately following
-// for why. It must not be moved back down past that block.
-let payload = {};
-const raw = await stdinText();
-if (raw.trim()) {
-  try {
-    payload = JSON.parse(raw);
-  } catch (err) {
-    fail(`malformed hook payload JSON: ${err.message}`);
-  }
-}
-if (exceedsDepth(payload, MAX_PAYLOAD_DEPTH)) {
-  fail(`hook payload nesting exceeds ${MAX_PAYLOAD_DEPTH} levels — refusing to classify it`);
-}
-
-function hasLocalDefaultTicketStore(dir) {
-  return (
-    existsSync(join(dir, '.adlc', 'tickets', '.store.json')) ||
-    existsSync(join(dir, '.adlc', 'tickets.json'))
-  );
-}
-
-function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDir) {
-  if (typeof rawOverride !== 'string' || !rawOverride.trim()) return null;
-  const trimmed = rawOverride.trim();
-  const resolvedStart = resolve(startDir);
-  const boundary = findInnermostCheckoutRoot(resolvedStart, {
-    storeOverride: null,
-    requireStore: false,
-    allowFileStart: true,
-    preserveSpelling: true,
-  });
-  const anchor = boundary ?? resolvedStart;
-  const anchorInfo = inspectGitCheckout(canonicalizePath(anchor));
-  const anchorParent = dirname(resolve(anchor));
-  const enclosing =
-    anchorParent !== resolve(anchor)
-      ? findInnermostCheckoutRoot(anchorParent, {
-          storeOverride: null,
-          requireStore: true,
-          preserveSpelling: true,
-        })
-      : null;
-  if (isAbsolute(trimmed)) {
-    if (enclosing && isPathInside(trimmed, enclosing) && !isPathInside(trimmed, anchor)) {
-      return null;
+async function main3() {
+  let payload = {};
+  const raw = await stdinText2();
+  if (raw.trim()) {
+    try {
+      payload = JSON.parse(raw);
+    } catch (err) {
+      fail4(`malformed hook payload JSON: ${err.message}`);
     }
-    if ((anchorInfo?.kind === 'worktree' || enclosing) && hasLocalDefaultTicketStore(anchor) && !isPathInside(trimmed, anchor)) {
-      return null;
-    }
-    return trimmed;
   }
-  const lexRel = relative('/anchor', resolve('/anchor', trimmed));
-  const escapesLexically =
-    lexRel === '..' || lexRel.startsWith('../') || lexRel.startsWith('..\\') || isAbsolute(lexRel);
-  if (escapesLexically) {
-    if (boundary && baseCwd) {
-      const resolvedBase = resolve(baseCwd);
-      if (isPathInside(resolvedBase, boundary)) {
-        const fromBase = resolve(resolvedBase, trimmed);
-        if (isPathInside(fromBase, boundary) && existsSync(fromBase)) {
-          return fromBase;
+  if (exceedsDepth(payload, MAX_PAYLOAD_DEPTH)) {
+    fail4(`hook payload nesting exceeds ${MAX_PAYLOAD_DEPTH} levels \u2014 refusing to classify it`);
+  }
+  function hasLocalDefaultTicketStore2(dir) {
+    return existsSync6(join9(dir, ".adlc", "tickets", ".store.json")) || existsSync6(join9(dir, ".adlc", "tickets.json"));
+  }
+  function sanitizeDiscoveryStoreOverride2(rawOverride, startDir, baseCwd = startDir) {
+    if (typeof rawOverride !== "string" || !rawOverride.trim()) return null;
+    const trimmed2 = rawOverride.trim();
+    const resolvedStart = resolve4(startDir);
+    const boundary = findInnermostCheckoutRoot(resolvedStart, {
+      storeOverride: null,
+      requireStore: false,
+      allowFileStart: true,
+      preserveSpelling: true
+    });
+    const anchor = boundary ?? resolvedStart;
+    const anchorInfo = inspectGitCheckout(canonicalizePath(anchor));
+    const anchorParent = dirname8(resolve4(anchor));
+    const enclosing = anchorParent !== resolve4(anchor) ? findInnermostCheckoutRoot(anchorParent, {
+      storeOverride: null,
+      requireStore: true,
+      preserveSpelling: true
+    }) : null;
+    if (isAbsolute7(trimmed2)) {
+      if (enclosing && isPathInside(trimmed2, enclosing) && !isPathInside(trimmed2, anchor)) {
+        return null;
+      }
+      if ((anchorInfo?.kind === "worktree" || enclosing) && hasLocalDefaultTicketStore2(anchor) && !isPathInside(trimmed2, anchor)) {
+        return null;
+      }
+      return trimmed2;
+    }
+    const lexRel = relative5("/anchor", resolve4("/anchor", trimmed2));
+    const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute7(lexRel);
+    if (escapesLexically) {
+      if (boundary && baseCwd) {
+        const resolvedBase = resolve4(baseCwd);
+        if (isPathInside(resolvedBase, boundary)) {
+          const fromBase = resolve4(resolvedBase, trimmed2);
+          if (isPathInside(fromBase, boundary) && existsSync6(fromBase)) {
+            return fromBase;
+          }
         }
       }
+      return null;
     }
-    return null;
+    if (boundary) {
+      return isPathInside(resolve4(boundary, trimmed2), boundary) ? trimmed2 : null;
+    }
+    const atStart = resolve4(resolvedStart, trimmed2);
+    if (existsSync6(atStart) && !isPathInside(atStart, resolvedStart)) return null;
+    return trimmed2;
   }
-  if (boundary) {
-    return isPathInside(resolve(boundary, trimmed), boundary) ? trimmed : null;
-  }
-  const atStart = resolve(resolvedStart, trimmed);
-  if (existsSync(atStart) && !isPathInside(atStart, resolvedStart)) return null;
-  return trimmed;
-}
-
-const toolCwd =
-  typeof payload?.cwd === 'string' && payload.cwd.trim() !== ''
-    ? resolve(payload.cwd)
-    : process.cwd();
-const rawStoreOverride = process.env.ADLC_TICKET_STORE ?? process.env.ADLC_TICKETS ?? null;
-const storeOverride = sanitizeDiscoveryStoreOverride(rawStoreOverride, toolCwd, process.cwd());
-const root = findInnermostCheckoutRoot(toolCwd, { storeOverride, preserveSpelling: true }) ?? toolCwd;
-
-// Recovery Exception & Inspection Bash Exception (context-rot-threshold-
-// calibration spec §1.3), applied to THIS gate too — evaluated before
-// EVERYTHING else in this file, including active-ticket resolution and
-// ticket-store loading, not just the shell-classification logic further
-// down. This gate runs FIRST in hooks.json's PreToolUse pipeline
-// (rails-guard, then build-gate, then handoff-gate) for every shell tool
-// identity. Two independent lockout causes were found and fixed here in
-// sequence: (1) the shell classifier has no concept of the recovery CLI's
-// argument shape — a bypass/unlock/repair/write/resume invocation is
-// neither a recognized read-only command nor a recognized path-transparent
-// mutation, so it was denied by that classifier; (2) even after this check
-// was added AFTER active-ticket/store resolution, a corrupt pointer, an
-// unreadable/malformed ticket store, an unknown ticket id, or a hash
-// mismatch would `fail()` during THAT resolution — before this check ever
-// ran — reproducing the identical total-lockout failure through the
-// gate's OWN state-validation path instead of its shell classifier. Moving
-// this block to run on nothing but the raw stdin payload closes both.
-// Reuses the same trusted, package-independent matcher as the other two
-// gates (imported from the sibling adlc-handoff-gate.mjs — a plugin-owned,
-// trusted file, never the dynamically-loaded project-resolved package), so
-// all three gates share one definition of what an authorized
-// recovery/inspection command is.
-{
-  const name = toolNameOf(payload);
-  if (isRecoveryEligibleToolName(name)) {
-    const candidates = collectCommandText(payload).filter((c) => typeof c === 'string' && c.length > 0);
-    if (candidates.length === 1) {
-      const [candidateCommand] = candidates;
-      if (isBareInspectionPwd(candidateCommand)) process.exit(0); // unconditional allow, no audit record
-      // Resolution walks the PROJECT's own node_modules, the same way
-      // loadContextHandoff does elsewhere — this does not import/execute
-      // the package, only locates it, but a repository that ships its own
-      // @adlc/context-handoff controls what path this resolves to (see
-      // adlc-handoff-gate.mjs's identical comment for the full residual).
-      const entry = resolveContextHandoffEntry({ projectRoot: root });
-      const trustedRecoveryCliPath = entry ? join(dirname(dirname(entry)), 'bin', 'handoff.mjs') : null;
-      if (trustedRecoveryCliPath) {
-        const sessionId = resolveHandoffSessionIdLocal({
-          candidates: [payload.session_id, payload.sessionId],
-          transcriptPath: payload.transcript_path,
-        });
-        const recoveryMatch = matchRecoveryCommand(candidateCommand, {
-          interpreterPath: process.execPath,
-          scriptPath: trustedRecoveryCliPath,
-          sessionId,
-        });
-        if (recoveryMatch.matched) {
-          recordRecoveryUnderBand({
-            subcommand: recoveryMatch.subcommand,
-            sessionId,
-            trustedEnv: process.env,
-            adlcBinPath: resolveTrustedBinary('adlc', process.env.PATH),
-            cwd: root,
+  const toolCwd = typeof payload?.cwd === "string" && payload.cwd.trim() !== "" ? resolve4(payload.cwd) : process.cwd();
+  const rawStoreOverride = process.env.ADLC_TICKET_STORE ?? process.env.ADLC_TICKETS ?? null;
+  const storeOverride = sanitizeDiscoveryStoreOverride2(rawStoreOverride, toolCwd, process.cwd());
+  const root = findInnermostCheckoutRoot(toolCwd, { storeOverride, preserveSpelling: true }) ?? toolCwd;
+  {
+    const name = toolNameOf(payload);
+    if (isRecoveryEligibleToolName(name)) {
+      const candidates = collectCommandText2(payload).filter((c) => typeof c === "string" && c.length > 0);
+      if (candidates.length === 1) {
+        const [candidateCommand] = candidates;
+        if (isBareInspectionPwd(candidateCommand)) process.exit(0);
+        const entry = resolveContextHandoffEntry({ projectRoot: root });
+        const trustedRecoveryCliPath = entry ? join9(dirname8(dirname8(entry)), "bin", "handoff.mjs") : null;
+        if (trustedRecoveryCliPath) {
+          const sessionId = resolveHandoffSessionIdLocal({
+            candidates: [payload.session_id, payload.sessionId],
+            transcriptPath: payload.transcript_path
           });
-          process.exit(0); // allow — never gated on the audit record above succeeding
+          const recoveryMatch = matchRecoveryCommand(candidateCommand, {
+            interpreterPath: process.execPath,
+            scriptPath: trustedRecoveryCliPath,
+            sessionId
+          });
+          if (recoveryMatch.matched) {
+            recordRecoveryUnderBand({
+              subcommand: recoveryMatch.subcommand,
+              sessionId,
+              trustedEnv: process.env,
+              adlcBinPath: resolveTrustedBinary("adlc", process.env.PATH),
+              cwd: root
+            });
+            process.exit(0);
+          }
         }
       }
     }
   }
-}
-
-const explicitEnforcement = process.env.ADLC_P4_ENFORCEMENT;
-if (explicitEnforcement === '0') {
-  notice('P4 rail hook explicitly disabled');
-  process.exit(0);
-}
-if (explicitEnforcement !== undefined && explicitEnforcement !== '1') {
-  fail('ADLC_P4_ENFORCEMENT must be 0, 1, or unset');
-}
-
-const structuredTargets = collectStructuredTargets(payload, toolCwd, payload);
-const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolve(toolCwd, wd));
-const shellInvocations = collectShellInvocations(payload);
-const shellTool = shellInvocations.length > 0;
-const nestedProbeStoreOverride =
-  storeOverride &&
-  ((!isAbsolute(storeOverride) &&
-    (!isPathInside(resolve(root, storeOverride), root) || !existsSync(resolve(root, storeOverride)))) ||
-    (isAbsolute(storeOverride) && isPathInside(storeOverride, root)))
-    ? null
-    : storeOverride;
-const foreignStoreOverride =
-  storeOverride && isAbsolute(storeOverride) && !isPathInside(storeOverride, root)
-    ? storeOverride
-    : null;
-
-function envForCheckout(checkoutRoot) {
-  const next = { ...process.env };
-  const sameAsPrimary = canonicalizePath(resolve(checkoutRoot)) === canonicalizePath(resolve(root));
-  const checkoutInfo = inspectGitCheckout(canonicalizePath(resolve(checkoutRoot)));
-  const parentDir = dirname(resolve(checkoutRoot));
-  const enclosingCheckout =
-    parentDir !== resolve(checkoutRoot)
-      ? findInnermostCheckoutRoot(parentDir, {
-          storeOverride: null,
-          requireStore: true,
-          preserveSpelling: true,
-        })
-      : null;
-  const isNestedWorktree = checkoutInfo?.kind === 'worktree' || enclosingCheckout !== null;
-  const localStorePresent = hasLocalDefaultTicketStore(checkoutRoot);
-  if (sameAsPrimary && !isNestedWorktree) {
-    for (const key of ['ADLC_TICKET_STORE', 'ADLC_TICKETS']) {
-      const val = next[key];
-      if (typeof val !== 'string' || !val.trim()) continue;
-      const trimmed = val.trim();
-      if (isAbsolute(trimmed)) continue;
-      const fromCheckout = resolve(checkoutRoot, trimmed);
-      if (isPathInside(fromCheckout, checkoutRoot)) {
-        if (
-          !existsSync(fromCheckout) &&
-          isPathInside(process.cwd(), checkoutRoot) &&
-          isPathInside(resolve(process.cwd(), trimmed), checkoutRoot) &&
-          existsSync(resolve(process.cwd(), trimmed))
-        ) {
-          next[key] = resolve(process.cwd(), trimmed);
+  const explicitEnforcement = process.env.ADLC_P4_ENFORCEMENT;
+  if (explicitEnforcement === "0") {
+    notice("P4 rail hook explicitly disabled");
+    process.exit(0);
+  }
+  if (explicitEnforcement !== void 0 && explicitEnforcement !== "1") {
+    fail4("ADLC_P4_ENFORCEMENT must be 0, 1, or unset");
+  }
+  const structuredTargets = collectStructuredTargets(payload, toolCwd, payload);
+  const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolve4(toolCwd, wd));
+  const shellInvocations = collectShellInvocations(payload);
+  const shellTool = shellInvocations.length > 0;
+  const nestedProbeStoreOverride = storeOverride && (!isAbsolute7(storeOverride) && (!isPathInside(resolve4(root, storeOverride), root) || !existsSync6(resolve4(root, storeOverride))) || isAbsolute7(storeOverride) && isPathInside(storeOverride, root)) ? null : storeOverride;
+  const foreignStoreOverride = storeOverride && isAbsolute7(storeOverride) && !isPathInside(storeOverride, root) ? storeOverride : null;
+  function envForCheckout2(checkoutRoot) {
+    const next = { ...process.env };
+    const sameAsPrimary = canonicalizePath(resolve4(checkoutRoot)) === canonicalizePath(resolve4(root));
+    const checkoutInfo = inspectGitCheckout(canonicalizePath(resolve4(checkoutRoot)));
+    const parentDir = dirname8(resolve4(checkoutRoot));
+    const enclosingCheckout = parentDir !== resolve4(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
+      storeOverride: null,
+      requireStore: true,
+      preserveSpelling: true
+    }) : null;
+    const isNestedWorktree = checkoutInfo?.kind === "worktree" || enclosingCheckout !== null;
+    const localStorePresent = hasLocalDefaultTicketStore2(checkoutRoot);
+    if (sameAsPrimary && !isNestedWorktree) {
+      for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
+        const val = next[key];
+        if (typeof val !== "string" || !val.trim()) continue;
+        const trimmed2 = val.trim();
+        if (isAbsolute7(trimmed2)) continue;
+        const fromCheckout = resolve4(checkoutRoot, trimmed2);
+        if (isPathInside(fromCheckout, checkoutRoot)) {
+          if (!existsSync6(fromCheckout) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync6(resolve4(process.cwd(), trimmed2))) {
+            next[key] = resolve4(process.cwd(), trimmed2);
+          }
+          continue;
         }
+        if (isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync6(resolve4(process.cwd(), trimmed2))) {
+          next[key] = resolve4(process.cwd(), trimmed2);
+        } else if (localStorePresent) {
+          delete next[key];
+        }
+      }
+      return next;
+    }
+    if (!sameAsPrimary && (!isPathInside(checkoutRoot, root) || existsSync6(join9(checkoutRoot, ".adlc", "current-ticket.json")))) {
+      delete next.ADLC_TICKET;
+    }
+    for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
+      const val = next[key];
+      if (typeof val !== "string" || !val.trim()) continue;
+      const trimmed2 = val.trim();
+      const resolvedRel = resolve4(checkoutRoot, trimmed2);
+      const keepRelative = !isAbsolute7(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync6(resolvedRel);
+      const fromBaseCwd = sameAsPrimary && !isAbsolute7(trimmed2) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync6(resolve4(process.cwd(), trimmed2)) ? resolve4(process.cwd(), trimmed2) : null;
+      if (fromBaseCwd) {
+        next[key] = fromBaseCwd;
         continue;
       }
-      if (
-        isPathInside(process.cwd(), checkoutRoot) &&
-        isPathInside(resolve(process.cwd(), trimmed), checkoutRoot) &&
-        existsSync(resolve(process.cwd(), trimmed))
-      ) {
-        next[key] = resolve(process.cwd(), trimmed);
-      } else if (localStorePresent) {
+      const outsideOuter = (sameAsPrimary || !isPathInside(trimmed2, root)) && (!enclosingCheckout || !isPathInside(trimmed2, enclosingCheckout) || isPathInside(trimmed2, checkoutRoot));
+      const keepExternal = isAbsolute7(trimmed2) && outsideOuter && !localStorePresent;
+      if (!keepRelative && !keepExternal) {
         delete next[key];
       }
     }
     return next;
   }
-  if (!sameAsPrimary && (!isPathInside(checkoutRoot, root) || existsSync(join(checkoutRoot, '.adlc', 'current-ticket.json')))) {
-    delete next.ADLC_TICKET;
-  }
-  for (const key of ['ADLC_TICKET_STORE', 'ADLC_TICKETS']) {
-    const val = next[key];
-    if (typeof val !== 'string' || !val.trim()) continue;
-    const trimmed = val.trim();
-    const resolvedRel = resolve(checkoutRoot, trimmed);
-    const keepRelative =
-      !isAbsolute(trimmed) && isPathInside(resolvedRel, checkoutRoot) && existsSync(resolvedRel);
-    const fromBaseCwd =
-      sameAsPrimary &&
-      !isAbsolute(trimmed) &&
-      isPathInside(process.cwd(), checkoutRoot) &&
-      isPathInside(resolve(process.cwd(), trimmed), checkoutRoot) &&
-      existsSync(resolve(process.cwd(), trimmed))
-        ? resolve(process.cwd(), trimmed)
-        : null;
-    if (fromBaseCwd) {
-      next[key] = fromBaseCwd;
-      continue;
+  function loadCheckoutRails(checkoutRoot) {
+    const checkoutEnv = envForCheckout2(checkoutRoot);
+    const activeTicket = resolveActiveTicketId3(checkoutRoot, checkoutEnv);
+    const ticketId = activeTicket.id;
+    if (!ticketId) return { active: false, reason: "no-ticket" };
+    let snapshot2;
+    try {
+      snapshot2 = loadTicketStoreReadOnly({ root: checkoutRoot, env: checkoutEnv });
+    } catch (error) {
+      fail4(`ticket store failed to load: ${error.message}`);
     }
-    const outsideOuter =
-      (sameAsPrimary || !isPathInside(trimmed, root)) &&
-      (!enclosingCheckout || !isPathInside(trimmed, enclosingCheckout) || isPathInside(trimmed, checkoutRoot));
-    const keepExternal =
-      isAbsolute(trimmed) &&
-      outsideOuter &&
-      !localStorePresent;
-    if (!keepRelative && !keepExternal) {
-      delete next[key];
+    const ticket = snapshot2.tickets.find((t) => t.id === ticketId);
+    if (!ticket) fail4(`unknown active ticket: ${ticketId}`);
+    const activeAgainstStore = resolveActiveTicketAgainst(snapshot2, { root: checkoutRoot, env: checkoutEnv, allowLegacyPointer: true });
+    if (!activeAgainstStore.ok) fail4(activeAgainstStore.message);
+    const ticketsPath = checkoutEnv.ADLC_TICKET_STORE ?? checkoutEnv.ADLC_TICKETS ?? (snapshot2.backend === "directory" ? ".adlc/tickets" : ".adlc/tickets.json");
+    const declaredRails = ticket.rails ?? [];
+    if (explicitEnforcement !== "1" && ticket.completed === true) {
+      return { active: false, reason: "completed", ticketId };
+    }
+    if (declaredRails.length === 0) {
+      return { active: false, reason: "no-rails", ticketId };
+    }
+    const rails = [
+      ...declaredRails,
+      snapshot2.backend === "directory" ? ".adlc/tickets/**" : normalizePath(ticketsPath, checkoutRoot, checkoutRoot),
+      ".adlc/current-ticket.json"
+    ];
+    return { active: true, ticketId, rails };
+  }
+  const primaryState = loadCheckoutRails(root);
+  const shellProbePaths = [];
+  for (const { commandText, workdirs } of shellInvocations) {
+    const sp = /* @__PURE__ */ new Set();
+    collectShellPaths(commandText, sp);
+    const candidateWorkdirs = workdirs && workdirs.length > 0 ? workdirs : [null];
+    for (const wd of candidateWorkdirs) {
+      const shellBase = wd ? resolve4(toolCwd, wd) : toolCwd;
+      shellProbePaths.push(shellBase);
+      for (const p of sp) shellProbePaths.push(resolve4(shellBase, p));
     }
   }
-  return next;
-}
-
-function loadCheckoutRails(checkoutRoot) {
-  const checkoutEnv = envForCheckout(checkoutRoot);
-  const activeTicket = resolveActiveTicketId(checkoutRoot, checkoutEnv);
-  const ticketId = activeTicket.id;
-  if (!ticketId) return { active: false, reason: 'no-ticket' };
-  let snapshot;
-  try { snapshot = loadTicketStoreReadOnly({ root: checkoutRoot, env: checkoutEnv }); }
-  catch (error) { fail(`ticket store failed to load: ${error.message}`); }
-  const ticket = snapshot.tickets.find((t) => t.id === ticketId);
-  if (!ticket) fail(`unknown active ticket: ${ticketId}`);
-  const activeAgainstStore = resolveActiveTicketAgainst(snapshot, { root: checkoutRoot, env: checkoutEnv, allowLegacyPointer: true });
-  if (!activeAgainstStore.ok) fail(activeAgainstStore.message);
-  const ticketsPath = checkoutEnv.ADLC_TICKET_STORE ?? checkoutEnv.ADLC_TICKETS ?? (snapshot.backend === 'directory' ? '.adlc/tickets' : '.adlc/tickets.json');
-  const declaredRails = ticket.rails ?? [];
-  if (explicitEnforcement !== '1' && ticket.completed === true) {
-    return { active: false, reason: 'completed', ticketId };
-  }
-  if (declaredRails.length === 0) {
-    return { active: false, reason: 'no-rails', ticketId };
-  }
-  const rails = [
-    ...declaredRails,
-    snapshot.backend === 'directory' ? '.adlc/tickets/**' : normalizePath(ticketsPath, checkoutRoot, checkoutRoot),
-    '.adlc/current-ticket.json',
+  const absProbeTargets = [
+    ...structuredTargets.flatMap((t) => t.probeAbs),
+    ...allPayloadWorkdirs,
+    ...shellProbePaths
   ];
-  return { active: true, ticketId, rails };
-}
-
-const primaryState = loadCheckoutRails(root);
-const shellProbePaths = [];
-for (const { commandText, workdirs } of shellInvocations) {
-  const sp = new Set();
-  collectShellPaths(commandText, sp);
-  const candidateWorkdirs = workdirs && workdirs.length > 0 ? workdirs : [null];
-  for (const wd of candidateWorkdirs) {
-    const shellBase = wd ? resolve(toolCwd, wd) : toolCwd;
-    shellProbePaths.push(shellBase);
-    for (const p of sp) shellProbePaths.push(resolve(shellBase, p));
+  const nestedRoots = /* @__PURE__ */ new Set();
+  for (const absTarget of absProbeTargets) {
+    const candidateRoot = isPathInside(absTarget, root) ? preferInnermostCheckout(root, [absTarget], {
+      storeOverride: nestedProbeStoreOverride,
+      allowFileStart: true,
+      preserveSpelling: true
+    }) : findInnermostCheckoutRoot(absTarget, {
+      storeOverride: foreignStoreOverride,
+      allowFileStart: true,
+      requireStore: true,
+      preserveSpelling: true
+    });
+    if (candidateRoot && candidateRoot !== root) nestedRoots.add(candidateRoot);
   }
-}
-const absProbeTargets = [
-  ...structuredTargets.flatMap((t) => t.probeAbs),
-  ...allPayloadWorkdirs,
-  ...shellProbePaths,
-];
-const nestedRoots = new Set();
-for (const absTarget of absProbeTargets) {
-  const candidateRoot = isPathInside(absTarget, root)
-    ? preferInnermostCheckout(root, [absTarget], {
-        storeOverride: nestedProbeStoreOverride,
-        allowFileStart: true,
-        preserveSpelling: true,
-      })
-    : findInnermostCheckoutRoot(absTarget, {
-        storeOverride: foreignStoreOverride,
-        allowFileStart: true,
-        requireStore: true,
-        preserveSpelling: true,
-      });
-  if (candidateRoot && candidateRoot !== root) nestedRoots.add(candidateRoot);
-}
-const allNestedStates = new Map();
-const nestedStates = new Map();
-for (const nr of nestedRoots) {
-  const st = loadCheckoutRails(nr);
-  allNestedStates.set(nr, st);
-  if (st.active) nestedStates.set(nr, st);
-}
-
-if (!primaryState.active && nestedStates.size === 0) {
-  if (explicitEnforcement === '1') {
-    for (const st of allNestedStates.values()) {
-      if (st.reason === 'no-ticket') fail('ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved');
-      if (st.reason === 'no-rails') fail(`ticket ${st.ticketId} has no rails`);
+  const allNestedStates = /* @__PURE__ */ new Map();
+  const nestedStates = /* @__PURE__ */ new Map();
+  for (const nr of nestedRoots) {
+    const st = loadCheckoutRails(nr);
+    allNestedStates.set(nr, st);
+    if (st.active) nestedStates.set(nr, st);
+  }
+  if (!primaryState.active && nestedStates.size === 0) {
+    if (explicitEnforcement === "1") {
+      for (const st of allNestedStates.values()) {
+        if (st.reason === "no-ticket") fail4("ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved");
+        if (st.reason === "no-rails") fail4(`ticket ${st.ticketId} has no rails`);
+      }
+    }
+    if (primaryState.reason === "no-ticket") {
+      if (explicitEnforcement === "1") fail4("ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved");
+      notice("P4 rail hook inactive: no current ticket selected");
+      process.exit(0);
+    }
+    if (primaryState.reason === "completed") {
+      notice(`P4 rail hook inactive: ticket ${primaryState.ticketId} is completed`);
+      process.exit(0);
+    }
+    if (explicitEnforcement === "1") fail4(`ticket ${primaryState.ticketId} has no rails`);
+    notice(`P4 rail hook inactive: ticket ${primaryState.ticketId} has no rails`);
+    process.exit(0);
+  }
+  if (hasShellWorkdirConflict(payload, toolCwd)) {
+    fail4("shell payload specifies conflicting working directories");
+  }
+  const seenStructured = /* @__PURE__ */ new Set();
+  const resolvedTargets = [];
+  for (const entry of structuredTargets) {
+    const key = `${entry.base}\0${entry.raw}`;
+    if (seenStructured.has(key)) continue;
+    seenStructured.add(key);
+    resolvedTargets.push({
+      raw: entry.raw,
+      base: entry.base,
+      abs: entry.abs,
+      isShellVerb: false
+    });
+  }
+  let shellMutating = false;
+  let cwdChangingShellMutation = false;
+  let expandingShellMutation = false;
+  if (shellTool) {
+    for (const { commandText, workdir, name } of shellInvocations) {
+      if (/(^|\.)write_stdin$/i.test(name)) {
+        if (commandText.trim() === "") continue;
+        fail4("interactive shell stdin payload cannot be verified during active P4");
+      }
+      const commandMutating = shellHasMutation(commandText);
+      if (!commandMutating && shellIsPositivelyReadOnly(commandText)) {
+        if (shellHasWriteOption(commandText)) {
+          fail4("read-only shell payload uses an output option; use a structured edit tool or literal path-transparent mutation");
+        }
+        continue;
+      }
+      if (!commandMutating) {
+        fail4("shell payload is neither a known read-only command nor a path-transparent mutation");
+      }
+      if (shellHasOpaqueMutation(commandText)) {
+        fail4("mutating shell payload uses an opaque command; use a structured edit tool or literal path-transparent mutation");
+      }
+      shellMutating = true;
+      if (shellChangesCwd(commandText)) cwdChangingShellMutation = true;
+      if (shellHasExpansion(commandText)) expandingShellMutation = true;
+      const commandPaths = /* @__PURE__ */ new Set();
+      collectShellPaths(commandText, commandPaths);
+      if (commandPaths.size === 0) {
+        fail4("mutating shell payload did not include literal editable paths");
+      }
+      const firstVerb = shellTokens(commandText)[0] ?? "";
+      const shellBaseCwd = workdir ? resolve4(toolCwd, workdir) : toolCwd;
+      for (const path of commandPaths) {
+        resolvedTargets.push({
+          raw: path,
+          base: shellBaseCwd,
+          abs: resolve4(shellBaseCwd, path),
+          isShellVerb: path === firstVerb && !looksPathLike(path)
+        });
+      }
     }
   }
-  if (primaryState.reason === 'no-ticket') {
-    if (explicitEnforcement === '1') fail('ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved');
-    notice('P4 rail hook inactive: no current ticket selected');
-    process.exit(0);
+  if (cwdChangingShellMutation) {
+    fail4("mutating shell payload changes cwd; use a structured edit tool or project-relative shell target paths");
   }
-  if (primaryState.reason === 'completed') {
-    notice(`P4 rail hook inactive: ticket ${primaryState.ticketId} is completed`);
-    process.exit(0);
+  if (expandingShellMutation) {
+    fail4("mutating shell payload uses shell expansion; use a structured edit tool or literal project-relative shell target paths");
   }
-  if (explicitEnforcement === '1') fail(`ticket ${primaryState.ticketId} has no rails`);
-  notice(`P4 rail hook inactive: ticket ${primaryState.ticketId} has no rails`);
+  if (resolvedTargets.length === 0) {
+    if (shellTool && !shellMutating && shellInvocations.length > 0 && shellInvocations.every(({ commandText }) => shellIsPositivelyReadOnly(commandText))) {
+      notice("shell command has no editable rail targets");
+      process.exit(0);
+    }
+    fail4(shellTool ? "shell payload did not include literal editable paths or a known read-only command" : "active hook payload did not include any editable paths");
+  }
+  const delegatedRoots = Array.from(nestedRoots).filter(
+    (nr) => isPathInside(nr, root) || nestedStates.has(nr)
+  );
+  const primaryTargets = resolvedTargets.filter(({ abs }) => !delegatedRoots.some((nr) => isPathInside(abs, nr)));
+  if (primaryState.active) {
+    const primaryPaths = primaryTargets.map(({ raw: raw2, base }) => normalizePath(raw2, base, root));
+    const blocked = primaryPaths.filter((path) => primaryState.rails.some((rail) => railMatchesPath(rail, path)));
+    if (blocked.length > 0) fail4(`blocked rail edit for ${primaryState.ticketId}: ${blocked.join(", ")}`);
+  }
+  for (const [nr, st] of allNestedStates.entries()) {
+    const nestedTargets = resolvedTargets.filter(({ abs }) => isPathInside(abs, nr));
+    if (nestedTargets.length === 0) continue;
+    if (st.active) {
+      const nestedPaths = nestedTargets.map(({ raw: raw2, base }) => normalizePath(raw2, base, nr));
+      const blocked = nestedPaths.filter((path) => st.rails.some((rail) => railMatchesPath(rail, path)));
+      if (blocked.length > 0) fail4(`blocked rail edit for ${st.ticketId}: ${blocked.join(", ")}`);
+    } else if (explicitEnforcement === "1" && nestedTargets.some((t) => !t.isShellVerb)) {
+      if (st.reason === "no-ticket") fail4("ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved");
+      if (st.reason === "no-rails") fail4(`ticket ${st.ticketId} has no rails`);
+    }
+  }
+  if (primaryTargets.some((t) => !t.isShellVerb) && !primaryState.active && explicitEnforcement === "1") {
+    if (primaryState.reason === "no-ticket") fail4("ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved");
+    if (primaryState.reason === "no-rails") fail4(`ticket ${primaryState.ticketId} has no rails`);
+  }
   process.exit(0);
 }
-
-if (hasShellWorkdirConflict(payload, toolCwd)) {
-  fail('shell payload specifies conflicting working directories');
+function isDirectEntry3() {
+  if (false) return false;
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath4(import.meta.url)) === realpathSync(resolve4(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL4(process.argv[1]).href;
+  }
 }
-
-const seenStructured = new Set();
-const resolvedTargets = [];
-for (const entry of structuredTargets) {
-  const key = `${entry.base}\0${entry.raw}`;
-  if (seenStructured.has(key)) continue;
-  seenStructured.add(key);
-  resolvedTargets.push({
-    raw: entry.raw,
-    base: entry.base,
-    abs: entry.abs,
-    isShellVerb: false,
+var isMain3 = isDirectEntry3();
+if (isMain3) {
+  main3().catch((err) => {
+    fail4(`rails guard errored (${err?.message ?? "unknown"}) \u2014 denying to fail closed`);
   });
 }
-let shellMutating = false;
-let cwdChangingShellMutation = false;
-let expandingShellMutation = false;
-if (shellTool) {
-  for (const { commandText, workdir, name } of shellInvocations) {
-    if (/(^|\.)write_stdin$/i.test(name)) {
-      if (commandText.trim() === '') continue;
-      fail('interactive shell stdin payload cannot be verified during active P4');
-    }
-    const commandMutating = shellHasMutation(commandText);
-    if (!commandMutating && shellIsPositivelyReadOnly(commandText)) {
-      if (shellHasWriteOption(commandText)) {
-        fail('read-only shell payload uses an output option; use a structured edit tool or literal path-transparent mutation');
-      }
-      continue;
-    }
-
-    if (!commandMutating) {
-      fail('shell payload is neither a known read-only command nor a path-transparent mutation');
-    }
-    if (shellHasOpaqueMutation(commandText)) {
-      fail('mutating shell payload uses an opaque command; use a structured edit tool or literal path-transparent mutation');
-    }
-    shellMutating = true;
-    if (shellChangesCwd(commandText)) cwdChangingShellMutation = true;
-    if (shellHasExpansion(commandText)) expandingShellMutation = true;
-    const commandPaths = new Set();
-    collectShellPaths(commandText, commandPaths);
-    if (commandPaths.size === 0) {
-      fail('mutating shell payload did not include literal editable paths');
-    }
-    const firstVerb = shellTokens(commandText)[0] ?? '';
-    const shellBaseCwd = workdir ? resolve(toolCwd, workdir) : toolCwd;
-    for (const path of commandPaths) {
-      resolvedTargets.push({
-        raw: path,
-        base: shellBaseCwd,
-        abs: resolve(shellBaseCwd, path),
-        isShellVerb: path === firstVerb && !looksPathLike(path),
-      });
-    }
-  }
-}
-
-if (cwdChangingShellMutation) {
-  fail('mutating shell payload changes cwd; use a structured edit tool or project-relative shell target paths');
-}
-if (expandingShellMutation) {
-  fail('mutating shell payload uses shell expansion; use a structured edit tool or literal project-relative shell target paths');
-}
-
-if (resolvedTargets.length === 0) {
-  if (shellTool && !shellMutating && shellInvocations.length > 0 && shellInvocations.every(({ commandText }) => shellIsPositivelyReadOnly(commandText))) {
-    notice('shell command has no editable rail targets');
-    process.exit(0);
-  }
-  fail(shellTool ? 'shell payload did not include literal editable paths or a known read-only command' : 'active hook payload did not include any editable paths');
-}
-
-const delegatedRoots = Array.from(nestedRoots).filter(
-  (nr) => isPathInside(nr, root) || nestedStates.has(nr)
-);
-const primaryTargets = resolvedTargets.filter(({ abs }) => !delegatedRoots.some((nr) => isPathInside(abs, nr)));
-if (primaryState.active) {
-  const primaryPaths = primaryTargets.map(({ raw, base }) => normalizePath(raw, base, root));
-  const blocked = primaryPaths.filter((path) => primaryState.rails.some((rail) => railMatchesPath(rail, path)));
-  if (blocked.length > 0) fail(`blocked rail edit for ${primaryState.ticketId}: ${blocked.join(', ')}`);
-}
-for (const [nr, st] of allNestedStates.entries()) {
-  const nestedTargets = resolvedTargets.filter(({ abs }) => isPathInside(abs, nr));
-  if (nestedTargets.length === 0) continue;
-  if (st.active) {
-    const nestedPaths = nestedTargets.map(({ raw, base }) => normalizePath(raw, base, nr));
-    const blocked = nestedPaths.filter((path) => st.rails.some((rail) => railMatchesPath(rail, path)));
-    if (blocked.length > 0) fail(`blocked rail edit for ${st.ticketId}: ${blocked.join(', ')}`);
-  } else if (explicitEnforcement === '1' && nestedTargets.some((t) => !t.isShellVerb)) {
-    if (st.reason === 'no-ticket') fail('ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved');
-    if (st.reason === 'no-rails') fail(`ticket ${st.ticketId} has no rails`);
-  }
-}
-if (primaryTargets.some((t) => !t.isShellVerb) && !primaryState.active && explicitEnforcement === '1') {
-  if (primaryState.reason === 'no-ticket') fail('ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved');
-  if (primaryState.reason === 'no-rails') fail(`ticket ${primaryState.ticketId} has no rails`);
-}
-
-process.exit(0);
-}
-
-// pathToFileURL, never `file://${argv[1]}`: Node percent-encodes import.meta.url
-// (a space becomes %20) but a hand-built template string does not, so an install
-// path with a space would make this comparison always false and main() would
-// never run — exit 0, allow, unconditionally.
-const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) {
-  main().catch((err) => {
-    // Enforcing hook — a crash must fail closed, never fall through to allow.
-    fail(`rails guard errored (${err?.message ?? 'unknown'}) — denying to fail closed`);
-  });
-}
+export {
+  MAX_PAYLOAD_DEPTH,
+  classifyShellCommand,
+  collectPatchPaths,
+  collectShellPaths,
+  exceedsDepth,
+  hasUnquotedFileRedirect,
+  keyValuePath,
+  looksBarePathLike,
+  looksPathLike,
+  shellChangesCwd,
+  shellHasExpansion,
+  shellHasMutation,
+  shellHasOpaqueMutation,
+  shellHasWriteOption,
+  shellIsPositivelyReadOnly,
+  shellTokens
+};

@@ -256,63 +256,27 @@ const PINNED_RISK_TIER_FNS = [
 
 test('codex and copilot hooks use canonical @adlc/core shell and risk-tier modules (no inline copies)', () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  const coreShell = readFileSync(join(here, '..', 'lib', 'shell.mjs'), 'utf8');
 
-  const extractFn = (src, fn) => {
-    const m = src.match(new RegExp(`function ${fn}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
-    assert.ok(m, `${fn} found`);
-    return m[0].replace(/\s+/g, ' ');
-  };
-
-  // adlc-copilot compiles standalone bundles from hooks/src/ importing @adlc/core directly
-  const copilotSrcDir = join(here, '..', '..', '..', 'plugins', 'adlc-copilot', 'hooks', 'src');
-  const copilotRails = readFileSync(join(copilotSrcDir, 'adlc-rails-guard.mjs'), 'utf8');
-  const copilotLifecycle = readFileSync(join(copilotSrcDir, 'adlc-lifecycle.mjs'), 'utf8');
-  assert.match(copilotRails, /from ['"].*packages\/core\/lib\/shell\.mjs['"]/, 'adlc-copilot/hooks/src/adlc-rails-guard.mjs must import packages/core/lib/shell.mjs');
-  for (const fn of PINNED_SHELL_FNS) {
-    assert.doesNotMatch(copilotRails, new RegExp(`function ${fn}\\s*\\(`), `adlc-copilot/hooks/src/adlc-rails-guard.mjs must not define inline function ${fn}`);
-  }
-  assert.match(copilotLifecycle, /from ['"].*packages\/core\/lib\/risk-tier\.mjs['"]/, 'adlc-copilot/hooks/src/adlc-lifecycle.mjs must import packages/core/lib/risk-tier.mjs');
-  assert.doesNotMatch(copilotLifecycle, /const RISK_TIER_PATTERNS\s*=/, 'adlc-copilot/hooks/src/adlc-lifecycle.mjs must not define inline RISK_TIER_PATTERNS');
-  for (const fn of PINNED_RISK_TIER_FNS) {
-    assert.doesNotMatch(copilotLifecycle, new RegExp(`function ${fn}\\s*\\(`), `adlc-copilot/hooks/src/adlc-lifecycle.mjs must not define inline function ${fn}`);
-  }
-
-  // adlc-codex still imports ./generated-shell.mjs and ./generated-risk-tier.mjs
-  const hooksDir = join(here, '..', '..', '..', 'plugins', 'adlc-codex', 'hooks');
-  const railsGuard = readFileSync(join(hooksDir, 'adlc-rails-guard.mjs'), 'utf8');
-  const genShell = readFileSync(join(hooksDir, 'generated-shell.mjs'), 'utf8');
-  const lifecycle = readFileSync(join(hooksDir, 'adlc-lifecycle.mjs'), 'utf8');
-
-  assert.match(railsGuard, /from ['"]\.\/generated-shell\.mjs['"]/, 'adlc-codex/adlc-rails-guard.mjs must import ./generated-shell.mjs');
-  for (const fn of PINNED_SHELL_FNS) {
-    assert.doesNotMatch(
-      railsGuard,
-      new RegExp(`function ${fn}\\s*\\(`),
-      `adlc-codex/adlc-rails-guard.mjs must not define inline function ${fn}`,
-    );
-    assert.equal(
-      extractFn(genShell, fn),
-      extractFn(coreShell, fn),
-      `${fn} drifted between adlc-codex/generated-shell.mjs and @adlc/core`,
-    );
-  }
-
-  assert.match(lifecycle, /from ['"]\.\/generated-risk-tier\.mjs['"]/, 'adlc-codex/adlc-lifecycle.mjs must import ./generated-risk-tier.mjs');
-  assert.doesNotMatch(lifecycle, /const RISK_TIER_PATTERNS\s*=/, 'adlc-codex/adlc-lifecycle.mjs must not define inline RISK_TIER_PATTERNS');
-  for (const fn of PINNED_RISK_TIER_FNS) {
-    assert.doesNotMatch(
-      lifecycle,
-      new RegExp(`function ${fn}\\s*\\(`),
-      `adlc-codex/adlc-lifecycle.mjs must not define inline function ${fn}`,
-    );
+  for (const plugin of ['adlc-copilot', 'adlc-codex']) {
+    const srcDir = join(here, '..', '..', '..', 'plugins', plugin, 'hooks', 'src');
+    const railsGuard = readFileSync(join(srcDir, 'adlc-rails-guard.mjs'), 'utf8');
+    const lifecycle = readFileSync(join(srcDir, 'adlc-lifecycle.mjs'), 'utf8');
+    assert.match(railsGuard, /from ['"].*packages\/core\/lib\/shell\.mjs['"]/, `${plugin}/hooks/src/adlc-rails-guard.mjs must import packages/core/lib/shell.mjs`);
+    for (const fn of PINNED_SHELL_FNS) {
+      assert.doesNotMatch(railsGuard, new RegExp(`function ${fn}\\s*\\(`), `${plugin}/hooks/src/adlc-rails-guard.mjs must not define inline function ${fn}`);
+    }
+    assert.match(lifecycle, /from ['"].*packages\/core\/lib\/risk-tier\.mjs['"]/, `${plugin}/hooks/src/adlc-lifecycle.mjs must import packages/core/lib/risk-tier.mjs`);
+    assert.doesNotMatch(lifecycle, /const RISK_TIER_PATTERNS\s*=/, `${plugin}/hooks/src/adlc-lifecycle.mjs must not define inline RISK_TIER_PATTERNS`);
+    for (const fn of PINNED_RISK_TIER_FNS) {
+      assert.doesNotMatch(lifecycle, new RegExp(`function ${fn}\\s*\\(`), `${plugin}/hooks/src/adlc-lifecycle.mjs must not define inline function ${fn}`);
+    }
   }
 });
 
 test('behavioral parity across @adlc/core, adlc-codex, and adlc-copilot for shell and risk-tier classifiers', async () => {
   const coreShell = await import('../lib/shell.mjs');
   const codexRailsGuard = await import('../../../plugins/adlc-codex/hooks/adlc-rails-guard.mjs');
-  const codexGenShell = await import('../../../plugins/adlc-codex/hooks/generated-shell.mjs');
+  const codexGenShell = codexRailsGuard;
   const copilotGenShell = await import('../../../plugins/adlc-copilot/hooks/adlc-rails-guard.mjs');
 
   const shellCommands = [
