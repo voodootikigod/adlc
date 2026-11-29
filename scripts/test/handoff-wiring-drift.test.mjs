@@ -26,7 +26,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
 
 const HOOKS_JSON = 'plugins/adlc-claude-code/hooks/hooks.json';
-const HOOK_SRC = 'plugins/adlc-claude-code/hooks/adlc-hook.mjs';
+const HOOK_SRC = 'plugins/adlc-claude-code/hooks/src/adlc-hook.mjs';
 const INTEGRATION_DOC = 'docs/integrations/claude-code.md';
 
 /** Every verb hooks.json actually dispatches: the last token of each command. */
