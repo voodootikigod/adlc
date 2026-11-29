@@ -1634,7 +1634,7 @@ async function main() {
   if (MODE === "preflight") return preflight();
   if (MODE === "context") return context(input);
   if (MODE === "flail") return flail(input);
-  if (MODE === "manifest") return manifest();
+  if (MODE === "manifest") return manifest(input);
   if (MODE === "review") return review(input);
   if (MODE === "rails") return rails(input);
   if (MODE === "buildgate") return buildgate(input);
@@ -1792,8 +1792,26 @@ function flail(input) {
   const msg = `ADLC flail-detector: possible flailing this session (${summary || "signals detected"}). Consider stopping and banking the dead-ends rather than retrying.`;
   emit({ systemMessage: msg });
 }
-function manifest() {
+function manifest(input = {}) {
   if (!existsSync4(join7(".adlc", "manifest.jsonl")) && !existsSync4(join7(".adlc", "manifest.d"))) return;
+  const tp = input?.transcript_path ?? input?.transcriptPath;
+  if (typeof tp === "string" && tp.trim() !== "") {
+    try {
+      const ticketId = resolveActiveTicketIdAdvisory();
+      runAdlc(
+        [
+          "gate-manifest",
+          "record-session-usage",
+          "--transcript",
+          tp.trim(),
+          ...lastKnownSessionId ? ["--session-id", lastKnownSessionId] : [],
+          ...ticketId ? ["--ticket", ticketId] : []
+        ],
+        { keyed: true }
+      );
+    } catch {
+    }
+  }
   const r = runAdlc(["gate-manifest", "verify", "--json", "--allow-legacy-unsigned"], { keyed: true });
   if (!r) return emitUntrustedAdlc("gate-manifest verify");
   if (!r.stdout) return;

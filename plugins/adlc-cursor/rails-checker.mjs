@@ -99,6 +99,7 @@ export function isShellTool(name) {
 // classifyTool() BEFORE the substring hints, the same ordering discipline
 // isShellTool() already uses relative to the opaque-mutator branch in decide().
 const NON_MUTATING_STRUCTURED_TOOL_NAMES = new Set(['todowrite', 'creatediagram']);
+export const NON_FS_UI_TOOL_NAMES = new Set(['updatesteps', 'todowrite', 'taskboundary', 'enterplanmode', 'exitplanmode']);
 
 /**
  * Classify a Cursor tool name: 'mutating' | 'readonly' | 'other'.

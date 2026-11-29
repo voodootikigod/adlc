@@ -16,7 +16,7 @@ A single model reading an ambiguous request commits to one interpretation and st
 ## Usage
 
 ```sh
-adlc parallax --request "text" | --file req.md | --edge T1 T2 | --route "question" [flags]
+adlc parallax --request "text" | --file req.md | --edge T1 T2 | --route "question" [--repo <dir>] [flags]
 ```
 
 Three modes: **spec** (default, fans readers over a raw request), **edge** (`--edge T1 T2`, authors the contract implied between two tickets), and **route** (`--route`, answers a mid-build question and checks that the answers agree).
@@ -24,6 +24,7 @@ Three modes: **spec** (default, fans readers over a raw request), **edge** (`--e
 | Flag | Description |
 | --- | --- |
 | `--request <text>` / `--file <path>` | Spec mode: request text inline or from a file (stdin if neither). |
+| `--repo <dir>` | Ground readings in repository file context under `<dir>`. |
 | `--edge` | Edge mode: takes two ticket IDs as positionals. |
 | `--route <text>` | Route mode: the question to route. |
 | `--context <file>` | Route mode: context file, repeatable. |

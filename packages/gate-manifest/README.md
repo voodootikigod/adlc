@@ -18,6 +18,7 @@ gate-manifest enable [--write] [--json] [--dir path] [--allow-keyless]
 gate-manifest migrate --reason "..." [--write] [--attest-unsigned] [--json] [--dir path]
 gate-manifest migrate-branch [--from <ref>] [--write] [--attest-unsigned] [--json] [--dir path]
 gate-manifest adopt  [<segment>] [--write] [--json] [--dir path]
+gate-manifest record-session-usage --transcript <path> [--session-id <id>] [--ticket <id>] [--gate <phaseGate>] [--dir path] [--json]
 ```
 
 Prosecution, runner acceptance, rails evidence, and manual gate records use the
@@ -487,9 +488,11 @@ adlc spend [--ticket id] [--dir path] [--json]
 
 - `--ticket id` — restrict to manifest entries recorded against one ticket.
 - `--dir path` — ledger directory (default `.adlc`).
-- `--json` — machine-readable aggregate: `{ byPhase, byGate, total, entriesWithUsage, unmeasuredCalls, entriesTotal, skipped }`. `skipped` lists the malformed ledger lines left out of every total (also warned about on stderr in both modes).
+- `--json` — machine-readable aggregate: `{ byPhase, byGate, total, entriesWithUsage, unmeasuredCalls, entriesTotal, metrics: { barbellRatio, p4Share, cacheHitRate, measuredCallShare }, skipped }`. `skipped` lists the malformed ledger lines left out of every total (also warned about on stderr in both modes).
 
-Text output renders a per-phase histogram (P0–P7, `maintenance`, `unphased` for gates not yet mapped to a phase) plus any §6 diagnostics that apply — e.g. spend concentrated in P4, or heavy P5 spend with no P7 spend recorded.
+Text output renders a per-phase histogram (P0–P7, `maintenance`, `unphased` for gates not yet mapped to a phase), a `barbell metrics (ADLC.md §6):` summary block (`barbellRatio`, `p4Share`, `cacheHitRate`, `measuredCallShare`, rendering honest `n/a` values on all-unmeasured ledgers), plus any §6 diagnostics that apply — e.g. spend concentrated in P4, or heavy P5 spend with no P7 spend recorded.
+
+Host-harness Stop/idle/shutdown hooks can persist idempotent per-session token deltas directly into the ledger via `adlc gate-manifest record-session-usage --transcript <path> [--session-id <id>] [--ticket <id>] [--gate p4]`.
 
 ### Phase attribution
 

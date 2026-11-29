@@ -20,13 +20,13 @@ API key is required.
 | You're trying to… | Phase | Gate |
 | --- | --- | --- |
 | Triage / author a ticket | P0 | `adlc preflight`, `/adlc-ticket` |
-| Pin down a vague spec | P1 | `adlc spec-lint`, `adlc premortem`, `adlc parallax`, `adversarial-review` (today via `--prompt-only`) |
-| Slice work across models | P2 | `adlc coldstart`, `adlc merge-forecast`, `adlc model-router` |
+| Pin down a vague spec | P1 | `adlc spec-lint`, `adlc premortem`, `adlc parallax` (`--repo`), `adversarial-review` (today via `--prompt-only`) |
+| Slice work across models | P2 | `adlc coldstart`, `adlc merge-forecast`, `adlc model-router` (`--root`) |
 | Freeze tests/contracts as rails | P3 | `adlc rails-guard` + the in-session rails-guard hook, `adversarial-review` (today via `--prompt-only`) |
 | Build under supervision | P4 | `adlc flail-detector`, `adlc consensus-fix` |
-| Prosecute before merge | P5 | `adlc hollow-test`, `adlc behavior-diff`, `adlc review-calibration`, `adversarial-review` |
-| Decide to integrate | P6 | `adlc gate-manifest` (human gate) |
-| Distill findings into defenses | P7 | `adlc lesson-foundry`, `adlc rejection-mining` |
+| Prosecute before merge | P5 | `adlc hollow-test` (`--audit-rails --structural --polyglot`), `adlc behavior-diff`, `adlc review-calibration`, `adlc prosecute verify-repro`, `adversarial-review` |
+| Decide to integrate | P6 | `adlc gate-manifest`, `adlc spend` (human gate + barbell metrics) |
+| Distill findings into defenses | P7 | `adlc lesson-foundry` (`--verify-checks`), `adlc simplify`, `adlc rejection-mining` |
 | Cross-model ship/no-ship loop | P1 · P3 · P5 | `adversarial-review` — fresh-context review, loop review→fix→re-review until `exit 0 = SHIP` |
 
 `adversarial-review` only reviews a git diff/branch today (no file/artifact input yet), so

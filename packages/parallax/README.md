@@ -44,6 +44,7 @@ parallax --route "question" --context spec.md --context arch.md
 |------|---------|-------------|
 | `--request <text>` | — | Spec mode: feature request inline |
 | `--file <path>` | — | Spec mode: feature request from file |
+| `--repo <dir>` | — | Spec/edge/route mode: ground readings in repository file context under `<dir>` |
 | `--edge` | false | Edge mode: follow with two ticket IDs as positionals |
 | `--route <text>` | — | Route mode: question to route |
 | `--context <file>` | — | Route mode: context file (repeatable) |

@@ -107,9 +107,40 @@ const GIT_SCAN_DEADLINE_MS = 5000;
 // an exhausted budget must still hand the next call a real, tiny bound.
 const MIN_SPAWN_TIMEOUT_MS = 1;
 
-function verifyOutput(root) {
+function verifyOutput(root, payload = {}) {
   if (!existsSync(join(root, '.adlc'))) return null;
   const command = process.env.ADLC_CLI_COMMAND ?? 'adlc';
+  const tp = payload?.transcript_path ?? payload?.transcriptPath;
+  if (
+    typeof tp === 'string' &&
+    tp.trim() !== '' &&
+    (existsSync(join(root, '.adlc', 'manifest.jsonl')) || existsSync(join(root, '.adlc', 'manifest.d')))
+  ) {
+    try {
+      const ticketId = resolveActiveTicketIdAdvisory(root, process.env);
+      const sessionId = payload?.session_id ?? payload?.sessionId;
+      spawnSync(
+        command,
+        [
+          'gate-manifest',
+          'record-session-usage',
+          '--transcript',
+          tp.trim(),
+          ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
+          ...(ticketId ? ['--ticket', ticketId] : []),
+        ],
+        {
+          cwd: root,
+          encoding: 'utf8',
+          shell: false,
+          timeout: SPAWN_TIMEOUT_MS,
+          killSignal: 'SIGKILL',
+        }
+      );
+    } catch {
+      /* advisory telemetry must never block Stop verification */
+    }
+  }
   // --allow-legacy-unsigned tolerates a repo's honest pre-signing history
   // without weakening detection of real tampering — see
   // packages/gate-manifest/lib/verify.mjs.
@@ -316,7 +347,7 @@ async function main() {
     const dataRoot = flailDataRoot(root);
     output = dataRoot ? flailOutput(payload, dataRoot) : null;
   }
-  else if (mode === 'verify') output = verifyOutput(root);
+  else if (mode === 'verify') output = verifyOutput(root, payload);
   else if (mode === 'review') output = reviewOutput(root);
   else throw new Error(`unknown lifecycle mode: ${mode}`);
   if (output) process.stdout.write(`${JSON.stringify(output)}\n`);

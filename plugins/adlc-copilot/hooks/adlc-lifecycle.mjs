@@ -584,9 +584,35 @@ ${text.slice(0, 1e3)}`).digest("hex");
 var SPAWN_TIMEOUT_MS = 5e3;
 var GIT_SCAN_DEADLINE_MS = 5e3;
 var MIN_SPAWN_TIMEOUT_MS = 1;
-function verifyOutput(root) {
+function verifyOutput(root, payload = {}) {
   if (!existsSync2(join3(root, ".adlc"))) return null;
   const command = process.env.ADLC_CLI_COMMAND ?? "adlc";
+  const tp = payload?.transcript_path ?? payload?.transcriptPath;
+  if (typeof tp === "string" && tp.trim() !== "" && (existsSync2(join3(root, ".adlc", "manifest.jsonl")) || existsSync2(join3(root, ".adlc", "manifest.d")))) {
+    try {
+      const ticketId = resolveActiveTicketIdAdvisory(root, process.env);
+      const sessionId = payload?.session_id ?? payload?.sessionId;
+      spawnSync(
+        command,
+        [
+          "gate-manifest",
+          "record-session-usage",
+          "--transcript",
+          tp.trim(),
+          ...typeof sessionId === "string" && sessionId.trim() ? ["--session-id", sessionId.trim()] : [],
+          ...ticketId ? ["--ticket", ticketId] : []
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          shell: false,
+          timeout: SPAWN_TIMEOUT_MS,
+          killSignal: "SIGKILL"
+        }
+      );
+    } catch {
+    }
+  }
   const result = spawnSync(command, ["gate-manifest", "verify", "--json", "--allow-legacy-unsigned"], {
     cwd: root,
     encoding: "utf8",
@@ -713,7 +739,7 @@ async function main() {
   else if (mode === "flail") {
     const dataRoot = flailDataRoot(root);
     output = dataRoot ? flailOutput(payload, dataRoot) : null;
-  } else if (mode === "verify") output = verifyOutput(root);
+  } else if (mode === "verify") output = verifyOutput(root, payload);
   else if (mode === "review") output = reviewOutput(root);
   else throw new Error(`unknown lifecycle mode: ${mode}`);
   if (output) process.stdout.write(`${JSON.stringify(output)}

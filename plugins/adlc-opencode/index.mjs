@@ -323,7 +323,19 @@ async function setup(ctx = {}) {
     // "session.ended"; idle is the end-of-work signal.
     if (type === 'session.idle') {
       try {
-        const { warning } = auditGateManifest(root);
+        const transcriptPath =
+          ev?.data?.transcriptPath ??
+          ev?.data?.transcript_path ??
+          ev?.properties?.transcriptPath ??
+          ev?.properties?.transcript_path ??
+          ev?.transcriptPath ??
+          ev?.transcript_path ??
+          null;
+        const { warning } = auditGateManifest(root, {
+          transcriptPath,
+          sessionId: sessionID ?? null,
+          ticketId: activeTicketIdOrNull(),
+        });
         if (warning) notify(`ADLC gate-manifest audit: ${warning}`, 'warning');
       } catch { /* advisory: swallow */ }
       // Mechanical adversarial-review trigger (issue #59): deterministic,

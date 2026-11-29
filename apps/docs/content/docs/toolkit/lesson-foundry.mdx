@@ -23,7 +23,7 @@ dollars-per-catch LLM finding into a free-forever deterministic one.
 ## Usage
 
 ```sh
-adlc lesson-foundry [--ledger <name>] [--min <n>] [--out-dir <path>] [--write] [--gate] [--allow-missing-ledger] [--tolerate-malformed <n>] [--llm] [--prompt-only] [--json]
+adlc lesson-foundry [--ledger <name>] [--min <n>] [--out-dir <path>] [--write] [--gate] [--verify-checks] [--allow-missing-ledger] [--tolerate-malformed <n>] [--llm] [--prompt-only] [--json]
 ```
 
 | Flag | Description |
@@ -33,6 +33,7 @@ adlc lesson-foundry [--ledger <name>] [--min <n>] [--out-dir <path>] [--write] [
 | `--out-dir <path>` | Output directory for defense files (default `.adlc/lessons`). |
 | `--write` | Emit files (default is dry-run, which prints what would be written). An existing non-empty artifact is kept; an empty one is regenerated. |
 | `--gate` | Exit 2 if any cluster ≥ `--min` has no non-empty defense file in `--out-dir`. |
+| `--verify-checks` | Run and verify generated deterministic lint/check commands against the repository. |
 | `--allow-missing-ledger` | Allow missing ledger file when --gate is set (bootstrap opt-in). |
 | `--tolerate-malformed <n>` | Tolerate up to `<n>` unparseable/malformed ledger lines before failing `--gate` (default `0`). |
 | `--llm` | Refine cluster wording via one mid-tier LLM call per cluster. Exits 1, writing nothing, when no cluster could be refined. |

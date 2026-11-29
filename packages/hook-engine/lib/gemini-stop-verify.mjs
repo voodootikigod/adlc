@@ -4,36 +4,20 @@
 import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import {
-  canonicalizePath as canonPath,
-  extractToolWorkdir,
-  isPathInside,
-  preferInnermostCheckout,
-} from '@adlc/core';
+import { canonicalizePath as canonPath, extractToolWorkdir, isPathInside, preferInnermostCheckout } from '@adlc/core';
 import { detectTicketStore } from '@adlc/tickets';
+import { recordSessionUsage } from '@adlc/gate-manifest/lib/session-usage.mjs';
+import { resolveKeyFromEnv } from '@adlc/tickets/lib/key-contract.mjs';
 import { resolveActiveTicketId } from './pretool.mjs';
 import { resolveTranscriptPath, parseTranscriptRecords } from './flail-transcript.mjs';
 import {
-  classifyTool,
-  isShellTool,
-  extractCommandString,
-  isTrustRootOrSecretPath,
-  isTrustRootSecretAccess,
-  hasShellTrustRootSecretAccess,
-  hasShellSymlinkOrSecretEscape,
-  isReadonlyCommand,
-  isVerificationCommand,
-  resolveUserHome,
+  classifyTool, isNonFsUiTool, isShellTool, extractCommandString, isTrustRootOrSecretPath,
+  isTrustRootSecretAccess, hasShellTrustRootSecretAccess, hasShellSymlinkOrSecretEscape,
+  isReadonlyCommand, isVerificationCommand, resolveUserHome,
 } from './command-verify.mjs';
 import {
-  createPersistentTracker,
-  resolveSessionId,
-  computePrefixHash,
-  hasDiscoverableTests,
-  getOrCreateSessionSecret,
-  getMasterKeyRaw,
-  rotateMasterKey,
-  verifyPreExistingTestFiles,
+  createPersistentTracker, resolveSessionId, computePrefixHash, hasDiscoverableTests,
+  getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey, verifyPreExistingTestFiles,
 } from './session-tracker.mjs';
 
 const GLOB_SAFE_RE = /^[a-zA-Z0-9._/*?[\]{}@+!-]+$/;
@@ -102,6 +86,13 @@ function checkTranscriptIntegrity(transcriptPath, tracker, sessionID, cont) {
   return null;
 }
 
+export function harvestStopUsage(root, tp, sid, ticketId, env) {
+  if (!root || typeof tp !== 'string' || !tp.trim()) return;
+  const adlcDir = join(root, '.adlc');
+  if (!existsSync(join(adlcDir, 'manifest.jsonl')) && !existsSync(join(adlcDir, 'manifest.d'))) return;
+  try { recordSessionUsage({ transcriptPath: tp, sessionId: sid, ticket: ticketId ?? undefined, dir: adlcDir, key: resolveKeyFromEnv(env) ?? null }); } catch {}
+}
+
 export function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
   const cont = (reason) => ({ decision: 'continue', reason: `ADLC Rails-Guard: ${reason}` });
   const {
@@ -119,7 +110,11 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
   } = helpers;
 
   try {
-    if (env?.ADLC_P4_ENFORCEMENT !== '1') return { decision: 'stop' };
+    if (env?.ADLC_P4_ENFORCEMENT !== '1') {
+      const sid0 = resolveSessionId({ payload, env });
+      harvestStopUsage(resolveWorkspaceRoot(payload, env), resolveTranscriptPath({ payload, conversationId: sid0, env }), sid0, null, env);
+      return { decision: 'stop' };
+    }
     const sid = resolveSessionId({ payload, env });
     let root = resolveWorkspaceRoot(payload, env);
     const tp = resolveTranscriptPath({ payload, conversationId: sid, env });
@@ -218,7 +213,8 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
         const args = extractArgs({ toolCall: c });
         const fps = extractFilePaths({ toolCall: c });
         const isShell = isShellTool(name, args);
-        const isMut = !isShell && classifyTool(name, args) !== 'readonly';
+        const unboundUi = !fps.length && isNonFsUiTool(name, args) && !initialActiveId && !initialActive.conflict;
+        const isMut = !isShell && !unboundUi && classifyTool(name, args) !== 'readonly';
         const rawWd = extractToolWorkdir(args);
         const effAnchor = rawWd && typeof rawWd === 'string' && rawWd.trim()
           ? (isAbsolute(rawWd.trim()) ? rawWd.trim() : resolve(fileAnchorBase, rawWd.trim()))
@@ -316,6 +312,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
     if (!active.id) {
       if (active.conflict) return cont('Active ticket state conflict detected during Stop verification.');
       if (lastMut !== -1) return cont('Active ticket is missing while unverified edits exist in session.');
+      harvestStopUsage(root, tp, sid, null, env);
       return { decision: 'stop' };
     }
     const trackedInitialPointer = tr.initialPointer?.(sid) ?? null;
@@ -376,6 +373,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
     const testCheck = verifyPreExistingTestFiles(root, tr.initialTestFiles?.(sid), ticket);
     if (!testCheck.ok) return { decision: 'continue', reason: testCheck.reason };
     tr.markSessionEnded?.(sid);
+    harvestStopUsage(root, tp, sid, active.id, env);
     return { decision: 'stop' };
   } catch {
     return env?.ADLC_P4_ENFORCEMENT === '1'
