@@ -76,11 +76,6 @@ function isolatedPluginDir(t) {
     'adlc-handoff-gate.mjs',
     'handoff-resolve.mjs',
     'adlc-build-gate.mjs',
-    'generated-active-ticket.mjs',
-    'generated-ticket-reader.mjs',
-    'generated-glob-match.mjs',
-    'generated-trusted-binary.mjs',
-    'generated-workspace-root.mjs',
   ]) {
     writeFileSync(join(hooks, f), readFileSync(join(HOOKS_DIR, f), 'utf8'));
   }
@@ -125,7 +120,7 @@ test('the scrub bites: without it the key WOULD be readable', () => {
 test('the hook\'s inlined secret list matches the package definition', () => {
   // The hook cannot IMPORT the list — the scrub must run before the package is
   // loaded — so the copy is pinned here instead.
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(join(HOOKS_DIR, 'src', 'adlc-handoff-gate.mjs'), 'utf8');
   const match = source.match(/const HOOK_SECRET_ENV_VARS = \[([^\]]*)\]/);
   assert.ok(match, 'the hook must declare HOOK_SECRET_ENV_VARS');
   const inlined = [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
@@ -137,7 +132,7 @@ test('the hook\'s inlined secret list matches the package definition', () => {
 });
 
 test('the scrub runs before the resolver, not after', () => {
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(join(HOOKS_DIR, 'src', 'adlc-handoff-gate.mjs'), 'utf8');
   const scrubAt = source.indexOf('scrubSecrets();');
   const loadAt = source.indexOf('loadContextHandoff(');
   assert.ok(scrubAt > 0 && loadAt > 0);

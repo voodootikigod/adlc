@@ -33,7 +33,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'
 
 /** The handoff adapter sources shipped by slice 5, plus the slice-4 reference. */
 const ADAPTER_SOURCES = [
-  'plugins/adlc-codex/hooks/adlc-handoff-gate.mjs',
+  'plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs',
   'plugins/adlc-opencode/lib/handoff-gate.mjs',
   'plugins/adlc-pi/lib/handoff-gate.mjs',
   'plugins/adlc-claude-code/hooks/handoff-gate.mjs',
@@ -153,7 +153,7 @@ test('every gate-evaluating adapter reaches the package to decide', () => {
   // pure helpers it does keep.)
   const deciders = {
     // A hook script cannot bare-import from a plugin install dir; it resolves.
-    'plugins/adlc-codex/hooks/adlc-handoff-gate.mjs': /api\.evaluateHandoffPreToolUse\(/,
+    'plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs': /api\.evaluateHandoffPreToolUse\(/,
     // Loaded by the host as an npm package, so a plain import.
     'plugins/adlc-opencode/lib/handoff-gate.mjs':
       /import \{[\s\S]*evaluateHandoffPreToolUse[\s\S]*\} from '@adlc\/context-handoff'/,
@@ -183,7 +183,7 @@ test('the read window is taken from the package, not re-declared', () => {
   // The scan's two budgets now come from the package as
   // MAX_ACTIVE_CONTEXT_BYTES / MAX_SCAN_WALL_MS.
   const source = readFileSync(
-    join(REPO_ROOT, 'plugins/adlc-codex/hooks/adlc-handoff-gate.mjs'),
+    join(REPO_ROOT, 'plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs'),
     'utf8',
   );
   assert.match(source, /maxActiveContextBytes:\s*api\.MAX_ACTIVE_CONTEXT_BYTES/);

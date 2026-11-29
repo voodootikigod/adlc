@@ -29,7 +29,6 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 /** Every generated harness copy of the pointer module. Byte-identical by contract. */
 const GENERATED_READERS = [
-  'plugins/adlc-codex/hooks/generated-active-ticket.mjs',
   'plugins/adlc-claude-code/hooks/generated-active-ticket.mjs',
   'plugins/adlc-herdr/lib/generated-active-ticket.mjs',
 ];

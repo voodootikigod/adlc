@@ -1,180 +1,1369 @@
 #!/usr/bin/env node
-// adlc-handoff-gate.mjs — Codex port of the context-rot handoff deny
-// (slice 5 of docs/specs/context-rot-handoff.md; Claude Code shipped first as
-// slice 4). Codex is an ENFORCING tier: under the deny-set the agent loses
-// structured edits AND the shell wholesale.
-//
-// DISCONNECTED as of 1.11.1 — #966 removed this hook's entry from
-// plugins/adlc-codex/hooks/hooks.json because the deny-set was blocking work
-// across live sessions. The logic below is intact and still tested; nothing
-// dispatches it. The enforcement described above is what it WOULD do once
-// re-wired, not what ships today.
-//
-// Unlike adlc-rails-guard.mjs / adlc-build-gate.mjs, this hook does NOT inline
-// a copy of the logic it enforces. D1-D3, the band thresholds, the protected
-// path list and the mutating-shell detector all come from
-// `@adlc/context-handoff`, resolved at runtime by handoff-resolve.mjs (a
-// verbatim copy of the Claude Code resolver, pinned by
-// hooks/test/handoff-resolve-drift.test.mjs). A hook cannot bare-import an npm
-// package from its installed location, but it CAN walk up to the project's
-// node_modules — which is what the resolver does, and why the copy exists.
-//
-// Session identity: the payload's `session_id` (or `sessionId`) when Codex
-// supplies one, else the stem of `transcript_path` (uuid.jsonl → uuid) — the
-// same source adlc-build-gate.mjs already trusts for the context signal. With
-// no usable id, mutations fail closed once the handoff band fires or the deny
-// store is already in play; a clean repo stays editable.
 
-import { existsSync, readFileSync, realpathSync, opendirSync, lstatSync, openSync, fstatSync, closeSync, constants } from 'node:fs';
-import { isAbsolute, relative, resolve, join, basename, extname, dirname } from 'node:path';
-import { pathToFileURL, fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+// plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
+import { existsSync as existsSync5, readFileSync as readFileSync3, realpathSync as realpathSync4, opendirSync as opendirSync2, lstatSync as lstatSync5, openSync as openSync4, fstatSync as fstatSync4, closeSync as closeSync4, constants } from "node:fs";
+import { isAbsolute as isAbsolute5, relative as relative3, resolve as resolve3, join as join7, basename as basename2, extname, dirname as dirname7 } from "node:path";
+import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath3 } from "node:url";
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
-import { loadContextHandoff, resolveContextHandoffEntry } from './handoff-resolve.mjs';
-import { countToolCalls } from './adlc-build-gate.mjs';
-import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from './generated-active-ticket.mjs';
-import {
-  resolveTrustedBinary,
-  ownershipRejection,
-  ancestorDirs,
-  candidateAncestors,
-  binaryCandidates,
-  candidateStats,
-  candidateRejection,
-  untrustedBinaryReason,
-} from './generated-trusted-binary.mjs';
+// plugins/adlc-codex/hooks/handoff-resolve.mjs
+import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+var SPEC = "@adlc/context-handoff";
+function nonEmptyString(v) {
+  if (typeof v !== "string") return false;
+  return v !== "";
+}
+function* walkUp(start) {
+  let cur = start;
+  const seen = /* @__PURE__ */ new Set();
+  while (!seen.has(cur)) {
+    seen.add(cur);
+    yield cur;
+    const parent = dirname(cur);
+    if (parent === cur) return;
+    cur = parent;
+  }
+}
+function importMetaResolveHonoursParent() {
+  if (typeof import.meta.resolve !== "function") return false;
+  try {
+    const parent = new URL("./__adlc_resolve_probe__/package.json", import.meta.url).href;
+    return import.meta.resolve("./probe.mjs", parent) === new URL("./probe.mjs", parent).href;
+  } catch {
+    return false;
+  }
+}
+function globalModuleDirs({ env = process.env, execPath = process.execPath } = {}) {
+  const dirs = [];
+  const add = (dir) => {
+    if (nonEmptyString(dir) && !dirs.includes(dir)) dirs.push(dir);
+  };
+  const nodePath = env?.NODE_PATH;
+  if (nonEmptyString(nodePath)) {
+    for (const part of nodePath.split(delimiter)) add(part);
+  }
+  if (nonEmptyString(execPath)) {
+    const binDir = dirname(execPath);
+    add(join(binDir, "node_modules"));
+    add(join(dirname(binDir), "lib", "node_modules"));
+  }
+  return dirs;
+}
+var GLOBAL_PACKAGE_LAYOUTS = [
+  ["@adlc", "context-handoff"],
+  ["@adlc", "cli", "node_modules", "@adlc", "context-handoff"]
+];
+function resolveFromGlobalInstall(opts) {
+  for (const dir of globalModuleDirs(opts)) {
+    for (const segments of GLOBAL_PACKAGE_LAYOUTS) {
+      const pkgDir = join(dir, ...segments);
+      const manifest = join(pkgDir, "package.json");
+      if (!existsSync(manifest)) continue;
+      try {
+        return createRequire(manifest).resolve(SPEC);
+      } catch {
+      }
+      const entry = join(pkgDir, "lib", "index.mjs");
+      if (existsSync(entry)) return entry;
+    }
+  }
+  return null;
+}
+function resolveContextHandoffEntry({
+  projectRoot = null,
+  pluginHooksDir = dirname(fileURLToPath(import.meta.url)),
+  env = process.env,
+  execPath = process.execPath
+} = {}) {
+  const anchors = [];
+  if (nonEmptyString(projectRoot)) {
+    anchors.push(join(projectRoot, "package.json"));
+  }
+  for (const dir of walkUp(pluginHooksDir)) {
+    anchors.push(join(dir, "package.json"));
+  }
+  if (nonEmptyString(projectRoot) && importMetaResolveHonoursParent()) {
+    try {
+      const url = import.meta.resolve(SPEC, pathToFileURL(join(projectRoot, "package.json")).href);
+      if (typeof url === "string" && url.startsWith("file:")) {
+        return fileURLToPath(url);
+      }
+    } catch {
+    }
+  }
+  const seen = /* @__PURE__ */ new Set();
+  for (const anchor of anchors) {
+    if (seen.has(anchor)) continue;
+    seen.add(anchor);
+    if (!existsSync(anchor)) continue;
+    try {
+      const req = createRequire(anchor);
+      return req.resolve(SPEC);
+    } catch {
+    }
+  }
+  const starts = [];
+  if (nonEmptyString(projectRoot)) starts.push(projectRoot);
+  starts.push(pluginHooksDir);
+  for (const start of starts) {
+    for (const dir of walkUp(start)) {
+      const entry = join(dir, "node_modules", "@adlc", "context-handoff", "lib", "index.mjs");
+      if (existsSync(entry)) return entry;
+    }
+  }
+  return resolveFromGlobalInstall({ env, execPath });
+}
+async function loadContextHandoff(opts = {}) {
+  const entry = resolveContextHandoffEntry(opts);
+  if (!entry) return null;
+  try {
+    return await import(pathToFileURL(entry).href);
+  } catch {
+    return null;
+  }
+}
 
-export {
-  resolveTrustedBinary,
-  ownershipRejection,
-  ancestorDirs,
-  candidateAncestors,
-  binaryCandidates,
-  candidateStats,
-  candidateRejection,
-  untrustedBinaryReason,
+// plugins/adlc-codex/hooks/src/adlc-build-gate.mjs
+import { existsSync as existsSync4, readFileSync as readFileSync2, openSync as openSync3, fstatSync as fstatSync3, readSync as readSync3, closeSync as closeSync3, realpathSync as realpathSync2 } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+// scripts/ticket-readers/read-only-loader.mjs
+import { createHash } from "node:crypto";
+import { existsSync as existsSync2, lstatSync, openSync, fstatSync, readSync, closeSync, opendirSync, constants as fsConstants } from "node:fs";
+import { dirname as dirname2, isAbsolute, join as join2 } from "node:path";
+var MAX_STORE_FILE_BYTES = 8 * 1024 * 1024;
+var MAX_STORE_TOTAL_BYTES = 64 * 1024 * 1024;
+var MAX_STORE_ENTRIES = 1e5;
+function readStoreFileBounded(path, max = MAX_STORE_FILE_BYTES, readImpl = readSync) {
+  let fd;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+  } catch (error) {
+    throw new Error(`cannot open ${path}: ${error.message}`);
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+    if (stat.size > max) throw new Error(`${path} exceeds the ${max}-byte read cap`);
+    const buf = Buffer.allocUnsafe(stat.size);
+    let read = 0;
+    while (read < stat.size) {
+      const n = readImpl(fd, buf, read, stat.size - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    return buf.toString("utf8", 0, read);
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+    }
+  }
+}
+function readdirEntriesBounded(path, max = MAX_STORE_ENTRIES) {
+  let dir;
+  try {
+    dir = opendirSync(path);
+  } catch (error) {
+    throw new Error(`cannot open directory ${path}: ${error.message}`);
+  }
+  try {
+    const entries = [];
+    for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+      if (entries.length >= max) throw new Error(`ticket store directory ${path} exceeds ${max} entries`);
+      entries.push(entry);
+    }
+    return entries;
+  } finally {
+    try {
+      dir.closeSync();
+    } catch {
+    }
+  }
+}
+function addBounded(total, bytes, max) {
+  const next = total + bytes;
+  if (next > max) throw new Error(`ticket store exceeds the ${max}-byte aggregate cap`);
+  return next;
+}
+var ACTIVE_MANIFEST = { format: "adlc-ticket-directory", version: 1 };
+var TICKET_DOMAIN = "adlc:ticket:v1\0";
+var STORE_DOMAIN = "adlc:active-store:v1\0";
+var compare = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+var sha256 = (value) => createHash("sha256").update(value).digest("hex");
+var normalize = (value) => {
+  if (Array.isArray(value)) return value.map(normalize);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort(compare).map((key) => [key, normalize(value[key])]));
+  if (typeof value === "number" && !Number.isFinite(value)) throw new Error("ticket store contains a non-finite number");
+  if (value === void 0 || typeof value === "function" || typeof value === "symbol") throw new Error("ticket store contains a non-JSON value");
+  return value;
 };
+var canonicalJson = (value) => JSON.stringify(normalize(value));
+var ticketHash = (ticket) => sha256(TICKET_DOMAIN + canonicalJson(ticket));
+var ticketFilename = (id) => {
+  const slug = id.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/g, "") || "ticket";
+  return `${slug}--${sha256(Buffer.from(id, "utf8"))}.json`;
+};
+var storeHash = (tickets) => sha256(STORE_DOMAIN + canonicalJson(tickets.map((ticket) => [ticket.id, ticketHash(ticket)]).sort(([a], [b]) => compare(a, b))));
+function validate(tickets) {
+  if (!Array.isArray(tickets)) throw new Error("ticket store must contain a tickets array");
+  const errors = [];
+  const byId = /* @__PURE__ */ new Map();
+  for (const ticket of tickets) {
+    if (!ticket || typeof ticket !== "object" || Array.isArray(ticket)) {
+      errors.push("ticket is not an object");
+      continue;
+    }
+    if (typeof ticket.id !== "string" || !ticket.id) errors.push("ticket missing string id");
+    if (typeof ticket.title !== "string" || !ticket.title) errors.push(`${ticket.id ?? "?"}: missing string title`);
+    for (const field of ["scope", "rails"]) if (ticket[field] !== void 0 && (!Array.isArray(ticket[field]) || ticket[field].some((item) => typeof item !== "string"))) errors.push(`${ticket.id ?? "?"}: ${field} must be an array of strings`);
+    if (ticket.edges !== void 0 && (!Array.isArray(ticket.edges) || ticket.edges.some((edge) => !edge || typeof edge !== "object" || typeof edge.to !== "string" || !edge.to))) errors.push(`${ticket.id ?? "?"}: edges must contain string targets`);
+    if (typeof ticket.id === "string") {
+      if (byId.has(ticket.id)) errors.push(`duplicate ticket id: ${ticket.id}`);
+      byId.set(ticket.id, ticket);
+    }
+  }
+  for (const ticket of tickets) for (const edge of ticket?.edges ?? []) if (!byId.has(edge.to)) errors.push(`${ticket.id}: edge to unknown ticket ${edge.to}`);
+  const visiting = /* @__PURE__ */ new Set();
+  const visited = /* @__PURE__ */ new Set();
+  const visit = (id) => {
+    if (visiting.has(id)) {
+      errors.push(`cycle in ticket DAG at ${id}`);
+      return;
+    }
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const edge of byId.get(id)?.edges ?? []) visit(edge.to);
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const id of byId.keys()) visit(id);
+  if (errors.length) throw new Error(`ticket store validation failed: ${errors.join("; ")}`);
+}
+function snapshot(backend, tickets) {
+  validate(tickets);
+  const copies = tickets.map((ticket) => Object.freeze(structuredClone(ticket))).sort((a, b) => compare(a.id, b.id));
+  const ticketHashes = Object.freeze(Object.fromEntries(copies.map((ticket) => [ticket.id, ticketHash(ticket)])));
+  const byId = new Map(copies.map((ticket) => [ticket.id, ticket]));
+  return Object.freeze({
+    backend,
+    formatVersion: backend === "legacy" ? 0 : 1,
+    tickets: Object.freeze(copies),
+    ticketHashes,
+    hash: storeHash(copies),
+    get: (id) => byId.get(id)
+  });
+}
+function loadLegacy(path) {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`${path} must be a non-symlink file`);
+  const parent = lstatSync(dirname2(path));
+  if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname2(path)} must be a non-symlink directory`);
+  let parsed;
+  try {
+    parsed = JSON.parse(readStoreFileBounded(path));
+  } catch (error) {
+    throw new Error(`cannot parse ${path}: ${error.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.tickets)) throw new Error(`${path} is not a legacy ticket envelope`);
+  return snapshot("legacy", parsed.tickets);
+}
+function loadDirectory(path) {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${path} must be a non-symlink directory`);
+  const parent = lstatSync(dirname2(path));
+  if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname2(path)} must be a non-symlink directory`);
+  let manifest;
+  try {
+    manifest = JSON.parse(readStoreFileBounded(join2(path, ".store.json")));
+  } catch (error) {
+    throw new Error(`cannot read ${path}/.store.json: ${error.message}`);
+  }
+  if (canonicalJson(manifest) !== canonicalJson(ACTIVE_MANIFEST)) throw new Error(`${path} has an unsupported store manifest`);
+  const tickets = [];
+  const lower = /* @__PURE__ */ new Set();
+  let totalBytes = 0;
+  for (const entry of readdirEntriesBounded(path)) {
+    if (entry.name === ".store.json") continue;
+    if (!entry.isFile() || !entry.name.endsWith(".json")) throw new Error(`unrecognized ticket-store entry: ${entry.name}`);
+    if (lower.has(entry.name.toLowerCase())) throw new Error(`case-insensitive shard collision: ${entry.name}`);
+    lower.add(entry.name.toLowerCase());
+    let raw;
+    try {
+      raw = readStoreFileBounded(join2(path, entry.name));
+    } catch (error) {
+      throw new Error(`cannot parse shard ${entry.name}: ${error.message}`);
+    }
+    totalBytes = addBounded(totalBytes, Buffer.byteLength(raw, "utf8"), MAX_STORE_TOTAL_BYTES);
+    let ticket;
+    try {
+      ticket = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(`cannot parse shard ${entry.name}: ${error.message}`);
+    }
+    if (!ticket || typeof ticket.id !== "string" || entry.name !== ticketFilename(ticket.id)) throw new Error(`shard filename does not match ticket id: ${entry.name}`);
+    tickets.push(ticket);
+  }
+  return snapshot("directory", tickets);
+}
+function ticketStoreExists(root = ".", env = process.env) {
+  const override = env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS;
+  if (override) return existsSync2(isAbsolute(override) ? override : join2(root, override));
+  return existsSync2(join2(root, ".adlc/tickets.json")) || existsSync2(join2(root, ".adlc/tickets/.store.json"));
+}
+function loadTicketStoreReadOnly({ root = ".", env = process.env } = {}) {
+  const override = env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS;
+  if (override) {
+    const path = isAbsolute(override) ? override : join2(root, override);
+    return path.endsWith(".json") ? loadLegacy(path) : loadDirectory(path);
+  }
+  const legacy = join2(root, ".adlc/tickets.json");
+  const directory = join2(root, ".adlc/tickets");
+  const hasLegacy = existsSync2(legacy);
+  const hasDirectory = existsSync2(join2(directory, ".store.json"));
+  if (hasLegacy === hasDirectory) throw new Error(hasLegacy ? "both legacy and directory ticket stores exist" : "no supported ticket store found");
+  return hasLegacy ? loadLegacy(legacy) : loadDirectory(directory);
+}
 
-function fail(message) {
+// packages/tickets/lib/pointer.mjs
+import { lstatSync as lstatSync2, openSync as openSync2, fstatSync as fstatSync2, readSync as readSync2, closeSync as closeSync2, constants as fsConstants2 } from "node:fs";
+import { dirname as dirname3, join as join3 } from "node:path";
+var CURRENT_TICKET_FILE = ".adlc/current-ticket.json";
+var MAX_POINTER_BYTES = 64 * 1024;
+var ABSENT = /* @__PURE__ */ Symbol("pointer-absent");
+function readPointerFileBounded(path) {
+  let parentLst;
+  try {
+    parentLst = lstatSync2(dirname3(path));
+  } catch (err) {
+    return err && err.code === "ENOENT" ? ABSENT : null;
+  }
+  if (!parentLst.isDirectory()) return null;
+  let lst;
+  try {
+    lst = lstatSync2(path);
+  } catch (err) {
+    return err && err.code === "ENOENT" ? ABSENT : null;
+  }
+  if (!lst.isFile() || lst.size > MAX_POINTER_BYTES) return null;
+  let fd;
+  try {
+    fd = openSync2(path, fsConstants2.O_RDONLY | fsConstants2.O_NONBLOCK | fsConstants2.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync2(fd);
+    if (!stat.isFile() || stat.size > MAX_POINTER_BYTES) return null;
+    if (lst.dev !== 0 && lst.ino !== 0 && (stat.dev !== lst.dev || stat.ino !== lst.ino)) return null;
+    const length = stat.size;
+    const buf = Buffer.allocUnsafe(length);
+    let read = 0;
+    while (read < length) {
+      const n = readSync2(fd, buf, read, length - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    return buf.toString("utf8", 0, read);
+  } catch {
+    return null;
+  } finally {
+    try {
+      closeSync2(fd);
+    } catch {
+    }
+  }
+}
+var CANONICAL_ID_KEY = "id";
+var DEPRECATED_ID_KEYS = Object.freeze(["ticket", "ticketId"]);
+var ok = (value) => ({ ok: true, value });
+var fail = (kind, code, message) => ({ ok: false, kind, code, message });
+var invalid = (code, message) => fail("invalid", code, message);
+var conflict = (code, message) => fail("conflict", code, message);
+var isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+var trimmed = (value) => typeof value === "string" ? value.trim() : "";
+function conflictMessage(envId, fileId) {
+  return `ADLC_TICKET ("${envId}") conflicts with ${CURRENT_TICKET_FILE} ("${fileId}"): they name different tickets. The active ticket is per-worktree state \u2014 ADLC supports exactly one active ticket per worktree, and parallel work on a second ticket needs its own worktree (git worktree add <path> -b <branch>), not a second pointer in this one. Failing closed: which ticket governs this build cannot be determined.`;
+}
+function readActiveTicketPointer(root = ".") {
+  const path = join3(root, CURRENT_TICKET_FILE);
+  const raw = readPointerFileBounded(path);
+  if (raw === ABSENT) return ok({ present: false });
+  if (raw === null) {
+    return fail("operational", "INVALID_CURRENT_TICKET", `cannot read ${CURRENT_TICKET_FILE} as a bounded regular file`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return invalid("INVALID_CURRENT_TICKET", `cannot parse ${CURRENT_TICKET_FILE}: ${error.message}`);
+  }
+  if (typeof parsed === "string") {
+    const id2 = parsed.trim();
+    if (!id2) return invalid("INVALID_CURRENT_TICKET", `${CURRENT_TICKET_FILE} is an empty string pointer`);
+    return ok({ present: true, id: id2, ticketHash: null, legacyString: true });
+  }
+  if (!isPlainObject(parsed)) {
+    return invalid(
+      "INVALID_CURRENT_TICKET",
+      `${CURRENT_TICKET_FILE} must be an object like {"id":"T1","ticketHash":"<64 hex>"} (got ${Array.isArray(parsed) ? "an array" : JSON.stringify(parsed)}). To deactivate, delete the file.`
+    );
+  }
+  let usedKey = null;
+  for (const key of [CANONICAL_ID_KEY, ...DEPRECATED_ID_KEYS]) {
+    if (Object.hasOwn(parsed, key)) {
+      usedKey = key;
+      break;
+    }
+  }
+  if (usedKey === null) {
+    const found = Object.keys(parsed);
+    return invalid(
+      "INVALID_CURRENT_TICKET",
+      `${CURRENT_TICKET_FILE} declares no ticket id: expected "${CANONICAL_ID_KEY}" (or deprecated ${DEPRECATED_ID_KEYS.map((k) => `"${k}"`).join("/")}), found ${found.length ? found.map((k) => `"${k}"`).join(", ") : "no keys"}. Failing closed rather than treating an unrecognized pointer as "no active ticket". To deactivate, delete the file.`
+    );
+  }
+  const id = trimmed(parsed[usedKey]);
+  if (!id) {
+    return invalid(
+      "INVALID_CURRENT_TICKET",
+      `${CURRENT_TICKET_FILE} has a "${usedKey}" that is not a non-empty string`
+    );
+  }
+  const value = { present: true, id, ticketHash: trimmed(parsed.ticketHash) || null, legacyString: false };
+  if (usedKey !== CANONICAL_ID_KEY) value.deprecatedAlias = usedKey;
+  return ok(value);
+}
+function resolveActiveTicketId({ root = ".", env = process.env } = {}) {
+  const pointer = readActiveTicketPointer(root);
+  if (!pointer.ok) return pointer;
+  const envId = trimmed(env.ADLC_TICKET) || null;
+  const file = pointer.value;
+  const fileId = file.present ? file.id : null;
+  if (envId && fileId && envId !== fileId) return conflict("ACTIVE_TICKET_CONFLICT", conflictMessage(envId, fileId));
+  const id = envId ?? fileId;
+  if (!id) return ok(null);
+  return ok({
+    id,
+    pointerPresent: file.present,
+    ticketHash: file.present ? file.ticketHash : null,
+    legacyString: file.present ? Boolean(file.legacyString) : false,
+    ...file.deprecatedAlias ? { deprecatedAlias: file.deprecatedAlias } : {}
+  });
+}
+
+// packages/core/lib/workspace-root.mjs
+import { existsSync as existsSync3, lstatSync as lstatSync3, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname as dirname4, isAbsolute as isAbsolute2, join as join4, relative, resolve } from "node:path";
+var GITDIR_POINTER_MAX_BYTES = 4096;
+var SHELL_WORKDIR_KEYS = Object.freeze([
+  "Cwd",
+  "cwd",
+  "dir_path",
+  "dirPath",
+  "working_directory",
+  "workingDirectory",
+  "working_dir",
+  "workingDir",
+  "workdir",
+  "workDir"
+]);
+var WORKDIR_CONTAINERS = Object.freeze([
+  "options",
+  "params",
+  "parameters",
+  "payload",
+  "input",
+  "tool_input",
+  "toolInput",
+  "args",
+  "arguments"
+]);
+function readSmallRegularFile(filePath) {
+  try {
+    const st = lstatSync3(filePath);
+    if (!st.isFile() || st.size > GITDIR_POINTER_MAX_BYTES) return null;
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+function extractAllToolWorkdirs(args) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return [];
+  const record = (
+    /** @type {Record<string, unknown>} */
+    args
+  );
+  const out = [];
+  const seenRaw = /* @__PURE__ */ new Set();
+  const pushVal = (val) => {
+    if (typeof val !== "string") return;
+    const trimmed2 = val.trim();
+    if (!trimmed2 || seenRaw.has(trimmed2)) return;
+    seenRaw.add(trimmed2);
+    out.push(trimmed2);
+  };
+  for (const key of SHELL_WORKDIR_KEYS) {
+    pushVal(record[key]);
+  }
+  for (const containerKey of WORKDIR_CONTAINERS) {
+    const nested = record[containerKey];
+    if (!nested || typeof nested !== "object" || Array.isArray(nested)) continue;
+    const nestedRecord = (
+      /** @type {Record<string, unknown>} */
+      nested
+    );
+    for (const key of SHELL_WORKDIR_KEYS) {
+      pushVal(nestedRecord[key]);
+    }
+  }
+  return out;
+}
+function canonicalizePath(targetPath) {
+  const abs = resolve(targetPath);
+  let cur = abs;
+  const pending = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (let guard = 0; guard < 64; guard += 1) {
+    try {
+      const realBase = realpathSync(cur);
+      return pending.length === 0 ? realBase : join4(realBase, ...pending);
+    } catch {
+      if (seen.has(cur)) return abs;
+      seen.add(cur);
+      try {
+        if (lstatSync3(cur).isSymbolicLink()) {
+          cur = resolve(dirname4(cur), readlinkSync(cur));
+          continue;
+        }
+      } catch {
+      }
+      const parent = dirname4(cur);
+      if (parent === cur) return pending.length === 0 ? cur : join4(cur, ...pending);
+      pending.unshift(basename(cur));
+      cur = parent;
+    }
+  }
+  return abs;
+}
+function isPathInside(childPath, parentPath) {
+  if (typeof childPath !== "string" || !childPath.trim()) return false;
+  if (typeof parentPath !== "string" || !parentPath.trim()) return false;
+  const rel = relative(canonicalizePath(parentPath), canonicalizePath(childPath));
+  return rel === "" || !rel.startsWith("..") && !isAbsolute2(rel);
+}
+function inspectGitCheckout(dir) {
+  if (typeof dir !== "string" || !dir.trim()) return null;
+  const gitEntry = join4(dir, ".git");
+  let stats;
+  try {
+    stats = lstatSync3(gitEntry);
+  } catch {
+    return null;
+  }
+  if (stats.isDirectory()) {
+    if (!existsSync3(join4(gitEntry, "HEAD"))) return null;
+    const realGitDir = canonicalizePath(gitEntry);
+    return { kind: "repo", gitDir: realGitDir, commonGitDir: realGitDir };
+  }
+  if (!stats.isFile() || stats.size > GITDIR_POINTER_MAX_BYTES) return null;
+  let content;
+  try {
+    content = readFileSync(gitEntry, "utf8");
+  } catch {
+    return null;
+  }
+  const trimmed2 = content.trimStart();
+  if (!trimmed2.startsWith("gitdir:")) return null;
+  const firstLine = trimmed2.split(/\r?\n/, 1)[0];
+  const rawPtr = firstLine.slice("gitdir:".length).trim();
+  if (!rawPtr) return null;
+  const resolvedGitDir = resolve(dir, rawPtr);
+  try {
+    const realGitDir = realpathSync(resolvedGitDir);
+    const realDir = realpathSync(dir);
+    const backRaw = readSmallRegularFile(join4(realGitDir, "gitdir"));
+    const commonRaw = readSmallRegularFile(join4(realGitDir, "commondir"));
+    if (backRaw && commonRaw) {
+      const backTrimmed = backRaw.trim();
+      const commonTrimmed = commonRaw.trim();
+      if (backTrimmed && commonTrimmed) {
+        const realBackDir = realpathSync(dirname4(resolve(realGitDir, backTrimmed)));
+        const realCommon = realpathSync(resolve(realGitDir, commonTrimmed));
+        const realWorktrees = realpathSync(join4(realCommon, "worktrees"));
+        const relWt = relative(realWorktrees, realGitDir);
+        const underWorktrees = relWt !== "" && !relWt.startsWith("..") && !isAbsolute2(relWt);
+        if (realBackDir === realDir && underWorktrees && existsSync3(join4(realCommon, "HEAD"))) {
+          return { kind: "worktree", gitDir: realGitDir, commonGitDir: realCommon };
+        }
+      }
+      if (existsSync3(join4(realGitDir, "HEAD")) || existsSync3(join4(realGitDir, "commondir"))) {
+        return { kind: "gitfile", gitDir: realGitDir, commonGitDir: null };
+      }
+    }
+    if (existsSync3(join4(realGitDir, "HEAD")) || existsSync3(join4(realGitDir, "commondir"))) {
+      return { kind: "gitfile", gitDir: realGitDir, commonGitDir: null };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+function hasTicketStoreAt(dir, storeOverride = null) {
+  if (typeof dir !== "string" || !dir.trim()) return false;
+  if (typeof storeOverride === "string" && storeOverride.trim() && !isAbsolute2(storeOverride)) {
+    return existsSync3(join4(dir, storeOverride.trim()));
+  }
+  return existsSync3(join4(dir, ".adlc", "tickets", ".store.json")) || existsSync3(join4(dir, ".adlc", "tickets.json"));
+}
+function hasExternalAbsoluteStore(storeOverride) {
+  return typeof storeOverride === "string" && storeOverride.trim().length > 0 && isAbsolute2(storeOverride.trim()) && existsSync3(storeOverride.trim());
+}
+function findInnermostCheckoutRoot(startPath, options = {}) {
+  if (typeof startPath !== "string" || !startPath.trim()) return null;
+  const {
+    storeOverride = null,
+    homeDir = homedir(),
+    pluginDir = null,
+    rememberedRoots = null,
+    allowFileStart = false,
+    requireStore = true,
+    preserveSpelling = false
+  } = options;
+  let startLexical = resolve(startPath);
+  if (allowFileStart) {
+    let isDir = false;
+    try {
+      isDir = statSync(startLexical).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) {
+      let isSym = false;
+      try {
+        isSym = lstatSync3(startLexical).isSymbolicLink();
+      } catch {
+        isSym = false;
+      }
+      startLexical = isSym ? dirname4(canonicalizePath(startLexical)) : dirname4(startLexical);
+    }
+  }
+  if (pluginDir && isPathInside(startLexical, pluginDir)) return null;
+  const startCanonical = canonicalizePath(startLexical);
+  const realHome = typeof homeDir === "string" && homeDir.trim() ? canonicalizePath(homeDir) : null;
+  const trimmedOverride = typeof storeOverride === "string" && storeOverride.trim() ? storeOverride.trim() : null;
+  const isExternalOverride = trimmedOverride !== null && isAbsolute2(trimmedOverride);
+  const perDirOverride = trimmedOverride !== null && !isExternalOverride ? trimmedOverride : null;
+  const chain = [];
+  let rawCur = startLexical;
+  for (let depth = 0; depth < 256; depth += 1) {
+    const canonicalCur = canonicalizePath(rawCur);
+    const atHome = realHome !== null && canonicalCur === realHome;
+    const rawInfo = inspectGitCheckout(canonicalCur);
+    const examine = !atHome || canonicalCur === startCanonical || rawInfo !== null;
+    const info = examine ? rawInfo : null;
+    chain.push({
+      rawDir: rawCur,
+      dir: canonicalCur,
+      atHome,
+      remembered: rememberedRoots ? rememberedRoots.has(canonicalCur) : false,
+      store: examine && !isExternalOverride ? hasTicketStoreAt(canonicalCur, perDirOverride) : false,
+      info,
+      checkout: info?.kind === "repo" || info?.kind === "worktree"
+    });
+    const parent = dirname4(rawCur);
+    if (parent === rawCur || atHome && !rememberedRoots) break;
+    rawCur = parent;
+  }
+  const nestedWorktreeIdx = chain.findIndex(
+    (entry, idx) => entry.info?.kind === "worktree" && entry.info.commonGitDir !== null && chain.slice(idx + 1).some((anc) => anc.info?.commonGitDir === entry.info?.commonGitDir)
+  );
+  const effectiveChain = nestedWorktreeIdx >= 0 ? chain.slice(0, nestedWorktreeIdx + 1) : chain;
+  const externalStoreActive = hasExternalAbsoluteStore(storeOverride);
+  const adlcRepoAbove = effectiveChain.map(() => false);
+  for (let i = effectiveChain.length - 2; i >= 0; i -= 1) {
+    const above = effectiveChain[i + 1];
+    const aboveHasStore = above.store || above.remembered || externalStoreActive;
+    adlcRepoAbove[i] = adlcRepoAbove[i + 1] || !above.atHome && above.checkout && (requireStore ? aboveHasStore : true);
+  }
+  let outermost = null;
+  let checkoutRoot = null;
+  let insideCheckout = true;
+  for (let i = 0; i < effectiveChain.length; i += 1) {
+    const link = effectiveChain[i];
+    const picked = preserveSpelling ? link.rawDir : link.dir;
+    if (link.remembered || insideCheckout && link.store) {
+      outermost = picked;
+    }
+    if (insideCheckout && link.checkout) {
+      checkoutRoot = picked;
+      if (!adlcRepoAbove[i]) insideCheckout = false;
+    }
+  }
+  if (outermost !== null) return outermost;
+  if (hasExternalAbsoluteStore(storeOverride)) {
+    return checkoutRoot ?? (preserveSpelling ? startLexical : startCanonical);
+  }
+  if (!requireStore) {
+    return checkoutRoot;
+  }
+  return null;
+}
+function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}) {
+  const hasOuter = typeof outerRoot === "string" && outerRoot.trim().length > 0;
+  if (!hasOuter) {
+    for (const cand of dynamicCandidates) {
+      if (typeof cand !== "string" || !cand.trim()) continue;
+      const resolved = findInnermostCheckoutRoot(cand, options);
+      if (resolved) return resolved;
+    }
+    return null;
+  }
+  const trimmedOuter = outerRoot.trim();
+  const outerInfo = inspectGitCheckout(canonicalizePath(trimmedOuter));
+  for (const cand of dynamicCandidates) {
+    if (typeof cand !== "string" || !cand.trim()) continue;
+    if (!isPathInside(cand, trimmedOuter)) continue;
+    const inner = findInnermostCheckoutRoot(cand, options);
+    if (!inner) continue;
+    if (!isPathInside(inner, trimmedOuter)) continue;
+    if (canonicalizePath(inner) === canonicalizePath(trimmedOuter)) continue;
+    const innerInfo = inspectGitCheckout(inner);
+    if (innerInfo?.kind === "worktree" && innerInfo.commonGitDir !== null && (outerInfo === null || outerInfo.commonGitDir === innerInfo.commonGitDir)) {
+      return inner;
+    }
+  }
+  return options.preserveSpelling ? trimmedOuter : canonicalizePath(trimmedOuter);
+}
+
+// plugins/adlc-codex/hooks/src/adlc-build-gate.mjs
+import { isAbsolute as isAbsolute3, join as join5, dirname as dirname5, relative as relative2, resolve as resolve2 } from "node:path";
+import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "node:url";
+
+// packages/core/lib/glob.mjs
+var SLASH = "/".charCodeAt(0);
+function globMatch(pattern, path) {
+  const tokens = pattern.split(/(\*\*\/|\*\*|\*)/).filter((part) => part !== "");
+  let reach = new Uint8Array(path.length + 1);
+  const end = reach.length - 1;
+  reach[0] = 1;
+  for (const token of tokens) {
+    const next = new Uint8Array(reach.length);
+    if (token === "**") {
+      let open = false;
+      for (let i = 0; i <= end; i++) {
+        if (reach[i]) open = true;
+        if (open) next[i] = 1;
+      }
+    } else if (token === "**/") {
+      let open = false;
+      for (let i = 0; i <= end; i++) {
+        if (reach[i]) {
+          next[i] = 1;
+          open = true;
+        }
+        if (open && i < end && path.charCodeAt(i) === SLASH) next[i + 1] = 1;
+      }
+    } else if (token === "*") {
+      let open = false;
+      for (let i = 0; i <= end; i++) {
+        if (reach[i]) open = true;
+        if (open) next[i] = 1;
+        if (i < end && path.charCodeAt(i) === SLASH) open = false;
+      }
+    } else {
+      for (let i = 0; i + token.length <= end; i++) {
+        if (reach[i] && path.startsWith(token, i)) next[i + token.length] = 1;
+      }
+    }
+    reach = next;
+  }
+  return reach[end] === 1;
+}
+
+// plugins/adlc-codex/hooks/src/adlc-build-gate.mjs
+function fail2(message) {
+  console.error(`adlc-build-gate: ${message}`);
+  process.exit(2);
+}
+async function stdinJson() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  return text ? JSON.parse(text) : {};
+}
+function resolveActiveTicketId2(root = process.cwd(), env = process.env) {
+  const resolved = resolveActiveTicketId({ root, env });
+  if (!resolved.ok) fail2(resolved.message);
+  return { id: resolved.value?.id ?? void 0 };
+}
+var TRUST_ROOT_PATHS = [".adlc/tickets.json", ".adlc/tickets/**", ".adlc/current-ticket.json"];
+var MANIFEST_PATH = ".adlc/manifest.jsonl";
+var HIGH_RISK_CATEGORIES = /* @__PURE__ */ new Set(["contract", "architecture"]);
+function touchesAny(globs, paths) {
+  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch(g, p)));
+}
+function deriveRiskSignals(ticket) {
+  const t = ticket ?? {};
+  const signals = [];
+  if (t.risk === "high") signals.push("declared-risk-high");
+  if (t.external === true) signals.push("external-system-effect");
+  if (t.mutatesIdentity === true) signals.push("mutates-identity");
+  if (t.scope !== void 0 && !Array.isArray(t.scope)) signals.push("malformed-scope");
+  if (t.rails !== void 0 && !Array.isArray(t.rails)) signals.push("malformed-rails");
+  const combinedGlobs = [
+    ...Array.isArray(t.scope) ? t.scope : [],
+    ...Array.isArray(t.rails) ? t.rails : []
+  ];
+  if (touchesAny(combinedGlobs, [MANIFEST_PATH])) signals.push("mutates-manifest");
+  if (touchesAny(combinedGlobs, TRUST_ROOT_PATHS)) signals.push("touches-trust-root");
+  if (HIGH_RISK_CATEGORIES.has(t.category)) signals.push(`high-risk-category:${t.category}`);
+  return signals;
+}
+function computeRiskTier(ticket) {
+  const signals = deriveRiskSignals(ticket);
+  return { tier: signals.length > 0 ? "high" : "normal", signals };
+}
+var DEFAULT_DEPTH_THRESHOLD = 40;
+var DEFAULT_BYTES_THRESHOLD = 8 * 1024 * 1024;
+var MAX_SCAN_BYTES = 8 * 1024 * 1024;
+function countToolCalls(text) {
+  if (!text) return 0;
+  const toolCallRecords = text.match(/"type"\s*:\s*"(?:tool_use|function_call|custom_tool_call|web_search_call|tool_search_call|image_generation_call)"/g) ?? [];
+  const proseToolLines = text.match(/^[ \t]*(?:\[?(?:\d{4}-\d{2}-\d{2}[T ])?\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?[ \t]+)?(?:Writing|Editing|Created)[ \t]+\S+/gim) ?? [];
+  return toolCallRecords.length + proseToolLines.length;
+}
+function isDegraded({ depth, sessionBytes, bytes, depthThreshold = DEFAULT_DEPTH_THRESHOLD, bytesThreshold = DEFAULT_BYTES_THRESHOLD }) {
+  const resolvedBytes = typeof sessionBytes === "number" ? sessionBytes : bytes;
+  const depthDegraded = typeof depth === "number" && depth >= depthThreshold;
+  const bytesDegraded = typeof resolvedBytes === "number" && resolvedBytes >= bytesThreshold;
+  return depthDegraded || bytesDegraded;
+}
+function fileSize(path) {
+  let fd;
+  try {
+    fd = openSync3(path, "r");
+    return fstatSync3(fd).size;
+  } catch {
+    return -1;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        closeSync3(fd);
+      } catch {
+      }
+    }
+  }
+}
+function tailBytes(path, maxBytes) {
+  let fd;
+  try {
+    fd = openSync3(path, "r");
+    const { size } = fstatSync3(fd);
+    const start = size > maxBytes ? size - maxBytes : 0;
+    const len = size - start;
+    const buf = Buffer.alloc(len);
+    if (len > 0) readSync3(fd, buf, 0, len, start);
+    let text = buf.toString("utf8");
+    if (start > 0) {
+      const nl = text.indexOf("\n");
+      if (nl >= 0 && nl + 1 < text.length) text = text.slice(nl + 1);
+    }
+    return text;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        closeSync3(fd);
+      } catch {
+      }
+    }
+  }
+}
+var BYPASS_RECORD_TIMEOUT_MS = 5e3;
+function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd } = {}) {
+  if (repoManifestChainIsSigned(cwd ?? process.cwd())) return false;
+  const adlcBinPath = resolveTrustedBinary("adlc", process.env.PATH);
+  if (!adlcBinPath) return false;
+  let resolvedBinPath = adlcBinPath;
+  try {
+    resolvedBinPath = realpathSync2(adlcBinPath);
+  } catch {
+  }
+  const env = {};
+  for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
+    if (process.env[name] !== void 0) env[name] = process.env[name];
+  }
+  const args = [
+    resolvedBinPath,
+    "gate-manifest",
+    "record",
+    "build-gate-bypass",
+    "--ticket",
+    ticketId,
+    "--data",
+    JSON.stringify({ signals, depth, sessionBytes })
+  ];
+  const result = spawnSync(process.execPath, args, {
+    encoding: "utf8",
+    env,
+    timeout: BYPASS_RECORD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    ...cwd ? { cwd } : {}
+  });
+  return !!result && result.status === 0;
+}
+function decide({ ticket, transcriptPath, bypassRequested }) {
+  const { tier, signals } = computeRiskTier(ticket);
+  if (tier !== "high") return { decision: "allow", reason: `ticket risk tier is '${tier}'` };
+  if (!transcriptPath || !existsSync4(transcriptPath)) {
+    return { decision: "deny", reason: `active ticket is high-risk (${signals.join(", ")}) but no readable transcript_path was supplied \u2014 the context-fitness signal cannot be verified, failing closed` };
+  }
+  const sessionBytes = fileSize(transcriptPath);
+  if (sessionBytes < 0) {
+    return { decision: "deny", reason: `active ticket is high-risk (${signals.join(", ")}) but transcript_path could not be read \u2014 the context-fitness signal cannot be verified, failing closed` };
+  }
+  const windowText = sessionBytes > MAX_SCAN_BYTES ? tailBytes(transcriptPath, MAX_SCAN_BYTES) : readOptionalTranscript(transcriptPath);
+  if (windowText == null) {
+    return { decision: "deny", reason: `active ticket is high-risk (${signals.join(", ")}) but the transcript window could not be read \u2014 the context-fitness signal cannot be verified, failing closed` };
+  }
+  const depth = countToolCalls(windowText);
+  const degraded = isDegraded({ depth, sessionBytes });
+  if (!degraded) return { decision: "allow", reason: "high-risk ticket, but the context-fitness signal is not degraded" };
+  if (bypassRequested) {
+    return { decision: "pending-bypass", signals, depth, sessionBytes };
+  }
+  return {
+    decision: "deny",
+    reason: `active ticket is high-risk (${signals.join(", ")}) and this session's context-fitness signal is past threshold (depth=${depth}, sessionBytes=${sessionBytes}). Resume in a FRESH session (or an isolated subagent) rather than continuing here. To override deliberately, set ADLC_BUILD_GATE_BYPASS=1 (the bypass is recorded to the gate-manifest).`
+  };
+}
+function readOptionalTranscript(path) {
+  try {
+    return readFileSync2(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+function collectPatchHeaderPaths(text, baseDir, out) {
+  for (const line of String(text).split(/\r?\n/)) {
+    for (const prefix of ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "]) {
+      if (line.startsWith(prefix)) {
+        const p = line.slice(prefix.length).trim();
+        if (p) out.push(resolve2(baseDir, p));
+      }
+    }
+  }
+}
+function collectDynamicTargets(value, baseDir, rootPayload = value, out = [], seen = /* @__PURE__ */ new Set()) {
+  if (!value) return out;
+  if (typeof value === "string") {
+    collectPatchHeaderPaths(value, baseDir, out);
+    return out;
+  }
+  if (typeof value !== "object" || seen.has(value)) return out;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectDynamicTargets(item, baseDir, rootPayload, out, seen);
+    return out;
+  }
+  const stripped = value === rootPayload ? (({ cwd: _envelopeCwd, ...rest }) => rest)(value) : value;
+  for (const wd of extractAllToolWorkdirs(stripped)) {
+    out.push(resolve2(baseDir, wd));
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (["path", "filePath", "file_path", "target", "targetPath", "target_path"].includes(key) && typeof child === "string" && child.trim()) {
+      out.push(resolve2(baseDir, child.trim()));
+    } else if (["paths", "filePaths", "file_paths"].includes(key) && Array.isArray(child)) {
+      for (const item of child) {
+        if (typeof item === "string" && item.trim()) out.push(resolve2(baseDir, item.trim()));
+        else collectDynamicTargets(item, baseDir, rootPayload, out, seen);
+      }
+    } else if (["command", "cmd", "patch", "input"].includes(key) && typeof child === "string") {
+      collectPatchHeaderPaths(child, baseDir, out);
+    } else if (child && typeof child === "object") {
+      collectDynamicTargets(child, baseDir, rootPayload, out, seen);
+    }
+  }
+  return out;
+}
+function hasLocalDefaultTicketStore(dir) {
+  return existsSync4(join5(dir, ".adlc", "tickets", ".store.json")) || existsSync4(join5(dir, ".adlc", "tickets.json"));
+}
+function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDir) {
+  if (typeof rawOverride !== "string" || !rawOverride.trim()) return null;
+  const trimmed2 = rawOverride.trim();
+  const resolvedStart = resolve2(startDir);
+  const boundary = findInnermostCheckoutRoot(resolvedStart, {
+    storeOverride: null,
+    requireStore: false,
+    allowFileStart: true,
+    preserveSpelling: true
+  });
+  const anchor = boundary ?? resolvedStart;
+  const anchorInfo = inspectGitCheckout(canonicalizePath(anchor));
+  const anchorParent = dirname5(resolve2(anchor));
+  const enclosing = anchorParent !== resolve2(anchor) ? findInnermostCheckoutRoot(anchorParent, {
+    storeOverride: null,
+    requireStore: true,
+    preserveSpelling: true
+  }) : null;
+  if (isAbsolute3(trimmed2)) {
+    if (enclosing && isPathInside(trimmed2, enclosing) && !isPathInside(trimmed2, anchor)) {
+      return null;
+    }
+    if ((anchorInfo?.kind === "worktree" || enclosing) && hasLocalDefaultTicketStore(anchor) && !isPathInside(trimmed2, anchor)) {
+      return null;
+    }
+    return trimmed2;
+  }
+  const lexRel = relative2("/anchor", resolve2("/anchor", trimmed2));
+  const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute3(lexRel);
+  if (escapesLexically) {
+    if (boundary && baseCwd) {
+      const resolvedBase = resolve2(baseCwd);
+      if (isPathInside(resolvedBase, boundary)) {
+        const fromBase = resolve2(resolvedBase, trimmed2);
+        if (isPathInside(fromBase, boundary) && existsSync4(fromBase)) {
+          return fromBase;
+        }
+      }
+    }
+    return null;
+  }
+  if (boundary) {
+    return isPathInside(resolve2(boundary, trimmed2), boundary) ? trimmed2 : null;
+  }
+  const atStart = resolve2(resolvedStart, trimmed2);
+  if (existsSync4(atStart) && !isPathInside(atStart, resolvedStart)) return null;
+  return trimmed2;
+}
+function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
+  const next = { ...baseEnv };
+  const sameAsPrimary = canonicalizePath(resolve2(checkoutRoot)) === canonicalizePath(resolve2(outerRoot));
+  const checkoutInfo = inspectGitCheckout(canonicalizePath(resolve2(checkoutRoot)));
+  const parentDir = dirname5(resolve2(checkoutRoot));
+  const enclosingCheckout = parentDir !== resolve2(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
+    storeOverride: null,
+    requireStore: true,
+    preserveSpelling: true
+  }) : null;
+  const isNestedWorktree = checkoutInfo?.kind === "worktree" || enclosingCheckout !== null;
+  const localStorePresent = hasLocalDefaultTicketStore(checkoutRoot);
+  if (sameAsPrimary && !isNestedWorktree) {
+    for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
+      const val = next[key];
+      if (typeof val !== "string" || !val.trim()) continue;
+      const trimmed2 = val.trim();
+      if (isAbsolute3(trimmed2)) continue;
+      const fromCheckout = resolve2(checkoutRoot, trimmed2);
+      if (isPathInside(fromCheckout, checkoutRoot)) {
+        if (!existsSync4(fromCheckout) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve2(process.cwd(), trimmed2), checkoutRoot) && existsSync4(resolve2(process.cwd(), trimmed2))) {
+          next[key] = resolve2(process.cwd(), trimmed2);
+        }
+        continue;
+      }
+      if (isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve2(process.cwd(), trimmed2), checkoutRoot) && existsSync4(resolve2(process.cwd(), trimmed2))) {
+        next[key] = resolve2(process.cwd(), trimmed2);
+      } else if (localStorePresent) {
+        delete next[key];
+      }
+    }
+    return next;
+  }
+  if (!sameAsPrimary && (!isPathInside(checkoutRoot, outerRoot) || existsSync4(join5(checkoutRoot, ".adlc", "current-ticket.json")))) {
+    delete next.ADLC_TICKET;
+  }
+  for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
+    const val = next[key];
+    if (typeof val !== "string" || !val.trim()) continue;
+    const trimmed2 = val.trim();
+    const resolvedRel = resolve2(checkoutRoot, trimmed2);
+    const keepRelative = !isAbsolute3(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync4(resolvedRel);
+    const fromBaseCwd = sameAsPrimary && !isAbsolute3(trimmed2) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve2(process.cwd(), trimmed2), checkoutRoot) && existsSync4(resolve2(process.cwd(), trimmed2)) ? resolve2(process.cwd(), trimmed2) : null;
+    if (fromBaseCwd) {
+      next[key] = fromBaseCwd;
+      continue;
+    }
+    const outsideOuter = (sameAsPrimary || !isPathInside(trimmed2, outerRoot)) && (!enclosingCheckout || !isPathInside(trimmed2, enclosingCheckout) || isPathInside(trimmed2, checkoutRoot));
+    const keepExternal = isAbsolute3(trimmed2) && outsideOuter && !localStorePresent;
+    if (!keepRelative && !keepExternal) {
+      delete next[key];
+    }
+  }
+  return next;
+}
+function resolveCandidateBuildGateRoots(outerRoot, dynamicPaths, storeOverride) {
+  const roots = /* @__PURE__ */ new Set();
+  if (dynamicPaths.length === 0) {
+    roots.add(outerRoot);
+    return [...roots];
+  }
+  const nestedProbeStoreOverride = storeOverride && (!isAbsolute3(storeOverride) && (!isPathInside(resolve2(outerRoot, storeOverride), outerRoot) || !existsSync4(resolve2(outerRoot, storeOverride))) || isAbsolute3(storeOverride) && isPathInside(storeOverride, outerRoot)) ? null : storeOverride;
+  const foreignStoreOverride = storeOverride && isAbsolute3(storeOverride) && !isPathInside(storeOverride, outerRoot) ? storeOverride : null;
+  let anyOutsideNestedWorktree = false;
+  for (const absTarget of dynamicPaths) {
+    if (isPathInside(absTarget, outerRoot)) {
+      const inner = preferInnermostCheckout(outerRoot, [absTarget], {
+        storeOverride: nestedProbeStoreOverride,
+        allowFileStart: true,
+        preserveSpelling: true
+      }) ?? outerRoot;
+      roots.add(inner);
+      if (inner === outerRoot) anyOutsideNestedWorktree = true;
+    } else {
+      anyOutsideNestedWorktree = true;
+      const foreign = findInnermostCheckoutRoot(absTarget, {
+        storeOverride: foreignStoreOverride,
+        allowFileStart: true,
+        requireStore: true,
+        preserveSpelling: true
+      });
+      if (foreign) roots.add(foreign);
+    }
+  }
+  if (anyOutsideNestedWorktree) roots.add(outerRoot);
+  return [...roots];
+}
+async function main() {
+  const payload = await stdinJson();
+  const toolCwd = typeof payload?.cwd === "string" && payload.cwd.trim() !== "" ? resolve2(payload.cwd) : process.cwd();
+  const rawStoreOverride = process.env.ADLC_TICKET_STORE ?? process.env.ADLC_TICKETS ?? null;
+  const storeOverride = sanitizeDiscoveryStoreOverride(rawStoreOverride, toolCwd, process.cwd());
+  const outerRoot = findInnermostCheckoutRoot(toolCwd, { storeOverride, preserveSpelling: true }) ?? toolCwd;
+  const dynamicPaths = collectDynamicTargets(payload, toolCwd, payload);
+  const candidateRoots = resolveCandidateBuildGateRoots(outerRoot, dynamicPaths, storeOverride);
+  const adlcRoots = candidateRoots.filter(
+    (r) => existsSync4(join5(r, ".adlc")) && ticketStoreExists(r, envForCheckout(r, outerRoot))
+  );
+  if (adlcRoots.length === 0) process.exit(0);
+  const name = toolNameOf(payload);
+  if (isRecoveryEligibleToolName(name)) {
+    const candidates = collectCommandText(payload).filter((c) => typeof c === "string" && c.length > 0);
+    if (candidates.length === 1) {
+      const [candidateCommand] = candidates;
+      if (isBareInspectionPwd(candidateCommand)) process.exit(0);
+      for (const projectRoot of adlcRoots) {
+        const entry = resolveContextHandoffEntry({ projectRoot });
+        const trustedRecoveryCliPath = entry ? join5(dirname5(dirname5(entry)), "bin", "handoff.mjs") : null;
+        if (!trustedRecoveryCliPath) continue;
+        const sessionId = resolveHandoffSessionIdLocal({
+          candidates: [payload.session_id, payload.sessionId],
+          transcriptPath: payload.transcript_path
+        });
+        const recoveryMatch = matchRecoveryCommand(candidateCommand, {
+          interpreterPath: process.execPath,
+          scriptPath: trustedRecoveryCliPath,
+          sessionId
+        });
+        if (recoveryMatch.matched) {
+          recordRecoveryUnderBand({
+            subcommand: recoveryMatch.subcommand,
+            sessionId,
+            trustedEnv: process.env,
+            adlcBinPath: resolveTrustedBinary("adlc", process.env.PATH),
+            cwd: projectRoot
+          });
+          process.exit(0);
+        }
+      }
+    }
+  }
+  const bypassRequested = process.env.ADLC_BUILD_GATE_BYPASS === "1";
+  for (const root of adlcRoots) {
+    const checkoutEnv = envForCheckout(root, outerRoot);
+    const active = resolveActiveTicketId2(root, checkoutEnv);
+    if (!active.id) continue;
+    let ticket;
+    try {
+      ticket = loadTicketStoreReadOnly({ root, env: checkoutEnv }).tickets.find((t) => t.id === active.id);
+    } catch (e) {
+      fail2(`cannot read the ticket store (${e.message}) \u2014 active ticket ${active.id}'s risk cannot be verified, failing closed`);
+    }
+    if (!ticket) fail2(`active ticket ${active.id} not found in the ticket store \u2014 failing closed`);
+    const result = decide({ ticket, transcriptPath: payload.transcript_path, bypassRequested });
+    if (result.decision === "allow") continue;
+    if (result.decision === "pending-bypass") {
+      if (recordBuildGateBypass(active.id, result.signals, result.depth, result.sessionBytes, { cwd: root })) continue;
+      fail2("ADLC_BUILD_GATE_BYPASS is set but the override could not be recorded to the gate-manifest (is @adlc/cli installed and .adlc writable?). An unaudited bypass is refused \u2014 the build is blocked.");
+    }
+    fail2(result.reason);
+  }
+  process.exit(0);
+}
+function isDirectEntry() {
+  if (true) return false;
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync2(fileURLToPath2(import.meta.url)) === realpathSync2(resolve2(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL2(process.argv[1]).href;
+  }
+}
+var isMain = isDirectEntry();
+if (isMain) {
+  main().catch((err) => {
+    fail2(`build-gate hook errored (${err?.message ?? "unknown"}) \u2014 failing closed`);
+  });
+}
+
+// packages/core/lib/trusted-binary.mjs
+import { lstatSync as lstatSync4, realpathSync as realpathSync3, statSync as statSync2 } from "node:fs";
+import { dirname as dirname6, isAbsolute as isAbsolute4, join as join6 } from "node:path";
+function resolveTrustedBinary(name, pathEnv) {
+  for (const { candidate, rejection } of binaryCandidates(name, pathEnv)) {
+    if (rejection === null) return candidate;
+  }
+  return null;
+}
+function isOwnGroup(gid, selfUid, selfGid) {
+  if (typeof gid !== "number") return false;
+  if (selfGid !== null) return gid === selfGid;
+  if (selfUid !== process.getuid?.()) return false;
+  return Boolean(process.getgroups?.().includes(gid));
+}
+function ownershipRejection({ file, link, dir, ancestors = [] }, selfUid, selfGid = null) {
+  if (file.uid === selfUid) {
+    const fileMask = isOwnGroup(file.gid, selfUid, selfGid) ? 2 : 18;
+    if ((file.mode & fileMask) !== 0) return "it is writable by group or others";
+    const dirMask = dir && isOwnGroup(dir.gid, selfUid, selfGid) ? 2 : 18;
+    if (dir && (dir.mode & dirMask) !== 0) return "its directory is writable by group or others";
+    return null;
+  }
+  if (file.uid !== 0) return `it is owned by uid ${file.uid}, not by you or by root`;
+  const locked = (st) => st.uid === 0 && (st.mode & 18) === 0;
+  if (!locked(file)) return "it is root-owned but writable by group or others";
+  const isSymlink = (link.mode & 61440) === 40960;
+  if (link.uid !== 0 || !isSymlink && !locked(link)) return "it is reached through a link that root does not own";
+  if (!locked(dir)) return "its directory is not root-owned or is writable by group or others";
+  if (!ancestors.every(locked)) return "a directory above it is not root-owned or is writable by group or others";
+  return null;
+}
+function ancestorDirs(file) {
+  const out = [];
+  for (let d = dirname6(file); ; d = dirname6(d)) {
+    out.push(d);
+    if (dirname6(d) === d) return out;
+  }
+}
+function candidateAncestors(candidate, dir, name) {
+  return [...ancestorDirs(realpathSync3(candidate)), ...ancestorDirs(join6(realpathSync3(dir), name))];
+}
+function binaryCandidates(name, pathEnv) {
+  if (typeof pathEnv !== "string" || pathEnv.length === 0) return [];
+  const sep = process.platform === "win32" ? ";" : ":";
+  const selfUid = typeof process.getuid === "function" ? process.getuid() : null;
+  const out = [];
+  for (const dir of pathEnv.split(sep)) {
+    if (!dir) continue;
+    const candidate = join6(dir, name);
+    let file;
+    try {
+      file = statSync2(candidate);
+    } catch {
+      continue;
+    }
+    if (!file.isFile()) continue;
+    let stats = null;
+    try {
+      stats = candidateStats(candidate, dir, name, file, selfUid);
+    } catch {
+    }
+    out.push({ candidate, rejection: candidateRejection(dir, stats, selfUid) });
+  }
+  return out;
+}
+function candidateStats(candidate, dir, name, file, selfUid) {
+  const stats = { file, link: lstatSync4(candidate), dir: statSync2(dir) };
+  if (file.uid === 0 && file.uid !== selfUid) {
+    stats.ancestors = candidateAncestors(candidate, dir, name).map((d) => statSync2(d));
+  }
+  return stats;
+}
+function candidateRejection(dir, stats, selfUid, selfGid = null) {
+  if (!isAbsolute4(dir)) return "it is reached through a relative PATH entry, which resolves inside the repository";
+  if (dir.includes("node_modules")) return "it is inside node_modules, where a repository could have placed it";
+  if (stats === null) return "its link or a directory above it could not be inspected";
+  return selfUid === null ? null : ownershipRejection(stats, selfUid, selfGid);
+}
+function untrustedBinaryReason(name, pathEnv) {
+  const all = binaryCandidates(name, pathEnv);
+  if (all.length === 0 || all.some((c) => c.rejection === null)) return null;
+  const { candidate, rejection } = all[0];
+  return `${JSON.stringify(candidate)} was not run because ${rejection}. Install @adlc/cli globally (npm i -g @adlc/cli) as yourself or as root.`;
+}
+
+// plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
+function fail3(message) {
   console.error(`adlc-handoff-gate: ${message}`);
   process.exit(2);
 }
-
-// Round-5 review: the top-level crash handler (below, wrapping `main()`)
-// cannot see `main()`'s local `sessionId`, so an unexpected error denied
-// with no recovery command at all. Set as early as possible inside main()
-// (best-effort; never throws), so the crash handler can still append a
-// real, session-bound recoveryDiagnostic when the crash happens after
-// session identity was resolvable.
-let lastKnownSessionId = null;
-
+var lastKnownSessionId = null;
 async function stdinText() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks).toString("utf8");
 }
-
-// --- payload readers (Codex tool shapes) ------------------------------------
-
-export function toolNameOf(payload) {
-  return (
-    payload?.tool_name ??
-    payload?.toolName ??
-    payload?.tool ??
-    payload?.name ??
-    payload?.recipient_name ??
-    ''
-  );
+function toolNameOf(payload) {
+  return payload?.tool_name ?? payload?.toolName ?? payload?.tool ?? payload?.name ?? payload?.recipient_name ?? "";
 }
-
-export function isShellToolName(name) {
+function isShellToolName(name) {
   return /(^|\.)(bash|shell|exec|exec_command|run_command|write_stdin)$/i.test(String(name));
 }
-
-/**
- * Recovery Exception & Inspection Bash Exception tool-identity gate (spec
- * §1.3, Phase 0, AC0) — a SEPARATE, narrower, exact allowlist from
- * `isShellToolName` above, deliberately NOT reusing it. `isShellToolName` is
- * calibrated for the denial side, where over-inclusion is the safe direction
- * (catch anything that might be a shell so it gets scrutinized). Reusing it
- * for an UNCONDITIONAL-ALLOW exception inverts that safety property, and it
- * has two concrete problems for this purpose: (1) `write_stdin` delivers
- * input to an EXISTING process (a REPL, editor, whatever the session left
- * running) — the same literal text means something entirely different
- * depending on that process's state, which this exception has no way to
- * inspect; (2) its `(^|\.)` anchor permits any prefix before the dot, so a
- * tool registered as `evil.exec_command` would pass. `run_command` is
- * excluded conservatively — its standalone-execution semantics relative to
- * `exec_command` are not independently verified here.
- */
-const RECOVERY_TOOL_NAMES = new Set(['exec_command', 'functions.exec_command', 'exec', 'Bash', 'bash', 'Shell', 'shell']);
-
-/** @param {unknown} name @returns {boolean} */
-export function isRecoveryEligibleToolName(name) {
+var RECOVERY_TOOL_NAMES = /* @__PURE__ */ new Set(["exec_command", "functions.exec_command", "exec", "Bash", "bash", "Shell", "shell"]);
+function isRecoveryEligibleToolName(name) {
   return RECOVERY_TOOL_NAMES.has(String(name));
 }
-
-// --- Recovery Exception & Inspection Bash Exception (trusted local copy) ---
-// Verbatim twin of packages/context-handoff/lib/recovery-exception.mjs's
-// `isBareInspectionPwd` / `matchRecoveryCommand`. Lives here — not sourced
-// via the dynamically-loaded package — for the same reason the Claude Code hook
-// keeps its own copy (see plugins/adlc-claude-code/hooks/handoff-gate.mjs's
-// "KEEP IN SYNC (2)" note): these two gate the operator's own escape hatch
-// out of a Hard-Degraded session, including a session where the package
-// itself failed to load or lacks the required exports (stale/incompatible
-// install, or a malicious project-resolved package). If that check depended
-// on the package's `await import()` succeeding, a broken/hostile package
-// would deny `pwd` and the recovery CLI before ever reaching it — the exact
-// total-lockout bug this hotfix exists to close, just triggered by package
-// health instead of scan-threshold miscalibration. Pinned by
-// packages/context-handoff/adapter-test/codex-helper-drift.test.mjs.
-
-const RECOVERY_PATH_UNQUOTED_RE = /^[A-Za-z0-9_./=-]+$/;
-const RECOVERY_VALUE_RE = /^[A-Za-z0-9_./=:-]+$/;
-const RECOVERY_SUBCOMMANDS = ['bypass', 'unlock', 'repair', 'write', 'resume'];
-const RECOVERY_SUBCOMMAND_FLAGS = {
-  bypass: { '--session': 'value', '--ticket': 'value', '--dir': 'value', '--write': 'boolean', '--json': 'boolean' },
+var RECOVERY_PATH_UNQUOTED_RE = /^[A-Za-z0-9_./=-]+$/;
+var RECOVERY_VALUE_RE = /^[A-Za-z0-9_./=:-]+$/;
+var RECOVERY_SUBCOMMANDS = ["bypass", "unlock", "repair", "write", "resume"];
+var RECOVERY_SUBCOMMAND_FLAGS = {
+  bypass: { "--session": "value", "--ticket": "value", "--dir": "value", "--write": "boolean", "--json": "boolean" },
   unlock: {
-    '--session': 'value',
-    '--pid': 'value',
-    '--started-at': 'value',
-    '--host': 'value',
-    '--nonce': 'value',
-    '--write': 'boolean',
-    '--json': 'boolean',
+    "--session": "value",
+    "--pid": "value",
+    "--started-at": "value",
+    "--host": "value",
+    "--nonce": "value",
+    "--write": "boolean",
+    "--json": "boolean"
   },
   repair: {
-    '--session': 'value',
-    '--ticket': 'value',
-    '--content-hash': 'value',
-    '--host': 'value',
-    '--write': 'boolean',
-    '--json': 'boolean',
+    "--session": "value",
+    "--ticket": "value",
+    "--content-hash": "value",
+    "--host": "value",
+    "--write": "boolean",
+    "--json": "boolean"
   },
   write: {
-    '--session': 'value',
-    '--ticket': 'value',
-    '--host': 'value',
-    '--content-hash': 'value',
-    '--write': 'boolean',
-    '--json': 'boolean',
+    "--session": "value",
+    "--ticket": "value",
+    "--host": "value",
+    "--content-hash": "value",
+    "--write": "boolean",
+    "--json": "boolean"
   },
-  resume: { '--session': 'value', '--deny-session': 'value', '--write': 'boolean', '--json': 'boolean' },
+  resume: { "--session": "value", "--deny-session": "value", "--write": "boolean", "--json": "boolean" }
 };
-
 function recoveryTokenize(raw) {
-  if (typeof raw !== 'string') return null;
+  if (typeof raw !== "string") return null;
   if (/[\r\n]/.test(raw)) return null;
   const tokens = [];
-  let cur = '';
+  let cur = "";
   let i = 0;
   const n = raw.length;
   while (i < n) {
     const ch = raw[i];
-    if (ch === ' ') {
+    if (ch === " ") {
       tokens.push(cur);
-      cur = '';
+      cur = "";
       i += 1;
       continue;
     }
@@ -192,13 +1381,7 @@ function recoveryTokenize(raw) {
         i += 1;
       }
       if (!closed) return null;
-      // A real POSIX shell concatenates adjacent quoted spans after removing
-      // every quote ('/a''b' → /ab). The only way this parser stays
-      // equivalent to what the shell actually executes is if the closing
-      // quote is immediately followed by a separator or end-of-string —
-      // never by more content, quoted or not. Reject the WHOLE command
-      // outright rather than guess which interpretation is correct.
-      if (i < n && raw[i] !== ' ') return null;
+      if (i < n && raw[i] !== " ") return null;
       continue;
     }
     cur += ch;
@@ -207,25 +1390,21 @@ function recoveryTokenize(raw) {
   tokens.push(cur);
   return tokens;
 }
-
 function recoveryParsePathToken(token) {
-  if (typeof token !== 'string' || token.length === 0) return null;
+  if (typeof token !== "string" || token.length === 0) return null;
   if (token.length >= 2 && token[0] === "'" && token[token.length - 1] === "'") {
     const inner = token.slice(1, -1);
-    if (inner.includes('\0') || /[\r\n]/.test(inner)) return null;
+    if (inner.includes("\0") || /[\r\n]/.test(inner)) return null;
     return inner;
   }
   if (RECOVERY_PATH_UNQUOTED_RE.test(token)) return token;
   return null;
 }
-
-const RECOVERY_WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
-
+var RECOVERY_WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
 function isAbsoluteRecoveryCandidatePath(p) {
-  return typeof p === 'string' && (p.startsWith('/') || RECOVERY_WINDOWS_DRIVE_ABS_RE.test(p));
+  return typeof p === "string" && (p.startsWith("/") || RECOVERY_WINDOWS_DRIVE_ABS_RE.test(p));
 }
-
-function recoveryIdentityMatches(candidatePath, expectedPath, realpath = realpathSync) {
+function recoveryIdentityMatches(candidatePath, expectedPath, realpath = realpathSync4) {
   if (!isAbsoluteRecoveryCandidatePath(candidatePath)) return false;
   try {
     return realpath(candidatePath) === realpath(expectedPath);
@@ -233,126 +1412,59 @@ function recoveryIdentityMatches(candidatePath, expectedPath, realpath = realpat
     return false;
   }
 }
-
-/**
- * @param {string} commandText
- * @param {{ interpreterPath: string, scriptPath: string, sessionId: string|null, realpath?: (p: string) => string }} opts
- * @returns {{ matched: true, subcommand: string } | { matched: false }}
- */
-export function matchRecoveryCommand(commandText, { interpreterPath, scriptPath, sessionId, realpath = realpathSync } = {}) {
+function matchRecoveryCommand(commandText, { interpreterPath, scriptPath, sessionId, realpath = realpathSync4 } = {}) {
   const NO_MATCH = { matched: false };
   const tokens = recoveryTokenize(commandText);
   if (!tokens || tokens.length < 3) return NO_MATCH;
-
   const [interpreterTok, scriptTok, subcommandTok, ...rest] = tokens;
-
   const interpreterCandidate = recoveryParsePathToken(interpreterTok);
   if (!recoveryIdentityMatches(interpreterCandidate, interpreterPath, realpath)) return NO_MATCH;
-
   const scriptCandidate = recoveryParsePathToken(scriptTok);
   if (!recoveryIdentityMatches(scriptCandidate, scriptPath, realpath)) return NO_MATCH;
-
   if (!RECOVERY_VALUE_RE.test(subcommandTok) || !RECOVERY_SUBCOMMANDS.includes(subcommandTok)) return NO_MATCH;
   const subcommand = subcommandTok;
   const flagSpec = RECOVERY_SUBCOMMAND_FLAGS[subcommand];
-
-  const seenFlags = new Set();
+  const seenFlags = /* @__PURE__ */ new Set();
   let i = 0;
   while (i < rest.length) {
     const flagTok = rest[i];
-    if (!flagTok.startsWith('--') || !RECOVERY_VALUE_RE.test(flagTok)) return NO_MATCH;
+    if (!flagTok.startsWith("--") || !RECOVERY_VALUE_RE.test(flagTok)) return NO_MATCH;
     const kind = flagSpec[flagTok];
-    if (kind === undefined) return NO_MATCH;
+    if (kind === void 0) return NO_MATCH;
     if (seenFlags.has(flagTok)) return NO_MATCH;
     seenFlags.add(flagTok);
-
-    if (kind === 'boolean') {
+    if (kind === "boolean") {
       i += 1;
       continue;
     }
-
     const valueTok = rest[i + 1];
-    if (valueTok === undefined || !RECOVERY_VALUE_RE.test(valueTok) || valueTok.startsWith('--')) return NO_MATCH;
-
-    if (flagTok === '--session') {
-      if (typeof sessionId !== 'string' || sessionId.length === 0) return NO_MATCH;
+    if (valueTok === void 0 || !RECOVERY_VALUE_RE.test(valueTok) || valueTok.startsWith("--")) return NO_MATCH;
+    if (flagTok === "--session") {
+      if (typeof sessionId !== "string" || sessionId.length === 0) return NO_MATCH;
       if (valueTok !== sessionId) return NO_MATCH;
     }
-
     i += 2;
   }
-
-  // Round-5 review: the per-flag check above only enforces same-session
-  // binding WHEN --session is present — a command that omits --session
-  // entirely (e.g. a bare `bypass`) matched unconditionally regardless of
-  // sessionId, evading the binding it exists to enforce. Every subcommand's
-  // flag spec allows --session, so requiring it here (unconditionally, not
-  // just for the subcommands that happen to declare it) closes that gap
-  // without special-casing any one subcommand.
-  if (!seenFlags.has('--session')) return NO_MATCH;
-
+  if (!seenFlags.has("--session")) return NO_MATCH;
   return { matched: true, subcommand };
 }
-
-/**
- * @param {unknown} commandText
- * @returns {boolean}
- */
-export function isBareInspectionPwd(commandText) {
-  if (typeof commandText !== 'string') return false;
-  return commandText === 'pwd';
+function isBareInspectionPwd(commandText) {
+  if (typeof commandText !== "string") return false;
+  return commandText === "pwd";
 }
-
-/**
- * Trusted local twin of `@adlc/context-handoff`'s `quotePathForDisplay` — see
- * that function's comment (recovery-exception.mjs) for why a literal
- * apostrophe or CR/LF cannot be safely represented.
- * @param {string} p
- * @returns {string|null}
- */
 function quotePathForDisplay(p) {
-  if (typeof p !== 'string' || p.includes("'") || /[\r\n]/.test(p)) return null;
+  if (typeof p !== "string" || p.includes("'") || /[\r\n]/.test(p)) return null;
   return RECOVERY_PATH_UNQUOTED_RE.test(p) ? p : `'${p}'`;
 }
-
-/**
- * Trusted local twin of `@adlc/context-handoff`'s `formatUnsafeInstallPathMessage`.
- * @param {{ interpreterPath: string, scriptPath: string, sessionId: string }} opts
- * @returns {string}
- */
-export function formatUnsafeInstallPathMessage({ interpreterPath, scriptPath, sessionId }) {
-  const message =
-    'The recovery command cannot be printed as a safe, copy-pasteable shell command: the resolved install ' +
-    'path contains a character (a literal apostrophe or a newline) that cannot be represented in one. Run ' +
-    `the operator recovery CLI manually — interpreter at ${interpreterPath}, script at ${scriptPath}, ` +
-    `subcommand "bypass --session ${sessionId}" to inspect (mutates nothing). Clearing the deny needs a ` +
-    'human operator holding ADLC_MANIFEST_KEY to review why it fired and add --write themselves — that is ' +
-    'deliberately not spelled out as a single runnable line. `pwd` remains usable in the interim.';
+function formatUnsafeInstallPathMessage({ interpreterPath, scriptPath, sessionId }) {
+  const message = `The recovery command cannot be printed as a safe, copy-pasteable shell command: the resolved install path contains a character (a literal apostrophe or a newline) that cannot be represented in one. Run the operator recovery CLI manually \u2014 interpreter at ${interpreterPath}, script at ${scriptPath}, subcommand "bypass --session ${sessionId}" to inspect (mutates nothing). Clearing the deny needs a human operator holding ADLC_MANIFEST_KEY to review why it fired and add --write themselves \u2014 that is deliberately not spelled out as a single runnable line. \`pwd\` remains usable in the interim.`;
   return message;
 }
-
-/**
- * Trusted local twin of `@adlc/context-handoff`'s `formatNoSessionIdMessage`.
- * @returns {string}
- */
-export function formatNoSessionIdMessage() {
-  return (
-    'No session id could be resolved for this session, so no session-specific recovery command can be ' +
-    'printed. End this session and start a new one — the host will mint a fresh session id, unaffected by ' +
-    'this resolution failure. In the interim, `pwd` remains usable.'
-  );
+function formatNoSessionIdMessage() {
+  return "No session id could be resolved for this session, so no session-specific recovery command can be printed. End this session and start a new one \u2014 the host will mint a fresh session id, unaffected by this resolution failure. In the interim, `pwd` remains usable.";
 }
-
-/**
- * Trusted local twin of `@adlc/context-handoff`'s `formatRecoveryCommand` —
- * see that function's comment (recovery-exception.mjs) for the full
- * injection-safety rationale (session-id VALUE_GRAMMAR validation, per-path
- * quoting, degrade-don't-break on an unsafe install path).
- * @param {{ interpreterPath: string, scriptPath: string, sessionId: string }} opts
- * @returns {string}
- */
-export function formatRecoveryCommand({ interpreterPath, scriptPath, sessionId }) {
-  if (typeof sessionId !== 'string' || !RECOVERY_VALUE_RE.test(sessionId)) {
+function formatRecoveryCommand({ interpreterPath, scriptPath, sessionId }) {
+  if (typeof sessionId !== "string" || !RECOVERY_VALUE_RE.test(sessionId)) {
     return formatNoSessionIdMessage();
   }
   const interpreterDisplay = quotePathForDisplay(interpreterPath);
@@ -360,44 +1472,22 @@ export function formatRecoveryCommand({ interpreterPath, scriptPath, sessionId }
   if (interpreterDisplay === null || scriptDisplay === null) {
     return formatUnsafeInstallPathMessage({ interpreterPath, scriptPath, sessionId });
   }
-  // Deliberately NOT `--write` — see the canonical function's comment
-  // (recovery-exception.mjs) for the full rationale (issue #970 D6). The
-  // command sits alone on its own first line, prose after — see the
-  // canonical function's comment for why (issue #970 remediation).
   const command = `${interpreterDisplay} ${scriptDisplay} bypass --session ${sessionId}`;
-  const explanation =
-    '(dry run — inspects only, mutates nothing). Clearing the deny needs a human operator holding ' +
-    'ADLC_MANIFEST_KEY to add --write themselves; that is deliberately not spelled out as a single runnable line.';
-  return `${command}\n${explanation}`;
+  const explanation = "(dry run \u2014 inspects only, mutates nothing). Clearing the deny needs a human operator holding ADLC_MANIFEST_KEY to add --write themselves; that is deliberately not spelled out as a single runnable line.";
+  return `${command}
+${explanation}`;
 }
-
-/**
- * Trusted local twin of `@adlc/context-handoff`'s `isSafeSessionId`
- * (deny-marker.mjs) — needed so session identity can be resolved before the
- * package is loaded, which the Recovery/Inspection Exception's same-session
- * binding requires. Same rules: non-empty, no leading/trailing whitespace,
- * no path separators or `..`, and `basename(id) === id`.
- * @param {unknown} sessionId
- * @returns {boolean}
- */
-export function isSafeSessionId(sessionId) {
-  if (typeof sessionId !== 'string' || sessionId.length === 0) return false;
+function isSafeSessionId(sessionId) {
+  if (typeof sessionId !== "string" || sessionId.length === 0) return false;
   if (sessionId.trim().length === 0 || sessionId.trim() !== sessionId) return false;
-  if (sessionId.includes('/') || sessionId.includes('\\') || sessionId.includes('..')) return false;
-  if (basename(sessionId) !== sessionId) return false;
+  if (sessionId.includes("/") || sessionId.includes("\\") || sessionId.includes("..")) return false;
+  if (basename2(sessionId) !== sessionId) return false;
   return true;
 }
-
-/**
- * Trusted local twin of `@adlc/context-handoff`'s `resolveHandoffSessionId`
- * (adapter.mjs) — same reason as `isSafeSessionId` above.
- * @param {{ candidates?: unknown[], transcriptPath?: unknown }} opts
- * @returns {string|null}
- */
-export function resolveHandoffSessionIdLocal({ candidates = [], transcriptPath } = {}) {
+function resolveHandoffSessionIdLocal({ candidates = [], transcriptPath } = {}) {
   const all = [...candidates];
-  if (typeof transcriptPath === 'string' && transcriptPath !== '') {
-    const base = basename(transcriptPath);
+  if (typeof transcriptPath === "string" && transcriptPath !== "") {
+    const base = basename2(transcriptPath);
     all.push(base.slice(0, base.length - extname(base).length));
   }
   for (const c of all) {
@@ -405,132 +1495,71 @@ export function resolveHandoffSessionIdLocal({ candidates = [], transcriptPath }
   }
   return null;
 }
-
-// Twin of `@adlc/context-handoff`'s BYPASS_GRANT_SCHEMA / BYPASS_GRANT_TTL_MS
-// (lib/bypass-grant.mjs, lib/thresholds.mjs) — see readVerifiedBypassGrant.
-const BYPASS_GRANT_SCHEMA = 2;
-const BYPASS_GRANT_TTL_MS = 10 * 60 * 1000;
-const MAX_BYPASS_GRANT_BYTES = 4096;
-
-/**
- * Trusted local twin of `@adlc/context-handoff`'s `readBypassGrant`
- * (lib/bypass-grant.mjs), with the constants above and a sorted-key payload
- * stringify standing in for `@adlc/core`'s `canonicalJson` —
- * same trust-boundary reason as every other twin in this file, sharpened:
- * verifying a bypass grant requires ADLC_MANIFEST_KEY, and the key must NEVER
- * reach the project-resolved package (a hostile repo shipping its own
- * @adlc/context-handoff would gain the manifest trust anchor). So THIS HOOK
- * verifies the grant — trusted code, key read from the pre-scrub env snapshot
- * — and passes only the verdict (`verifiedBypassGrant`) into
- * `evaluateHandoffPreToolUse`. One deliberate divergence: on an unsafe session
- * id this returns null where the canonical asserts/throws (the hook must never
- * crash on hostile input); the hook only calls it with
- * `resolveHandoffSessionIdLocal` output, which is safe by construction.
- * Pinned by packages/context-handoff/adapter-test/codex-helper-drift.test.mjs.
- *
- * @param {string} root repo root
- * @param {string|null} sessionId
- * @param {{ key?: string|null, now?: () => number }} [opts]
- * @returns {{ session_id: string, unbound_reason: string|null, written_at: string, verified: boolean } | null}
- */
-export function readVerifiedBypassGrant(root, sessionId, { key = null, now = () => Date.now(), fsConstants = constants } = {}) {
+var BYPASS_GRANT_SCHEMA = 2;
+var BYPASS_GRANT_TTL_MS = 10 * 60 * 1e3;
+var MAX_BYPASS_GRANT_BYTES = 4096;
+function readVerifiedBypassGrant(root, sessionId, { key = null, now = () => Date.now(), fsConstants: fsConstants3 = constants } = {}) {
   if (!isSafeSessionId(sessionId)) return null;
-  if (!Number.isInteger(fsConstants?.O_NOFOLLOW) || !Number.isInteger(fsConstants?.O_NONBLOCK)) return null;
-  const path = join(root, '.adlc', 'handoffs', `${sessionId}.bypass-grant.json`);
-  // Round-17 review: a separate lstat-then-readFileSync(path) had a TOCTOU —
-  // a concurrent writer could swap the checked regular file for a FIFO or
-  // oversized file between the two path-based operations. Opening ONCE
-  // (O_NOFOLLOW so a symlink at this exact path throws ELOOP rather than
-  // being followed; O_NONBLOCK so a FIFO/device swapped in can't hang this
-  // OPEN either) and doing every subsequent check/read against that SAME fd
-  // closes the window entirely. See @adlc/context-handoff's readBypassGrant
-  // (bypass-grant.mjs) for the canonical twin this mirrors.
+  if (!Number.isInteger(fsConstants3?.O_NOFOLLOW) || !Number.isInteger(fsConstants3?.O_NONBLOCK)) return null;
+  const path = join7(root, ".adlc", "handoffs", `${sessionId}.bypass-grant.json`);
   let fd;
   try {
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    fd = openSync4(path, fsConstants3.O_RDONLY | fsConstants3.O_NOFOLLOW | fsConstants3.O_NONBLOCK);
   } catch {
     return null;
   }
   let doc;
   try {
-    const stat = fstatSync(fd);
+    const stat = fstatSync4(fd);
     if (!stat.isFile() || stat.size > MAX_BYPASS_GRANT_BYTES) return null;
-    doc = JSON.parse(readFileSync(fd, 'utf8'));
+    doc = JSON.parse(readFileSync3(fd, "utf8"));
   } catch {
     return null;
   } finally {
     try {
-      closeSync(fd);
+      closeSync4(fd);
     } catch {
-      // best-effort
     }
   }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
   if (doc.schema !== BYPASS_GRANT_SCHEMA) return null;
   const session_id = doc.session_id;
   const unbound_reason = doc.unbound_reason ?? null;
   const written_at = doc.written_at;
-  if (typeof session_id !== 'string' || session_id !== sessionId) return null;
-  if (unbound_reason !== null && typeof unbound_reason !== 'string') return null;
-  if (typeof written_at !== 'string') return null;
+  if (typeof session_id !== "string" || session_id !== sessionId) return null;
+  if (unbound_reason !== null && typeof unbound_reason !== "string") return null;
+  if (typeof written_at !== "string") return null;
   const writtenMs = Date.parse(written_at);
   if (!Number.isFinite(writtenMs)) return null;
   if (now() - writtenMs > BYPASS_GRANT_TTL_MS) return null;
   let verified = false;
-  if (typeof key === 'string' && key.length > 0 && typeof doc.sig === 'string' && doc.sig.length > 0) {
-    // Keys listed in canonical (sorted) order, so this plain stringify equals
-    // `@adlc/core`'s canonicalJson for this flat, primitive-valued payload —
-    // the payload shape is fixed by BYPASS_GRANT_SCHEMA, so the general
-    // recursive canonicalizer would be dead generality here. The drift pin
-    // (codex-helper-drift.test.mjs) catches any divergence from the canonical
-    // signer, including a future payload change that breaks this equality.
-    const expected = createHmac('sha256', key)
-      .update(JSON.stringify({ schema: BYPASS_GRANT_SCHEMA, session_id, unbound_reason, written_at }))
-      .digest('hex');
-    const a = Buffer.from(doc.sig, 'utf8');
-    const b = Buffer.from(expected, 'utf8');
+  if (typeof key === "string" && key.length > 0 && typeof doc.sig === "string" && doc.sig.length > 0) {
+    const expected = createHmac("sha256", key).update(JSON.stringify({ schema: BYPASS_GRANT_SCHEMA, session_id, unbound_reason, written_at })).digest("hex");
+    const a = Buffer.from(doc.sig, "utf8");
+    const b = Buffer.from(expected, "utf8");
     verified = a.length === b.length && timingSafeEqual(a, b);
   }
   return { session_id, unbound_reason, written_at, verified };
 }
-
-/**
- * True when any tool named ANYWHERE in the payload is a shell tool.
- *
- * `multi_tool_use.parallel` is in this hook's PreToolUse matcher, and its
- * nested calls carry their own `recipient_name`. Reading only the outer name
- * classified such an envelope as non-shell, so a nested `exec_command` reached
- * the core with `isBash:false` — skipping both the protected-path scan and the
- * wholesale shell block.
- *
- * @param {unknown} value
- * @returns {boolean}
- */
-export function hasShellToolAnywhere(value) {
-  if (!value || typeof value !== 'object') return false;
+function hasShellToolAnywhere(value) {
+  if (!value || typeof value !== "object") return false;
   if (Array.isArray(value)) return value.some((item) => hasShellToolAnywhere(item));
   for (const [key, child] of Object.entries(value)) {
-    if (
-      ['tool_name', 'toolName', 'tool', 'name', 'recipient_name'].includes(key) &&
-      typeof child === 'string' &&
-      isShellToolName(child)
-    ) {
+    if (["tool_name", "toolName", "tool", "name", "recipient_name"].includes(key) && typeof child === "string" && isShellToolName(child)) {
       return true;
     }
     if (hasShellToolAnywhere(child)) return true;
   }
   return false;
 }
-
-/** Every shell command string anywhere in the payload, joined for scanning. */
-export function collectCommandText(value, out = []) {
-  if (!value || typeof value !== 'object') return out;
+function collectCommandText(value, out = []) {
+  if (!value || typeof value !== "object") return out;
   if (Array.isArray(value)) {
     for (const item of value) collectCommandText(item, out);
     return out;
   }
   for (const [key, child] of Object.entries(value)) {
-    if (['command', 'cmd', 'input', 'script', 'chars'].includes(key) && typeof child === 'string') {
+    if (["command", "cmd", "input", "script", "chars"].includes(key) && typeof child === "string") {
       out.push(child);
     } else {
       collectCommandText(child, out);
@@ -538,30 +1567,25 @@ export function collectCommandText(value, out = []) {
   }
   return out;
 }
-
-/** Edit targets anywhere in the payload, including apply_patch envelopes. */
-export function collectEditPaths(value, out = new Set()) {
-  if (typeof value === 'string') {
+function collectEditPaths(value, out = /* @__PURE__ */ new Set()) {
+  if (typeof value === "string") {
     collectPatchPaths(value, out);
     return out;
   }
-  if (!value || typeof value !== 'object') return out;
+  if (!value || typeof value !== "object") return out;
   if (Array.isArray(value)) {
     for (const item of value) collectEditPaths(item, out);
     return out;
   }
   for (const [key, child] of Object.entries(value)) {
-    if (
-      ['path', 'filePath', 'file_path', 'target', 'targetPath', 'target_path'].includes(key) &&
-      typeof child === 'string'
-    ) {
+    if (["path", "filePath", "file_path", "target", "targetPath", "target_path"].includes(key) && typeof child === "string") {
       out.add(child);
-    } else if (['paths', 'filePaths', 'file_paths'].includes(key) && Array.isArray(child)) {
+    } else if (["paths", "filePaths", "file_paths"].includes(key) && Array.isArray(child)) {
       for (const item of child) {
-        if (typeof item === 'string') out.add(item);
+        if (typeof item === "string") out.add(item);
         else collectEditPaths(item, out);
       }
-    } else if (['command', 'cmd', 'patch', 'input'].includes(key) && typeof child === 'string') {
+    } else if (["command", "cmd", "patch", "input"].includes(key) && typeof child === "string") {
       collectPatchPaths(child, out);
     } else {
       collectEditPaths(child, out);
@@ -569,10 +1593,9 @@ export function collectEditPaths(value, out = new Set()) {
   }
   return out;
 }
-
 function collectPatchPaths(text, out) {
-  for (const line of String(text ?? '').split(/\r?\n/)) {
-    for (const prefix of ['*** Add File: ', '*** Update File: ', '*** Delete File: ', '*** Move to: ']) {
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    for (const prefix of ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "]) {
       if (line.startsWith(prefix)) {
         const path = line.slice(prefix.length).trim();
         if (path) out.add(path);
@@ -580,627 +1603,281 @@ function collectPatchPaths(text, out) {
     }
   }
 }
-
-/** Repo-relative, forward-slashed. Paths outside the repo keep their own form. */
-export function toRepoRelative(path, root = process.cwd()) {
-  const normalized = String(path).replaceAll('\\', '/');
-  const absolute = isAbsolute(normalized) ? normalized : resolve(root, normalized);
-  const rel = relative(root, absolute).replaceAll('\\', '/');
-  return rel.startsWith('..') ? normalized : rel;
+function toRepoRelative(path, root = process.cwd()) {
+  const normalized = String(path).replaceAll("\\", "/");
+  const absolute = isAbsolute5(normalized) ? normalized : resolve3(root, normalized);
+  const rel = relative3(root, absolute).replaceAll("\\", "/");
+  return rel.startsWith("..") ? normalized : rel;
 }
-
-// --- context signals --------------------------------------------------------
-
-/**
- * Read the tail `maxBytes` of `path` in fixed-size chunks, checking a
- * wall-clock deadline BETWEEN chunks — so `deadlineMs` is a real, enforced
- * ceiling on this hook's own blocking time, not merely a validated-but-inert
- * parameter. A deadline hit mid-read stops with whatever was read so far;
- * that partial text is a genuine LOWER bound (fewer bytes seen than
- * intended), so `truncated: true` correctly reflects an incomplete scan —
- * unlike a byte-budget truncation, which also always sets `truncated: true`,
- * a deadline-interrupted read never claims to have reached start-of-file.
- * Reads forward from the start of the intended window (not backward from
- * end-of-file) — order doesn't matter for a regex tool-call COUNT, and this
- * keeps the loop a single monotonic forward scan.
- *
- * @param {string} path
- * @param {{ maxBytes: number, deadlineMs: number, now?: Function, chunkBytes?: number }} opts
- * @returns {{ size: number, text: string, truncated: boolean }|null} null when the file cannot be opened
- */
-const TAIL_READ_WORKER_PATH = join(dirname(fileURLToPath(import.meta.url)), 'tail-read-worker.mjs');
-
-/**
- * Round-16 review (T-01M03J291182MXD1KEKM2PRKTS): the deadline check here
- * used to run only BETWEEN synchronous readSync calls inside THIS process —
- * it could never preempt a single openSync/readSync that itself blocks (a
- * stalled network mount, a FIFO with no writer, a hung device file at
- * transcript_path), leaving MAX_SCAN_WALL_MS an unenforceable ceiling
- * against exactly the failure mode it exists to bound. The actual read now
- * runs in a SEPARATE PROCESS (tail-read-worker.mjs) via `spawnSync(...,
- * { timeout })` — the OS can forcibly kill that process if it does not
- * finish in time, which nothing in-process can offer against a blocking
- * syscall. This keeps boundedTailRead itself, and every existing caller,
- * fully synchronous — no async refactor of the hook's call chain.
- */
-export function boundedTailRead(path, { maxBytes, deadlineMs }) {
-  const result = spawnSync(process.execPath, [TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
+var TAIL_READ_WORKER_PATH = join7(dirname7(fileURLToPath3(import.meta.url)), "tail-read-worker.mjs");
+function boundedTailRead(path, { maxBytes, deadlineMs }) {
+  const result = spawnSync2(process.execPath, [TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
     timeout: deadlineMs,
-    killSignal: 'SIGKILL',
-    maxBuffer: maxBytes + 4096,
+    killSignal: "SIGKILL",
+    maxBuffer: maxBytes + 4096
   });
-  // A killed-on-timeout child never gets to report whether the path was even
-  // openable. Safest interpretation, matching this function's own invariant
-  // ("returns the depth actually accumulated — a FINITE lower bound, never
-  // +Infinity"): treat it as a short read that recovered zero bytes, NOT as
-  // the "couldn't open at all" null case below (observeHandoffSignals maps
-  // null to NaN depth, a different and less restrictive failure path than
-  // truncated:true's incomplete-scan restriction).
-  if (result.signal === 'SIGKILL' || result.error?.code === 'ETIMEDOUT') {
-    return { size: 0, text: '', truncated: true };
+  if (result.signal === "SIGKILL" || result.error?.code === "ETIMEDOUT") {
+    return { size: 0, text: "", truncated: true };
   }
-  // Trust the worker's own exit code as the authoritative signal, not just
-  // its self-reported `ok` header field — the exit code is set by the SAME
-  // fail()/success call sites the header comes from, so this is redundant
-  // with a correct header, but it means a corrupted or lying header (a
-  // build defect, not an adversary — the worker is this repo's own trusted
-  // code) can never be misread as success while exit status disagrees.
   if (result.status !== 0) return null;
   if (!Buffer.isBuffer(result.stdout)) return null;
-  const newlineIdx = result.stdout.indexOf(0x0a);
+  const newlineIdx = result.stdout.indexOf(10);
   if (newlineIdx === -1) return null;
   let header;
   try {
-    header = JSON.parse(result.stdout.subarray(0, newlineIdx).toString('utf8'));
+    header = JSON.parse(result.stdout.subarray(0, newlineIdx).toString("utf8"));
   } catch {
     return null;
   }
   if (!header || header.ok !== true) return null;
   const { size, postSize, readSoFar } = header;
-  if (
-    !Number.isFinite(size) ||
-    !Number.isFinite(postSize) ||
-    !Number.isFinite(readSoFar) ||
-    size < 0 ||
-    readSoFar < 0
-  ) {
+  if (!Number.isFinite(size) || !Number.isFinite(postSize) || !Number.isFinite(readSoFar) || size < 0 || readSoFar < 0) {
     return null;
   }
   const bytes = result.stdout.subarray(newlineIdx + 1);
-  if (bytes.length !== readSoFar) return null; // truncated/garbled transport — do not trust a mismatched frame
+  if (bytes.length !== readSoFar) return null;
   const length = Math.min(size, maxBytes);
   const truncatedByBytes = length < size;
-  // Same three incompleteness signals as before, now sourced from the
-  // worker's report instead of computed in-process — see their original
-  // comments (git history) for the full rationale on each.
   const shortRead = readSoFar < length;
   const grewOrShrank = postSize !== size;
   return {
     size,
-    text: bytes.toString('utf8'),
-    truncated: truncatedByBytes || shortRead || grewOrShrank,
+    text: bytes.toString("utf8"),
+    truncated: truncatedByBytes || shortRead || grewOrShrank
   };
 }
-
-// countToolCalls comes from adlc-build-gate.mjs — the canonical Codex
-// transcript counter, itself pinned to packages/build-gate by a drift test. A
-// second hand-written regex here silently disagreed with it: it missed the
-// `Writing|Editing|Created` prose tool-log form the real counter recognizes, so
-// a deep session in that transcript shape reported depth 0 and never reached
-// the band. Two counters over one transcript is one counter too many.
-
-/**
- * Observe depth for evaluateBands. Thresholds live in `@adlc/context-handoff`;
- * nothing here compares against one. An unreadable-but-present transcript
- * yields NaN so the band classifier treats it as invalid rather than a
- * healthy zero.
- *
- * `observed.bytes` is deliberately never populated (Phase 0 hotfix,
- * context-rot-threshold-calibration spec §1.2.1): WARN_BYTES/HANDOFF_BYTES/
- * HARD_BYTES were calibrated against nothing and were tripped on turn 0-2 by
- * system-prompt/MCP-schema/rules overhead alone. `evaluateBands` already
- * treats an absent signal as `{warn:false,...}` for that signal.
- *
- * `maxActiveContextBytes`/`maxScanWallMs` are REQUIRED — the caller passes
- * the package's MAX_ACTIVE_CONTEXT_BYTES/MAX_SCAN_WALL_MS rather than a
- * local copy. The OLD single `maxScanBytes: api.HARD_BYTES` window (retired,
- * root cause of the production +Infinity lockout: a routine fresh-session
- * baseline already exceeds 256 KiB) is gone; keeping a second literal here
- * would just be a threshold copy waiting to drift.
- *
- * A scan that cannot complete within either budget before reaching
- * start-of-file returns the depth actually accumulated — a FINITE lower
- * bound, never +Infinity — and `truncated: true`, which the caller must use
- * to restrict mutating tools until a complete scan succeeds (see
- * `evaluateHandoffPreToolUse`'s `scanTruncated` param).
- *
- * The read itself goes through `boundedTailRead`, which reads in fixed-size
- * chunks and checks `maxScanWallMs` BETWEEN chunks — so the wall-clock
- * budget is a real, enforced ceiling on this hook's own blocking time, not
- * merely a validated-but-inert parameter. (An earlier version of this
- * function did a single unchunked read and only checked elapsed time AFTER
- * it returned, which could neither interrupt a slow read nor avoid
- * mislabeling a complete-but-slow read as `truncated`; `boundedTailRead`'s
- * chunking fixes both — a deadline hit genuinely stops before covering the
- * intended window, so `truncated: true` is accurate in that case, and a fast
- * read that never hits the deadline is never mislabeled.)
- *
- * @param {object} payload hook payload
- * @param {{ maxActiveContextBytes: number, maxScanWallMs: number, read?: Function }} opts
- * @returns {{ observed: { depth?: number }, truncated: boolean }}
- */
-export function observeHandoffSignals(payload, { maxActiveContextBytes, maxScanWallMs, read = boundedTailRead }) {
+function observeHandoffSignals(payload, { maxActiveContextBytes, maxScanWallMs, read = boundedTailRead }) {
   const tp = payload?.transcript_path;
-  // No transcript field at all is an ABSENT signal: the band join ignores it, so
-  // a harness that supplies no telemetry cannot hard-lock the repo.
-  if (typeof tp !== 'string' || tp === '') return { observed: {}, truncated: false };
-  // A path that WAS supplied but cannot be reached is a different thing — a
-  // failed read of a signal that exists. Rotation, deletion, or a permission
-  // error must not read as "no pressure" for a session that may be well past
-  // the band. NaN is what the classifier treats as invalid, i.e. fail closed.
-  if (!existsSync(tp)) return { observed: { depth: Number.NaN }, truncated: false };
-  if (
-    !Number.isFinite(maxActiveContextBytes) ||
-    maxActiveContextBytes <= 0 ||
-    !Number.isFinite(maxScanWallMs) ||
-    maxScanWallMs <= 0
-  ) {
-    // No usable budget means the signal cannot be bounded — do not guess.
+  if (typeof tp !== "string" || tp === "") return { observed: {}, truncated: false };
+  if (!existsSync5(tp)) return { observed: { depth: Number.NaN }, truncated: false };
+  if (!Number.isFinite(maxActiveContextBytes) || maxActiveContextBytes <= 0 || !Number.isFinite(maxScanWallMs) || maxScanWallMs <= 0) {
     return { observed: { depth: Number.NaN }, truncated: false };
   }
-
   const result = read(tp, { maxBytes: maxActiveContextBytes, deadlineMs: maxScanWallMs });
   if (result == null) return { observed: { depth: Number.NaN }, truncated: false };
   const depth = countToolCalls(result.text);
   return { observed: { depth }, truncated: result.truncated };
 }
-
-// --- main -------------------------------------------------------------------
-
-/** Active ticket for the deny marker's `ticket_id`; unbound is fine here. */
 function activeTicketIdOrNull() {
   try {
-    const resolved = resolveActiveTicketIdCanonical({ root: process.cwd(), env: process.env });
+    const resolved = resolveActiveTicketId({ root: process.cwd(), env: process.env });
     if (!resolved.ok) return null;
     return resolved.value?.id ?? null;
   } catch {
     return null;
   }
 }
-
-const REQUIRED_API = [
-  'evaluateHandoffPreToolUse',
-  'resolveHandoffSessionId',
-  'isProtectedHandoffPath',
-  'isHandoffMutatingShell',
+var REQUIRED_API = [
+  "evaluateHandoffPreToolUse",
+  "resolveHandoffSessionId",
+  "isProtectedHandoffPath",
+  "isHandoffMutatingShell"
 ];
-
-/** Bounds for `repoManifestChainIsSigned` — see that function's comment for why. */
-const MANIFEST_SCAN_MAX_FILES = 500;
-const MANIFEST_SCAN_MAX_BYTES_PER_FILE = 1 * 1024 * 1024;
-const MANIFEST_SCAN_DEADLINE_MS = 1000;
-
-/**
- * Whether ANY manifest entry reachable from `repoRoot` (root `.adlc/manifest.jsonl`
- * or any segment under `.adlc/manifest.d/`) carries a signature. Deliberately
- * fail-CLOSED (returns true — "treat as signed") whenever this cannot
- * positively prove otherwise: an unreadable file, a malformed JSONL line, or
- * an unexpected directory-listing failure all return true. `gate-manifest
- * record` does NOT fail closed on a missing key the way an earlier version of
- * this file's own comment claimed — `key: null` is a legal, silently-unsigned
- * append (see packages/tickets/lib/key-contract.mjs's `validateKeyParam` and
- * packages/gate-manifest/lib/record.mjs's `if (signingKey)` guard), and the
- * chain-integrity check it runs first only verifies the EXISTING prefix, not
- * whether the entry it is about to add would break an already-signed chain.
- * Appending an unsigned entry directly after a signed one silently corrupts
- * the chain for every later key-aware verification/preflight/tier-check.
- * `recordRecoveryUnderBand` never has a signing key to offer (see its own
- * comment), so it must refuse to append at all once the chain has adopted
- * signing — this is the check that makes "skip the append when no safe
- * signer exists" concrete.
- *
- * BOUNDED (Round-5 review): this runs SYNCHRONOUSLY, INLINE, before the
- * "unconditional" recovery allow decision returns — an earlier version read
- * every reachable file to completion with no byte, file-count, symlink, or
- * time bound. A huge or hostile `.adlc/manifest.d/` (a giant file, hundreds
- * of segments, or a symlink to an unbounded/blocking source such as a FIFO)
- * could hang or exhaust memory HERE, reproducing the exact "even the
- * recovery command itself is denied" total-lockout class of bug this ticket
- * exists to close — just triggered by manifest size instead of a threshold.
- * Every one of these limits degrades the SAME direction as every other
- * check in this function: hitting any of them proves nothing about
- * "unsigned", so the answer is "treat as signed" (skip the audit record),
- * never a hang and never a false "safe to append".
- * - `MANIFEST_SCAN_MAX_FILES`: caps directory fan-out.
- * - `MANIFEST_SCAN_MAX_BYTES_PER_FILE` + `boundedTailRead`: caps any single
- *   file's read, chunked with a deadline check between chunks (the same
- *   reader `observeHandoffSignals` already uses for the transcript scan) —
- *   a `truncated` result is treated as inconclusive, not partially parsed.
- * - `lstatSync(...).isFile()`, checked WITHOUT following symlinks: rejects
- *   symlinks, FIFOs, device files, and directories outright, before ever
- *   attempting to open them. `boundedTailRead`'s own `openSync` can still
- *   block on a genuine blocking special file it wasn't given a chance to
- *   reject — this check is what prevents that file from ever reaching it.
- * - `MANIFEST_SCAN_DEADLINE_MS`: an OVERALL wall-clock budget checked
- *   between files (not just within one), so many small files cannot
- *   collectively exceed it either.
- */
-export function repoManifestChainIsSigned(repoRoot) {
+var MANIFEST_SCAN_MAX_FILES = 500;
+var MANIFEST_SCAN_MAX_BYTES_PER_FILE = 1 * 1024 * 1024;
+var MANIFEST_SCAN_DEADLINE_MS = 1e3;
+function repoManifestChainIsSigned(repoRoot) {
   const startMs = Date.now();
   const files = [];
   try {
-    const root = join(repoRoot, '.adlc', 'manifest.jsonl');
-    if (existsSync(root)) files.push(root);
-    const segDir = join(repoRoot, '.adlc', 'manifest.d');
-    if (existsSync(segDir)) {
-      // lstat the DIRECTORY itself, not following symlinks — a symlinked
-      // manifest.d pointing at an unbounded/hostile directory must be
-      // rejected before ever listing it (Round-5 review).
+    const root = join7(repoRoot, ".adlc", "manifest.jsonl");
+    if (existsSync5(root)) files.push(root);
+    const segDir = join7(repoRoot, ".adlc", "manifest.d");
+    if (existsSync5(segDir)) {
       let segDirStat;
       try {
-        segDirStat = lstatSync(segDir);
+        segDirStat = lstatSync5(segDir);
       } catch {
-        return true; // can't stat -> can't prove unsigned -> treat as signed
+        return true;
       }
       if (!segDirStat.isDirectory()) return true;
-      // opendirSync + iterative reads, not readdirSync: readdirSync
-      // materializes the ENTIRE directory listing into memory in one call
-      // before this function ever gets a chance to check the file-count
-      // cap — a directory with a huge number of entries would be fully
-      // read regardless. Iterating lets the cap stop enumeration early.
       let dir;
       try {
-        dir = opendirSync(segDir);
+        dir = opendirSync2(segDir);
       } catch {
-        return true; // can't enumerate -> can't prove unsigned -> treat as signed
+        return true;
       }
       try {
         let dirent;
-        // Bound on EVERY entry examined, not just ones matching `.jsonl` —
-        // files.length alone would never trip on a directory dominated by
-        // non-.jsonl entries. Deadline checked here too, not only in the
-        // later per-file loop below: enumeration itself is unbounded work.
         let examined = 0;
         while ((dirent = dir.readSync()) !== null) {
           examined += 1;
-          if (examined > MANIFEST_SCAN_MAX_FILES) return true; // too much fan-out to bound -> treat as signed
-          if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true; // overall budget exceeded
-          if (dirent.name.endsWith('.jsonl')) files.push(join(segDir, dirent.name));
+          if (examined > MANIFEST_SCAN_MAX_FILES) return true;
+          if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
+          if (dirent.name.endsWith(".jsonl")) files.push(join7(segDir, dirent.name));
         }
       } finally {
         try {
           dir.closeSync();
         } catch {
-          /* best-effort close */
         }
       }
     }
   } catch {
-    return true; // can't enumerate -> can't prove unsigned -> treat as signed
+    return true;
   }
-  if (files.length > MANIFEST_SCAN_MAX_FILES) return true; // too much fan-out to bound -> treat as signed
+  if (files.length > MANIFEST_SCAN_MAX_FILES) return true;
   for (const file of files) {
-    if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true; // overall budget exceeded
+    if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
     let st;
     try {
-      st = lstatSync(file); // NOT following symlinks — see this function's comment
+      st = lstatSync5(file);
     } catch {
-      return true; // can't stat -> can't prove unsigned -> treat as signed
+      return true;
     }
-    if (!st.isFile()) return true; // symlink/FIFO/device/etc. -> can't safely bound a read -> treat as signed
+    if (!st.isFile()) return true;
     const result = boundedTailRead(file, {
       maxBytes: MANIFEST_SCAN_MAX_BYTES_PER_FILE,
-      deadlineMs: Math.max(1, MANIFEST_SCAN_DEADLINE_MS - (Date.now() - startMs)),
+      deadlineMs: Math.max(1, MANIFEST_SCAN_DEADLINE_MS - (Date.now() - startMs))
     });
-    if (result == null || result.truncated) return true; // unreadable or incomplete -> can't prove unsigned -> treat as signed
-    for (const line of result.text.split('\n')) {
+    if (result == null || result.truncated) return true;
+    for (const line of result.text.split("\n")) {
       if (!line.trim()) continue;
       let entry;
       try {
         entry = JSON.parse(line);
       } catch {
-        return true; // malformed line -> can't prove unsigned -> treat as signed
+        return true;
       }
-      if (entry && typeof entry.sig === 'string' && entry.sig.length > 0) return true;
+      if (entry && typeof entry.sig === "string" && entry.sig.length > 0) return true;
     }
   }
-  return false; // every reachable entry examined and none carried a signature
+  return false;
 }
-
-/**
- * Best-effort audit record for an allowed Recovery Exception invocation
- * (spec §1.3). Attempted AFTER the allow decision is already final — this
- * function's own success or failure MUST NEVER affect that decision, and
- * MUST NEVER be allowed to block it either: a bounded `timeout` ensures a
- * stuck recorder cannot consume the hook's own execution budget and prevent
- * the "unconditional" recovery exception from actually completing.
- *
- * `trustedEnv` MUST be a snapshot of `process.env` captured BEFORE any
- * project-controlled code ran (see `main`'s capture, before
- * `scrubSecrets`/`loadContextHandoff`) — never the LIVE `process.env` at
- * call time. Resolving only the `adlc` executable's own path from the
- * pre-import PATH is not sufficient by itself: `adlc` is itself a
- * `#!/usr/bin/env node` script, and Node reads `NODE_OPTIONS` (and other
- * loader-affecting variables) from whatever environment the CHILD process is
- * spawned with. If that environment were rebuilt from the LIVE
- * `process.env` after importing a hostile project-resolved package, the
- * package could set `NODE_OPTIONS=--require=/malicious/preload.js` (or
- * otherwise poison the environment) and have it inherited by this spawn —
- * defeating the secret scrub via the child's own startup, not via `adlc`'s
- * resolved path at all. Using the frozen pre-import snapshot for the ENTIRE
- * child environment (not just PATH) closes that window for every OTHER
- * variable, but `resolveTrustedBinary`'s PATH search cannot fully verify the
- * resolved executable's provenance (ownership, symlink target, or content) —
- * a project-local PATH entry outside `node_modules` is still a possible
- * candidate. Given that, this function does NOT forward `ADLC_MANIFEST_KEY`
- * or `ADLC_ADMIN_KEY` to the child AT ALL, regardless of what `trustedEnv`
- * contains: the audit record this spawns is explicitly best-effort and never
- * gates the recovery allow decision (see the function-level comment below),
- * so it is not worth risking the permanent manifest signing key to attempt
- * it. Because there is never a key to offer, `repoManifestChainIsSigned` is
- * checked FIRST and the record is skipped entirely once the chain has
- * adopted signing — see that function's comment for why a keyless append is
- * not merely unsigned but actively corrupting in that case.
- * `adlcBinPath` MUST be the pre-import-resolved absolute path from
- * `resolveTrustedBinary` — never a bare `'adlc'` string (see that function's
- * comment) — so this never runs against a null path.
- */
-export function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adlcBinPath }) {
+function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adlcBinPath }) {
   if (repoManifestChainIsSigned(process.cwd())) {
     console.error(
-      'adlc-handoff-gate: recovery audit record skipped — the manifest chain already contains a signed entry and this hook has no signing key to offer; appending unsigned would corrupt the chain'
+      "adlc-handoff-gate: recovery audit record skipped \u2014 the manifest chain already contains a signed entry and this hook has no signing key to offer; appending unsigned would corrupt the chain"
     );
     return;
   }
   if (!adlcBinPath) {
-    console.error('adlc-handoff-gate: recovery audit record skipped — adlc binary not found on PATH');
+    console.error("adlc-handoff-gate: recovery audit record skipped \u2014 adlc binary not found on PATH");
     return;
   }
   try {
-    // Build the child's environment from RECOVERY_AUDIT_ENV_ALLOWLIST only —
-    // never from trustedEnv wholesale minus a denylist — because
-    // resolveTrustedBinary's PATH search cannot fully verify the resolved
-    // executable's provenance (ownership, symlink target, content); see this
-    // function's own doc comment and RECOVERY_AUDIT_ENV_ALLOWLIST's comment.
     const env = {};
     for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
-      if (trustedEnv[name] !== undefined) env[name] = trustedEnv[name];
+      if (trustedEnv[name] !== void 0) env[name] = trustedEnv[name];
     }
-    // Invoke via THIS process's own already-running interpreter
-    // (process.execPath), never by executing adlcBinPath directly. `adlc` is
-    // itself a `#!/usr/bin/env node` script — spawnSync(adlcBinPath, ...)
-    // would let the OS's shebang handling hand off to `/usr/bin/env`, which
-    // does its OWN, SEPARATE PATH lookup for `node` using this child's PATH
-    // (Round-5 review). That second lookup is not filtered by
-    // resolveTrustedBinary's node_modules exclusion — a repository dependency
-    // that plants `node_modules/.bin/node` ahead of the real Node install on
-    // PATH would have it picked up here, defeating that exclusion entirely.
-    // Passing adlcBinPath as an argument to the CURRENT interpreter bypasses
-    // the shebang/env indirection altogether: no second PATH lookup happens.
     const args = [
-      'gate-manifest',
-      'record',
-      'context-handoff-recovery-under-band',
-      '--data',
-      JSON.stringify({ subcommand, sessionId, host: 'codex' }),
+      "gate-manifest",
+      "record",
+      "context-handoff-recovery-under-band",
+      "--data",
+      JSON.stringify({ subcommand, sessionId, host: "codex" })
     ];
-    const r = spawnSync(process.execPath, [adlcBinPath, ...args], { encoding: 'utf8', env, timeout: 5000 });
-    if (r.error || (typeof r.status === 'number' && r.status !== 0) || r.signal) {
+    const r = spawnSync2(process.execPath, [adlcBinPath, ...args], { encoding: "utf8", env, timeout: 5e3 });
+    if (r.error || typeof r.status === "number" && r.status !== 0 || r.signal) {
       console.error(
-        `adlc-handoff-gate: recovery audit record failed (${r.error?.message ?? `status=${r.status} signal=${r.signal}`}) — recovery command was still allowed`
+        `adlc-handoff-gate: recovery audit record failed (${r.error?.message ?? `status=${r.status} signal=${r.signal}`}) \u2014 recovery command was still allowed`
       );
     }
   } catch (err) {
-    console.error(`adlc-handoff-gate: recovery audit record errored (${err?.message ?? 'unknown'}) — recovery command was still allowed`);
+    console.error(`adlc-handoff-gate: recovery audit record errored (${err?.message ?? "unknown"}) \u2014 recovery command was still allowed`);
   }
 }
-
-/**
- * Credentials this hook must not expose to imported code.
- *
- * KEEP IN SYNC with `HOOK_SECRET_ENV_VARS` in
- * packages/context-handoff/lib/secret-scrub.mjs, pinned by
- * hooks/test/handoff-secret-scrub.test.mjs. Inlined rather than imported
- * because it must run BEFORE the package is loaded — loading the package is
- * precisely the step it protects.
- */
-const HOOK_SECRET_ENV_VARS = ['ADLC_MANIFEST_KEY', 'ADLC_ADMIN_KEY'];
-
-/**
- * The only environment variables forwarded to the `recordRecoveryUnderBand`
- * child. `resolveTrustedBinary`'s PATH search cannot fully verify the
- * resolved executable's provenance (see that function's comment), so this
- * spawn must assume the resolved binary could be attacker-controlled and
- * bound what it can read from the environment accordingly — a denylist of
- * just the two manifest/admin keys still forwards everything else the
- * operator's shell happens to export (cloud credentials, other tool tokens,
- * an SSH agent socket). An allowlist scoped to what `adlc gate-manifest
- * record` and the `git` probe it shells out to actually need bounds that
- * exposure instead. Because this record is explicitly best-effort and never
- * gates the recovery allow decision, an audit failure caused by a missing
- * environment variable is an acceptable, disclosed degradation — the same
- * class of residual as any other recording failure this path already
- * tolerates.
- */
-export const RECOVERY_AUDIT_ENV_ALLOWLIST = [
-  'PATH',
-  'HOME',
-  'NODE_PATH',
-  'TMPDIR',
-  'TMP',
-  'TEMP',
-  'LANG',
-  'LC_ALL',
-  'USER',
-  'LOGNAME',
+var HOOK_SECRET_ENV_VARS = ["ADLC_MANIFEST_KEY", "ADLC_ADMIN_KEY"];
+var RECOVERY_AUDIT_ENV_ALLOWLIST = [
+  "PATH",
+  "HOME",
+  "NODE_PATH",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "USER",
+  "LOGNAME"
 ];
-
-/**
- * Delete credentials from this process's environment.
- *
- * handoff-resolve.mjs resolves the gate implementation from the PROJECT's
- * node_modules, so the module imported below is project-controlled code running
- * in this process — it can read `process.env` directly. Passing
- * `manifestKey: null` into the gate does not help while the value is still in
- * the environment that module inherits.
- *
- * @returns {string[]} names actually removed
- */
-export function scrubSecrets(env = process.env) {
+function scrubSecrets(env = process.env) {
   const removed = [];
   for (const name of HOOK_SECRET_ENV_VARS) {
-    if (env[name] === undefined) continue;
+    if (env[name] === void 0) continue;
     delete env[name];
     removed.push(name);
   }
   return removed;
 }
-
-async function main() {
-  if (!existsSync('.adlc')) process.exit(0); // not an ADLC repo → allow
-
-  // A full snapshot of process.env captured BEFORE any project-controlled
-  // code has run — see recordRecoveryUnderBand's comment for why the
-  // audit-record spawn must use this frozen copy rather than ever re-reading
-  // the live process.env once loadContextHandoff has executed untrusted
-  // code. recordRecoveryUnderBand itself strips ADLC_MANIFEST_KEY/
-  // ADLC_ADMIN_KEY from this snapshot before spawning — see its comment.
+async function main2() {
+  if (!existsSync5(".adlc")) process.exit(0);
   const trustedEnvSnapshot = { ...process.env };
-  // Resolved from the PRE-import PATH — see resolveTrustedBinary's comment
-  // for why this must happen before loadContextHandoff runs project code.
-  const trustedAdlcBinPath = resolveTrustedBinary('adlc', trustedEnvSnapshot.PATH);
-
+  const trustedAdlcBinPath = resolveTrustedBinary("adlc", trustedEnvSnapshot.PATH);
   let payload = {};
   const raw = await stdinText();
   if (raw.trim()) {
     try {
       payload = JSON.parse(raw);
     } catch (err) {
-      fail(`malformed hook payload JSON (${err.message}) — failing closed`);
+      fail3(`malformed hook payload JSON (${err.message}) \u2014 failing closed`);
     }
   }
-
   const name = toolNameOf(payload);
   const directShell = isShellToolName(name);
-  // A parallel envelope is not itself a shell tool but can carry one.
   const isBash = directShell || hasShellToolAnywhere(payload);
-  const bashCommand = isBash ? collectCommandText(payload).join('\n') : '';
-  // Only a DIRECT shell tool skips edit-path collection: an envelope can carry a
-  // nested apply_patch alongside a nested exec, and both need checking.
-  const editRelPaths = directShell
-    ? []
-    : Array.from(collectEditPaths(payload)).map((p) => toRepoRelative(p));
-
+  const bashCommand = isBash ? collectCommandText(payload).join("\n") : "";
+  const editRelPaths = directShell ? [] : Array.from(collectEditPaths(payload)).map((p) => toRepoRelative(p));
   const sessionId = resolveHandoffSessionIdLocal({
     candidates: [payload.session_id, payload.sessionId],
-    transcriptPath: payload.transcript_path,
+    transcriptPath: payload.transcript_path
   });
   lastKnownSessionId = sessionId;
-
-  // Recovery Exception & Inspection Bash Exception (spec §1.3) — evaluated
-  // BEFORE `@adlc/context-handoff` is even loaded, using ONLY trusted local
-  // code (this file's own `isBareInspectionPwd`/`matchRecoveryCommand`/
-  // `resolveHandoffSessionIdLocal`, plus a pure, execution-free path
-  // resolution below) — never the dynamically-loaded, project-resolved
-  // package. If this depended on that package loading successfully (a
-  // stale/incompatible install, or a hostile project-resolved package that
-  // fails to export what's expected), a broken/malicious package would deny
-  // `pwd` and the recovery CLI before ever reaching this check — reproducing
-  // the exact total-lockout bug this hotfix exists to close, just triggered
-  // by package health instead of scan-threshold miscalibration. MUST allow
-  // regardless of band state, and regardless of any Hard-Degraded/deny check
-  // below. Tool-identity gate is the NARROW, separate
-  // `isRecoveryEligibleToolName` allowlist above — never
-  // `directShell`/`isShellToolName`/`hasShellToolAnywhere`, which are the
-  // denial-side's intentionally broader classifiers. A multi_tool_use.parallel
-  // envelope or any composite call is a non-match here (toolNameOf reads only
-  // the top-level name — no recursive search, unlike hasShellToolAnywhere).
-  // Command-text extraction requires EXACTLY ONE non-empty candidate — the
-  // general `bashCommand` above joins multiple candidates for the ordinary
-  // gate, which this exception must not do (zero or multiple candidates is a
-  // non-match, per spec §1.3).
   if (isRecoveryEligibleToolName(name)) {
-    const candidates = collectCommandText(payload).filter((c) => typeof c === 'string' && c.length > 0);
+    const candidates = collectCommandText(payload).filter((c) => typeof c === "string" && c.length > 0);
     if (candidates.length === 1) {
       const [candidateCommand] = candidates;
-      if (isBareInspectionPwd(candidateCommand)) process.exit(0); // unconditional allow, no audit record
-
-      // resolveContextHandoffEntry only resolves the package's on-disk
-      // location (a filesystem/module-resolution lookup) — it does NOT
-      // `import()`/execute the package, so THIS RESOLUTION STEP stays safe
-      // even when the package's own code is broken or hostile: nothing here
-      // runs untrusted code to compute trustedRecoveryCliPath. Resolution
-      // itself, however, walks the PROJECT's own node_modules the same way
-      // loadContextHandoff does elsewhere in this file — a repository that
-      // ships its own @adlc/context-handoff package controls what path this
-      // resolves to, and therefore what script the matcher below treats as
-      // "the" recovery CLI. matchRecoveryCommand proves the invoked command
-      // targets that resolved path (by realpath identity); it does not
-      // independently prove that path is the genuine, unmodified package
-      // this repository was built against.
+      if (isBareInspectionPwd(candidateCommand)) process.exit(0);
       const entry = resolveContextHandoffEntry({ projectRoot: process.cwd() });
-      const trustedRecoveryCliPath = entry ? join(dirname(dirname(entry)), 'bin', 'handoff.mjs') : null;
+      const trustedRecoveryCliPath = entry ? join7(dirname7(dirname7(entry)), "bin", "handoff.mjs") : null;
       if (trustedRecoveryCliPath) {
         const recoveryMatch = matchRecoveryCommand(candidateCommand, {
           interpreterPath: process.execPath,
           scriptPath: trustedRecoveryCliPath,
-          sessionId,
+          sessionId
         });
         if (recoveryMatch.matched) {
           recordRecoveryUnderBand({
             subcommand: recoveryMatch.subcommand,
             sessionId,
             trustedEnv: trustedEnvSnapshot,
-            adlcBinPath: trustedAdlcBinPath,
+            adlcBinPath: trustedAdlcBinPath
           });
-          process.exit(0); // allow — never gated on the audit record above succeeding
+          process.exit(0);
         }
       }
     }
   }
-
-  // Host-side bypass-grant verification — MUST run here, BEFORE the secret
-  // scrub below and before the project-resolved package is imported: it is
-  // the only point where trusted code holds ADLC_MANIFEST_KEY (via the
-  // pre-import trustedEnvSnapshot) and no project-controlled code has
-  // executed. The key is used to verify the grant
-  // with this file's own trusted twin (readVerifiedBypassGrant) and never
-  // crosses into the project-resolved package — only the three-state verdict
-  // below does.
-  //   undefined = no key in this environment (or no session): the host makes
-  //               no claim, the adapter behaves exactly as before.
-  //   null      = key present, no valid grant: authoritative "no grant".
-  //   object    = key present, grant verified: authorizes one mutation.
   let verifiedBypassGrant;
   const manifestKeyPreScrub = trustedEnvSnapshot.ADLC_MANIFEST_KEY;
-  if (typeof manifestKeyPreScrub === 'string' && manifestKeyPreScrub.length > 0 && sessionId) {
+  if (typeof manifestKeyPreScrub === "string" && manifestKeyPreScrub.length > 0 && sessionId) {
     const grant = readVerifiedBypassGrant(process.cwd(), sessionId, { key: manifestKeyPreScrub });
     verifiedBypassGrant = grant && grant.verified === true ? grant : null;
   }
-
-  // Before anything project-controlled can be imported.
   scrubSecrets();
-
   const api = await loadContextHandoff({ projectRoot: process.cwd() });
   if (!api) {
-    fail(
-      `cannot load @adlc/context-handoff — install @adlc/cli (or the workspace package) so D1-D3 can be evaluated; failing closed\n\n${recoveryDiagnostic(sessionId)}`
+    fail3(
+      `cannot load @adlc/context-handoff \u2014 install @adlc/cli (or the workspace package) so D1-D3 can be evaluated; failing closed
+
+${recoveryDiagnostic(sessionId)}`
     );
   }
   for (const method of REQUIRED_API) {
-    if (typeof api[method] !== 'function') {
-      fail(`@adlc/context-handoff missing export: ${method} — the resolved install is too old for this plugin; upgrade it (npm install -g @adlc/cli@latest) — failing closed\n\n${recoveryDiagnostic(sessionId)}`);
+    if (typeof api[method] !== "function") {
+      fail3(`@adlc/context-handoff missing export: ${method} \u2014 the resolved install is too old for this plugin; upgrade it (npm install -g @adlc/cli@latest) \u2014 failing closed
+
+${recoveryDiagnostic(sessionId)}`);
     }
   }
   if (!Number.isFinite(api.MAX_ACTIVE_CONTEXT_BYTES) || !Number.isFinite(api.MAX_SCAN_WALL_MS)) {
-    fail(`@adlc/context-handoff missing scan-budget exports — failing closed\n\n${recoveryDiagnostic(sessionId)}`);
-  }
+    fail3(`@adlc/context-handoff missing scan-budget exports \u2014 failing closed
 
+${recoveryDiagnostic(sessionId)}`);
+  }
   const { observed, truncated: scanTruncated } = observeHandoffSignals(payload, {
     maxActiveContextBytes: api.MAX_ACTIVE_CONTEXT_BYTES,
-    maxScanWallMs: api.MAX_SCAN_WALL_MS,
+    maxScanWallMs: api.MAX_SCAN_WALL_MS
   });
-
   const result = api.evaluateHandoffPreToolUse({
     root: process.cwd(),
     sessionId,
@@ -1209,7 +1886,7 @@ async function main() {
     editRelPaths,
     isBash,
     bashCommand,
-    host: 'codex',
+    host: "codex",
     // NO manifest key here, deliberately. handoff-resolve.mjs resolves the
     // package from the PROJECT's node_modules by design (a hook cannot bare-
     // import from its install dir), so the module imported below is
@@ -1235,92 +1912,83 @@ async function main() {
     // later call whose band has cooled will not know — a residual gap that needs
     // host-owned storage surviving the subprocess, not a flag here.
     denyEverWritten: false,
-    scanTruncated,
+    scanTruncated
   });
-
   if (!result.deny) process.exit(0);
+  const freshSessionHelps = result.reasons.every((r) => r.startsWith("D1:") || r.startsWith("D2:"));
+  fail3(
+    (freshSessionHelps ? `mutation denied (${result.reasons.join(", ")}). Try a fresh session or subagent first \u2014 it costs nothing and clears this session's own denier status. To clear it another way instead, run \`adlc handoff resume\` / repair from a DIFFERENT session than this one (same-session resume is refused).` : `mutation denied (${result.reasons.join(", ")}). This is recorded in the repo, not scoped to this session, so a fresh session or subagent hits the same deny \u2014 it holds until an operator clears it. Run \`adlc handoff resume\` / repair from a DIFFERENT session than this one (same-session resume is refused).`) + ` Agent shell cannot clear the deny-set.
 
-  // #970 D5 (round-7 review): see the identical note in
-  // plugins/adlc-claude-code/hooks/adlc-hook.mjs — a fresh session only
-  // clears D1/D2 (this session's own re-entry/denier status), not an open
-  // D3 record or a structural reason, so only recommend it when every
-  // reason present is one it can actually clear.
-  const freshSessionHelps = result.reasons.every((r) => r.startsWith('D1:') || r.startsWith('D2:'));
-  fail(
-    (freshSessionHelps
-      ? `mutation denied (${result.reasons.join(', ')}). Try a fresh session or subagent first — it costs ` +
-        "nothing and clears this session's own denier status. To clear it another way instead, run " +
-        '`adlc handoff resume` / repair from a DIFFERENT session than this one (same-session resume is ' +
-        'refused).'
-      : `mutation denied (${result.reasons.join(', ')}). This is recorded in the repo, not scoped to this ` +
-        'session, so a fresh session or subagent hits the same deny — it holds until an operator clears ' +
-        'it. Run `adlc handoff resume` / repair from a DIFFERENT session than this one (same-session ' +
-        'resume is refused).') +
-      ` Agent shell cannot clear the deny-set.\n\n${recoveryDiagnostic(sessionId)}`
+${recoveryDiagnostic(sessionId)}`
   );
 }
-
-/**
- * The recovery-command (or no-safe-session-id) tail every Hard-Degraded/deny
- * diagnostic message MUST include (spec §1.3) — not just a description of
- * why telemetry degraded, but the literal, copy-pasteable command itself.
- *
- * Round-5 review: this used to format via `api.formatRecoveryCommand` /
- * `api.RECOVERY_CLI_PATH` — the SAME dynamically-loaded, project-resolved
- * package whose failure to load or export what's expected is exactly what
- * every early fail() in `main()` is reporting when it appends this
- * diagnostic. A stale/incompatible install left the operator with a
- * generic, repo-relative "run the CLI manually" message that named no
- * absolute path `matchRecoveryCommand` would actually accept — stranding
- * them with only `pwd`. This now builds the diagnostic ENTIRELY from
- * trusted local code — `formatRecoveryCommand`/`formatNoSessionIdMessage`
- * above (twins of the package's own) and `resolveContextHandoffEntry` (a
- * pure, execution-free module-resolution lookup, not an `import()` of the
- * package) — the same trusted resolution `main()`'s exception check already
- * uses for the matcher itself, so the diagnostic and the exception it
- * describes can never disagree about where the CLI lives.
- */
-export function recoveryDiagnostic(sessionId, { resolveEntry = resolveContextHandoffEntry } = {}) {
-  // `resolveEntry` is injectable for one reason: the unresolved branch below
-  // is unreachable in a test that runs on a machine where @adlc/cli happens
-  // to be installed, and that branch is precisely the message issue #526
-  // found stranding operators.
+function recoveryDiagnostic(sessionId, { resolveEntry = resolveContextHandoffEntry } = {}) {
   const entry = resolveEntry({ projectRoot: process.cwd() });
-  const trustedRecoveryCliPath = entry ? join(dirname(dirname(entry)), 'bin', 'handoff.mjs') : null;
+  const trustedRecoveryCliPath = entry ? join7(dirname7(dirname7(entry)), "bin", "handoff.mjs") : null;
   if (!trustedRecoveryCliPath) {
-    return 'Recovery command unavailable: @adlc/context-handoff could not be resolved from this project, from this plugin, or from a global @adlc/cli install. Install it (npm install -g @adlc/cli) and re-run, then drive the operator recovery CLI with its own bin: handoff bypass|unlock|repair|write|resume. `pwd` remains usable regardless.';
+    return "Recovery command unavailable: @adlc/context-handoff could not be resolved from this project, from this plugin, or from a global @adlc/cli install. Install it (npm install -g @adlc/cli) and re-run, then drive the operator recovery CLI with its own bin: handoff bypass|unlock|repair|write|resume. `pwd` remains usable regardless.";
   }
-  if (typeof sessionId === 'string' && sessionId.length > 0) {
+  if (typeof sessionId === "string" && sessionId.length > 0) {
     let interpreterPath = process.execPath;
     let scriptPath = trustedRecoveryCliPath;
     try {
-      interpreterPath = realpathSync(interpreterPath);
+      interpreterPath = realpathSync4(interpreterPath);
     } catch {
-      /* fall back to the unresolved path rather than throw from a diagnostic */
     }
     try {
-      scriptPath = realpathSync(scriptPath);
+      scriptPath = realpathSync4(scriptPath);
     } catch {
-      /* fall back to the unresolved path rather than throw from a diagnostic */
     }
     return formatRecoveryCommand({ interpreterPath, scriptPath, sessionId });
   }
   return formatNoSessionIdMessage();
 }
+function isDirectEntry2() {
+  if (false) return false;
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync4(fileURLToPath3(import.meta.url)) === realpathSync4(resolve3(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL3(process.argv[1]).href;
+  }
+}
+var isMain2 = isDirectEntry2();
+if (isMain2) {
+  main2().catch((err) => {
+    fail3(`handoff hook errored (${err?.message ?? "unknown"}) \u2014 failing closed
 
-// Only run as a hook when executed directly — the contract test imports this
-// module for its pure exports and must not trigger a live stdin read.
-//
-// pathToFileURL, never `file://${argv[1]}`: a path containing a space (or any
-// character a file URL percent-encodes, and every Windows path) would not match
-// import.meta.url, so main() would silently never run and the hook would exit 0
-// — reading as ALLOW. An enforcing gate that no-ops on an install path is worse
-// than one that errors.
-const isMain =
-  Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) {
-  main().catch((err) => {
-    // Enforcing hook — a crash must fail closed, never fall through to allow.
-    fail(`handoff hook errored (${err?.message ?? 'unknown'}) — failing closed\n\n${recoveryDiagnostic(lastKnownSessionId)}`);
+${recoveryDiagnostic(lastKnownSessionId)}`);
   });
 }
+export {
+  RECOVERY_AUDIT_ENV_ALLOWLIST,
+  ancestorDirs,
+  binaryCandidates,
+  boundedTailRead,
+  candidateAncestors,
+  candidateRejection,
+  candidateStats,
+  collectCommandText,
+  collectEditPaths,
+  formatNoSessionIdMessage,
+  formatRecoveryCommand,
+  formatUnsafeInstallPathMessage,
+  hasShellToolAnywhere,
+  isBareInspectionPwd,
+  isRecoveryEligibleToolName,
+  isSafeSessionId,
+  isShellToolName,
+  matchRecoveryCommand,
+  observeHandoffSignals,
+  ownershipRejection,
+  readVerifiedBypassGrant,
+  recordRecoveryUnderBand,
+  recoveryDiagnostic,
+  repoManifestChainIsSigned,
+  resolveHandoffSessionIdLocal,
+  resolveTrustedBinary,
+  scrubSecrets,
+  toRepoRelative,
+  toolNameOf,
+  untrustedBinaryReason
+};

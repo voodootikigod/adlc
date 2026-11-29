@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HARD_DEPTH } from '@adlc/context-handoff';
+import { buildHooks } from '../../../../scripts/build-hooks.mjs';
 import {
   buildCodexRollout,
   functionCall,
@@ -59,7 +60,7 @@ test('the handoff hook counts tool calls with the canonical counter', async () =
   // its own, which missed the `Writing|Editing|Created` prose tool-log form the
   // build gate recognizes — so the same session read as deep to one gate and
   // empty to the other. The hook must import, not re-derive.
-  const source = readFileSync(join(HOOKS_DIR, 'adlc-handoff-gate.mjs'), 'utf8');
+  const source = readFileSync(join(HOOKS_DIR, 'src', 'adlc-handoff-gate.mjs'), 'utf8');
   assert.match(
     source,
     /import \{ countToolCalls \} from '\.\/adlc-build-gate\.mjs'/,
@@ -70,6 +71,21 @@ test('the handoff hook counts tool calls with the canonical counter', async () =
     /function countToolCalls\b/,
     'and must not declare a second one',
   );
+
+  // Compiled standalone bundles must match hooks/src/ byte-for-byte via build-hooks.mjs.
+  const repoRoot = join(HOOKS_DIR, '..', '..', '..');
+  const built = buildHooks({ root: repoRoot, write: false });
+  for (const rel of [
+    'plugins/adlc-codex/hooks/adlc-rails-guard.mjs',
+    'plugins/adlc-codex/hooks/adlc-build-gate.mjs',
+    'plugins/adlc-codex/hooks/adlc-handoff-gate.mjs',
+    'plugins/adlc-codex/hooks/adlc-lifecycle.mjs',
+  ]) {
+    assert.ok(
+      Buffer.from(readFileSync(join(repoRoot, rel))).equals(built.bundles[rel]),
+      `${rel} drifted from hooks/src/; run node scripts/build-hooks.mjs`,
+    );
+  }
 
   const { countToolCalls } = await import(join(HOOKS_DIR, 'adlc-build-gate.mjs'));
   const prose = 'Writing src/a.mjs\nEditing src/b.mjs\nCreated src/c.mjs\n';

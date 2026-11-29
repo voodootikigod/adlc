@@ -51,6 +51,34 @@ export const DEFAULT_HOOK_TARGETS = Object.freeze([
     output: 'plugins/adlc-copilot/hooks/adlc-lifecycle.mjs',
     format: 'esm',
   },
+  {
+    name: 'adlc-codex-rails-guard',
+    entry: 'plugins/adlc-codex/hooks/src/adlc-rails-guard.mjs',
+    output: 'plugins/adlc-codex/hooks/adlc-rails-guard.mjs',
+    format: 'esm',
+    define: { __ADLC_HOOK_ENTRY__: '"adlc-codex-rails-guard"' },
+  },
+  {
+    name: 'adlc-codex-build-gate',
+    entry: 'plugins/adlc-codex/hooks/src/adlc-build-gate.mjs',
+    output: 'plugins/adlc-codex/hooks/adlc-build-gate.mjs',
+    format: 'esm',
+    define: { __ADLC_HOOK_ENTRY__: '"adlc-codex-build-gate"' },
+  },
+  {
+    name: 'adlc-codex-handoff-gate',
+    entry: 'plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs',
+    output: 'plugins/adlc-codex/hooks/adlc-handoff-gate.mjs',
+    format: 'esm',
+    define: { __ADLC_HOOK_ENTRY__: '"adlc-codex-handoff-gate"' },
+  },
+  {
+    name: 'adlc-codex-lifecycle',
+    entry: 'plugins/adlc-codex/hooks/src/adlc-lifecycle.mjs',
+    output: 'plugins/adlc-codex/hooks/adlc-lifecycle.mjs',
+    format: 'esm',
+    define: { __ADLC_HOOK_ENTRY__: '"adlc-codex-lifecycle"' },
+  },
 ]);
 
 function readJson(filePath) {

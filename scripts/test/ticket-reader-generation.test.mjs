@@ -12,7 +12,6 @@ const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '../..');
 test('self-contained harness ticket readers match the canonical generated source', () => {
   const source = readFileSync(join(ROOT, 'scripts/ticket-readers/read-only-loader.mjs'), 'utf8').replace('// GENERATED-LOADER SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
   for (const output of [
-    'plugins/adlc-codex/hooks/generated-ticket-reader.mjs',
     'plugins/adlc-claude-code/hooks/generated-ticket-reader.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
@@ -26,7 +25,6 @@ test('every shipped glob matcher is the canonical one, byte for byte', () => {
   const source = readFileSync(join(ROOT, 'packages/core/lib/glob.mjs'), 'utf8')
     .replace('// GENERATED-GLOB SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
   for (const output of [
-    'plugins/adlc-codex/hooks/generated-glob-match.mjs',
     'plugins/adlc-claude-code/hooks/generated-glob-match.mjs',
     'packages/tickets/lib/generated-glob-match.mjs',
     'packages/core/lib/generated-glob-match.mjs',
@@ -38,15 +36,6 @@ test('every shipped shell helper is the canonical one, byte for byte', () => {
     .replace('// GENERATED-SHELL SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
   for (const output of [
     'plugins/adlc-claude-code/hooks/generated-shell.mjs',
-    'plugins/adlc-codex/hooks/generated-shell.mjs',
-  ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
-});
-
-test('every shipped risk-tier classifier is the canonical one, byte for byte', () => {
-  const source = readFileSync(join(ROOT, 'packages/core/lib/risk-tier.mjs'), 'utf8')
-    .replace('// GENERATED-RISK-TIER SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
-  for (const output of [
-    'plugins/adlc-codex/hooks/generated-risk-tier.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
 
@@ -55,15 +44,6 @@ test('every shipped trusted-binary resolver is the canonical one, byte for byte'
     .replace('// GENERATED-TRUSTED-BINARY SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
   for (const output of [
     'plugins/adlc-claude-code/hooks/generated-trusted-binary.mjs',
-    'plugins/adlc-codex/hooks/generated-trusted-binary.mjs',
-  ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
-});
-
-test('every shipped rail-path resolver is the canonical one, byte for byte', () => {
-  const source = readFileSync(join(ROOT, 'packages/core/lib/railpath.mjs'), 'utf8')
-    .replace('// GENERATED-RAILPATH SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
-  for (const output of [
-    'plugins/adlc-codex/hooks/generated-railpath.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
 
@@ -72,7 +52,6 @@ test('every shipped workspace-root resolver is the canonical one, byte for byte'
     .replace('// GENERATED-WORKSPACE-ROOT SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
   for (const output of [
     'plugins/adlc-claude-code/hooks/generated-workspace-root.mjs',
-    'plugins/adlc-codex/hooks/generated-workspace-root.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
 
@@ -105,7 +84,6 @@ test('every shipped glob matcher answers a repeated-globstar rail in bounded tim
   const path = `a/${Array.from({ length: 2000 }, (_, i) => `s${i}`).join('/')}/x.mjs`;
   for (const copy of [
     'packages/core/lib/glob.mjs',
-    'plugins/adlc-codex/hooks/generated-glob-match.mjs',
     'plugins/adlc-claude-code/hooks/generated-glob-match.mjs',
     'packages/tickets/lib/generated-glob-match.mjs',
   ]) {

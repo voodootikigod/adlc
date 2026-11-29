@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ticketFilename } from '../generated-ticket-reader.mjs';
+import { ticketFilename } from '@adlc/tickets';
 import { runHook } from './helpers/run-hook.mjs';
 
 const hook = join(dirname(fileURLToPath(import.meta.url)), '..', 'adlc-rails-guard.mjs');
