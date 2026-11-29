@@ -32,6 +32,7 @@ import { SUPERVISOR_ENV_MARKER, buildBootstrapPrompt, superviseChildEnv } from '
 
 const HOOKS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = join(HOOKS_DIR, 'adlc-hook.mjs');
+const HOOK_SRC = join(HOOKS_DIR, 'src', 'adlc-hook.mjs');
 const REPO_ROOT = join(HOOKS_DIR, '..', '..', '..');
 const HANDOFF_BIN = join(REPO_ROOT, 'packages', 'context-handoff', 'bin', 'handoff.mjs');
 const KEY = 'f'.repeat(64);
@@ -296,7 +297,7 @@ test('formatContinueCommandTrusted: valid ids format correctly, unsafe ids degra
 });
 
 test('handoffStart never calls the project-resolved api.formatContinueCommand (source order pin, round-8 review)', () => {
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(HOOK_SRC, 'utf8');
   const handoffStartIdx = source.indexOf('async function handoffStart(input)');
   assert.ok(handoffStartIdx >= 0, 'handoffStart() not found');
   const nextFnIdx = source.indexOf('\nexport function formatContinueCommandTrusted');
@@ -375,7 +376,7 @@ test('newestOpenDeny ignores consumed records and undated ones sort oldest', () 
 // --- keyless posture --------------------------------------------------------
 
 test('the SessionStart continuation path reads no key and consumes nothing', () => {
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(HOOK_SRC, 'utf8');
   const start = source.indexOf('async function handoffStart(input)');
   assert.ok(start > 0, 'handoffStart must exist for this assertion to mean anything');
   const end = source.indexOf('\nexport function recoveryDiagnostic', start);
@@ -433,7 +434,7 @@ test('the hook watches for the marker name the supervisor actually sets', () => 
   // The hook's copy is a bare const — it must not depend on the package to
   // decide whether to suppress a duplicate injection — so it is pinned by
   // source, the same shape as the secret-list pin in handoff-secret-scrub.test.mjs.
-  const match = readFileSync(HOOK, 'utf8').match(/const SUPERVISOR_ENV_MARKER = '([^']+)'/);
+  const match = readFileSync(HOOK_SRC, 'utf8').match(/const SUPERVISOR_ENV_MARKER = '([^']+)'/);
   assert.ok(match, 'the hook must declare SUPERVISOR_ENV_MARKER');
   assert.equal(match[1], SUPERVISOR_ENV_MARKER);
   // And the supervisor must really set it, or the suppression above is dead code.
@@ -441,7 +442,7 @@ test('the hook watches for the marker name the supervisor actually sets', () => 
 });
 
 test('the scrub runs before handoffStart imports project-resolved code', () => {
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(HOOK_SRC, 'utf8');
   const start = source.indexOf('async function handoffStart(input)');
   const body = source.slice(start, source.indexOf('\nexport function recoveryDiagnostic', start));
   const scrubAt = body.indexOf('scrubHandoffSecrets();');
@@ -483,12 +484,6 @@ test('a hostile project package cannot read the manifest key from the SessionSta
     'adlc-hook.mjs',
     'handoff-resolve.mjs',
     'handoff-gate.mjs',
-    'generated-active-ticket.mjs',
-    'generated-ticket-reader.mjs',
-    'generated-glob-match.mjs',
-    'generated-trusted-binary.mjs',
-    'generated-workspace-root.mjs',
-    'generated-shell.mjs',
   ]) {
     writeFileSync(join(hooks, f), readFileSync(join(HOOKS_DIR, f), 'utf8'));
   }

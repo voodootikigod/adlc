@@ -30,7 +30,7 @@
   "dependencies": {},
   "files": [
     "bin/",
-    "lib/",
+    "lib/*.mjs",
     "herdr-plugin.toml",
     "README.md",
     "LICENSE"

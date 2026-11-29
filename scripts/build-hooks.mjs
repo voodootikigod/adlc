@@ -79,6 +79,18 @@ export const DEFAULT_HOOK_TARGETS = Object.freeze([
     format: 'esm',
     define: { __ADLC_HOOK_ENTRY__: '"adlc-codex-lifecycle"' },
   },
+  {
+    name: 'adlc-claude-code-hook',
+    entry: 'plugins/adlc-claude-code/hooks/src/adlc-hook.mjs',
+    output: 'plugins/adlc-claude-code/hooks/adlc-hook.mjs',
+    format: 'esm',
+  },
+  {
+    name: 'adlc-herdr-state',
+    entry: 'plugins/adlc-herdr/lib/src/adlc-state.mjs',
+    output: 'plugins/adlc-herdr/lib/adlc-state.mjs',
+    format: 'esm',
+  },
 ]);
 
 function readJson(filePath) {

@@ -19,7 +19,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { tmp } from '@adlc/core/test-kit';
-import { ticketFilename } from '../generated-ticket-reader.mjs';
+import { ticketFilename } from '@adlc/tickets';
 import { runHook } from './helpers/run-hook.mjs';
 import { TRUSTED_ADLC_DIR } from './helpers/trusted-adlc.mjs';
 

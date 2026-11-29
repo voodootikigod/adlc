@@ -4,12 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildHooks } from '../../../../scripts/build-hooks.mjs';
 import { spawnHook } from './helpers/run-hook.mjs';
 
 const HOOKS_DIR = join(fileURLToPath(new URL('.', import.meta.url)), '..');
+const REPO_ROOT = join(HOOKS_DIR, '..', '..', '..');
 const HOOK_SCRIPT = join(HOOKS_DIR, 'adlc-hook.mjs');
 const HOOKS_JSON = join(HOOKS_DIR, 'hooks.json');
-const GENERATED_SHELL = join(HOOKS_DIR, 'generated-shell.mjs');
 
 function makeRepo(t) {
   const dir = mkdtempSync(join(tmpdir(), 'adlc-cc-shell-'));
@@ -44,9 +45,14 @@ function runRails(payload, { cwd, env = {} }) {
   });
 }
 
-test('generated-shell.mjs has zero @adlc/* runtime imports and hooks.json wires Bash to rails', () => {
-  const generated = readFileSync(GENERATED_SHELL, 'utf8');
-  assert.doesNotMatch(generated, /from\s+['"]@adlc\//);
+test('compiled adlc-hook.mjs bundle matches hooks/src/, has zero @adlc/* runtime imports, and hooks.json wires Bash to rails', () => {
+  const compiled = readFileSync(HOOK_SCRIPT, 'utf8');
+  assert.doesNotMatch(compiled, /from\s+['"]@adlc\//);
+  const built = buildHooks({ root: REPO_ROOT, write: false });
+  assert.ok(
+    Buffer.from(compiled).equals(built.bundles['plugins/adlc-claude-code/hooks/adlc-hook.mjs']),
+    'plugins/adlc-claude-code/hooks/adlc-hook.mjs drifted from hooks/src/; run node scripts/build-hooks.mjs',
+  );
   const config = JSON.parse(readFileSync(HOOKS_JSON, 'utf8'));
   const bashEntry = (config.hooks?.PreToolUse ?? []).find((e) => e.matcher === 'Bash');
   assert.ok(bashEntry, 'PreToolUse must include a Bash matcher');

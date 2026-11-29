@@ -22,6 +22,7 @@ import { runHook } from './helpers/run-hook.mjs';
 import { TRUSTED_ADLC_DIR } from './helpers/trusted-adlc.mjs';
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'adlc-hook.mjs');
+const HOOK_SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'adlc-hook.mjs');
 const NODE_DIR = dirname(process.execPath);
 const REPO_BIN = TRUSTED_ADLC_DIR; // the workspace adlc, linked outside node_modules
 const WITH_ADLC = `${REPO_BIN}:${NODE_DIR}:${process.env.PATH ?? ''}`; // recorder reachable
@@ -393,7 +394,7 @@ test('the PreToolUse matcher includes a buildgate hook entry (excludes Bash)', (
 });
 
 test('KEEP-IN-SYNC: BUILD_GATE_DEPTH_THRESHOLD tracks HARD_DEPTH; BUILD_GATE_BYTES_THRESHOLD tracks HARD_BYTES (8 MiB)', () => {
-  const src = readFileSync(HOOK, 'utf8');
+  const src = readFileSync(HOOK_SRC, 'utf8');
   const depth = src.match(/const BUILD_GATE_DEPTH_THRESHOLD = (\d+);/);
   const bytes = src.match(/const BUILD_GATE_BYTES_THRESHOLD = ([^;]+);/);
   assert.ok(depth, 'depth constant present');
@@ -413,7 +414,7 @@ test('BUILD_GATE_SCAN_BYTES is exactly 8 MiB, matching BUILD_GATE_BYTES_THRESHOL
   // "deliberately separate but synchronized" constant. Pin the exact value so an
   // off-by-one (or any other) drift is caught here rather than by a much harder
   // to diagnose depth-undercounting bug at some untested boundary size.
-  const src = readFileSync(HOOK, 'utf8');
+  const src = readFileSync(HOOK_SRC, 'utf8');
   const scan = src.match(/const BUILD_GATE_SCAN_BYTES = ([^;]+);/);
   assert.ok(scan, 'scan-window constant present');
   const scanBytes = Function(`"use strict"; return (${scan[1]});`)();

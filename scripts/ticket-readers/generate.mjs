@@ -12,50 +12,13 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 // given copy did not know.
 const ARTIFACTS = [
   {
-    source: 'scripts/ticket-readers/read-only-loader.mjs',
-    marker: '// GENERATED-LOADER SOURCE.',
-    outputs: [
-      'plugins/adlc-claude-code/hooks/generated-ticket-reader.mjs',
-    ],
-  },
-  {
     source: 'packages/core/lib/glob.mjs',
     marker: '// GENERATED-GLOB SOURCE.',
     outputs: [
-      'plugins/adlc-claude-code/hooks/generated-glob-match.mjs',
       // @adlc/tickets cannot import @adlc/core — core depends on IT, so the
-      // copy goes the same way as the harnesses' rather than inverting that.
+      // copy goes the same way rather than inverting the workspace DAG.
       'packages/tickets/lib/generated-glob-match.mjs',
       'packages/core/lib/generated-glob-match.mjs',
-    ],
-  },
-  {
-    source: 'packages/tickets/lib/pointer.mjs',
-    marker: '// GENERATED-POINTER SOURCE.',
-    outputs: [
-      'plugins/adlc-claude-code/hooks/generated-active-ticket.mjs',
-      'plugins/adlc-herdr/lib/generated-active-ticket.mjs',
-    ],
-  },
-  {
-    source: 'packages/core/lib/shell.mjs',
-    marker: '// GENERATED-SHELL SOURCE.',
-    outputs: [
-      'plugins/adlc-claude-code/hooks/generated-shell.mjs',
-    ],
-  },
-  {
-    source: 'packages/core/lib/trusted-binary.mjs',
-    marker: '// GENERATED-TRUSTED-BINARY SOURCE.',
-    outputs: [
-      'plugins/adlc-claude-code/hooks/generated-trusted-binary.mjs',
-    ],
-  },
-  {
-    source: 'packages/core/lib/workspace-root.mjs',
-    marker: '// GENERATED-WORKSPACE-ROOT SOURCE.',
-    outputs: [
-      'plugins/adlc-claude-code/hooks/generated-workspace-root.mjs',
     ],
   },
 ];

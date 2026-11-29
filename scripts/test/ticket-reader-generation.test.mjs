@@ -9,49 +9,16 @@ import { loadTicketStoreReadOnly, ticketFilename } from '../ticket-readers/read-
 
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '../..');
 
-test('self-contained harness ticket readers match the canonical generated source', () => {
-  const source = readFileSync(join(ROOT, 'scripts/ticket-readers/read-only-loader.mjs'), 'utf8').replace('// GENERATED-LOADER SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
-  for (const output of [
-    'plugins/adlc-claude-code/hooks/generated-ticket-reader.mjs',
-  ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
-});
-
 test('every shipped glob matcher is the canonical one, byte for byte', () => {
   // The rail matcher used to be hand-ported into eight hooks and one package
-  // under "KEEP IN SYNC" comments. That is the arrangement spec §14 forbids, and
-  // it is how a fix to core's matcher could leave every INSTALLED harness still
-  // running the old one — the copies are what actually enforce rails on a user's
-  // machine, since an installed hook has no node_modules to import core from.
+  // under "KEEP IN SYNC" comments. All harness plugins now compile via
+  // scripts/build-hooks.mjs; only the two internal workspace copies remain to
+  // avoid an @adlc/tickets <-> @adlc/core cycle.
   const source = readFileSync(join(ROOT, 'packages/core/lib/glob.mjs'), 'utf8')
     .replace('// GENERATED-GLOB SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
   for (const output of [
-    'plugins/adlc-claude-code/hooks/generated-glob-match.mjs',
     'packages/tickets/lib/generated-glob-match.mjs',
     'packages/core/lib/generated-glob-match.mjs',
-  ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
-});
-
-test('every shipped shell helper is the canonical one, byte for byte', () => {
-  const source = readFileSync(join(ROOT, 'packages/core/lib/shell.mjs'), 'utf8')
-    .replace('// GENERATED-SHELL SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
-  for (const output of [
-    'plugins/adlc-claude-code/hooks/generated-shell.mjs',
-  ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
-});
-
-test('every shipped trusted-binary resolver is the canonical one, byte for byte', () => {
-  const source = readFileSync(join(ROOT, 'packages/core/lib/trusted-binary.mjs'), 'utf8')
-    .replace('// GENERATED-TRUSTED-BINARY SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
-  for (const output of [
-    'plugins/adlc-claude-code/hooks/generated-trusted-binary.mjs',
-  ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
-});
-
-test('every shipped workspace-root resolver is the canonical one, byte for byte', () => {
-  const source = readFileSync(join(ROOT, 'packages/core/lib/workspace-root.mjs'), 'utf8')
-    .replace('// GENERATED-WORKSPACE-ROOT SOURCE.', '// GENERATED FILE — DO NOT EDIT DIRECTLY.');
-  for (const output of [
-    'plugins/adlc-claude-code/hooks/generated-workspace-root.mjs',
   ]) assert.equal(readFileSync(join(ROOT, output), 'utf8'), source, `${output} drifted; run the generator`);
 });
 
@@ -84,7 +51,6 @@ test('every shipped glob matcher answers a repeated-globstar rail in bounded tim
   const path = `a/${Array.from({ length: 2000 }, (_, i) => `s${i}`).join('/')}/x.mjs`;
   for (const copy of [
     'packages/core/lib/glob.mjs',
-    'plugins/adlc-claude-code/hooks/generated-glob-match.mjs',
     'packages/tickets/lib/generated-glob-match.mjs',
   ]) {
     const { globMatch } = await import(join(ROOT, copy));

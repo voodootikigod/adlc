@@ -35,6 +35,7 @@ const REAL_RECOVERY_CLI = realpathSync(RECOVERY_CLI_PATH);
 
 const HOOKS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = join(HOOKS_DIR, 'adlc-hook.mjs');
+const HOOK_SRC = join(HOOKS_DIR, 'src', 'adlc-hook.mjs');
 const HOOK_RUN = join(HOOKS_DIR, 'adlc-hook-run.mjs');
 const REPO_ROOT = join(HOOKS_DIR, '..', '..', '..');
 
@@ -873,7 +874,7 @@ test('Recovery Exception check happens BEFORE package load, not after (source or
   // deny pwd or the recovery CLI before this check even runs. A regression
   // that moves the check back to after loadContextHandoff() would silently
   // reproduce the original total-lockout bug — pin the ordering structurally.
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(HOOK_SRC, 'utf8');
   const handoffStart = source.indexOf('async function handoff(input)');
   assert.ok(handoffStart >= 0, 'handoff() not found');
   const body = source.slice(handoffStart);
@@ -891,7 +892,7 @@ test('Recovery Exception check ALSO happens BEFORE either chdir in main(), not o
   // runs. A regression that removes or reorders this early call would
   // silently reopen that lockout window even though handoff()'s own check
   // still looks correct in isolation.
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(HOOK_SRC, 'utf8');
   const mainStart = source.indexOf('async function main()');
   assert.ok(mainStart >= 0, 'main() not found');
   const body = source.slice(mainStart);
@@ -1180,7 +1181,7 @@ test('recordRecoveryUnderBand never lets a PATH-planted "node" shim run (Round-5
 });
 
 test('the top-level crash handler appends recoveryDiagnostic(lastKnownSessionId), not a bare error message (Round-5 Finding 4, source pin)', () => {
-  const source = readFileSync(HOOK, 'utf8');
+  const source = readFileSync(HOOK_SRC, 'utf8');
   assert.match(source, /let lastKnownSessionId = null;/);
   assert.match(source, /lastKnownSessionId = resolveSessionId\(input, \{ isSafeSessionId \}\);/);
   assert.match(
