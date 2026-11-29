@@ -127,7 +127,13 @@ test('AC1: bin/cli.mjs executable displays help output on --help', () => {
 });
 
 test('AC1: bin/cli.mjs runs install command and does not trigger help mode', () => {
-  const res = spawnHook([join(pkgDir, 'bin', 'cli.mjs'), 'install'], { encoding: 'utf8', timeout: 10_000 });
+  // Empty PATH so the unit test verifies CLI dispatch without spawning a live
+  // `pi install` network call that can exceed the 10s hook timeout on Node 22.
+  const res = spawnHook([join(pkgDir, 'bin', 'cli.mjs'), 'install'], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: '' },
+    timeout: 10_000,
+  });
   assert.match(res.stdout, /Installing @adlc\/pi via: pi install/);
   assert.doesNotMatch(res.stdout, /ADLC Pi Extension Helper/);
 });
