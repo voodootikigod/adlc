@@ -1,0 +1,36 @@
+{
+  "body": "Complete the 4 last-mile follow-ons after PR #1427 and PR #1433: (1) human-readable §6 barbell metrics in renderSpendReport + hermetic recordSessionUsage and adlc gate-manifest record-session-usage; (2) opt-in --root <dir> on model-router CLI; (3) additive unbound non-FS UI tool relief and advisory Stop/idle/shutdown transcript usage harvesting across all 7 harness plugins; (4) full 3-surface sync of 7 generated routers, package READMEs, docs/package-reference.md, and 9 toolkit MDX pages.",
+  "id": "T-ADLC-LAST-MILE",
+  "rails": [
+    "packages/gate-manifest/test/session-usage.test.mjs",
+    "packages/model-router/test/cli-root-flag.test.mjs",
+    "plugins/adlc-claude-code/hooks/test/stop-usage-harvest.test.mjs",
+    "plugins/adlc-codex/hooks/test/stop-usage-harvest.test.mjs",
+    "plugins/adlc-copilot/hooks/test/unbound-ui-and-stop-usage.test.mjs",
+    "plugins/adlc-cursor/test/unbound-ui-and-stop-usage.test.mjs",
+    "plugins/adlc-gemini/test/unbound-ui-and-stop-usage.test.mjs",
+    "plugins/adlc-opencode/test/unbound-ui-and-stop-usage.test.mjs",
+    "plugins/adlc-pi/test/unbound-ui-and-stop-usage.test.mjs"
+  ],
+  "scope": [
+    "packages/gate-manifest/**",
+    "packages/hook-engine/**",
+    "packages/model-router/**",
+    "packages/cli/README.md",
+    "packages/core/README.md",
+    "packages/prosecute/README.md",
+    "packages/parallax/README.md",
+    "plugins/adlc-claude-code/**",
+    "plugins/adlc-codex/**",
+    "plugins/adlc-copilot/**",
+    "plugins/adlc-cursor/**",
+    "plugins/adlc-gemini/**",
+    "plugins/adlc-opencode/**",
+    "plugins/adlc-pi/**",
+    "scripts/router/router-model.mjs",
+    "docs/package-reference.md",
+    "docs/specs/adlc-last-mile-follow-ons.md",
+    "apps/docs/content/docs/toolkit/*.mdx"
+  ],
+  "title": "ADLC last-mile follow-ons: spend barbell report, session-usage CLI, model-router --root, 7-harness hooks, and 3-surface docs sync"
+}
