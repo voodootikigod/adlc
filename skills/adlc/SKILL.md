@@ -155,7 +155,7 @@ recorded before the ticket's own spec-lint/premortem evidence. The tools:
 
 ### P6 — Integrate (the human gate)
 This gate is a human decision, not something an agent passes. Surface the
-evidence: `adlc gate-manifest show` and the `behavior-diff compare` output, then
+evidence: `adlc gate-manifest show`, `adlc spend` (with §6 barbell metrics), and the `behavior-diff compare` output, then
 let the human decide. Record outcomes with `adlc gate-manifest record <gate>`,
 then `adlc accept --ticket <id> --packet .adlc/packet.json` — both flags are
 required, and acceptance also needs complete P5 evidence on the manifest.

@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawnHook } from './helpers/run-hook.mjs';
 
 const HOOKS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = join(HOOKS_DIR, 'adlc-hook.mjs');
@@ -40,10 +40,9 @@ describe('adlc-claude-code Stop manifest mode usage harvest', () => {
     const logFile = join(root, 'calls.jsonl');
     const binDir = makeFakeAdlcOnPath(t, logFile);
 
-    const res = spawnSync(process.execPath, [HOOK, 'manifest'], {
+    const res = spawnHook([HOOK, 'manifest'], {
       cwd: root,
       input: JSON.stringify({ cwd: root, session_id: 'cc-sess-1', transcript_path: tp }),
-      encoding: 'utf8',
       env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, CLAUDE_PROJECT_DIR: root },
     });
     assert.equal(res.status, 0, res.stderr);
@@ -61,10 +60,9 @@ describe('adlc-claude-code Stop manifest mode usage harvest', () => {
     const logFile = join(root, 'calls.jsonl');
     const binDir = makeFakeAdlcOnPath(t, logFile);
 
-    const res = spawnSync(process.execPath, [HOOK, 'manifest'], {
+    const res = spawnHook([HOOK, 'manifest'], {
       cwd: root,
       input: JSON.stringify({ cwd: root, transcript_path: join(root, 't.jsonl') }),
-      encoding: 'utf8',
       env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, CLAUDE_PROJECT_DIR: root },
     });
     assert.equal(res.status, 0, res.stderr);

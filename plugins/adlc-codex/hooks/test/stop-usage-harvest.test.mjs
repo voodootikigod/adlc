@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawnHook } from './helpers/run-hook.mjs';
 
 const HOOKS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const LIFECYCLE = join(HOOKS_DIR, 'adlc-lifecycle.mjs');
@@ -40,9 +40,8 @@ describe('adlc-codex lifecycle verify usage harvest', () => {
     const logFile = join(root, 'calls.jsonl');
     const fakeAdlc = makeFakeAdlc(t, logFile);
 
-    const res = spawnSync(process.execPath, [LIFECYCLE, 'verify'], {
+    const res = spawnHook([LIFECYCLE, 'verify'], {
       input: JSON.stringify({ cwd: root, transcript_path: tp, session_id: 'cx-1' }),
-      encoding: 'utf8',
       env: { ...process.env, ADLC_CLI_COMMAND: fakeAdlc },
     });
     assert.equal(res.status, 0, res.stderr);
@@ -59,9 +58,8 @@ describe('adlc-codex lifecycle verify usage harvest', () => {
     const logFile = join(root, 'calls.jsonl');
     const fakeAdlc = makeFakeAdlc(t, logFile);
 
-    const res = spawnSync(process.execPath, [LIFECYCLE, 'verify'], {
+    const res = spawnHook([LIFECYCLE, 'verify'], {
       input: JSON.stringify({ cwd: root, transcript_path: join(root, 't.jsonl') }),
-      encoding: 'utf8',
       env: { ...process.env, ADLC_CLI_COMMAND: fakeAdlc },
     });
     assert.equal(res.status, 0, res.stderr);

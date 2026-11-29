@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawnHook } from './helpers/run-hook.mjs';
 
 const HOOKS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RAILS_GUARD = join(HOOKS_DIR, 'adlc-rails-guard.mjs');
@@ -50,18 +50,16 @@ describe('adlc-copilot unbound UI tool relief and Stop usage harvest', () => {
     const env = { ...process.env, ADLC_P4_ENFORCEMENT: '1' };
 
     for (const toolName of ['update_steps', 'todo_write', 'task_boundary', 'enter_plan_mode', 'exit_plan_mode']) {
-      const res = spawnSync(process.execPath, [RAILS_GUARD], {
+      const res = spawnHook([RAILS_GUARD], {
         input: JSON.stringify({ cwd: unboundRoot, toolName, toolArgs: JSON.stringify({ summary: 'step' }) }),
-        encoding: 'utf8',
         env,
       });
       assert.equal(res.status, 0, res.stderr);
       assert.equal(res.stdout.trim(), '', `${toolName} should be allowed (empty stdout) when unbound`);
     }
 
-    const boundDenied = spawnSync(process.execPath, [RAILS_GUARD], {
+    const boundDenied = spawnHook([RAILS_GUARD], {
       input: JSON.stringify({ cwd: boundRoot, toolName: 'exit_plan_mode', toolArgs: JSON.stringify({ summary: 'step' }) }),
-      encoding: 'utf8',
       env,
     });
     assert.equal(boundDenied.status, 0);
@@ -75,9 +73,8 @@ describe('adlc-copilot unbound UI tool relief and Stop usage harvest', () => {
     const tp = join(rootWithManifest, 'transcript.jsonl');
     writeFileSync(tp, '{"message":{"id":"m1","usage":{"input_tokens":10}}}\n', 'utf8');
 
-    const r1 = spawnSync(process.execPath, [LIFECYCLE, 'verify'], {
+    const r1 = spawnHook([LIFECYCLE, 'verify'], {
       input: JSON.stringify({ cwd: rootWithManifest, transcript_path: tp, session_id: 'cop-1' }),
-      encoding: 'utf8',
       env: { ...process.env, ADLC_CLI_COMMAND: fakeAdlc },
     });
     assert.equal(r1.status, 0, r1.stderr);
@@ -89,9 +86,8 @@ describe('adlc-copilot unbound UI tool relief and Stop usage harvest', () => {
     const rootGreenfield = makeRepo(t, { withTicket: false, withManifest: false });
     const log2 = join(rootGreenfield, 'calls.jsonl');
     const fakeAdlc2 = makeFakeAdlc(t, log2);
-    const r2 = spawnSync(process.execPath, [LIFECYCLE, 'verify'], {
+    const r2 = spawnHook([LIFECYCLE, 'verify'], {
       input: JSON.stringify({ cwd: rootGreenfield, transcript_path: tp }),
-      encoding: 'utf8',
       env: { ...process.env, ADLC_CLI_COMMAND: fakeAdlc2 },
     });
     assert.equal(r2.status, 0, r2.stderr);
