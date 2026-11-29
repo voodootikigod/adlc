@@ -12,9 +12,10 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from '@adlc/core/test-kit';
 import { createWorktree, INTEGRATION_WORKTREE } from '../lib/worktrees.mjs';
+import { hermeticGitEnv } from './helpers/hermetic-git.mjs';
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'fleet.mjs');
-const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' };
+const GIT_ENV = hermeticGitEnv;
 const git = (cwd, ...args) => {
   const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: GIT_ENV });
   if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
@@ -67,7 +68,7 @@ test('createWorktree rooted at a linked worktree cuts the nested worktree under 
 test('the host-side link check works when fleet is invoked from a LINKED worktree: the git-dir root is the common dir (a linked caller has a .git FILE), so a worker worktree cut there passes and commits can proceed', async (t) => {
   const { assertWorktreeLink, gitCommonDir } = await import('../lib/git-mirror.mjs');
   const root = tmp(t, 'fleet-linked-link-');
-  const g = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
+  const g = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: GIT_ENV }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
   const main = join(root, 'main'); g(root, 'init', '-q', '-b', 'main', main); writeFileSync(join(main, 'a.txt'), 'a\n'); g(main, 'add', '-A'); g(main, 'commit', '-q', '-m', 'base');
   const linked = join(root, 'linked'); g(main, 'worktree', 'add', '-q', '-b', 'issue-9', linked);
   const wt = createWorktree(linked, 'T9', { integrationBranch: 'issue-9' });
