@@ -14,8 +14,8 @@ import { readAdminPublicKey } from '@adlc/tickets/lib/manifest-primitives.mjs';
 import { discoverSegments, segmentPath } from './forest.mjs';
 import { record } from './record.mjs';
 
-const MAX_MANIFEST_FILE_BYTES = 4 * 1024 * 1024;
-const MAX_MANIFEST_LINES = 250_000;
+export const MAX_MANIFEST_FILE_BYTES = 4 * 1024 * 1024;
+export const MAX_MANIFEST_LINES = 250_000;
 
 function readBoundedStatus(filePath, maxBytes = MAX_MANIFEST_FILE_BYTES) {
   const flags =

@@ -299,4 +299,16 @@ describe('renderSpendReport barbell metrics block', () => {
     assert.doesNotMatch(out, /%/);
     assert.doesNotMatch(out, /\b0 tokens\b/);
   });
+
+  it('defaults omitted aggregate.unmeasuredCalls to 0 in measuredCallShare denominator', () => {
+    const agg = {
+      byPhase: { P1: { calls: 1, inputTokens: 100, outputTokens: 50, cachedTokens: 0, unmeasuredCalls: 0 } },
+      byGate: {},
+      total: { calls: 1, inputTokens: 100, outputTokens: 50, cachedTokens: 0, unmeasuredCalls: 0 },
+      entriesWithUsage: 1,
+      entriesTotal: 1,
+    };
+    const out = renderSpendReport(agg).join('\n');
+    assert.match(out, /measuredCallShare:\s+100\.0% \(1\/1\)/);
+  });
 });
