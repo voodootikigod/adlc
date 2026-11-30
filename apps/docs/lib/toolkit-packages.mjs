@@ -5,15 +5,15 @@ export const TOOLKIT_GROUPS = [
   },
   {
     group: 'Execution supervision & rails',
-    packages: ['preflight', 'model-router', 'quartermaster', 'merge-forecast', 'rails-guard', 'build-gate', 'context-handoff', 'flail-detector', 'consensus-fix', 'runner', 'fleet', 'autopilot'],
+    packages: ['preflight', 'model-router', 'quartermaster', 'merge-forecast', 'rails-guard', 'build-gate', 'context-handoff', 'flail-detector', 'runner', 'fleet', 'autopilot'],
   },
   {
     group: 'Review evidence & calibration',
-    packages: ['behavior-diff', 'gate-manifest', 'hollow-test', 'prosecute', 'review-calibration', 'model-ratchet', 'gate-fuzzing', 'decision-layer'],
+    packages: ['gate-manifest', 'hollow-test', 'prosecute', 'review-calibration'],
   },
   {
     group: 'Compounding defenses',
-    packages: ['lesson-foundry', 'rejection-mining', 'skill-rot', 'backlog-groom'],
+    packages: ['lesson-foundry', 'rejection-mining', 'backlog-groom'],
   },
   {
     group: 'Shared foundation',

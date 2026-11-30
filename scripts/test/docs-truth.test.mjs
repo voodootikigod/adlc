@@ -188,11 +188,13 @@ test('README project layout names only paths that exist and does not misstate .a
   assert.deepEqual(failures, []);
 });
 
-test('ADLC.md Appendix C does not call shipped tools missing', () => {
+test('ADLC.md Appendix C does not call shipped tools missing', async () => {
+  const { TOOLS } = await import('../../packages/cli/lib/registry.mjs');
+  const registered = new Set(TOOLS.map((t) => t.name));
   const adlc = read('ADLC.md');
   const names = [...adlc.matchAll(/^### C\d+\. `([a-z-]+)`/gm)].map((m) => m[1]);
   assert.equal(names.length, 14);
-  const missing = names.filter((n) => !existsSync(join(ROOT, 'packages', n, 'package.json')));
+  const missing = names.filter((n) => !existsSync(join(ROOT, 'packages', n, 'package.json')) && !registered.has(n));
   assert.deepEqual(missing, []);
   const appendix = section(adlc, /^## Appendix C/);
   assert.doesNotMatch(firstBlock(appendix), /mostly don't/);

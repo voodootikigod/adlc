@@ -147,7 +147,7 @@ export function packageSegments({ existsSync: exists = existsSync, readdirSync: 
   return readDir('packages', { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .filter((entry) => packageHasTests(entry.name, { existsSync: exists }))
-    .map((entry) => {
+    .flatMap((entry) => {
       const globs = PACKAGE_TEST_DIRS.filter((dir) => exists(join('packages', entry.name, dir))).map((dir) => {
         // Exclude autopilot's spec-coverage.test.mjs from pass 1 so it executes once inside `autopilot AC gate`.
         if (entry.name === 'autopilot' && dir === 'test') {
@@ -161,7 +161,25 @@ export function packageSegments({ existsSync: exists = existsSync, readdirSync: 
         }
         return `packages/${entry.name}/${dir}/*.test.mjs`;
       });
-      return [`packages/${entry.name}`, `node --test ${globs.join(' ')}`];
+      const segments = [[`packages/${entry.name}`, `node --test ${globs.join(' ')}`]];
+      if (exists(join('packages', entry.name, 'test'))) {
+        try {
+          const subs = readDir(join('packages', entry.name, 'test'), { withFileTypes: true })
+            .filter((sub) => sub?.isDirectory?.())
+            .filter((sub) => readDir(join('packages', entry.name, 'test', sub.name)).some(
+              (f) => typeof f === 'string' && f.endsWith('.test.mjs'),
+            ))
+            .map((sub) => sub.name)
+            .sort();
+          for (const sub of subs) {
+            segments.push([
+              `packages/${entry.name}/${sub}`,
+              `node --test packages/${entry.name}/test/${sub}/*.test.mjs`,
+            ]);
+          }
+        } catch { /* fallback to top-level segment in synthetic test fixtures */ }
+      }
+      return segments;
     });
 }
 

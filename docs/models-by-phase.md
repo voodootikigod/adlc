@@ -3,7 +3,7 @@
 > **Snapshot date: 2026-07-14.** Model lineups, prices, and benchmark standings decay
 > fast — this document is a cache, and caches need invalidation
 > ([ADLC Principle 10](../ADLC.md)). Re-verify against provider pricing pages before
-> committing budget, run [`adlc model-ratchet`](../packages/model-ratchet/README.md) after any
+> committing budget, run [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md) after any
 > model swap, and let your own [`gate-manifest`](../packages/gate-manifest/README.md) first-pass
 > ledger override every static prior on this page once you have ≥3 samples per tier.
 
@@ -22,7 +22,7 @@ via an operator-local channel registry (`quartermaster.json`), balancing flat-ra
 subscriptions, metered APIs, and gateways with rate-window tracking and gateway
 discounting. Meanwhile, [`@adlc/autopilot`](../packages/autopilot/README.md) governs the
 outer loop with a 50% subscription quota start-gate (`five_hour < 50 && seven_day < 50`),
-and [`@adlc/decision-layer`](../packages/decision-layer/README.md) provides fast calibrated
+and [`adlc decision`](../packages/prosecute/docs/decision-layer.md) provides fast calibrated
 probabilistic triage heads (E7) bounded by `NEVER_DELEGATE_INVARIANTS`.
 
 ## The three tiers
@@ -56,7 +56,7 @@ Two doctrine points shape everything below:
 | **P3 Rail** | mid | Tests, stubs, and contract skeletons authored from spec alone in fresh context. [`hollow-test`](../packages/hollow-test/README.md) catches weak rails deterministically, so frontier is unnecessary; go frontier only for contract-heavy rails on low-coverage surfaces. |
 | **P4 Build** | router-decided: **ladder cheap→mid** with float, **direct best-tier** on the critical path | This is [`model-router`](../packages/model-router/README.md)'s home turf. Float > 0 and rail density ≥ 0.5 → start cheap and ladder up on gate failure (escalation is regeneration, never rescue — F8). Float = 0 → skip the ladder, use the tier with the best first-pass rate from your manifest. Rail density below the floor → frontier, and treat it as a P3 finding. |
 | **P5 Prosecute** | **mid, stacked** — plus a **two-family quorum** on high blast radius | Search replaces insight (E2): N fresh-context mid passes with loop-until-dry beat one frontier pass, and the cost model favors fanning out cheap readers. For trust-boundary, deny-path, auth, secrets, data-loss, schema, or CI/CD changes, run an independent **two-family quorum** of ≥2 distinct-family providers ([ADR-0007](./adr/0007-multimodel-adversarial-review.md), [ADR-0012](./adr/0012-version-only-rail-exemption.md)). Gateway discounting applies: members sharing `gateway:*` / `openrouter:*` collapse to 0.5x weight / 1 family unless `--require-direct-provider` verifies `directAuth: true`. |
-| **P6 Integrate** | none (human gate) | [`behavior-diff`](../packages/behavior-diff/README.md) and [`gate-manifest`](../packages/gate-manifest/README.md) are deterministic. The human is the frontier tier here. |
+| **P6 Integrate** | none (human gate) | [`behavior-diff`](../packages/hollow-test/docs/behavior-diff.md) and [`gate-manifest`](../packages/gate-manifest/README.md) are deterministic. The human is the frontier tier here. |
 | **P7 Distill** | mid for mining; **rent one frontier pass to mint structure** | Banking replaces presence (E4): lesson mining and rejection mining run fine on mid. Occasionally rent the frontier model to crystallize judgment into artifacts — a skill, a contract template, an interrogation template — then spend mid inside that structure indefinitely. |
 
 The barbell (Principle 9) falls out of this table: heavy spend at P1–P2 and P5, light
@@ -182,7 +182,7 @@ second family.
 - **Your ledger beats this page.** `model-router` prefers empirical per-repo priors
   from `.adlc/manifest.jsonl` (model × ticket-category × first-pass outcome) over any
   static table. This page is the cold-start estimate.
-- **Re-verify on model churn.** New model ships → [`adlc model-ratchet`](../packages/model-ratchet/README.md)
+- **Re-verify on model churn.** New model ships → [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md)
   schedules re-prosecution; [`adlc review-calibration`](../packages/review-calibration/README.md)
   re-measures reviewer recall before you trust a swap.
 - **Benchmark hygiene.** Vendor-reported numbers, promo pricing, and preview models

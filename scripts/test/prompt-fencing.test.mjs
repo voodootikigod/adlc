@@ -109,14 +109,14 @@ const GUARDED = [
   {
     // #1010: test output is whatever the code under test printed, and a ```
     // block is escaped by writing ```.
-    file: 'packages/consensus-fix/lib/prompt.mjs',
+    file: 'packages/prosecute/lib/consensus-fix/prompt.mjs',
     mustNotMatch: [/\$\{excerpt\.text\}/],
     mustContain: ["fence('TEST_OUTPUT', tailedOutput", 'fence(`FILE:${path}`'],
   },
   {
     // Gate docs and the baseline manifest come from the operator's gate suite;
     // prior-defeat rationale is the adversary model's own earlier output.
-    file: 'packages/gate-fuzzing/lib/fan.mjs',
+    file: 'packages/hollow-test/lib/gate-fuzzing/fan.mjs',
     mustNotMatch: [/lines\.push\(gate\.docs\.join/, /lines\.push\(baselineManifest\)/, /lines\.push\(`- \$\{d\.strategy\}/],
     mustContain: ["fence('GATE_DOCS'", "fence('BASELINE_MANIFEST'", "fence('PRIOR_DEFEATS'"],
   },
@@ -175,8 +175,8 @@ const UNGUARDED_REVIEWED = [
     reason: 'sends only; imports buildJudgePrompt from packages/review-calibration/lib/judge.mjs, which is GUARDED above.' },
   { file: 'packages/premortem/lib/run.mjs',
     reason: 'sends only; the prompt is built by packages/premortem/lib/prompt.mjs, which is GUARDED above (#1010).' },
-  { file: 'packages/consensus-fix/bin/consensus-fix.mjs',
-    reason: 'sends only; the prompt is built by packages/consensus-fix/lib/prompt.mjs, which is GUARDED above (#1010).' },
+  { file: 'packages/prosecute/bin/consensus-fix.mjs',
+    reason: 'sends only; the prompt is built by packages/prosecute/lib/consensus-fix/prompt.mjs, which is GUARDED above (#1010).' },
   ...['claude-code', 'copilot', 'cursor', 'gemini', 'pi'].map((a) => ({
     file: `packages/fleet/lib/adapters/${a}.mjs`,
     reason: 'sends only; the prompt is the charter built by packages/fleet/lib/charters.mjs, which is GUARDED above.',

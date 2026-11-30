@@ -15,25 +15,22 @@ body:
       label: Package
       description: Which tool is affected?
       options:
-        - "@adlc/behavior-diff"
+        - "@adlc/cli"
         - "@adlc/coldstart"
-        - "@adlc/consensus-fix"
         - "@adlc/core"
         - "@adlc/flail-detector"
-        - "@adlc/gate-fuzzing"
         - "@adlc/gate-manifest"
         - "@adlc/hollow-test"
         - "@adlc/lesson-foundry"
         - "@adlc/merge-forecast"
-        - "@adlc/model-ratchet"
         - "@adlc/model-router"
         - "@adlc/parallax"
         - "@adlc/preflight"
         - "@adlc/premortem"
+        - "@adlc/prosecute"
         - "@adlc/rails-guard"
         - "@adlc/rejection-mining"
         - "@adlc/review-calibration"
-        - "@adlc/skill-rot"
         - "@adlc/spec-lint"
         - "Other / not sure"
     validations:

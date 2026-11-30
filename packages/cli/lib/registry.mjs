@@ -32,7 +32,7 @@ export const GROUPS = [
       { name: 'build-gate', packageName: '@adlc/build-gate', summary: 'Deny starting a high-risk ticket build in a degraded (context-rot) session unless audited.' },
       { name: 'handoff', packageName: '@adlc/context-handoff', summary: 'Operator CLI for context-rot handoff — write/resume/bypass/repair/unlock final checkpoints and deny markers.' },
       { name: 'flail-detector', packageName: '@adlc/flail-detector', summary: 'Detect repeated errors, scope violations, edit churn, and oversized logs.' },
-      { name: 'consensus-fix', packageName: '@adlc/consensus-fix', summary: 'Fan out candidate fixes and select the gated consensus winner.' },
+      { name: 'consensus-fix', packageName: '@adlc/prosecute', binName: 'consensus-fix', summary: 'Fan out candidate fixes and select the gated consensus winner.' },
       { name: 'fleet', packageName: '@adlc/fleet', binName: 'adlc-fleet', summary: 'Orchestrate parallel ticket execution — dispatch ready tickets to sandboxed workers, gate, prosecute, and merge to an integration branch.' },
       { name: 'autopilot', packageName: '@adlc/autopilot', binName: 'adlc-autopilot', summary: 'Quota-gated local issue-to-PR loop — pick a GitHub issue, shape a ticket, dispatch one sandboxed fleet run, gate, attest and open the PR (P6 stays human).' },
     ],
@@ -40,15 +40,15 @@ export const GROUPS = [
   {
     title: 'Review evidence and calibration',
     tools: [
-      { name: 'behavior-diff', packageName: '@adlc/behavior-diff', summary: 'Capture and compare HTTP/API behavior snapshots for the P6 human gate.' },
+      { name: 'behavior-diff', packageName: '@adlc/hollow-test', binName: 'behavior-diff', summary: 'Capture and compare HTTP/API behavior snapshots for the P6 human gate.' },
       { name: 'gate-manifest', packageName: '@adlc/gate-manifest', summary: 'Record, verify, show, and attest append-only gate evidence.' },
       { name: 'spend', packageName: '@adlc/gate-manifest', binName: 'adlc-spend', summary: 'Aggregate recorded token usage into per-phase spend, the barbell shape, and the §6 diagnostics.' },
       { name: 'hollow-test', packageName: '@adlc/hollow-test', summary: 'Mutate changed code to find tests that pass without testing behavior.' },
       { name: 'prosecute', packageName: '@adlc/prosecute', binName: 'adlc-prosecute', summary: 'Record ticket- and revision-bound P5 prosecution evidence.' },
       { name: 'review-calibration', packageName: '@adlc/review-calibration', summary: 'Measure reviewer recall by scoring whether review catches mutants.' },
-      { name: 'model-ratchet', packageName: '@adlc/model-ratchet', summary: 'Identify hot files for re-prosecution after model or repo drift.' },
-      { name: 'gate-fuzzing', packageName: '@adlc/gate-fuzzing', summary: 'Run hostile candidates against gate suites to find defeats.' },
-      { name: 'decision', packageName: '@adlc/decision-layer', binName: 'adlc-decision', summary: 'Ask a typed classifier versioned questions about a change and record the answers (shadow mode: never changes an outcome).' },
+      { name: 'model-ratchet', packageName: '@adlc/prosecute', binName: 'model-ratchet', summary: 'Identify hot files for re-prosecution after model or repo drift.' },
+      { name: 'gate-fuzzing', packageName: '@adlc/hollow-test', binName: 'gate-fuzzing', summary: 'Run hostile candidates against gate suites to find defeats.' },
+      { name: 'decision', packageName: '@adlc/prosecute', binName: 'adlc-decision', summary: 'Ask a typed classifier versioned questions about a change and record the answers (shadow mode: never changes an outcome).' },
       { name: 'review', packageName: 'adversarial-review', packageSpec: 'adversarial-review@^2.6.0', external: true, summary: 'Run the model-judged adversarial review (via `npx adversarial-review@^2.6.0`) that `prosecute` records evidence for.' },
     ],
   },
@@ -57,7 +57,7 @@ export const GROUPS = [
     tools: [
       { name: 'lesson-foundry', packageName: '@adlc/lesson-foundry', summary: 'Mine repeated findings into deterministic defenses.' },
       { name: 'rejection-mining', packageName: '@adlc/rejection-mining', summary: 'Mine review rejections into reusable review lenses.' },
-      { name: 'skill-rot', packageName: '@adlc/skill-rot', summary: 'Check skill files for stale validation metadata and stamp freshness.' },
+      { name: 'skill-rot', packageName: '@adlc/lesson-foundry', binName: 'skill-rot', summary: 'Check skill files for stale validation metadata and stamp freshness.' },
     ],
   },
   {

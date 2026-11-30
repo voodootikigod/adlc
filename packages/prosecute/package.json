@@ -22,11 +22,17 @@
     "gate"
   ],
   "bin": {
-    "adlc-prosecute": "./bin/adlc-prosecute.mjs"
+    "adlc-prosecute": "./bin/adlc-prosecute.mjs",
+    "consensus-fix": "./bin/consensus-fix.mjs",
+    "adlc-decision": "./bin/adlc-decision.mjs",
+    "model-ratchet": "./bin/model-ratchet.mjs"
   },
   "files": [
     "bin/",
     "lib/",
+    "docs/",
+    "packs/",
+    "schemas/",
     "README.md",
     "LICENSE"
   ],
@@ -36,7 +42,7 @@
     "@adlc/tickets": "1.13.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs test/*/*.test.mjs"
   },
   "engines": {
     "node": ">=18"

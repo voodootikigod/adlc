@@ -57,7 +57,7 @@ them" half:
 | E4 | **Context rot has an inverse** — a *fresh* context is genuinely unbiased by the construction history | Fresh-context review is only valuable because contexts contaminate. This is why creator/critic works at all — and why the critic must never share the creator's context |
 | E5 | **Cost asymmetry** — exploration, review, and rewriting approach free relative to human time | Move expensive activities (architecture review, dedup analysis, exhaustive review passes) from the front of the lifecycle to the back, where they have full information |
 | E6 | **Cross-family prior independence** — distinct model families (Anthropic, OpenAI, Google, open-weight) have orthogonal training data, architectures, and inductive biases | Multi-model adversarial quorum. Running independent reviewers across two distinct provider families catches subtle deny-path bypasses that any single family consistently misses |
-| E7 | **Calibrated fast decision heads over deterministic feature vectors** — specialized, lightweight model heads evaluate structured AST, diff, and execution metrics with high speed and consistency | Fast probabilistic triage and risk scoring via `@adlc/decision-layer`, strictly bounded by `NEVER_DELEGATE_INVARIANTS` (probabilistic heads may advise or route, but invariant gates retain absolute veto authority) |
+| E7 | **Calibrated fast decision heads over deterministic feature vectors** — specialized, lightweight model heads evaluate structured AST, diff, and execution metrics with high speed and consistency | Fast probabilistic triage and risk scoring via `adlc decision` (in `@adlc/prosecute`), strictly bounded by `NEVER_DELEGATE_INVARIANTS` (probabilistic heads may advise or route, but invariant gates retain absolute veto authority) |
 | E8 | **Deterministic horizontal release audits** — merged artifacts are static, enabling whole-repo mechanical inspection without generative drift | Post-integration release audits (`adlc release-audit`, ADR 0011) verify package closures, rail freeze across all tickets, and supply-chain integrity deterministically before publishing |
 
 ---
@@ -940,11 +940,11 @@ cheap tier — which is really a P3 finding wearing a routing costume: the
 ticket isn't railed enough to build cheaply, and that's worth knowing before
 spending either way.
 
-**Supply routing and fast decision heads** (`@adlc/quartermaster`, `@adlc/decision-layer`):
+**Supply routing and fast decision heads** (`@adlc/quartermaster`, `adlc decision` in `@adlc/prosecute`):
 Model routing maps abstract tiers (`cheap`/`mid`/`frontier`) to concrete operational channels
 via an operator-local registry (`quartermaster.json`), balancing subscription, metered API,
 and gateway transports while enforcing gateway discounting. To accelerate routing without
-burning tokens, fast calibrated probabilistic decision heads (`@adlc/decision-layer`,
+burning tokens, fast calibrated probabilistic decision heads (`adlc decision` in `@adlc/prosecute`,
 exploiting E7) evaluate structured deterministic feature vectors (AST, diff statistics,
 and file classifications), strictly bounded by `NEVER_DELEGATE_INVARIANTS` so that
 probabilistic classifications can never override hard invariant gates.

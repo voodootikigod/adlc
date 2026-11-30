@@ -268,3 +268,29 @@ test('SEGMENTS includes hook-bundle drift check command', () => {
   assert.ok(hookDrift, 'expected hook-bundle drift segment');
   assert.equal(hookDrift[1], 'node scripts/build-hooks.mjs --check');
 });
+
+test('packageSegments discovers nested test/<subtool>/*.test.mjs globs and skips non-test subdirs', () => {
+  const tree = {
+    packages: [{ name: 'prosecute', isDirectory: () => true }],
+    'packages/prosecute/test': [
+      { name: 'prosecute.test.mjs', isDirectory: () => false },
+      { name: 'decision-layer', isDirectory: () => true },
+      { name: 'helpers', isDirectory: () => true },
+    ],
+    'packages/prosecute/test/decision-layer': ['pack.test.mjs', 'README.md'],
+    'packages/prosecute/test/helpers': ['fixtures.mjs'],
+  };
+  const segs = packageSegments({
+    existsSync: (p) => p === 'packages/prosecute/test',
+    readdirSync: (p, opts) => {
+      const val = tree[p];
+      if (!val) throw new Error(`ENOENT: ${p}`);
+      if (p === 'packages/prosecute/test' && !opts?.withFileTypes) return val.map((e) => e.name);
+      return val;
+    },
+  });
+  assert.deepEqual(segs, [
+    ['packages/prosecute', 'node --test packages/prosecute/test/*.test.mjs'],
+    ['packages/prosecute/decision-layer', 'node --test packages/prosecute/test/decision-layer/*.test.mjs'],
+  ]);
+});

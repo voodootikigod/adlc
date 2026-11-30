@@ -214,6 +214,21 @@ test('testTargetFor maps plugins/<x>/hooks|lib|agents|mcp and unions with plugin
   );
 });
 
+test('testTargetFor includes nested packages/<pkg>/test/<subtool>/*.test.mjs globs and skips non-test subdirs', () => {
+  const root = fixtureRoot(
+    ['packages/prosecute/test/decision-layer', 'packages/prosecute/test/helpers'],
+    [
+      'packages/prosecute/test/prosecute.test.mjs',
+      'packages/prosecute/test/decision-layer/pack.test.mjs',
+      'packages/prosecute/test/helpers/fixtures.mjs',
+    ],
+  );
+  assert.equal(
+    testTargetFor('packages/prosecute/lib/decision-layer/pack.mjs', root),
+    'packages/prosecute/test/*.test.mjs packages/prosecute/test/decision-layer/*.test.mjs',
+  );
+});
+
 test('testTargetFor maps top-level plugins/<x>/ source to its test directory glob or null', () => {
   const withTest = fixtureRoot(['plugins/adlc-cursor/test']);
   assert.equal(testTargetFor('plugins/adlc-cursor/rails-checker.mjs', withTest), 'plugins/adlc-cursor/test/*.test.mjs');
@@ -315,7 +330,7 @@ test('testTargetFor maps a nested scripts/ source only when its basename is uniq
 test('testTargetFor defaults root to ROOT when omitted', () => {
   assert.equal(
     testTargetFor('packages/hollow-test/lib/gate-plan.mjs'),
-    'packages/hollow-test/test/*.test.mjs',
+    'packages/hollow-test/test/*.test.mjs packages/hollow-test/test/behavior-diff/*.test.mjs packages/hollow-test/test/gate-fuzzing/*.test.mjs',
   );
 });
 
@@ -379,7 +394,10 @@ test('classify falls back to the slow path when any eligible file is unmapped an
 test('classify defaults root to ROOT and covers gate-plan.mjs and mutation-gate.mjs on the fast path', () => {
   const planDecision = classify(['packages/hollow-test/lib/gate-plan.mjs'], 12);
   assert.equal(planDecision.kind, 'fast');
-  assert.equal(planDecision.testCmd, 'node --test packages/hollow-test/test/*.test.mjs');
+  assert.equal(
+    planDecision.testCmd,
+    'node --test packages/hollow-test/test/*.test.mjs packages/hollow-test/test/behavior-diff/*.test.mjs packages/hollow-test/test/gate-fuzzing/*.test.mjs',
+  );
 
   const scriptDecision = classify(['scripts/mutation-gate.mjs'], 12);
   assert.equal(scriptDecision.kind, 'fast');

@@ -250,20 +250,26 @@ test('LLM_BACKED_GATES equals EXACTLY the gates implementing --prompt-only (two-
   // BOTH ways: a member must implement the flag, and a gate that grows the
   // flag later must be added to the set (drift fails this test, not runtime).
   const { readdirSync, readFileSync: rf, existsSync } = await import('node:fs');
+  const { TOOLS } = await import('../../../packages/cli/lib/registry.mjs');
+  const byName = new Map(TOOLS.map((t) => [t.name, t]));
   const pkgRoot = new URL('../../../packages/', import.meta.url).pathname;
   for (const gate of GATE_BINS) {
-    const dir = join(pkgRoot, gate);
-    assert.ok(existsSync(dir), `packages/${gate} exists`);
+    const tool = byName.get(gate);
+    const hostPkg = tool ? tool.packageName.replace('@adlc/', '') : gate;
+    const dir = join(pkgRoot, hostPkg);
+    assert.ok(existsSync(dir), `packages/${hostPkg} exists for gate ${gate}`);
     const sources = [];
-    for (const sub of ['bin', 'lib']) {
-      const d = join(dir, sub);
-      if (!existsSync(d)) continue;
-      for (const f of readdirSync(d)) if (f.endsWith('.mjs')) sources.push(rf(join(d, f), 'utf8'));
+    const binFile = join(dir, 'bin', `${tool?.binName ?? gate}.mjs`);
+    assert.ok(existsSync(binFile), `${binFile} exists for gate ${gate}`);
+    sources.push(rf(binFile, 'utf8'));
+    const libDir = hostPkg === gate ? join(dir, 'lib') : join(dir, 'lib', gate);
+    if (existsSync(libDir)) {
+      for (const f of readdirSync(libDir)) if (f.endsWith('.mjs')) sources.push(rf(join(libDir, f), 'utf8'));
     }
     const implementsPromptOnly = sources.some((s) => s.includes('prompt-only'));
     assert.equal(
       LLM_BACKED_GATES.has(gate), implementsPromptOnly,
-      `packages/${gate}: prompt-only support (${implementsPromptOnly}) must match LLM_BACKED_GATES membership (${LLM_BACKED_GATES.has(gate)})`,
+      `packages/${hostPkg} (${gate}): prompt-only support (${implementsPromptOnly}) must match LLM_BACKED_GATES membership (${LLM_BACKED_GATES.has(gate)})`,
     );
   }
 });

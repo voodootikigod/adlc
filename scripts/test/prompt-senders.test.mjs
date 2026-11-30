@@ -48,7 +48,7 @@ test('unrelated source does not count', () => {
 });
 
 test('the repo walk finds the dynamic-import sender in gate-fuzzing', () => {
-  assert.ok(promptSendingModules(REPO_ROOT).includes('packages/gate-fuzzing/lib/fan.mjs'));
+  assert.ok(promptSendingModules(REPO_ROOT).includes('packages/hollow-test/lib/gate-fuzzing/fan.mjs'));
 });
 
 test('the repo walk descends into nested lib directories', () => {
