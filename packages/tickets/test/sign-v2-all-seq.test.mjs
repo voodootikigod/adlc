@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { gitRepo } from '@adlc/core/test-kit';
 import { recordTicketEvidence } from '../lib/evidence.mjs';
 import { canonicalEntryBytes, entrySigValid, verifyManifestForest } from '../lib/manifest-primitives.mjs';
-import { migrateManifestEvidence } from '../../ticket-sync/lib/reassign.mjs';
+import { migrateManifestEvidence } from '../../fleet/lib/ticket-sync/reassign.mjs';
 
 test('recordTicketEvidence signs all newly written segmented entries (seq 1 and seq >= 2) with sigVersion: 2', (t) => {
   const KEY = 'universal-signv2-key';

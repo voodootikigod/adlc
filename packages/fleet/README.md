@@ -188,7 +188,7 @@ end-to-end behavior per harness should be verified against the installed CLI.
 
 When an operator-local channel registry exists, it — not `--adapter`/`--model` —
 decides the `{adapter, model, transport}` for **each ticket**, routed by
-[`@adlc/quartermaster`](../quartermaster) from the ticket's category and CPM
+[quartermaster](./docs/quartermaster.md) from the ticket's category and CPM
 float. The layer engages when `ADLC_QUARTERMASTER_REGISTRY` is set or
 `$XDG_CONFIG_HOME/adlc/quartermaster.json` exists; with neither, fleet behaves
 exactly as documented above.
