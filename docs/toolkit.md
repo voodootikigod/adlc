@@ -13,18 +13,18 @@ through the stable `adlc <tool>` dispatcher.
 | Outer loop / Quota gate | Can an autonomous batch start without hitting subscription quota cliffs? | [`adlc autopilot`](../packages/autopilot/README.md) (ADR-0016: 50% quota start-gate) |
 | Cockpit / Observability | How can an operator supervise parallel sessions across worktrees? | `adlc-herdr` (cockpit) |
 | Supply routing | Which transport channel and model provider should serve this tier? | [`adlc quartermaster`](../packages/quartermaster/README.md) (channel registry) |
-| Triage / Fast classification | What is the probabilistic risk score and feature classification of this diff? | [`adlc decision`](../packages/decision-layer/README.md) (bounded by `NEVER_DELEGATE_INVARIANTS`) |
+| Triage / Fast classification | What is the probabilistic risk score and feature classification of this diff? | [`adlc decision`](../packages/prosecute/docs/decision-layer.md) (bounded by `NEVER_DELEGATE_INVARIANTS`) |
 | D2 Phase 0 | Is the workspace ready for fan-out? | [`adlc preflight`](../packages/preflight/README.md) |
 | P1 / C1-C2 | Is the spec testable and stress-tested? | [`adlc spec-lint`](../packages/spec-lint/README.md), [`adlc premortem`](../packages/premortem/README.md), [`adlc parallax`](../packages/parallax/README.md) |
 | P2 / C3 | Can an agent execute this ticket without guessing? | [`adlc coldstart`](../packages/coldstart/README.md), [`adlc merge-forecast`](../packages/merge-forecast/README.md), [`adlc model-router`](../packages/model-router/README.md) |
 | P3-P4 / C5-C6 | Are frozen rails protected, and is an agent flailing? | [`adlc rails-guard`](../packages/rails-guard/README.md), [`adlc flail-detector`](../packages/flail-detector/README.md) |
 | P3→P4 / C13 | Is it safe to START a high-risk ticket's build in THIS session? | [`adlc build-gate`](../packages/build-gate/README.md) |
 | P4 Orchestration | How are parallel builds isolated between orchestrator and model planes? | [`adlc fleet`](../packages/fleet/README.md) |
-| P4 / C7 | Can diverse candidates resolve a hard failing test without breaking rails? | [`adlc consensus-fix`](../packages/consensus-fix/README.md) |
-| P5-P6 / C14 | Did prosecution dry out, did behavior change, and can a human review the evidence? | `adlc review` (runs the model review — see [seam note](#p5-recorder-vs-reviewer-seam)), [`adlc prosecute`](../packages/prosecute/README.md) (records its evidence — it runs no model review itself), [`adlc behavior-diff`](../packages/behavior-diff/README.md), [`adlc gate-manifest`](../packages/gate-manifest/README.md), [`adlc hollow-test`](../packages/hollow-test/README.md) |
-| C12 / maintenance | What must be re-prosecuted after model or repo drift? | [`adlc model-ratchet`](../packages/model-ratchet/README.md), [`adlc review-calibration`](../packages/review-calibration/README.md), [`adlc skill-rot`](../packages/skill-rot/README.md), [`adlc ticket-prune`](../packages/ticket-prune/README.md) |
+| P4 / C7 | Can diverse candidates resolve a hard failing test without breaking rails? | [`adlc consensus-fix`](../packages/prosecute/docs/consensus-fix.md) |
+| P5-P6 / C14 | Did prosecution dry out, did behavior change, and can a human review the evidence? | `adlc review` (runs the model review — see [seam note](#p5-recorder-vs-reviewer-seam)), [`adlc prosecute`](../packages/prosecute/README.md) (records its evidence — it runs no model review itself), [`adlc behavior-diff`](../packages/hollow-test/docs/behavior-diff.md), [`adlc gate-manifest`](../packages/gate-manifest/README.md), [`adlc hollow-test`](../packages/hollow-test/README.md) |
+| C12 / maintenance | What must be re-prosecuted after model or repo drift? | [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md), [`adlc review-calibration`](../packages/review-calibration/README.md), [`adlc skill-rot`](../packages/lesson-foundry/docs/skill-rot.md), [`adlc ticket-prune`](../packages/ticket-prune/README.md) |
 | P7 | Which repeated findings should become deterministic defenses? | [`adlc lesson-foundry`](../packages/lesson-foundry/README.md), [`adlc rejection-mining`](../packages/rejection-mining/README.md) |
-| Continuous calibration | Can hostile candidates defeat the gates? | [`adlc gate-fuzzing`](../packages/gate-fuzzing/README.md) |
+| Continuous calibration | Can hostile candidates defeat the gates? | [`adlc gate-fuzzing`](../packages/hollow-test/docs/gate-fuzzing.md) |
 | Continuous / §6 | What is the recorded token spend shape, and does it match the barbell? | [`adlc spend`](../packages/gate-manifest/README.md) |
 
 ## Version requirements
@@ -80,18 +80,18 @@ statement.
    In automated fleet operations, [`@adlc/quartermaster`](../packages/quartermaster/README.md) resolves
    those tiers into concrete transport channels, [`@adlc/autopilot`](../packages/autopilot/README.md)
    enforces the 50% subscription quota start-gate (`five_hour < 50 && seven_day < 50`), and
-   [`@adlc/decision-layer`](../packages/decision-layer/README.md) provides fast feature triage heads
+   [`adlc decision`](../packages/prosecute/docs/decision-layer.md) provides fast feature triage heads
    bounded by `NEVER_DELEGATE_INVARIANTS`.
 4. During implementation, use [`adlc rails-guard`](../packages/rails-guard/README.md) for frozen-test and suppression controls,
    [`adlc build-gate`](../packages/build-gate/README.md) to deny starting a high-risk ticket's build in a degraded
    session, and [`adlc flail-detector`](../packages/flail-detector/README.md) to catch repeated error loops, scope drift, churn,
    or oversized logs.
-5. For hard failing tests, use [`adlc consensus-fix`](../packages/consensus-fix/README.md) to fan out independent candidate repairs
+5. For hard failing tests, use [`adlc consensus-fix`](../packages/prosecute/docs/consensus-fix.md) to fan out independent candidate repairs
    and select a gated consensus winner.
 6. Before review, use [`adlc hollow-test`](../packages/hollow-test/README.md) to prove tests are load-bearing. Run the actual
    model-judged review with [`adlc review`](#p5-recorder-vs-reviewer-seam) (passthrough to `npx adversarial-review`), then
    record its normalized output with [`adlc prosecute`](../packages/prosecute/README.md) — prosecute runs no model review of its
-   own, it only records that one already happened and reached two dry passes. Use [`adlc behavior-diff`](../packages/behavior-diff/README.md)
+   own, it only records that one already happened and reached two dry passes. Use [`adlc behavior-diff`](../packages/hollow-test/docs/behavior-diff.md)
    and [`adlc gate-manifest`](../packages/gate-manifest/README.md) so behavior changes are visible and gate evidence is recorded.
    For **high-blast-radius** changes
    (trust boundary, deny path, auth, secrets, data-loss, schema/migration, CI/CD), run the
@@ -119,8 +119,8 @@ statement.
    that generalize past one site graduate out of the local `.adlc/lessons/` staging
    area into [`docs/review-lenses/`](./review-lenses/) — e.g.
    [text-scanning gates](./review-lenses/text-scanning-gates.md).
-8. On a schedule or after model changes, use [`adlc model-ratchet`](../packages/model-ratchet/README.md), [`adlc review-calibration`](../packages/review-calibration/README.md),
-   [`adlc skill-rot`](../packages/skill-rot/README.md), [`adlc ticket-prune`](../packages/ticket-prune/README.md), and [`adlc gate-fuzzing`](../packages/gate-fuzzing/README.md) to re-check assumptions that can decay over time.
+8. On a schedule or after model changes, use [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md), [`adlc review-calibration`](../packages/review-calibration/README.md),
+   [`adlc skill-rot`](../packages/lesson-foundry/docs/skill-rot.md), [`adlc ticket-prune`](../packages/ticket-prune/README.md), and [`adlc gate-fuzzing`](../packages/hollow-test/docs/gate-fuzzing.md) to re-check assumptions that can decay over time.
 
 ## Evidence conventions
 
