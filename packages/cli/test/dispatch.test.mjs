@@ -108,7 +108,6 @@ test('umbrella package declares both local ticket and external-sync dispatch tar
   assert.equal(pkg.dependencies['@adlc/tickets'], pkg.version);
   assert.equal(pkg.dependencies['@adlc/fleet'], pkg.version);
   assert.equal(pkg.dependencies['@adlc/init'], pkg.version);
-  assert.equal(pkg.dependencies['@adlc/fleet'], pkg.version);
 });
 
 // A workspace checkout resolves every package through the hoisted node_modules, so a
@@ -599,4 +598,10 @@ test('renderHelp and README document adlc mcp-server and carve out review npx pa
   assert.match(readme, /not package-local/i);
   const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'));
   assert.equal(pkg.exports?.['./lib/mcp-server.mjs'], './lib/mcp-server.mjs');
+});
+
+test('adlc ticket pull/push/sync/doctor delegates to @adlc/fleet adlc-ticket-sync bin', () => {
+  const run = runAdlc(['ticket', 'pull', '--help']);
+  assert.equal(run.code, 0, `adlc ticket pull --help exited ${run.code}\n${run.stderr}`);
+  assert.match(run.stdout, /usage: adlc ticket <pull\|push\|sync\|doctor>/);
 });
