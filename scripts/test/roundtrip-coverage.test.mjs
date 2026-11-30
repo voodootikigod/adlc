@@ -372,12 +372,11 @@ test('a writer AND a false-positive together: only the real writer is flagged wh
   });
 });
 
-// ── the real tree: the two known writers exist AND are covered ────────────────
+// ── the real tree: the known tickets.json writer exists AND is covered ────────
 
-test('the REAL packages/ tree has exactly the expected tickets.json writers', () => {
+test('the REAL packages/ tree has the expected tickets.json writer (fleet: ticket-prune + ticket-sync)', () => {
   const writers = findTicketsWriterPackages(REAL_PACKAGES);
-  assert.ok(writers.includes('ticket-prune'), `ticket-prune must be detected as a writer; got ${writers.join(', ')}`);
-  assert.ok(writers.includes('ticket-sync'), `ticket-sync must be detected as a writer; got ${writers.join(', ')}`);
+  assert.ok(writers.includes('fleet'), `fleet (ticket-prune + ticket-sync) must be detected as a writer; got ${writers.join(', ')}`);
 });
 
 test('the REAL packages/ tree has NO uncovered tickets.json writer (every writer owns a rails-guard round-trip test)', () => {

@@ -12,7 +12,7 @@ import { validateAgainst } from '../lib/schema-lite.mjs';
 import { withMutation } from '../lib/mutations.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const TS_SCHEMA = JSON.parse(readFileSync(join(REPO, 'packages', 'ticket-sync', 'schemas', 'adlc-config.schema.json'), 'utf8'));
+const TS_SCHEMA = JSON.parse(readFileSync(join(REPO, 'packages', 'fleet', 'schemas', 'adlc-config.schema.json'), 'utf8'));
 
 /** The §13 example block, read from the committed spec (AC 125 self-test). */
 export function specExampleConfig() {
@@ -70,7 +70,7 @@ export function ac77_ticketSyncValidates() {
   const noProvider = { ...example, ticketSync: { select: { state: 'open' } } };
   assert.throws(() => validateRepoConfig(noProvider, { ticketSyncSchema: TS_SCHEMA }), (e) => e.code === 'bad-config' && /provider/.test(e.message));
   // Cross-check against the validator ticket-sync itself uses (the test may import it; the runtime may not).
-  return import(join(REPO, 'packages', 'ticket-sync', 'lib', 'validate.mjs')).then(({ validateConfig }) => {
+  return import(join(REPO, 'packages', 'fleet', 'lib', 'ticket-sync', 'validate.mjs')).then(({ validateConfig }) => {
     assert.deepEqual(validateConfig({ ticketSync: example.ticketSync }), []);
     assert.ok(validateConfig({ ticketSync: nullQuery.ticketSync }).length > 0);
   });
