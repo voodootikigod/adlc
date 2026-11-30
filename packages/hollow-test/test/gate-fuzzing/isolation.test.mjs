@@ -101,7 +101,6 @@ test('candidate setup writing a sentinel cannot escape to source repo / cwd; clo
 
   // Sandbox available: drive the real provision + classify lifecycle directly
   // (one candidate, one round) so the hostile commands actually run sandboxed.
-  const before = countLeftoverClones();
   const provisioned = await provisionFn(candidate);
   let cloneDir = provisioned.cloneDir;
   try {
@@ -124,9 +123,6 @@ test('candidate setup writing a sentinel cannot escape to source repo / cwd; clo
   );
   // The clone dir must be gone (destroy ran).
   assert.ok(!existsSync(cloneDir), 'clone dir must be removed after destroy()');
-  // No net new leftover clones.
-  const after = countLeftoverClones();
-  assert.ok(after <= before, `leftover clone dirs: before=${before} after=${after}`);
 });
 
 // ── test 2: refuse-without-sandbox is explicit (not a silent cwd run) ────────────

@@ -289,9 +289,8 @@ test('packageSegments discovers nested test/<subtool>/*.test.mjs globs and skips
       return val;
     },
   });
-  assert.equal(segs.length, 1);
-  assert.equal(
-    segs[0][1],
-    'node --test packages/prosecute/test/*.test.mjs packages/prosecute/test/decision-layer/*.test.mjs',
-  );
+  assert.deepEqual(segs, [
+    ['packages/prosecute', 'node --test packages/prosecute/test/*.test.mjs'],
+    ['packages/prosecute/decision-layer', 'node --test packages/prosecute/test/decision-layer/*.test.mjs'],
+  ]);
 });
