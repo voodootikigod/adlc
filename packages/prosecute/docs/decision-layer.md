@@ -1,4 +1,4 @@
-# @adlc/decision-layer
+# decision-layer (`@adlc/prosecute` / `adlc decision`)
 
 Opt-in **shadow** decision layer. Asks a typed probabilistic classifier a
 versioned question pack about a change and records the answers. In this version

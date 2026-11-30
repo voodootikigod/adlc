@@ -1,4 +1,4 @@
-# @adlc/consensus-fix
+# consensus-fix (`@adlc/prosecute`)
 
 N-version programming for failing tests. Fan N independent LLM completions at the same broken test, evaluate each candidate, group survivors by agreement, and recommend the smallest fix from the largest consensus group.
 

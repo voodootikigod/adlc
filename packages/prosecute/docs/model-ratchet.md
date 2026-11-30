@@ -1,4 +1,4 @@
-# @adlc/model-ratchet
+# model-ratchet (`@adlc/prosecute`)
 
 Scheduled re-prosecution of hot paths — **ADLC C12**.
 
