@@ -22,11 +22,13 @@
     "gate"
   ],
   "bin": {
-    "lesson-foundry": "./bin/lesson-foundry.mjs"
+    "lesson-foundry": "./bin/lesson-foundry.mjs",
+    "skill-rot": "./bin/skill-rot.mjs"
   },
   "files": [
     "bin/",
     "lib/",
+    "docs/",
     "README.md",
     "LICENSE"
   ],
@@ -34,7 +36,7 @@
     "@adlc/core": "1.13.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs test/*/*.test.mjs"
   },
   "engines": {
     "node": ">=18"

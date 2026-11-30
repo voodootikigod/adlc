@@ -159,7 +159,24 @@ export function packageSegments({ existsSync: exists = existsSync, readdirSync: 
             if (files.length > 0) return files.join(' ');
           } catch { /* fallback to glob in synthetic test fixtures */ }
         }
-        return `packages/${entry.name}/${dir}/*.test.mjs`;
+        const baseGlob = `packages/${entry.name}/${dir}/*.test.mjs`;
+        try {
+          const subGlobs = readDir(join('packages', entry.name, dir), { withFileTypes: true })
+            .filter((sub) => sub && typeof sub === 'object' && typeof sub.isDirectory === 'function' && sub.isDirectory())
+            .filter((sub) => {
+              try {
+                return readDir(join('packages', entry.name, dir, sub.name)).some(
+                  (f) => typeof f === 'string' && f.endsWith('.test.mjs'),
+                );
+              } catch {
+                return false;
+              }
+            })
+            .map((sub) => `packages/${entry.name}/${dir}/${sub.name}/*.test.mjs`)
+            .sort();
+          if (subGlobs.length > 0) return [baseGlob, ...subGlobs].join(' ');
+        } catch { /* fallback to base glob in synthetic test fixtures */ }
+        return baseGlob;
       });
       return [`packages/${entry.name}`, `node --test ${globs.join(' ')}`];
     });

@@ -22,11 +22,14 @@
     "gate"
   ],
   "bin": {
-    "hollow-test": "./bin/hollow-test.mjs"
+    "hollow-test": "./bin/hollow-test.mjs",
+    "behavior-diff": "./bin/behavior-diff.mjs",
+    "gate-fuzzing": "./bin/gate-fuzzing.mjs"
   },
   "files": [
     "bin/",
     "lib/",
+    "docs/",
     "README.md",
     "LICENSE"
   ],
@@ -34,7 +37,7 @@
     "@adlc/core": "1.13.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs test/*/*.test.mjs"
   },
   "engines": {
     "node": ">=18"

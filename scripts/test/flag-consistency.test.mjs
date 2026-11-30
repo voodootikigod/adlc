@@ -35,7 +35,7 @@ const PACKAGES = [
   },
   {
     name: 'consensus-fix',
-    bin: 'packages/consensus-fix/bin/consensus-fix.mjs',
+    bin: 'packages/prosecute/bin/consensus-fix.mjs',
     setup(dir) {
       const filePath = join(dir, 'target.mjs');
       writeFileSync(filePath, 'export const x = 1;\n');
@@ -44,7 +44,7 @@ const PACKAGES = [
   },
   {
     name: 'gate-fuzzing',
-    bin: 'packages/gate-fuzzing/bin/gate-fuzzing.mjs',
+    bin: 'packages/hollow-test/bin/gate-fuzzing.mjs',
     setup(dir) {
       const suitePath = join(dir, 'gate-suite.json');
       writeFileSync(suitePath, JSON.stringify({ gates: [{ name: 'example-gate', run: ['true'], claims: ['x'], surface: ['src/**'] }] }));
