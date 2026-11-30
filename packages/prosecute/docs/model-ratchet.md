@@ -22,7 +22,7 @@ When run from any subdirectory of a git repository, candidate files, churn metri
 ## Installation
 
 ```bash
-npm install -g @adlc/model-ratchet   # or use npx
+npm install -g @adlc/cli   # or use npx @adlc/cli model-ratchet
 ```
 
 ## Usage
@@ -162,7 +162,7 @@ jobs:
           node-version: '20'
       - name: Run model-ratchet
         run: |
-          npx @adlc/model-ratchet \
+          npx @adlc/cli model-ratchet \
             --top 10 \
             --review-cmd "node scripts/review-file.mjs {file}" \
             --json > ratchet-results.json
@@ -187,7 +187,7 @@ model-ratchet --top 20 --review-cmd "node scripts/review-file.mjs {file}" --json
 
 ```yaml
 - name: Print hot paths prosecution plan
-  run: npx @adlc/model-ratchet --top 10 --json
+  run: npx @adlc/cli model-ratchet --top 10 --json
 ```
 
 ## Core Gaps

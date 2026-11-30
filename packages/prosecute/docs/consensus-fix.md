@@ -28,7 +28,7 @@ consensus-fix --test-cmd "..." --files a.mjs,b.mjs [options]
 | `--n <int>` | `3` | Number of independent fix candidates to generate. Ignored when `--providers` is given (fan width becomes the number of providers named). |
 | `--tier cheap\|mid\|frontier` | `mid` | LLM tier to use for completions. |
 | `--provider <name>` | _(auto-detect)_ | Force a single provider (`anthropic\|openai\|gemini\|agy`) for the whole run, overriding `ADLC_PROVIDER` for this invocation only. Additive — omit it and single-provider auto-detect is unchanged. Mutually exclusive with `--providers`. |
-| `--providers <a,b,c>` | _(none)_ | Draw **one** candidate fix per named provider family instead of `--n` resamples of one auto-detected provider — cross-family diversity per [ADR-0007](../../docs/adr/0007-multimodel-adversarial-review.md). Each survivor records which provider produced it. Mutually exclusive with `--provider`. |
+| `--providers <a,b,c>` | _(none)_ | Draw **one** candidate fix per named provider family instead of `--n` resamples of one auto-detected provider — cross-family diversity per [ADR-0007](../../../docs/adr/0007-multimodel-adversarial-review.md). Each survivor records which provider produced it. Mutually exclusive with `--provider`. |
 | `--apply` | off | Write the winning fix. Default is dry-run (report only). |
 | `--allow-dirty` | off | Skip dirty-tree check. Useful in CI with staged-only changes. |
 | `--json` | off | Machine-readable output (JSON to stdout). |

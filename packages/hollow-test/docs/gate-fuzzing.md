@@ -36,7 +36,7 @@ gate-fuzzing [--suite <path>] [--n <int>] [--tier cheap|mid]
 | `--n <int>` | `6` | Fan width per round. Ignored when `--providers` is given (fan width becomes the number of providers named). |
 | `--tier cheap\|mid` | `mid` | Adversary tier (frontier rejected) |
 | `--provider <name>` | _(auto-detect)_ | Force a single provider (`anthropic\|openai\|gemini\|agy`) for every fan instance, overriding `ADLC_PROVIDER` for this invocation only. Additive — omit it and single-provider auto-detect is unchanged. Mutually exclusive with `--providers`. |
-| `--providers <a,b,c>` | _(none)_ | Fan mutation strategies across **distinct** named providers (one instance per provider) instead of `--n` resamples of one auto-detected provider — cross-family diversity per [ADR-0007](../../docs/adr/0007-multimodel-adversarial-review.md). Mutually exclusive with `--provider`. |
+| `--providers <a,b,c>` | _(none)_ | Fan mutation strategies across **distinct** named providers (one instance per provider) instead of `--n` resamples of one auto-detected provider — cross-family diversity per [ADR-0007](../../../docs/adr/0007-multimodel-adversarial-review.md). Mutually exclusive with `--provider`. |
 | `--max-rounds <int>` | `10` | Hard round ceiling |
 | `--dry-rounds <int>` | `3` | K consecutive dry rounds to stop |
 | `--token-budget <int>` | `200000` | Estimated token ceiling (chars/4) |
