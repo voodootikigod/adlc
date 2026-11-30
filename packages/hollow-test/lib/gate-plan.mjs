@@ -115,7 +115,15 @@ export function testTargetFor(file, root = ROOT) {
     const testDir = `packages/${m[1]}/test`;
     const cliTestDir = `packages/${m[1]}/cli-test`;
     const adapterTestDir = `packages/${m[1]}/adapter-test`;
-    if (existsSync(join(root, testDir))) globs.push(`${testDir}/*.test.mjs`);
+    if (existsSync(join(root, testDir))) {
+      globs.push(`${testDir}/*.test.mjs`);
+      for (const entry of readdirSync(join(root, testDir), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!entry.isDirectory()) continue;
+        if (readdirSync(join(root, testDir, entry.name)).some((f) => f.endsWith('.test.mjs'))) {
+          globs.push(`${testDir}/${entry.name}/*.test.mjs`);
+        }
+      }
+    }
     // CLI contract suites may live outside test/ so they do not match a frozen
     // `test/**/*.test.mjs` rail from an earlier ticket (T154 / context-handoff).
     if (existsSync(join(root, cliTestDir))) globs.push(`${cliTestDir}/*.test.mjs`);
