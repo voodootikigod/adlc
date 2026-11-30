@@ -141,10 +141,10 @@ External integration:
 
 - `init` (`@adlc/init`)
 - `ticket` (`@adlc/tickets`)
-- `@adlc/ticket-sync` — external-tracker sync; runs as its own
-  `adlc-ticket-sync` binary rather than an `adlc` subcommand
-- `@adlc/quartermaster` — operator-local channel registry consumed as a
-  library; it ships no binary
+- `ticket-sync` (inside `@adlc/fleet`) — external-tracker sync; runs via
+  `adlc ticket pull|push|sync` or the `adlc-ticket-sync` binary
+- `quartermaster` (inside `@adlc/fleet`) — operator-local channel registry
+  consumed internally by `@adlc/fleet`; it ships no binary
 
 Harness plugins (native integrations under `plugins/`, not `packages/` — they
 wire the gate toolkit into a specific agentic harness and delegate all rail /

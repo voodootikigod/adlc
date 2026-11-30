@@ -31,7 +31,7 @@ class is *derived* from `ticket.category` and `assignment.float`, and a
 caller-supplied label that disagrees with the derivation throws.
 
 ```js
-import { loadRegistry, routeJob, resolveRoute } from '@adlc/quartermaster';
+import { loadRegistry, routeJob, resolveRoute } from '../lib/quartermaster/index.mjs';
 
 const { registry, notices } = loadRegistry({ repoDir, adapters });
 const route = routeJob({ job: 'build.critical-path', assignment, ticket });

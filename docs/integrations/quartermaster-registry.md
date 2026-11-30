@@ -6,8 +6,8 @@
 > carries no registry, and a registry-shaped file found in a candidate tree is
 > ignored with a notice (§4, §10).
 
-Implemented by [`@adlc/quartermaster`](../../packages/quartermaster); consumed by
-`@adlc/fleet` (`packages/fleet/lib/quartermaster.mjs`).
+Implemented in [`packages/fleet/lib/quartermaster`](../../packages/fleet/lib/quartermaster)
+and consumed by `@adlc/fleet` (`packages/fleet/lib/quartermaster.mjs`).
 
 ## Where the file lives
 

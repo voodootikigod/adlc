@@ -31,7 +31,7 @@ export function renderHelp(version) {
 
   lines.push('');
   lines.push('Note: "ticket" routes local/store verbs to @adlc/tickets; pull/push/sync');
-  lines.push('      remain delegated to @adlc/ticket-sync.');
+  lines.push('      remain delegated to ticket-sync (@adlc/fleet).');
   lines.push('Note: "review" is a passthrough to `npx adversarial-review@^2.6.0`, an external');
   lines.push('      package (not a workspace tool). `prosecute` only records the P5');
   lines.push('      evidence a review like this one produces -- it does not review.');

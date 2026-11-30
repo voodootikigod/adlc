@@ -90,7 +90,7 @@ export function parseBlock(rawBody) {
   const version = Number(vMatch[1]);
   const key = keyMatch ? keyMatch[1] : null;
   if (version > SUPPORTED_BLOCK_VERSION) {
-    errors.push(`block version v=${version} (line ${lineOf(body, begin.index)}) is newer than supported (max ${SUPPORTED_BLOCK_VERSION}) — upgrade @adlc/ticket-sync`);
+    errors.push(`block version v=${version} (line ${lineOf(body, begin.index)}) is newer than supported (max ${SUPPORTED_BLOCK_VERSION}) — upgrade @adlc/fleet (or @adlc/cli)`);
     return fail();
   }
 
