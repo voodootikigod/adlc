@@ -470,8 +470,8 @@ export function dispatch(toolName, args, opts = {}) {
   const spawnFn = opts.spawnFn ?? spawn;
   const tool = getTool(toolName);
   if (toolName === 'ticket' && ['pull', 'push', 'sync', 'doctor'].includes(args[0])) {
-    const { bin, code } = resolvePackageBinDiagnostic('@adlc/ticket-sync', 'adlc-ticket-sync');
-    return runBin('@adlc/ticket-sync', bin, args, spawnFn, code);
+    const { bin, code } = resolvePackageBinDiagnostic('@adlc/fleet', 'adlc-ticket-sync');
+    return runBin('@adlc/fleet', bin, args, spawnFn, code);
   }
   if (tool?.external) {
     return runExternal(tool.packageName, tool.packageSpec ?? tool.packageName, args, spawnFn, opts.npxEnv);

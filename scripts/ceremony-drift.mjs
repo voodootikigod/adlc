@@ -28,7 +28,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { runTicketPrune } from '../packages/ticket-prune/lib/run.mjs';
+import { runTicketPrune } from '../packages/fleet/lib/ticket-prune/run.mjs';
 import { resolveActiveTicketId } from '../packages/tickets/lib/pointer.mjs';
 
 // The DURABLE identity of the managed issue. Labels can be stripped by hand; the

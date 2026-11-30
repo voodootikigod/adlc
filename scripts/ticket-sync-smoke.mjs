@@ -17,9 +17,9 @@
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeGhRunner } from '../packages/ticket-sync/lib/gh.mjs';
-import { githubProvider } from '../packages/ticket-sync/lib/providers/github.mjs';
-import { pull } from '../packages/ticket-sync/lib/pull.mjs';
+import { makeGhRunner } from '../packages/fleet/lib/ticket-sync/gh.mjs';
+import { githubProvider } from '../packages/fleet/lib/ticket-sync/providers/github.mjs';
+import { pull } from '../packages/fleet/lib/ticket-sync/pull.mjs';
 
 function fail(message) {
   console.error(`ticket-sync-smoke: ${message}`);

@@ -13,18 +13,18 @@ export const GROUPS = [
   {
     title: 'Spec and ticket shaping',
     tools: [
-      { name: 'parallax', packageName: '@adlc/parallax', summary: 'Fan out readers to expose spec ambiguity and route conflicts.' },
+      { name: 'parallax', packageName: '@adlc/fleet', binName: 'parallax', summary: 'Fan out readers to expose spec ambiguity and route conflicts.' },
       { name: 'spec-lint', packageName: '@adlc/spec-lint', summary: 'Gate specs for acceptance criteria that lack a verification method.' },
-      { name: 'premortem', packageName: '@adlc/premortem', summary: 'Stress-test an approved spec before implementation.' },
+      { name: 'premortem', packageName: '@adlc/fleet', binName: 'premortem', summary: 'Stress-test an approved spec before implementation.' },
       { name: 'coldstart', packageName: '@adlc/coldstart', summary: 'Check whether tickets are executable without agent guesswork.' },
-      { name: 'ticket-prune', packageName: '@adlc/ticket-prune', summary: 'Report and archive stale, already-shipped tickets out of tickets.json.' },
+      { name: 'ticket-prune', packageName: '@adlc/fleet', binName: 'ticket-prune', summary: 'Report and archive stale, already-shipped tickets out of tickets.json.' },
       { name: 'backlog-groom', packageName: '@adlc/backlog-groom', summary: 'Verify open issues against the code, then cluster and rank the backlog; --apply writes gated, floored conclusions.' },
     ],
   },
   {
     title: 'Execution supervision and rails',
     tools: [
-      { name: 'preflight', packageName: '@adlc/preflight', summary: 'Check baseline environment readiness before fan-out.' },
+      { name: 'preflight', packageName: '@adlc/fleet', binName: 'preflight', summary: 'Check baseline environment readiness before fan-out.' },
       { name: 'model-router', packageName: '@adlc/model-router', summary: 'Assign tickets to frontier, direct, or ladder model strategies.' },
       { name: 'merge-forecast', packageName: '@adlc/merge-forecast', summary: 'Estimate fan-out width, dependency pressure, and merge backpressure.' },
       { name: 'rails-guard', packageName: '@adlc/rails-guard', summary: 'Enforce frozen rails, declared suppressions, and manifest recording.' },

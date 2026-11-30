@@ -139,6 +139,10 @@ const ENFORCEMENT_PREFIXES = [
 const PRODUCER_PREFIXES = [
   'packages/ticket-prune/',
   'packages/ticket-sync/',
+  'packages/fleet/lib/ticket-prune/',
+  'packages/fleet/lib/ticket-sync/',
+  'packages/fleet/bin/ticket-prune.mjs',
+  'packages/fleet/bin/ticket-sync.mjs',
 ];
 
 function toPosix(file) {

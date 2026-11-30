@@ -10,7 +10,7 @@ import { loadPlan, activeTickets } from '../lib/plan.mjs';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 import { HARNESS_DEFAULT_ALIAS } from '../lib/adapters/_shared.mjs';
-import { HARNESS_DEFAULT_MODEL, REGISTRY_ENV } from '@adlc/quartermaster';
+import { HARNESS_DEFAULT_MODEL, REGISTRY_ENV } from '../lib/quartermaster/index.mjs';
 
 test('the default-model sentinel is the SAME string on both sides of the seam', () => {
   // quartermaster's validator exempts this value from the force rule; fleet's

@@ -17,7 +17,7 @@ tier to a concrete model. This document is that binding: recommended models per 
 per phase, for the major providers and for open-weight/local deployment.
 
 In the [5-layer operating stack](../ADLC.md#the-5-layer-operating-stack), abstract tiers
-are mapped to concrete operational channels by [`@adlc/quartermaster`](../packages/quartermaster/README.md)
+are mapped to concrete operational channels by [`@adlc/quartermaster`](../packages/fleet/docs/quartermaster.md)
 via an operator-local channel registry (`quartermaster.json`), balancing flat-rate
 subscriptions, metered APIs, and gateways with rate-window tracking and gateway
 discounting. Meanwhile, [`@adlc/autopilot`](../packages/autopilot/README.md) governs the
@@ -51,7 +51,7 @@ Two doctrine points shape everything below:
 | Phase | Tier | Why |
 | --- | --- | --- |
 | **P0 Triage** | cheap | Classification with low escaped-error cost — a mis-triaged ticket is caught by the lifecycle it's routed into. Route-by-risk logic itself is deterministic code. |
-| **P1 Interrogate** | **frontier** | The spec is the least-verified artifact in the system; a subtly wrong requirement poisons everything downstream. *"Do not economize in this phase"* (ADLC.md). [`parallax`](../packages/parallax/README.md) divergence readings can run on mid — the signal is disagreement between readings, not the brilliance of any one. |
+| **P1 Interrogate** | **frontier** | The spec is the least-verified artifact in the system; a subtly wrong requirement poisons everything downstream. *"Do not economize in this phase"* (ADLC.md). [`parallax`](../packages/fleet/docs/parallax.md) divergence readings can run on mid — the signal is disagreement between readings, not the brilliance of any one. |
 | **P2 Decompose** | **frontier** for contracts and boundaries; **cheap** as the gate probe | Interface contracts are frontier work for the same reason as specs. The [`coldstart`](../packages/coldstart/README.md) gate *deliberately* uses a cheap model as the probe: if a cheap model can enumerate what's missing from a ticket, the ticket is underspecified for the mid model that will build it. |
 | **P3 Rail** | mid | Tests, stubs, and contract skeletons authored from spec alone in fresh context. [`hollow-test`](../packages/hollow-test/README.md) catches weak rails deterministically, so frontier is unnecessary; go frontier only for contract-heavy rails on low-coverage surfaces. |
 | **P4 Build** | router-decided: **ladder cheap→mid** with float, **direct best-tier** on the critical path | This is [`model-router`](../packages/model-router/README.md)'s home turf. Float > 0 and rail density ≥ 0.5 → start cheap and ladder up on gate failure (escalation is regeneration, never rescue — F8). Float = 0 → skip the ladder, use the tier with the best first-pass rate from your manifest. Rail density below the floor → frontier, and treat it as a P3 finding. |

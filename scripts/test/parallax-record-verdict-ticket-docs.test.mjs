@@ -53,7 +53,7 @@ test('commandSnippets/unboundParallaxRecords flag an inline and a fenced unbound
 test('the guard premise holds: parallax refuses --record-verdict without --ticket', () => {
   const dir = mkdtempSync(join(tmpdir(), 'parallax-ticket-docs-'));
   try {
-    const r = spawnSync(process.execPath, [join(ROOT, 'packages/parallax/bin/parallax.mjs'),
+    const r = spawnSync(process.execPath, [join(ROOT, 'packages/fleet/bin/parallax.mjs'),
       '--request', 'Add login', '--prompt-only', '--record-verdict', 'v.txt'], { cwd: dir, encoding: 'utf8' });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /--record-verdict requires --ticket/);

@@ -17,8 +17,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { categoryWarning, renderCommandHelp, renderUsage, SYNC_CATEGORIES, TICKET_FIELDS } from '../../packages/tickets/lib/help.mjs';
 import { validateTicket } from '../../packages/tickets/lib/schema.mjs';
-import { CATEGORIES } from '../../packages/ticket-sync/lib/schema.mjs';
-import { orderLocalByDependency } from '../../packages/ticket-sync/lib/push.mjs';
+import { CATEGORIES } from '../../packages/fleet/lib/ticket-sync/schema.mjs';
+import { orderLocalByDependency } from '../../packages/fleet/lib/ticket-sync/push.mjs';
 import { generateTicketId, isGeneratedTicketId } from '../../packages/tickets/index.mjs';
 
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '../..');

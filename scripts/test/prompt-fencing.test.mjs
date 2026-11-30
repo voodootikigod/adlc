@@ -66,7 +66,7 @@ const GUARDED = [
     // parallax embeds ticket bodies and titles and --context file content, all
     // authored outside this repo's trust boundary (#707), and feeds the fan's
     // model-authored readings and answers back into a judge.
-    file: 'packages/parallax/lib/prompts.mjs',
+    file: 'packages/fleet/lib/parallax/prompts.mjs',
     mustNotMatch: [
       /\$\{ticket\.body\}/,
       /\$\{f\.content\}/,
@@ -102,7 +102,7 @@ const GUARDED = [
   },
   {
     // #1010: the whole spec file is the payload here.
-    file: 'packages/premortem/lib/prompt.mjs',
+    file: 'packages/fleet/lib/premortem/prompt.mjs',
     mustNotMatch: [/specContent\.trim\(\) \+\s*$/m],
     mustContain: ["fence('SPEC', specContent.trim()"],
   },
@@ -169,12 +169,12 @@ const promptSendingModules = () => sendersUnder(REPO_ROOT);
 const UNGUARDED_REVIEWED = [
   { file: 'packages/coldstart/lib/gate.mjs',
     reason: 'sends only; the prompt is built by packages/coldstart/lib/prompt.mjs, which is GUARDED above.' },
-  { file: 'packages/parallax/lib/modes.mjs',
-    reason: 'sends only; the prompt is built by packages/parallax/lib/prompts.mjs, which is GUARDED above.' },
+  { file: 'packages/fleet/lib/parallax/modes.mjs',
+    reason: 'sends only; the prompt is built by packages/fleet/lib/parallax/prompts.mjs, which is GUARDED above.' },
   { file: 'packages/review-calibration/bin/review-calibration.mjs',
     reason: 'sends only; imports buildJudgePrompt from packages/review-calibration/lib/judge.mjs, which is GUARDED above.' },
-  { file: 'packages/premortem/lib/run.mjs',
-    reason: 'sends only; the prompt is built by packages/premortem/lib/prompt.mjs, which is GUARDED above (#1010).' },
+  { file: 'packages/fleet/lib/premortem/run.mjs',
+    reason: 'sends only; the prompt is built by packages/fleet/lib/premortem/prompt.mjs, which is GUARDED above (#1010).' },
   { file: 'packages/prosecute/bin/consensus-fix.mjs',
     reason: 'sends only; the prompt is built by packages/prosecute/lib/consensus-fix/prompt.mjs, which is GUARDED above (#1010).' },
   ...['claude-code', 'copilot', 'cursor', 'gemini', 'pi'].map((a) => ({

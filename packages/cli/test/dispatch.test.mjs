@@ -73,7 +73,7 @@ test('resolves package-local tool bins without PATH lookup', () => {
   assert.match(resolveBin('spec-lint') ?? '', /packages\/spec-lint\/bin\/spec-lint\.mjs$/);
   assert.match(resolveBin('prosecute') ?? '', /packages\/prosecute\/bin\/adlc-prosecute\.mjs$/);
   assert.match(resolveBin('ticket') ?? '', /packages\/tickets\/bin\/adlc-tickets\.mjs$/);
-  assert.match(resolveBin('ticket-prune') ?? '', /packages\/ticket-prune\/bin\/ticket-prune\.mjs$/);
+  assert.match(resolveBin('ticket-prune') ?? '', /packages\/fleet\/bin\/ticket-prune\.mjs$/);
   assert.match(resolveBin('handoff') ?? '', /packages\/context-handoff\/bin\/handoff\.mjs$/);
   assert.match(resolveBin('init') ?? '', /packages\/init\/bin\/adlc-init\.mjs$/);
   // spend shares the gate-manifest package but resolves to its OWN bin entry
@@ -106,7 +106,7 @@ test('adlc spend end-to-end: records usage via gate-manifest, then aggregates it
 test('umbrella package declares both local ticket and external-sync dispatch targets', () => {
   const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'));
   assert.equal(pkg.dependencies['@adlc/tickets'], pkg.version);
-  assert.equal(pkg.dependencies['@adlc/ticket-sync'], pkg.version);
+  assert.equal(pkg.dependencies['@adlc/fleet'], pkg.version);
   assert.equal(pkg.dependencies['@adlc/init'], pkg.version);
   assert.equal(pkg.dependencies['@adlc/fleet'], pkg.version);
 });

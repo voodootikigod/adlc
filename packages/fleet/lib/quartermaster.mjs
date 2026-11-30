@@ -29,7 +29,7 @@ import {
   resolveRoute,
   routeJob,
   rungForAttempt,
-} from '@adlc/quartermaster';
+} from './quartermaster/index.mjs';
 import { adapterCatalog, getAdapter } from './adapters/index.mjs';
 
 /** True when the operator has a registry, so §4b/§5 govern dispatch. */

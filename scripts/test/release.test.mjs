@@ -488,14 +488,14 @@ test('publishTargets: the REAL tree publishes every runtime dependency before it
   }
 });
 
-test('publishTargets: quartermaster precedes fleet — the 1.8.0 near-miss, pinned', () => {
+test('publishTargets: model-router precedes fleet — dependency order pinned', () => {
   const names = publishTargets({
     packagesDir: join(REAL_REPO, 'packages'),
     pluginsDir: join(REAL_REPO, 'plugins'),
   }).map((t) => t.name);
   assert.ok(
-    names.indexOf('@adlc/quartermaster') < names.indexOf('@adlc/fleet'),
-    'fleet exact-pins quartermaster; a partial run publishing fleet first strands it uninstallable'
+    names.indexOf('@adlc/model-router') < names.indexOf('@adlc/fleet'),
+    'fleet exact-pins model-router; a partial run publishing fleet first strands it uninstallable'
   );
 });
 

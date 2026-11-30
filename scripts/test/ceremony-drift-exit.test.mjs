@@ -367,7 +367,7 @@ test('#209: a ticket modified between report generation and command execution is
   const initDoc = JSON.parse(readFileSync(ticketsFile, 'utf8'));
   initDoc.tickets.find((x) => x.id === 'RAILED').status = 'done';
   writeFileSync(ticketsFile, JSON.stringify(initDoc, null, 2));
-  const { runTicketPrune } = await import('../../packages/ticket-prune/lib/run.mjs');
+  const { runTicketPrune } = await import('../../packages/fleet/lib/ticket-prune/run.mjs');
   const { renderIssueBody } = await import('../ceremony-drift.mjs');
   const pruneRes = runTicketPrune({ cwd: repo });
   assert.equal(pruneRes.ok, true);
