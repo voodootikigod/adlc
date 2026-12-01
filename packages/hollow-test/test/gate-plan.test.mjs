@@ -528,3 +528,16 @@ test('measureTargets fails fast when any individual target fails or times out (p
   assert.equal(res.reason, 'timed out');
   assert.equal(res.output, 'slow output');
 });
+
+test('measureTargets and mutantBudget treat non-string testCmd as a single target', () => {
+  const seen = [];
+  const res = measureTargets(undefined, (t) => {
+    seen.push(t);
+    return { ok: true, runMs: 10, output: '' };
+  });
+  assert.deepEqual(seen, [undefined]);
+  assert.equal(res.ok, true);
+
+  const b = mutantBudget({ kind: 'fast', max: 12, files: ['x.mjs'] }, { runMs: FAST_RUN_TIMEOUT_MS, windowMs: HOLLOW_WINDOW_MS });
+  assert.equal(b.fits, 14);
+});

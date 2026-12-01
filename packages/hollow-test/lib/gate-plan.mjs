@@ -394,9 +394,7 @@ function fastTargetCount(testCmd) {
  * @returns {{ ok: boolean, runMs: number, maxTargetMs: number, output: string, reason?: string }}
  */
 export function measureTargets(testCmd, runOne) {
-  const targets = typeof testCmd === 'string' && testCmd.includes(' && ')
-    ? testCmd.split(' && ')
-    : [testCmd];
+  const targets = typeof testCmd === 'string' ? testCmd.split(' && ') : [testCmd];
   let totalMs = 0;
   let maxTargetMs = 0;
   let output = '';
