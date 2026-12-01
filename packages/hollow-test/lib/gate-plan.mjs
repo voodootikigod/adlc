@@ -389,25 +389,28 @@ function fastTargetCount(testCmd) {
  * single target exceeding that timeout fails fast instead of being masked by
  * fast neighbors (which would otherwise cause false kills in hollow-test).
  *
+ * Returns `runMs = maxTargetMs * targets.length` so `mutantBudget()` (which
+ * divides `runMs` by `targets.length`) budgets conservatively for the slowest
+ * target rather than the average, preventing skewed target durations from
+ * exceeding `HOLLOW_WINDOW_MS`.
+ *
  * @param {string} testCmd
  * @param {(targetCmd: string) => { ok: boolean, runMs: number, output: string, reason?: string }} runOne
  * @returns {{ ok: boolean, runMs: number, maxTargetMs: number, output: string, reason?: string }}
  */
 export function measureTargets(testCmd, runOne) {
   const targets = typeof testCmd === 'string' ? testCmd.split(' && ') : [testCmd];
-  let totalMs = 0;
   let maxTargetMs = 0;
   let output = '';
   for (const target of targets) {
     const r = runOne(target);
-    totalMs += r.runMs;
     if (r.runMs > maxTargetMs) maxTargetMs = r.runMs;
     if (r.output) output += r.output;
     if (!r.ok) {
-      return { ok: false, runMs: totalMs, maxTargetMs, output, reason: r.reason };
+      return { ok: false, runMs: maxTargetMs * targets.length, maxTargetMs, output, reason: r.reason };
     }
   }
-  return { ok: true, runMs: totalMs, maxTargetMs, output };
+  return { ok: true, runMs: maxTargetMs * targets.length, maxTargetMs, output };
 }
 
 /**

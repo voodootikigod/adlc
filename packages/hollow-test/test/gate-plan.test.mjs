@@ -499,7 +499,7 @@ test('measureTargets runs a single target once and preserves output/runMs', () =
   assert.deepEqual(res, { ok: true, runMs: 42, maxTargetMs: 42, output: 'ok a\n' });
 });
 
-test('measureTargets runs each &&-joined target, sums runMs, and tracks maxTargetMs', () => {
+test('measureTargets runs each &&-joined target and scales runMs conservatively by maxTargetMs', () => {
   const seen = [];
   const res = measureTargets('node --test a && node --test b && node --test c', (t) => {
     seen.push(t);
@@ -508,10 +508,23 @@ test('measureTargets runs each &&-joined target, sums runMs, and tracks maxTarge
   });
   assert.deepEqual(seen, ['node --test a', 'node --test b', 'node --test c']);
   assert.equal(res.ok, true);
-  assert.equal(res.runMs, 122_000);
   assert.equal(res.maxTargetMs, 120_000);
+  assert.equal(res.runMs, 360_000);
   assert.match(res.output, /ran node --test a/);
   assert.match(res.output, /ran node --test c/);
+});
+
+test('measureTargets + mutantBudget prevents skewed durations (179s + 1s) from exceeding windowMs', () => {
+  const testCmd = 'node --test slow && node --test fast';
+  const res = measureTargets(testCmd, (t) => ({
+    ok: true,
+    runMs: t.endsWith('slow') ? 179_000 : 1_000,
+    output: '',
+  }));
+  const b = mutantBudget({ kind: 'fast', max: 12, files: Array.from({ length: 30 }, (_, i) => `f${i}.mjs`), testCmd }, { runMs: res.runMs });
+  assert.equal(b.ok, true);
+  assert.equal(b.fits, 14, 'budgeted for 179s worst-case target (14 draws), not 90s average (29 draws)');
+  assert.equal(b.draw, 14);
 });
 
 test('measureTargets fails fast when any individual target fails or times out (preventing false kills)', () => {
