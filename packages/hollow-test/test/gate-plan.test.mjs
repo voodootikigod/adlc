@@ -20,7 +20,7 @@ import {
   mutableChangedFiles,
   classify,
   mutantBudget,
-  baselineTimeoutMs,
+  measureTargets,
 } from '../lib/gate-plan.mjs';
 import { isMutableSource } from '../lib/targets.mjs';
 import { generateMutants } from '../../core/lib/mutate.mjs';
@@ -485,31 +485,46 @@ test('mutantBudget sizes measured fast draws within the window and respects per-
   assert.match(tiny.reason, /0 draw\(s\) fit/);
 });
 
-// ------------------------------------------------------------ baselineTimeoutMs
-// The baseline measurement runs EVERY fast target back to back, while the
-// per-run timeout hollow-test is handed covers one target (each mutant runs
-// against a single file's target). The baseline's allowance therefore scales
-// with the number of &&-joined targets; mutantBudget divides runMs by the same
-// count, so the two stay in agreement.
+// -------------------------------------------------------------- measureTargets
+// Each &&-joined fast target is measured individually with the per-run timeout
+// so uneven target durations cannot mask a >180s target behind fast neighbors.
 
-test('baselineTimeoutMs allows one per-run timeout for each &&-joined target', () => {
-  assert.equal(baselineTimeoutMs('node --test a'), FAST_RUN_TIMEOUT_MS);
-  assert.equal(baselineTimeoutMs('node --test a && node --test b'), 2 * FAST_RUN_TIMEOUT_MS);
-  const seven = Array.from({ length: 7 }, (_, i) => `node --test t${i}`).join(' && ');
-  assert.equal(baselineTimeoutMs(seven), 7 * FAST_RUN_TIMEOUT_MS);
+test('measureTargets runs a single target once and preserves output/runMs', () => {
+  const seen = [];
+  const res = measureTargets('node --test a', (t) => {
+    seen.push(t);
+    return { ok: true, runMs: 42, output: 'ok a\n' };
+  });
+  assert.deepEqual(seen, ['node --test a']);
+  assert.deepEqual(res, { ok: true, runMs: 42, maxTargetMs: 42, output: 'ok a\n' });
 });
 
-test('baselineTimeoutMs never drops below one per-run timeout (blank or non-string command)', () => {
-  assert.equal(baselineTimeoutMs(''), FAST_RUN_TIMEOUT_MS);
-  assert.equal(baselineTimeoutMs(undefined), FAST_RUN_TIMEOUT_MS);
-  assert.equal(baselineTimeoutMs(null), FAST_RUN_TIMEOUT_MS);
+test('measureTargets runs each &&-joined target, sums runMs, and tracks maxTargetMs', () => {
+  const seen = [];
+  const res = measureTargets('node --test a && node --test b && node --test c', (t) => {
+    seen.push(t);
+    const ms = t.endsWith('b') ? 120_000 : 1_000;
+    return { ok: true, runMs: ms, output: `ran ${t}\n` };
+  });
+  assert.deepEqual(seen, ['node --test a', 'node --test b', 'node --test c']);
+  assert.equal(res.ok, true);
+  assert.equal(res.runMs, 122_000);
+  assert.equal(res.maxTargetMs, 120_000);
+  assert.match(res.output, /ran node --test a/);
+  assert.match(res.output, /ran node --test c/);
 });
 
-test('baselineTimeoutMs agrees with mutantBudget: a baseline within its allowance yields a per-trial cost within the per-run timeout', () => {
-  const testCmd = 'node --test a && node --test b && node --test c';
-  const runMs = baselineTimeoutMs(testCmd); // the slowest baseline the gate will accept
-  const b = mutantBudget({ kind: 'fast', max: 1, files: ['x.mjs'], testCmd }, { runMs });
-  assert.equal(b.ok, true, 'a baseline at the allowance must still size a draw');
-  const over = mutantBudget({ kind: 'fast', max: 1, files: ['x.mjs'], testCmd }, { runMs: runMs + 3 });
-  assert.equal(over.ok, false);
+test('measureTargets fails fast when any individual target fails or times out (preventing false kills)', () => {
+  const seen = [];
+  const res = measureTargets('node --test slow && node --test fast', (t) => {
+    seen.push(t);
+    if (t.endsWith('slow')) {
+      return { ok: false, runMs: FAST_RUN_TIMEOUT_MS, output: 'slow output', reason: 'timed out' };
+    }
+    return { ok: true, runMs: 500, output: 'fast output' };
+  });
+  assert.deepEqual(seen, ['node --test slow']);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'timed out');
+  assert.equal(res.output, 'slow output');
 });

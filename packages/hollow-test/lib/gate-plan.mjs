@@ -384,13 +384,32 @@ function fastTargetCount(testCmd) {
 }
 
 /**
- * The allowance for the ONE baseline run of a fast command. hollow-test's per-run
- * timeout covers a single target (each mutant runs against one file's target),
- * but the baseline runs every target back to back, so it gets that allowance once
- * per target — the same count mutantBudget divides the measured cost by.
+ * Measure a fast-path `testCmd` by running each `&&`-joined target individually
+ * so every target gets the full per-run timeout (`FAST_RUN_TIMEOUT_MS`) and any
+ * single target exceeding that timeout fails fast instead of being masked by
+ * fast neighbors (which would otherwise cause false kills in hollow-test).
+ *
+ * @param {string} testCmd
+ * @param {(targetCmd: string) => { ok: boolean, runMs: number, output: string, reason?: string }} runOne
+ * @returns {{ ok: boolean, runMs: number, maxTargetMs: number, output: string, reason?: string }}
  */
-export function baselineTimeoutMs(testCmd) {
-  return FAST_RUN_TIMEOUT_MS * fastTargetCount(testCmd);
+export function measureTargets(testCmd, runOne) {
+  const targets = typeof testCmd === 'string' && testCmd.includes(' && ')
+    ? testCmd.split(' && ')
+    : [testCmd];
+  let totalMs = 0;
+  let maxTargetMs = 0;
+  let output = '';
+  for (const target of targets) {
+    const r = runOne(target);
+    totalMs += r.runMs;
+    if (r.runMs > maxTargetMs) maxTargetMs = r.runMs;
+    if (r.output) output += r.output;
+    if (!r.ok) {
+      return { ok: false, runMs: totalMs, maxTargetMs, output, reason: r.reason };
+    }
+  }
+  return { ok: true, runMs: totalMs, maxTargetMs, output };
 }
 
 /**
