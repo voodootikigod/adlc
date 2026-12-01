@@ -20,9 +20,11 @@ import {
   mutableChangedFiles,
   classify,
   mutantBudget,
+  measureTargets,
 } from '../lib/gate-plan.mjs';
 import { isMutableSource } from '../lib/targets.mjs';
 import { generateMutants } from '../../core/lib/mutate.mjs';
+import { measureRun } from '../../../scripts/mutation-gate.mjs';
 
 const fixtureDirs = new Set();
 after(() => {
@@ -482,4 +484,91 @@ test('mutantBudget sizes measured fast draws within the window and respects per-
   assert.equal(tiny.draw, 0);
   assert.equal(tiny.capped, true);
   assert.match(tiny.reason, /0 draw\(s\) fit/);
+});
+
+// -------------------------------------------------------------- measureTargets
+// Each &&-joined fast target is measured individually with the per-run timeout
+// so uneven target durations cannot mask a >180s target behind fast neighbors.
+
+test('measureTargets runs a single target once and preserves output/runMs', () => {
+  const seen = [];
+  const res = measureTargets('node --test a', (t) => {
+    seen.push(t);
+    return { ok: true, runMs: 42, output: 'ok a\n' };
+  });
+  assert.deepEqual(seen, ['node --test a']);
+  assert.deepEqual(res, { ok: true, runMs: 42, maxTargetMs: 42, output: 'ok a\n' });
+});
+
+test('measureTargets runs each &&-joined target and scales runMs conservatively by maxTargetMs', () => {
+  const seen = [];
+  const res = measureTargets('node --test a && node --test b && node --test c', (t) => {
+    seen.push(t);
+    const ms = t.endsWith('b') ? 120_000 : 1_000;
+    return { ok: true, runMs: ms, output: `ran ${t}\n` };
+  });
+  assert.deepEqual(seen, ['node --test a', 'node --test b', 'node --test c']);
+  assert.equal(res.ok, true);
+  assert.equal(res.maxTargetMs, 120_000);
+  assert.equal(res.runMs, 360_000);
+  assert.match(res.output, /ran node --test a/);
+  assert.match(res.output, /ran node --test c/);
+});
+
+test('measureTargets + mutantBudget prevents skewed durations (179s + 1s) from exceeding windowMs', () => {
+  const testCmd = 'node --test slow && node --test fast';
+  const res = measureTargets(testCmd, (t) => ({
+    ok: true,
+    runMs: t.endsWith('slow') ? 179_000 : 1_000,
+    output: '',
+  }));
+  const b = mutantBudget({ kind: 'fast', max: 12, files: Array.from({ length: 30 }, (_, i) => `f${i}.mjs`), testCmd }, { runMs: res.runMs });
+  assert.equal(b.ok, true);
+  assert.equal(b.fits, 14, 'budgeted for 179s worst-case target (14 draws), not 90s average (29 draws)');
+  assert.equal(b.draw, 14);
+});
+
+test('measureTargets fails fast when any individual target fails or times out (preventing false kills)', () => {
+  const seen = [];
+  const res = measureTargets('node --test slow && node --test fast', (t) => {
+    seen.push(t);
+    if (t.endsWith('slow')) {
+      return { ok: false, runMs: FAST_RUN_TIMEOUT_MS, output: 'slow output', reason: 'timed out' };
+    }
+    return { ok: true, runMs: 500, output: 'fast output' };
+  });
+  assert.deepEqual(seen, ['node --test slow']);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'timed out');
+  assert.equal(res.output, 'slow output');
+});
+
+test('measureTargets and mutantBudget treat non-string testCmd as a single target', () => {
+  const seen = [];
+  const res = measureTargets(undefined, (t) => {
+    seen.push(t);
+    return { ok: true, runMs: 10, output: '' };
+  });
+  assert.deepEqual(seen, [undefined]);
+  assert.equal(res.ok, true);
+
+  const b = mutantBudget({ kind: 'fast', max: 12, files: ['x.mjs'] }, { runMs: FAST_RUN_TIMEOUT_MS, windowMs: HOLLOW_WINDOW_MS });
+  assert.equal(b.fits, 14);
+});
+
+test('measureRun splits &&-joined targets into separate spawn calls with per-target timeout', () => {
+  const calls = [];
+  const spawn = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    return { status: 0, stdout: `ok ${cmd}\n`, stderr: '' };
+  };
+  const ticks = [1000, 121_000, 121_000, 122_000];
+  const r = measureRun('node --test a && node --test b', { spawn, now: () => ticks.shift(), cwd: '/repo' });
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].cmd, 'node --test a');
+  assert.equal(calls[0].opts.timeout, FAST_RUN_TIMEOUT_MS);
+  assert.equal(calls[1].cmd, 'node --test b');
+  assert.equal(calls[1].opts.timeout, FAST_RUN_TIMEOUT_MS);
+  assert.equal(r.runMs, 240_000);
 });

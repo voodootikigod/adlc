@@ -378,6 +378,41 @@ export const HOLLOW_WINDOW_MS = 45 * 60_000;
 export const FAST_RUN_TIMEOUT_MS = 180_000;
 export const SLOW_RUN_TIMEOUT_MS = 600_000;
 
+/** How many &&-joined fast targets a command runs (at least one). */
+function fastTargetCount(testCmd) {
+  return typeof testCmd === 'string' ? testCmd.split(' && ').length : 1;
+}
+
+/**
+ * Measure a fast-path `testCmd` by running each `&&`-joined target individually
+ * so every target gets the full per-run timeout (`FAST_RUN_TIMEOUT_MS`) and any
+ * single target exceeding that timeout fails fast instead of being masked by
+ * fast neighbors (which would otherwise cause false kills in hollow-test).
+ *
+ * Returns `runMs = maxTargetMs * targets.length` so `mutantBudget()` (which
+ * divides `runMs` by `targets.length`) budgets conservatively for the slowest
+ * target rather than the average, preventing skewed target durations from
+ * exceeding `HOLLOW_WINDOW_MS`.
+ *
+ * @param {string} testCmd
+ * @param {(targetCmd: string) => { ok: boolean, runMs: number, output: string, reason?: string }} runOne
+ * @returns {{ ok: boolean, runMs: number, maxTargetMs: number, output: string, reason?: string }}
+ */
+export function measureTargets(testCmd, runOne) {
+  const targets = typeof testCmd === 'string' ? testCmd.split(' && ') : [testCmd];
+  let maxTargetMs = 0;
+  let output = '';
+  for (const target of targets) {
+    const r = runOne(target);
+    if (r.runMs > maxTargetMs) maxTargetMs = r.runMs;
+    if (r.output) output += r.output;
+    if (!r.ok) {
+      return { ok: false, runMs: maxTargetMs * targets.length, maxTargetMs, output, reason: r.reason };
+    }
+  }
+  return { ok: true, runMs: maxTargetMs * targets.length, maxTargetMs, output };
+}
+
 /**
  * Size the hollow-test draw. Without a measurement this is exactly the historical rule
  * (every changed file gets more than one draw; a bare-minimum `max` otherwise). WITH a
@@ -394,8 +429,7 @@ export function mutantBudget(decision, { runMs = null, windowMs = HOLLOW_WINDOW_
   if (decision.kind === 'slow') return { ok: true, draw: decision.max, want: decision.max, fits: null, capped: false };
   const want = Math.max(decision.max, files.length * MUTANTS_PER_CHANGED_FILE);
   if (runMs == null) return { ok: true, draw: want, want, fits: null, capped: false };
-  const targets = typeof decision.testCmd === 'string' ? decision.testCmd.split(' && ') : [''];
-  const trialMs = Math.ceil(runMs / targets.length);
+  const trialMs = Math.ceil(runMs / fastTargetCount(decision.testCmd));
   if (trialMs > perRunTimeoutMs) {
     return { ok: false, draw: 0, want, fits: 0, capped: true, reason: `one run of the fast target command takes ${runMs} ms, past the ${perRunTimeoutMs} ms per-run timeout hollow-test is handed — every run would time out` };
   }

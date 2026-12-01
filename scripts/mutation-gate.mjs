@@ -84,6 +84,7 @@ import {
   fileTestCmdsFor,
   hollowTestArgsFor,
   mutantBudget,
+  measureTargets,
 } from '../packages/hollow-test/lib/gate-plan.mjs';
 
 export {
@@ -101,6 +102,7 @@ export {
   fileTestCmdsFor,
   hollowTestArgsFor,
   mutantBudget,
+  measureTargets,
 } from '../packages/hollow-test/lib/gate-plan.mjs';
 
 /**
@@ -150,7 +152,7 @@ function spawnThroughWatchdog(testCmd, _args, { cwd, timeout }) {
   return { ...r, stderr: withHeapCapHint({ stderr: r.stderr }, r.hollowCap).stderr };
 }
 
-export function measureRun(testCmd, { spawn = spawnThroughWatchdog, now = Date.now, cwd = ROOT, timeoutMs = FAST_RUN_TIMEOUT_MS } = {}) {
+function measureSingle(testCmd, { spawn, now, cwd, timeoutMs }) {
   const t0 = now();
   const r = spawn(testCmd, [], { shell: true, cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
   const runMs = Math.max(1, now() - t0);
@@ -165,6 +167,10 @@ export function measureRun(testCmd, { spawn = spawnThroughWatchdog, now = Date.n
   if (r.signal || r.status == null) return { ok: false, runMs, output, reason: `the fast target command timed out (${timeoutMs} ms) or was killed by ${r.signal ?? 'a signal'}` };
   if (r.status !== 0) return { ok: false, runMs, output, reason: `the fast target command exited ${r.status}` };
   return { ok: true, runMs, output };
+}
+
+export function measureRun(testCmd, { spawn = spawnThroughWatchdog, now = Date.now, cwd = ROOT, timeoutMs = FAST_RUN_TIMEOUT_MS } = {}) {
+  return measureTargets(testCmd, (target) => measureSingle(target, { spawn, now, cwd, timeoutMs }));
 }
 
 function isMain() {
