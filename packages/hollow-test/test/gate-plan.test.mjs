@@ -24,6 +24,7 @@ import {
 } from '../lib/gate-plan.mjs';
 import { isMutableSource } from '../lib/targets.mjs';
 import { generateMutants } from '../../core/lib/mutate.mjs';
+import { measureRun } from '../../../scripts/mutation-gate.mjs';
 
 const fixtureDirs = new Set();
 after(() => {
@@ -553,4 +554,21 @@ test('measureTargets and mutantBudget treat non-string testCmd as a single targe
 
   const b = mutantBudget({ kind: 'fast', max: 12, files: ['x.mjs'] }, { runMs: FAST_RUN_TIMEOUT_MS, windowMs: HOLLOW_WINDOW_MS });
   assert.equal(b.fits, 14);
+});
+
+test('measureRun splits &&-joined targets into separate spawn calls with per-target timeout', () => {
+  const calls = [];
+  const spawn = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    return { status: 0, stdout: `ok ${cmd}\n`, stderr: '' };
+  };
+  const ticks = [1000, 121_000, 121_000, 122_000];
+  const r = measureRun('node --test a && node --test b', { spawn, now: () => ticks.shift(), cwd: '/repo' });
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].cmd, 'node --test a');
+  assert.equal(calls[0].opts.timeout, FAST_RUN_TIMEOUT_MS);
+  assert.equal(calls[1].cmd, 'node --test b');
+  assert.equal(calls[1].opts.timeout, FAST_RUN_TIMEOUT_MS);
+  assert.equal(r.runMs, 240_000);
 });
