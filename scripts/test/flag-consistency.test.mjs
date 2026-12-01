@@ -62,14 +62,14 @@ const PACKAGES = [
   },
   {
     name: 'parallax',
-    bin: 'packages/parallax/bin/parallax.mjs',
+    bin: 'packages/fleet/bin/parallax.mjs',
     setup() {
       return ['--request', 'example feature request'];
     },
   },
   {
     name: 'premortem',
-    bin: 'packages/premortem/bin/premortem.mjs',
+    bin: 'packages/fleet/bin/premortem.mjs',
     setup(dir) {
       const specPath = join(dir, 'spec.md');
       writeFileSync(specPath, '# Spec\n\nDo the thing.\n');

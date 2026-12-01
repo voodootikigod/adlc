@@ -69,11 +69,24 @@ describe('classifyTrustRootTier — positive surface classes', () => {
     }
   });
 
-  it('TRUE for a gated-artifact producer package (ticket-prune / ticket-sync)', () => {
-    for (const p of ['packages/ticket-prune/', 'packages/ticket-sync/']) {
-      const r = classifyTrustRootTier({ changedFiles: [`${p}lib/y.mjs`], tickets: TICKETS });
+  it('TRUE for a gated-artifact producer package (ticket-prune / ticket-sync in @adlc/fleet)', () => {
+    for (const p of [
+      'packages/fleet/lib/ticket-prune/',
+      'packages/fleet/lib/ticket-sync/',
+      'packages/ticket-prune/',
+      'packages/ticket-sync/',
+    ]) {
+      const r = classifyTrustRootTier({ changedFiles: [`${p}y.mjs`], tickets: TICKETS });
       assert.equal(r.isTrustRootTier, true, `${p} should be trust-root`);
       assert.ok(r.reasons.some((x) => x.includes(p)));
+    }
+    for (const bin of [
+      'packages/fleet/bin/ticket-prune.mjs',
+      'packages/fleet/bin/ticket-sync.mjs',
+    ]) {
+      const r = classifyTrustRootTier({ changedFiles: [bin], tickets: TICKETS });
+      assert.equal(r.isTrustRootTier, true, `${bin} should be trust-root`);
+      assert.ok(r.reasons.some((x) => x.includes(bin)));
     }
   });
 
@@ -291,7 +304,7 @@ describe('classifyTrustRootTier — completed tickets do not tier via rails (#90
 // convention violation can't silently open a tier bypass.
 describe('trust-root tier — test-exemption assumption is enforced (#154/T41)', () => {
   const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-  const GATED_PACKAGES = ['rails-guard', 'prosecute', 'gate-manifest', 'build-gate', 'ticket-prune', 'ticket-sync'];
+  const GATED_PACKAGES = ['rails-guard', 'prosecute', 'gate-manifest', 'build-gate', 'fleet'];
 
   function walkMjs(dir) {
     if (!existsSync(dir)) return [];

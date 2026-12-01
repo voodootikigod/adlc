@@ -30,19 +30,19 @@ Follow each README for full options, output schemas, examples, and implementatio
 | `@adlc/merge-forecast` | `merge-forecast` | Estimates fan-out width, dependency pressure, and merge backpressure. | [`packages/merge-forecast/README.md`](../packages/merge-forecast/README.md) |
 | `@adlc/prosecute` | `model-ratchet` | Identifies hot files for re-prosecution after model or repository drift. Invoke as `adlc model-ratchet`. | [`packages/prosecute/docs/model-ratchet.md`](../packages/prosecute/docs/model-ratchet.md) |
 | `@adlc/model-router` | `model-router` | Assigns tickets to frontier, direct, or ladder model strategies. | [`packages/model-router/README.md`](../packages/model-router/README.md) |
-| `@adlc/parallax` | `parallax` | Fans out readers to expose spec ambiguity, edge conflicts, or route conflicts. | [`packages/parallax/README.md`](../packages/parallax/README.md) |
-| `@adlc/preflight` | `preflight` | Checks baseline environment readiness before fan-out. | [`packages/preflight/README.md`](../packages/preflight/README.md) |
-| `@adlc/premortem` | `premortem` | Stress-tests an approved spec before implementation. | [`packages/premortem/README.md`](../packages/premortem/README.md) |
+| `@adlc/fleet` | `parallax` | Fans out readers to expose spec ambiguity, edge conflicts, or route conflicts. Invoke as `adlc parallax`. | [`packages/fleet/docs/parallax.md`](../packages/fleet/docs/parallax.md) |
+| `@adlc/fleet` | `preflight` | Checks baseline environment readiness before fan-out. Invoke as `adlc preflight`. | [`packages/fleet/docs/preflight.md`](../packages/fleet/docs/preflight.md) |
+| `@adlc/fleet` | `premortem` | Stress-tests an approved spec before implementation. Invoke as `adlc premortem`. | [`packages/fleet/docs/premortem.md`](../packages/fleet/docs/premortem.md) |
 | `@adlc/prosecute` | `adlc-prosecute` | Records ticket- and revision-scoped P5 review evidence, asserts distinct reviewer-produced dry lenses, and verifies finding reproductions (`verify-repro`). Invoke as `adlc prosecute` in normal workflows. | [`packages/prosecute/README.md`](../packages/prosecute/README.md) |
-| `@adlc/quartermaster` | none | Operator-local channel registry and lifecycle-job routing — no LLM calls and no repo-side channel selection. | [`packages/quartermaster/README.md`](../packages/quartermaster/README.md) |
+| `@adlc/fleet` | none (`lib/quartermaster`) | Operator-local channel registry and lifecycle-job routing — no LLM calls and no repo-side channel selection. | [`packages/fleet/docs/quartermaster.md`](../packages/fleet/docs/quartermaster.md) |
 | `@adlc/rails-guard` | `rails-guard` | Enforces frozen rails, declared suppressions, and manifest recording. | [`packages/rails-guard/README.md`](../packages/rails-guard/README.md) |
 | `@adlc/rejection-mining` | `rejection-mining` | Mines review rejections into reusable review lenses. | [`packages/rejection-mining/README.md`](../packages/rejection-mining/README.md) |
 | `@adlc/review-calibration` | `review-calibration` | Measures reviewer recall by applying mutants and scoring whether review catches them. | [`packages/review-calibration/README.md`](../packages/review-calibration/README.md) |
 | `@adlc/runner` | `adlc-runner` | Asserts phase completion from manifest artifacts rather than command success alone, plus proportionality triage and post-land simplification. Normal workflows reach it through `adlc run`, `adlc accept`, `adlc triage`, and `adlc simplify`. | [`packages/runner/README.md`](../packages/runner/README.md) |
 | `@adlc/lesson-foundry` | `skill-rot` | Checks skill files for stale validation metadata and optional freshness stamping. Invoke as `adlc skill-rot`. | [`packages/lesson-foundry/docs/skill-rot.md`](../packages/lesson-foundry/docs/skill-rot.md) |
 | `@adlc/spec-lint` | `spec-lint` | Gates specs for wishes, unverifiable acceptance criteria, and LLM-only verification. | [`packages/spec-lint/README.md`](../packages/spec-lint/README.md) |
-| `@adlc/ticket-prune` | `ticket-prune` | Reports and tombstones (`completed: true` in place) stale, already-shipped tickets in `.adlc/tickets.json`. | [`packages/ticket-prune/README.md`](../packages/ticket-prune/README.md) |
-| `@adlc/ticket-sync` | `adlc-ticket-sync` | Two-way sync between ADLC tickets and external trackers (GitHub Issues first). | [`packages/ticket-sync/README.md`](../packages/ticket-sync/README.md) |
+| `@adlc/fleet` | `ticket-prune` | Reports and tombstones (`completed: true` in place) stale, already-shipped tickets in `.adlc/tickets.json`. Invoke as `adlc ticket-prune`. | [`packages/fleet/docs/ticket-prune.md`](../packages/fleet/docs/ticket-prune.md) |
+| `@adlc/fleet` | `adlc-ticket-sync` | Two-way sync between ADLC tickets and external trackers (GitHub Issues first). Invoke as `adlc ticket sync`. | [`packages/fleet/docs/ticket-sync.md`](../packages/fleet/docs/ticket-sync.md) |
 | `@adlc/tickets` | `adlc-tickets` | Immutable, Git-native ticket stores and policy services. Creates, inspects, migrates, archives, and synchronizes tickets; invoke as `adlc ticket`. | [`packages/tickets/README.md`](../packages/tickets/README.md) |
 
 ## Command forms
@@ -141,10 +141,10 @@ External integration:
 
 - `init` (`@adlc/init`)
 - `ticket` (`@adlc/tickets`)
-- `@adlc/ticket-sync` — external-tracker sync; runs as its own
-  `adlc-ticket-sync` binary rather than an `adlc` subcommand
-- `@adlc/quartermaster` — operator-local channel registry consumed as a
-  library; it ships no binary
+- `ticket-sync` (inside `@adlc/fleet`) — external-tracker sync; runs via
+  `adlc ticket pull|push|sync` or the `adlc-ticket-sync` binary
+- `quartermaster` (inside `@adlc/fleet`) — operator-local channel registry
+  consumed internally by `@adlc/fleet`; it ships no binary
 
 Harness plugins (native integrations under `plugins/`, not `packages/` — they
 wire the gate toolkit into a specific agentic harness and delegate all rail /

@@ -957,11 +957,11 @@ test('the real repo ships every file its code imports (with a scan denominator)'
   assert.deepEqual(problems, [], 'no published package may import a file its files allowlist excludes');
 });
 
-test('AC5 end-to-end: the packed ticket-sync tarball can actually be imported', async () => {
+test('AC5 end-to-end: the packed fleet tarball (hosting ticket-sync) can actually be imported', async () => {
   // The analyzer cannot audit itself. This is the only assertion independent of
   // it: pack the REAL package, extract it, and import the module that crashed
   // with ERR_MODULE_NOT_FOUND for every 1.5.0 user.
-  const pkgDir = join(REPO_ROOT, 'packages', 'ticket-sync');
+  const pkgDir = join(REPO_ROOT, 'packages', 'fleet');
   const tmp = mkdtempSync(join(tmpdir(), 'adlc-e2e-'));
   try {
     const out = execFileSync('npm', ['pack', '--pack-destination', tmp, '--json'], {
@@ -971,8 +971,8 @@ test('AC5 end-to-end: the packed ticket-sync tarball can actually be imported', 
     execFileSync('tar', ['xzf', tarball, '-C', tmp]);
     const extracted = join(tmp, 'package');
 
-    const doctor = join(extracted, 'lib', 'doctor.mjs');
-    assert.ok(existsSync(doctor), 'lib/doctor.mjs must be in the tarball');
+    const doctor = join(extracted, 'lib', 'ticket-sync', 'doctor.mjs');
+    assert.ok(existsSync(doctor), 'lib/ticket-sync/doctor.mjs must be in the tarball');
     assert.ok(existsSync(join(extracted, 'scripts', 'gen-schema.mjs')),
       'the file doctor.mjs imports must be in the tarball — this is Defect B');
 

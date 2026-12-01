@@ -1,4 +1,4 @@
-# ADLC Ticket Sync (`@adlc/ticket-sync`)
+# ADLC Ticket Sync (`@adlc/fleet`)
 
 Ticket synchronization consumes the shared `@adlc/tickets` logical snapshot and
 service boundary. Provider sidecars remain gitignored and outside the active trust root;
@@ -18,11 +18,11 @@ a gitignored **sidecar** cache.
 
 ## Install
 
-The package ships a single binary, `adlc-ticket-sync`:
+Ticket sync ships inside `@adlc/fleet` (installed with `@adlc/cli`) and provides the `adlc-ticket-sync` binary as well as `adlc ticket pull|push|sync`:
 
 ```bash
-npm i -g @adlc/ticket-sync     # or: npx @adlc/ticket-sync …
-adlc-ticket-sync --help
+npm i -g @adlc/cli             # or: npm i -g @adlc/fleet
+adlc ticket pull --help        # or: adlc-ticket-sync --help
 ```
 
 It depends only on `@adlc/core` and the `gh` CLI (the GitHub provider shells out to

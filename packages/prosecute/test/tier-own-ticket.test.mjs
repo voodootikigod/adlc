@@ -91,7 +91,9 @@ describe('classifyTrustRootTier — a ticket\'s own new rails apply after merge 
       'scripts/rails-guard-ci.mjs', 'docs/ci/rails-guard.yml', 'scripts/test/rails-guard-workflow-hashes.json',
       'package.json', 'package-lock.json', '.npmrc', 'CODEOWNERS', '.github/workflows/ci.yml', '.github/actions/x/action.yml',
       'packages/rails-guard/lib/x.mjs', 'packages/prosecute/lib/x.mjs', 'packages/gate-manifest/lib/x.mjs',
-      'packages/build-gate/lib/x.mjs', 'packages/ticket-prune/lib/x.mjs', 'packages/ticket-sync/lib/x.mjs',
+      'packages/build-gate/lib/x.mjs', 'packages/fleet/lib/ticket-prune/x.mjs', 'packages/fleet/lib/ticket-sync/x.mjs',
+      'packages/fleet/bin/ticket-prune.mjs', 'packages/fleet/bin/ticket-sync.mjs',
+      'packages/ticket-prune/lib/x.mjs', 'packages/ticket-sync/lib/x.mjs',
       'test/auth/login.test.mjs',
     ];
     for (const f of files) {

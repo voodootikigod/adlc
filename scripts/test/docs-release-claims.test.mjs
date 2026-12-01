@@ -49,12 +49,12 @@ test('issue-lanes names every blocking check in docs/ci/required-gates.json as r
 
 /** Every `--flag` token the ticket-prune bin's USAGE string advertises. */
 function ticketPruneUsageFlags() {
-  const bin = read('packages/ticket-prune/bin/ticket-prune.mjs');
+  const bin = read('packages/fleet/bin/ticket-prune.mjs');
   const usage = /const USAGE = '([^']+)'/.exec(bin)[1];
   return new Set(usage.match(/--[a-z-]+/g));
 }
 
-for (const doc of ['packages/ticket-prune/README.md', 'apps/docs/content/docs/toolkit/ticket-prune.mdx']) {
+for (const doc of ['packages/fleet/docs/ticket-prune.md', 'apps/docs/content/docs/toolkit/ticket-prune.mdx']) {
   test(`${doc}: flag table and usage line match the CLI's accepted flags`, () => {
     const accepted = ticketPruneUsageFlags();
     const body = read(doc);
@@ -87,10 +87,10 @@ test('model-router README ties exit 2 to non-frontier-category tickets only', ()
 });
 
 test('operating-stack spec status names its shipped implementation', () => {
-  assert.ok(existsSync(join(ROOT, 'packages/quartermaster/package.json')));
+  assert.ok(existsSync(join(ROOT, 'packages/fleet/lib/quartermaster/index.mjs')));
   const status = read('docs/specs/operating-stack.md').split('\n').slice(0, 12).find((l) => /^Status:/.test(l)) ?? '';
   assert.doesNotMatch(status, /proposed|pending|not yet/i);
-  assert.ok(status.includes('packages/quartermaster'), status);
+  assert.ok(status.includes('quartermaster'), status);
 });
 
 test('CODEOWNERS does not claim a review backstop the ruleset declaration lacks', () => {

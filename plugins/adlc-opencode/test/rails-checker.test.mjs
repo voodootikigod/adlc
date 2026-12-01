@@ -1202,7 +1202,7 @@ test('r: under conflict a gate must be non-writing, not merely rails-safe', (t) 
   assert.equal(frozen.decision, 'allow', frozen.reason);
 });
 
-test('r: no conflict-safe gate package writes files or spawns processes', () => {
+test('r: no conflict-safe gate package writes files or spawns processes', async () => {
   // Membership in CONFLICT_SAFE_GATES is a claim about the gate's SOURCE: a
   // bare invocation can only read. Pin the claim to the source rather than to a
   // reviewer's memory of it, so a gate that grows a write path fails here
@@ -1211,10 +1211,14 @@ test('r: no conflict-safe gate package writes files or spawns processes', () => 
   // Scope of the claim: the gate's OWN sources. A few of these can reach a
   // ledger writer in @adlc/gate-manifest, but only through a verdict flag, and
   // under conflict any nested argv is denied before the gate name is consulted.
+  const { TOOLS } = await import('../../../packages/cli/lib/registry.mjs');
+  const byName = new Map(TOOLS.map((t) => [t.name, t]));
   const root = new URL('../../../packages/', import.meta.url);
   const WRITES = /\b(?:writeFileSync|appendFileSync|mkdirSync|rmSync|renameSync|copyFileSync|createWriteStream|writeFile|node:child_process)\b/;
   for (const gate of CONFLICT_SAFE_GATES) {
-    const pkgDir = new URL(`${gate}/`, root);
+    const tool = byName.get(gate);
+    const hostPkg = tool ? tool.packageName.replace('@adlc/', '') : gate;
+    const pkgDir = new URL(`${hostPkg}/`, root);
     const files = [];
     const walk = (dir) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -1224,7 +1228,14 @@ test('r: no conflict-safe gate package writes files or spawns processes', () => 
         else if (entry.name.endsWith('.mjs')) files.push(child);
       }
     };
-    walk(pkgDir);
+    if (hostPkg === gate) {
+      walk(pkgDir);
+    } else {
+      const binFile = new URL(`bin/${tool?.binName ?? gate}.mjs`, pkgDir);
+      files.push(binFile);
+      const subLib = new URL(`lib/${gate}/`, pkgDir);
+      try { walk(subLib); } catch { /* gate has no sub-lib dir */ }
+    }
     assert.ok(files.length > 0, `${gate}: no sources scanned — is the package path right?`);
     for (const file of files) {
       const src = readFileSync(file, 'utf8');

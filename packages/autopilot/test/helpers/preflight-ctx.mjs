@@ -99,7 +99,7 @@ export function makeFixture({ signEntries = true, repo = 'o/r', originUrl = 'git
   const write = (rel, text) => { const p = join(repoRoot, rel); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); return p; };
   write('plugins/adlc-claude-code/.claude-plugin/plugin.json', JSON.stringify({ name: 'adlc', version: pluginVersion }, null, 2) + '\n');
   write('.adlc/config.json', JSON.stringify(config ?? exampleConfig(repo), null, 2) + '\n');
-  write('packages/ticket-sync/schemas/adlc-config.schema.json', readFileSync(join(REPO, 'packages', 'ticket-sync', 'schemas', 'adlc-config.schema.json'), 'utf8'));
+  write('packages/fleet/schemas/adlc-config.schema.json', readFileSync(join(REPO, 'packages', 'fleet', 'schemas', 'adlc-config.schema.json'), 'utf8'));
   write(TEST_SPEC_PATH, specText);
   const specHash = sha256(specText);
   const items = residualsOf(specText);

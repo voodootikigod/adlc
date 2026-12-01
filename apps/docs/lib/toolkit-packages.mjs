@@ -1,11 +1,11 @@
 export const TOOLKIT_GROUPS = [
   {
     group: 'Spec & ticket shaping',
-    packages: ['tickets', 'parallax', 'spec-lint', 'premortem', 'coldstart', 'ticket-sync', 'ticket-prune'],
+    packages: ['tickets', 'spec-lint', 'coldstart'],
   },
   {
     group: 'Execution supervision & rails',
-    packages: ['preflight', 'model-router', 'quartermaster', 'merge-forecast', 'rails-guard', 'build-gate', 'context-handoff', 'flail-detector', 'runner', 'fleet', 'autopilot'],
+    packages: ['model-router', 'merge-forecast', 'rails-guard', 'build-gate', 'context-handoff', 'flail-detector', 'runner', 'fleet', 'autopilot'],
   },
   {
     group: 'Review evidence & calibration',

@@ -23,7 +23,7 @@ export const STATIC_EXTRAS = Object.freeze([
   'docs/ci/**', 'CODEOWNERS', '.github/CODEOWNERS', 'docs/CODEOWNERS',
   'package.json', '.npmrc',
   'packages/rails-guard/**', 'packages/prosecute/**', 'packages/gate-manifest/**', 'packages/build-gate/**',
-  'packages/ticket-prune/**', 'packages/ticket-sync/**', 'packages/core/**',
+  'packages/ticket-prune/**', 'packages/ticket-sync/**', 'packages/fleet/lib/ticket-prune/**', 'packages/fleet/lib/ticket-sync/**', 'packages/fleet/bin/ticket-prune.mjs', 'packages/fleet/bin/ticket-sync.mjs', 'packages/core/**',
 ]);
 
 export const TRUST_ROOTS_IDENT = 'DEFAULT_IMMUTABLE_TRUST_ROOTS';

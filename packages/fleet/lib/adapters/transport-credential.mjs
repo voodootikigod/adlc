@@ -21,7 +21,7 @@
 // `selected` — never `attested`. Proving what actually served a call is the
 // transport twin of §4c's attest half (spec §9.3), deliberately deferred.
 
-import { transportClass } from '@adlc/quartermaster';
+import { transportClass } from '../quartermaster/index.mjs';
 
 /**
  * The one environment variable this seat's worker may keep, or null for "keep

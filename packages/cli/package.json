@@ -48,17 +48,12 @@
     "@adlc/lesson-foundry": "1.13.0",
     "@adlc/merge-forecast": "1.13.0",
     "@adlc/model-router": "1.13.0",
-    "@adlc/parallax": "1.13.0",
-    "@adlc/preflight": "1.13.0",
-    "@adlc/premortem": "1.13.0",
     "@adlc/prosecute": "1.13.0",
     "@adlc/rails-guard": "1.13.0",
     "@adlc/rejection-mining": "1.13.0",
     "@adlc/review-calibration": "1.13.0",
     "@adlc/runner": "1.13.0",
     "@adlc/spec-lint": "1.13.0",
-    "@adlc/ticket-prune": "1.13.0",
-    "@adlc/ticket-sync": "1.13.0",
     "@adlc/tickets": "1.13.0"
   },
   "scripts": {

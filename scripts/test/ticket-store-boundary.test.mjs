@@ -32,8 +32,8 @@ function getBuiltHookBundles(root) {
 }
 const APPROVED = new Set([
   'packages/core/lib/scaffold-hygiene.mjs',
-  'packages/ticket-prune/lib/store.mjs', // 1.x legacy compatibility adapter
-  'packages/ticket-sync/lib/store.mjs', // 1.x legacy compatibility adapter
+  'packages/fleet/lib/ticket-prune/store.mjs', // 1.x legacy compatibility adapter
+  'packages/fleet/lib/ticket-sync/store.mjs', // 1.x legacy compatibility adapter
   'plugins/adlc-claude-code/hooks/src/adlc-hook.mjs',
   'plugins/adlc-codex/hooks/src/adlc-rails-guard.mjs',
   'plugins/adlc-copilot/hooks/src/adlc-rails-guard.mjs',

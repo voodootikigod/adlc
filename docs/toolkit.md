@@ -12,17 +12,17 @@ through the stable `adlc <tool>` dispatcher.
 | --- | --- | --- |
 | Outer loop / Quota gate | Can an autonomous batch start without hitting subscription quota cliffs? | [`adlc autopilot`](../packages/autopilot/README.md) (ADR-0016: 50% quota start-gate) |
 | Cockpit / Observability | How can an operator supervise parallel sessions across worktrees? | `adlc-herdr` (cockpit) |
-| Supply routing | Which transport channel and model provider should serve this tier? | [`adlc quartermaster`](../packages/quartermaster/README.md) (channel registry) |
+| Supply routing | Which transport channel and model provider should serve this tier? | [`adlc quartermaster`](../packages/fleet/docs/quartermaster.md) (channel registry) |
 | Triage / Fast classification | What is the probabilistic risk score and feature classification of this diff? | [`adlc decision`](../packages/prosecute/docs/decision-layer.md) (bounded by `NEVER_DELEGATE_INVARIANTS`) |
-| D2 Phase 0 | Is the workspace ready for fan-out? | [`adlc preflight`](../packages/preflight/README.md) |
-| P1 / C1-C2 | Is the spec testable and stress-tested? | [`adlc spec-lint`](../packages/spec-lint/README.md), [`adlc premortem`](../packages/premortem/README.md), [`adlc parallax`](../packages/parallax/README.md) |
+| D2 Phase 0 | Is the workspace ready for fan-out? | [`adlc preflight`](../packages/fleet/docs/preflight.md) |
+| P1 / C1-C2 | Is the spec testable and stress-tested? | [`adlc spec-lint`](../packages/spec-lint/README.md), [`adlc premortem`](../packages/fleet/docs/premortem.md), [`adlc parallax`](../packages/fleet/docs/parallax.md) |
 | P2 / C3 | Can an agent execute this ticket without guessing? | [`adlc coldstart`](../packages/coldstart/README.md), [`adlc merge-forecast`](../packages/merge-forecast/README.md), [`adlc model-router`](../packages/model-router/README.md) |
 | P3-P4 / C5-C6 | Are frozen rails protected, and is an agent flailing? | [`adlc rails-guard`](../packages/rails-guard/README.md), [`adlc flail-detector`](../packages/flail-detector/README.md) |
 | P3→P4 / C13 | Is it safe to START a high-risk ticket's build in THIS session? | [`adlc build-gate`](../packages/build-gate/README.md) |
 | P4 Orchestration | How are parallel builds isolated between orchestrator and model planes? | [`adlc fleet`](../packages/fleet/README.md) |
 | P4 / C7 | Can diverse candidates resolve a hard failing test without breaking rails? | [`adlc consensus-fix`](../packages/prosecute/docs/consensus-fix.md) |
 | P5-P6 / C14 | Did prosecution dry out, did behavior change, and can a human review the evidence? | `adlc review` (runs the model review — see [seam note](#p5-recorder-vs-reviewer-seam)), [`adlc prosecute`](../packages/prosecute/README.md) (records its evidence — it runs no model review itself), [`adlc behavior-diff`](../packages/hollow-test/docs/behavior-diff.md), [`adlc gate-manifest`](../packages/gate-manifest/README.md), [`adlc hollow-test`](../packages/hollow-test/README.md) |
-| C12 / maintenance | What must be re-prosecuted after model or repo drift? | [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md), [`adlc review-calibration`](../packages/review-calibration/README.md), [`adlc skill-rot`](../packages/lesson-foundry/docs/skill-rot.md), [`adlc ticket-prune`](../packages/ticket-prune/README.md) |
+| C12 / maintenance | What must be re-prosecuted after model or repo drift? | [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md), [`adlc review-calibration`](../packages/review-calibration/README.md), [`adlc skill-rot`](../packages/lesson-foundry/docs/skill-rot.md), [`adlc ticket-prune`](../packages/fleet/docs/ticket-prune.md) |
 | P7 | Which repeated findings should become deterministic defenses? | [`adlc lesson-foundry`](../packages/lesson-foundry/README.md), [`adlc rejection-mining`](../packages/rejection-mining/README.md) |
 | Continuous calibration | Can hostile candidates defeat the gates? | [`adlc gate-fuzzing`](../packages/hollow-test/docs/gate-fuzzing.md) |
 | Continuous / §6 | What is the recorded token spend shape, and does it match the barbell? | [`adlc spend`](../packages/gate-manifest/README.md) |
@@ -69,15 +69,15 @@ statement.
 
 ## Typical flow
 
-1. Run [`adlc preflight`](../packages/preflight/README.md) before spawning parallel agents so missing tools, dirty state, or
+1. Run [`adlc preflight`](../packages/fleet/docs/preflight.md) before spawning parallel agents so missing tools, dirty state, or
    provider problems fail before work fans out.
-2. Run [`adlc spec-lint`](../packages/spec-lint/README.md), [`adlc premortem`](../packages/premortem/README.md), and optionally [`adlc parallax`](../packages/parallax/README.md) while shaping the work so the
+2. Run [`adlc spec-lint`](../packages/spec-lint/README.md), [`adlc premortem`](../packages/fleet/docs/premortem.md), and optionally [`adlc parallax`](../packages/fleet/docs/parallax.md) while shaping the work so the
    accepted spec has verifiable criteria and known divergences.
 3. Use [`adlc coldstart`](../packages/coldstart/README.md) to check ticket executability, then [`adlc merge-forecast`](../packages/merge-forecast/README.md) and [`adlc model-router`](../packages/model-router/README.md)
    to manage fan-out width and model assignment. The router emits abstract tiers
    (`cheap` / `mid` / `frontier`); [Recommended Models by Phase](./models-by-phase.md)
    maps those tiers to concrete models per provider, including open-weight and local options.
-   In automated fleet operations, [`@adlc/quartermaster`](../packages/quartermaster/README.md) resolves
+   In automated fleet operations, [`@adlc/quartermaster`](../packages/fleet/docs/quartermaster.md) resolves
    those tiers into concrete transport channels, [`@adlc/autopilot`](../packages/autopilot/README.md)
    enforces the 50% subscription quota start-gate (`five_hour < 50 && seven_day < 50`), and
    [`adlc decision`](../packages/prosecute/docs/decision-layer.md) provides fast feature triage heads
@@ -120,7 +120,7 @@ statement.
    area into [`docs/review-lenses/`](./review-lenses/) — e.g.
    [text-scanning gates](./review-lenses/text-scanning-gates.md).
 8. On a schedule or after model changes, use [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md), [`adlc review-calibration`](../packages/review-calibration/README.md),
-   [`adlc skill-rot`](../packages/lesson-foundry/docs/skill-rot.md), [`adlc ticket-prune`](../packages/ticket-prune/README.md), and [`adlc gate-fuzzing`](../packages/hollow-test/docs/gate-fuzzing.md) to re-check assumptions that can decay over time.
+   [`adlc skill-rot`](../packages/lesson-foundry/docs/skill-rot.md), [`adlc ticket-prune`](../packages/fleet/docs/ticket-prune.md), and [`adlc gate-fuzzing`](../packages/hollow-test/docs/gate-fuzzing.md) to re-check assumptions that can decay over time.
 
 ## Evidence conventions
 

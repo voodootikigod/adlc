@@ -27,7 +27,7 @@ const PLUGIN_ROOT = join(HERE, '..');
 const REPO_ROOT = resolve(HERE, '..', '..', '..');
 const RUNNER_BIN = join(REPO_ROOT, 'packages', 'runner', 'bin', 'adlc.mjs');
 const SPEC_LINT_BIN = join(REPO_ROOT, 'packages', 'spec-lint', 'bin', 'spec-lint.mjs');
-const PREMORTEM_BIN = join(REPO_ROOT, 'packages', 'premortem', 'bin', 'premortem.mjs');
+const PREMORTEM_BIN = join(REPO_ROOT, 'packages', 'fleet', 'bin', 'premortem.mjs');
 
 const T1 = {
   id: 'T1', title: 'First ticket', body: 'Do the first thing',

@@ -128,7 +128,7 @@ them" half:
    exploring (re-reading the codebase every run) instead of exploiting (skills,
    cached context, atomic tickets). Maintain this shape operationally using
    subscription quota start-gates (ADR 0016: 50% window rule) and multi-channel
-   supply routing (`@adlc/quartermaster`), rather than arbitrary per-developer caps
+   supply routing (quartermaster (in `@adlc/fleet`)), rather than arbitrary per-developer caps
    that choke prosecution.
 
 10. **Every artifact the next agent reads is a cache. Caches need invalidation.**
@@ -464,7 +464,7 @@ default.
 | Multi-agent collaborative *construction* (3–7 creators comparing notes) | **Reject** | Search-parallelism misapplied to construction. Partition + contract + single writer instead (Principle 6) |
 | DRY at authoring time | **Reject** | Dedup moves to P7 where it's mechanical, not speculative |
 | Coverage % as a quality gate | **Reject** | Goodharted at machine speed. Mutation score or adversarial test audit (P3) |
-| Token quotas as cost control | **Reject arbitrary developer caps; ADOPT operational subscription quota start-gates and supply routing** | Blind budget caps choke prosecution (the most valuable tokens). But unmanaged runs hit hard rate-limit cliffs. `@adlc/autopilot` (ADR 0016) and `@adlc/quartermaster` enforce a 50% subscription quota start-gate (`five_hour < 50 && seven_day < 50`) before initiating ticket runs, combined with multi-channel supply routing across subscriptions, metered APIs, and failover transports. |
+| Token quotas as cost control | **Reject arbitrary developer caps; ADOPT operational subscription quota start-gates and supply routing** | Blind budget caps choke prosecution (the most valuable tokens). But unmanaged runs hit hard rate-limit cliffs. `@adlc/autopilot` (ADR 0016) and quartermaster (in `@adlc/fleet`) enforce a 50% subscription quota start-gate (`five_hour < 50 && seven_day < 50`) before initiating ticket runs, combined with multi-channel supply routing across subscriptions, metered APIs, and failover transports. |
 | Output-style compression (caveman-speak) as the economy lever | **Mostly reject** | Output tokens are a minor line item in agentic loops; the spend is repeated input-context reads, cache misses, and re-exploration. Fix with skills, atomic tickets, conclusion-passing, and prompt-cache discipline. Worse: output is the model's working medium — degrading the language risks degrading the reasoning to save the cheapest tokens in the system. (The "providers pad tokens for revenue" framing is vibes, not analysis) |
 | Cross-model review as *the* mechanism | **Demote for routine changes; REQUIRE as two-family quorum for trust roots** | Active ingredients for routine code are fresh context + refute charter, but same-model critics share training blind spots on security deny-paths (F10). On trust-root and high-blast-radius surfaces, an independent two-family quorum with gateway discounting (`openrouter:*` discounted unless direct provider authenticated) is mandatory (ADR-0007, ADR-0012). |
 | Mid-task model failover | **Reject for dev loops** | Right for production inference, wrong mid-task (F8). Models switch at task boundaries |
@@ -522,7 +522,7 @@ Diagnostics:
   problem is in P1, the bill shows up in P5.
 - **Spend flat run-over-run** → the compounding loop is broken. The whole
   point of P7 is that the curve bends down.
-- **Supply routing and quota start-gates** → Managed by `@adlc/quartermaster` and
+- **Supply routing and quota start-gates** → Managed by quartermaster (in `@adlc/fleet`) and
   `@adlc/autopilot` (ADR 0016). Autopilot monitors rolling subscription quota windows,
   imposing a start-gate (`five_hour < 50 && seven_day < 50`) to prevent exhaustion mid-batch.
   `quartermaster` dynamically binds lifecycle tasks to the most cost-effective channel
@@ -855,7 +855,7 @@ leaking authority or losing control flow, ADLC structures execution into a stric
 | --- | --- | --- | --- |
 | **1. Cockpit** | `adlc-herdr` | Human-supervised parallel session observability; displays ticket status, gate progress, and board actions over the `.adlc/` event stream | Decide control flow or trigger automated mutations |
 | **2. Outer Loop** | `@adlc/autopilot` | Autonomous issue triage, subscription quota start-gate monitoring (`five_hour < 50 && seven_day < 50`), issue-to-ticket batching, and GitHub label escalation | Merge to main or bypass P6 human behavioral acceptance |
-| **3. Supply Router** | `@adlc/quartermaster` | Operator-local channel registry (`quartermaster.json`), binding lifecycle phases to model channels (subscription, metered API, gateway) with rate-window tracking and gateway discounting | Author code, review code, or read candidate tree config |
+| **3. Supply Router** | quartermaster (in `@adlc/fleet`) | Operator-local channel registry (`quartermaster.json`), binding lifecycle phases to model channels (subscription, metered API, gateway) with rate-window tracking and gateway discounting | Author code, review code, or read candidate tree config |
 | **4. Two-Plane Orchestrator** | `@adlc/fleet` | Strict two-plane separation: trusted deterministic orchestrator plane vs untrusted model plane; worktree isolation, sandbox backends (bwrap/sandbox-exec), frozen rail enforcement, and sequential merge pipeline | Allow models to direct scheduling, retry logic, or gate validation |
 | **5. Harness Plugins** | 7 harness columns (`@adlc/codex`, `@adlc/cursor`, `@adlc/opencode`, `@adlc/pi`, `@adlc/gemini`, `@adlc/copilot`, Claude Code plugin) | Host-native skills, tools, and hooks executing inside isolated agent contexts under ticket charters | Hold orchestration state or cross-task control flow |
 
@@ -940,7 +940,7 @@ cheap tier — which is really a P3 finding wearing a routing costume: the
 ticket isn't railed enough to build cheaply, and that's worth knowing before
 spending either way.
 
-**Supply routing and fast decision heads** (`@adlc/quartermaster`, `adlc decision` in `@adlc/prosecute`):
+**Supply routing and fast decision heads** (quartermaster (in `@adlc/fleet`), `adlc decision` in `@adlc/prosecute`):
 Model routing maps abstract tiers (`cheap`/`mid`/`frontier`) to concrete operational channels
 via an operator-local registry (`quartermaster.json`), balancing subscription, metered API,
 and gateway transports while enforcing gateway discounting. To accelerate routing without
