@@ -378,6 +378,21 @@ export const HOLLOW_WINDOW_MS = 45 * 60_000;
 export const FAST_RUN_TIMEOUT_MS = 180_000;
 export const SLOW_RUN_TIMEOUT_MS = 600_000;
 
+/** How many &&-joined fast targets a command runs (at least one). */
+function fastTargetCount(testCmd) {
+  return typeof testCmd === 'string' ? testCmd.split(' && ').length : 1;
+}
+
+/**
+ * The allowance for the ONE baseline run of a fast command. hollow-test's per-run
+ * timeout covers a single target (each mutant runs against one file's target),
+ * but the baseline runs every target back to back, so it gets that allowance once
+ * per target — the same count mutantBudget divides the measured cost by.
+ */
+export function baselineTimeoutMs(testCmd) {
+  return FAST_RUN_TIMEOUT_MS * fastTargetCount(testCmd);
+}
+
 /**
  * Size the hollow-test draw. Without a measurement this is exactly the historical rule
  * (every changed file gets more than one draw; a bare-minimum `max` otherwise). WITH a
@@ -394,8 +409,7 @@ export function mutantBudget(decision, { runMs = null, windowMs = HOLLOW_WINDOW_
   if (decision.kind === 'slow') return { ok: true, draw: decision.max, want: decision.max, fits: null, capped: false };
   const want = Math.max(decision.max, files.length * MUTANTS_PER_CHANGED_FILE);
   if (runMs == null) return { ok: true, draw: want, want, fits: null, capped: false };
-  const targets = typeof decision.testCmd === 'string' ? decision.testCmd.split(' && ') : [''];
-  const trialMs = Math.ceil(runMs / targets.length);
+  const trialMs = Math.ceil(runMs / fastTargetCount(decision.testCmd));
   if (trialMs > perRunTimeoutMs) {
     return { ok: false, draw: 0, want, fits: 0, capped: true, reason: `one run of the fast target command takes ${runMs} ms, past the ${perRunTimeoutMs} ms per-run timeout hollow-test is handed — every run would time out` };
   }

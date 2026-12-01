@@ -20,6 +20,7 @@ import {
   mutableChangedFiles,
   classify,
   mutantBudget,
+  baselineTimeoutMs,
 } from '../lib/gate-plan.mjs';
 import { isMutableSource } from '../lib/targets.mjs';
 import { generateMutants } from '../../core/lib/mutate.mjs';
@@ -482,4 +483,33 @@ test('mutantBudget sizes measured fast draws within the window and respects per-
   assert.equal(tiny.draw, 0);
   assert.equal(tiny.capped, true);
   assert.match(tiny.reason, /0 draw\(s\) fit/);
+});
+
+// ------------------------------------------------------------ baselineTimeoutMs
+// The baseline measurement runs EVERY fast target back to back, while the
+// per-run timeout hollow-test is handed covers one target (each mutant runs
+// against a single file's target). The baseline's allowance therefore scales
+// with the number of &&-joined targets; mutantBudget divides runMs by the same
+// count, so the two stay in agreement.
+
+test('baselineTimeoutMs allows one per-run timeout for each &&-joined target', () => {
+  assert.equal(baselineTimeoutMs('node --test a'), FAST_RUN_TIMEOUT_MS);
+  assert.equal(baselineTimeoutMs('node --test a && node --test b'), 2 * FAST_RUN_TIMEOUT_MS);
+  const seven = Array.from({ length: 7 }, (_, i) => `node --test t${i}`).join(' && ');
+  assert.equal(baselineTimeoutMs(seven), 7 * FAST_RUN_TIMEOUT_MS);
+});
+
+test('baselineTimeoutMs never drops below one per-run timeout (blank or non-string command)', () => {
+  assert.equal(baselineTimeoutMs(''), FAST_RUN_TIMEOUT_MS);
+  assert.equal(baselineTimeoutMs(undefined), FAST_RUN_TIMEOUT_MS);
+  assert.equal(baselineTimeoutMs(null), FAST_RUN_TIMEOUT_MS);
+});
+
+test('baselineTimeoutMs agrees with mutantBudget: a baseline within its allowance yields a per-trial cost within the per-run timeout', () => {
+  const testCmd = 'node --test a && node --test b && node --test c';
+  const runMs = baselineTimeoutMs(testCmd); // the slowest baseline the gate will accept
+  const b = mutantBudget({ kind: 'fast', max: 1, files: ['x.mjs'], testCmd }, { runMs });
+  assert.equal(b.ok, true, 'a baseline at the allowance must still size a draw');
+  const over = mutantBudget({ kind: 'fast', max: 1, files: ['x.mjs'], testCmd }, { runMs: runMs + 3 });
+  assert.equal(over.ok, false);
 });

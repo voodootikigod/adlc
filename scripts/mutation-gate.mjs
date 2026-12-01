@@ -84,6 +84,7 @@ import {
   fileTestCmdsFor,
   hollowTestArgsFor,
   mutantBudget,
+  baselineTimeoutMs,
 } from '../packages/hollow-test/lib/gate-plan.mjs';
 
 export {
@@ -101,6 +102,7 @@ export {
   fileTestCmdsFor,
   hollowTestArgsFor,
   mutantBudget,
+  baselineTimeoutMs,
 } from '../packages/hollow-test/lib/gate-plan.mjs';
 
 /**
@@ -150,7 +152,7 @@ function spawnThroughWatchdog(testCmd, _args, { cwd, timeout }) {
   return { ...r, stderr: withHeapCapHint({ stderr: r.stderr }, r.hollowCap).stderr };
 }
 
-export function measureRun(testCmd, { spawn = spawnThroughWatchdog, now = Date.now, cwd = ROOT, timeoutMs = FAST_RUN_TIMEOUT_MS } = {}) {
+export function measureRun(testCmd, { spawn = spawnThroughWatchdog, now = Date.now, cwd = ROOT, timeoutMs = baselineTimeoutMs(testCmd) } = {}) {
   const t0 = now();
   const r = spawn(testCmd, [], { shell: true, cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
   const runMs = Math.max(1, now() - t0);
