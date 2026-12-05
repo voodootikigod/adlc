@@ -3,10 +3,11 @@
 
 import {
   EXPANSION_DOLLAR_NEXT,
-  hasBraceExpansion,
+  hasAnyBraceExpansion,
   hasClosingBracket,
   hasUnquotedHeredocExpansion,
   isWordSeparator,
+  NON_POSIX_WHITESPACE_RE,
   readLogicalCommandLine,
   readShellWordAt,
   stripShellLineContinuations,
@@ -14,17 +15,45 @@ import {
   tokenizeCommandWords,
   tokenizeCommandWordsDetailed,
   tokenizeShellWords,
+  trimPosix,
 } from './shell-words.mjs';
 
 export {
+  NON_POSIX_WHITESPACE_RE,
   stripShellLineContinuations,
   tokenizeCommandWords,
   tokenizeCommandWordsDetailed,
   tokenizeShellWords,
+  trimPosix,
 };
 
 const FD_DUP_WORD_RE = /^(?:[0-9]+-?|-)$/;
-const VAR_FD_REDIRECT_RE = /^\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\}[<>]/;
+
+function isVarFdRedirectAt(line, i, memo) {
+  let j = i + 1;
+  if (j >= line.length) return false;
+  const first = line.charCodeAt(j);
+  const isStart = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first === 95;
+  if (!isStart) return false;
+  j += 1;
+  while (j < line.length) {
+    const code = line.charCodeAt(j);
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 95) {
+      j += 1;
+      continue;
+    }
+    break;
+  }
+  if (line[j] === '[') {
+    if (memo.nextRawCloseBracket <= j) {
+      const idx = line.indexOf(']', j + 1);
+      memo.nextRawCloseBracket = idx === -1 ? line.length : idx;
+    }
+    if (memo.nextRawCloseBracket >= line.length) return false;
+    j = memo.nextRawCloseBracket + 1;
+  }
+  return line[j] === '}' && (line[j + 1] === '<' || line[j + 1] === '>');
+}
 
 function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
   let current = '';
@@ -34,6 +63,7 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
   let hasProcessSubstitution = false;
   let hasExpansion = false;
   let hasOpaqueSyntax = false;
+  const memo = { noCloseBracketUntil: -1, nextRawCloseBracket: -1, checkedBraces: false };
 
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i];
@@ -144,20 +174,28 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       continue;
     }
     if (c === '`' || c === '*' || c === '?') { hasExpansion = true; atWordStart = false; current += c; continue; }
-    if (c === '[' && hasClosingBracket(line, i)) { hasExpansion = true; atWordStart = false; current += c; continue; }
+    if (c === '[' && !hasExpansion && hasClosingBracket(line, i, memo)) {
+      hasExpansion = true;
+      atWordStart = false;
+      current += c;
+      continue;
+    }
     if (c === '{') {
-      if (VAR_FD_REDIRECT_RE.test(line.slice(i))) {
+      if ((!hasOpaqueSyntax || !hasExpansion) && isVarFdRedirectAt(line, i, memo)) {
         hasExpansion = true;
         hasOpaqueSyntax = true;
         atWordStart = false;
         current += c;
         continue;
       }
-      if (hasBraceExpansion(line, i)) {
-        hasExpansion = true;
-        atWordStart = false;
-        current += c;
-        continue;
+      if (!hasExpansion && !memo.checkedBraces) {
+        memo.checkedBraces = true;
+        if (hasAnyBraceExpansion(line, i)) {
+          hasExpansion = true;
+          atWordStart = false;
+          current += c;
+          continue;
+        }
       }
     }
     if (c === '<' && line[i + 1] === '<' && line[i + 2] === '<') {
@@ -225,6 +263,7 @@ export function scanShellStructure(text) {
   let hasExpansion = false;
   let hasOpaqueSyntax = false;
   let hadLineContinuation = false;
+  const hasNonPosixWhitespace = NON_POSIX_WHITESPACE_RE.test(s);
   const arithStack = [];
   let idx = 0;
 
@@ -237,6 +276,7 @@ export function scanShellStructure(text) {
     hasExpansion,
     hasOpaqueSyntax,
     hadLineContinuation,
+    hasNonPosixWhitespace,
   });
 
   while (idx < s.length) {
@@ -288,6 +328,7 @@ export function scanShellStructure(text) {
     hasExpansion,
     hasOpaqueSyntax,
     hadLineContinuation,
+    hasNonPosixWhitespace,
   };
 }
 

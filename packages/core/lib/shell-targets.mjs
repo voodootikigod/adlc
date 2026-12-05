@@ -287,8 +287,11 @@ export const FIND_CWD_FLAGS = new Set(['-execdir', '-okdir']);
 export function isOpaqueFindArgs(args, rawSeg = '') {
   if (args.some((a) => FIND_OPAQUE_FLAGS.has(a))) return true;
   if (!args.includes('-delete')) return false;
-  if (rawSeg && (/[<>]/.test(rawSeg) || !/\bfind\b[^\n;|&]*\s-delete\b/.test(rawSeg))) {
-    return true;
+  if (rawSeg) {
+    if (/[<>]/.test(rawSeg)) return true;
+    const findMatch = /(?:^|[ \t])find(?=$|[ \t])/.exec(rawSeg);
+    const delMatch = /[ \t]-delete(?=$|[ \t])/.exec(rawSeg);
+    if (!findMatch || !delMatch || delMatch.index < findMatch.index) return true;
   }
   return args.some((a) => (
     a === '-L' || a === '-H' || a === '-follow' ||

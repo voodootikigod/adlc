@@ -1,7 +1,7 @@
 // Command-specific analyzers and safe-flag allowlists for shell.mjs.
 // Internal helper module: imported by shell.mjs and bundled automatically.
 
-import { scanShellStructure, tokenizeCommandWords, tokenizeCommandWordsDetailed } from './shell-lexer.mjs';
+import { scanShellStructure, tokenizeCommandWords, tokenizeCommandWordsDetailed, trimPosix } from './shell-lexer.mjs';
 import { isTrustedVerbPath, unwrapCommandPrefix } from './shell-prefix.mjs';
 
 const GIT_VALUE_GLOBAL_FLAGS = new Set([
@@ -15,6 +15,14 @@ const GIT_SAFE_GLOBAL_FLAGS = new Set([
 ]);
 const HOLLOW_TEST_SAFE_BOOL_FLAGS = new Set(['--json', '--dry-run', '--help', '-h', '--version']);
 const HOLLOW_TEST_SAFE_VALUE_FLAGS = new Set(['--base', '--max', '--files', '--timeout-ms']);
+const PREFLIGHT_SAFE_BOOL_FLAGS = new Set([
+  '--json', '--gh', '--llm', '--help', '-h', '--version', '--no-mutation', '--skip-mutation',
+]);
+const PREFLIGHT_SAFE_VALUE_FLAGS = new Set(['--base']);
+const RAILS_GUARD_SAFE_BOOL_FLAGS = new Set([
+  '--json', '--help', '-h', '--version', '--quiet', '-q', '--strict',
+]);
+const RAILS_GUARD_SAFE_VALUE_FLAGS = new Set(['--base', '--ticket', '--tickets', '--rails']);
 const MUTATING_BRANCH_FLAGS = new Set([
   '-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy',
   '-f', '--force', '-u', '--set-upstream-to', '--unset-upstream', '--edit-description',
@@ -54,18 +62,22 @@ const NPM_TEST_PASSTHROUGH_VALUE_FLAGS = new Set([
   '--test-name-pattern', '--test-skip-pattern', '--test-concurrency',
   '--test-timeout', '--test-shard', '--grep', '-g', '-t', '--testNamePattern',
 ]);
-const GIT_READONLY_SUBCOMMANDS = new Set([
+export const GIT_READONLY_SUBCOMMANDS = new Set([
   'status', 'diff', 'show', 'log', 'rev-parse', 'ls-files',
 ]);
 
 export const SAFE_STDOUT_VERBS = new Set([
   'echo', 'printf', 'cat', 'head', 'tail', 'wc', 'nl', 'ls', 'pwd',
   'rg', 'grep', 'egrep', 'fgrep', 'base64', 'tr', 'cut',
-  'jq', 'rev', 'true', 'false', 'test', '[', 'date', 'uname', 'whoami', 'id',
+  'jq', 'rev', 'true', 'false', 'date', 'uname', 'whoami', 'id',
   'basename', 'dirname', 'realpath', 'readlink', 'stat', 'diff',
   'cmp', 'comm', 'paste', 'fold', 'fmt', 'od', 'hexdump',
   'sha256sum', 'md5sum', 'shasum', 'cksum', 'seq', 'yes', 'sleep', 'which',
 ]);
+
+export function isOpaqueTestArgs(args) {
+  return args.some((a) => a === '-v' || a === '-R');
+}
 
 export function gitSubcommand(args) {
   for (let i = 0; i < args.length; i += 1) {
@@ -109,7 +121,7 @@ export function isVersionOrHelpOnly(args) {
 }
 
 export function isReadOnlyGitBranch(segment) {
-  if (!/^git\s+branch(?:\s|$)/.test(segment)) return false;
+  if (!/^git[ \t]+branch(?=$|[ \t])/.test(segment)) return false;
   const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'git' || tokens[1] !== 'branch') return false;
   const args = tokens.slice(2);
@@ -153,7 +165,7 @@ export function isReadOnlyGitSegment(segment, unwrap) {
 }
 
 export function isReadOnlyNodeTest(segment) {
-  if (!/^node\s+--test(?:\s|$)/.test(segment)) return false;
+  if (!/^node[ \t]+--test(?=$|[ \t])/.test(segment)) return false;
   const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'node' || tokens[1] !== '--test') return false;
   const rest = tokens.slice(2);
@@ -194,7 +206,7 @@ export function isReadOnlyNodeTest(segment) {
 }
 
 export function isReadOnlyNodeCheck(segment) {
-  if (!/^node\s+/.test(segment)) return false;
+  if (!/^node[ \t]+/.test(segment)) return false;
   const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'node') return false;
   const rest = tokens.slice(1);
@@ -226,7 +238,7 @@ export function isReadOnlyNodeCheck(segment) {
 }
 
 export function isReadOnlyNpmTest(segment) {
-  if (!/^npm\s+(?:test|run\s+test)(?:\s|$)/.test(segment)) return false;
+  if (!/^npm[ \t]+(?:test|run[ \t]+test)(?=$|[ \t])/.test(segment)) return false;
   const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'npm') return false;
   let startIdx = -1;
@@ -280,58 +292,89 @@ export function isReadOnlyNpmTest(segment) {
 }
 
 function isSafeNestedTestCmd(rawCmd) {
-  const cmd = String(rawCmd ?? '').trim();
+  const cmd = trimPosix(rawCmd);
   if (!cmd) return false;
   const scan = scanShellStructure(cmd);
-  if (scan.unterminated || scan.segments === null || scan.hasProcessSubstitution || scan.hasExpansion || scan.hasFileRedirect || scan.hasOpaqueSyntax) {
+  if (scan.unterminated || scan.segments === null || scan.hasProcessSubstitution || scan.hasExpansion || scan.hasFileRedirect || scan.hasOpaqueSyntax || scan.hasNonPosixWhitespace) {
     return false;
   }
-  const segs = scan.segments.map((s) => s.trim()).filter((s) => s !== '');
+  const segs = scan.segments.map((s) => trimPosix(s)).filter((s) => s !== '');
   if (segs.length === 0) return false;
   for (const seg of segs) {
     const detailed = tokenizeCommandWordsDetailed(seg, { keepEmpty: true });
     const words = detailed.map((d) => d.word);
     const u = unwrapCommandPrefix(words, detailed);
-    if (u.opaque || u.verbObfuscated || u.changesCwd || !isTrustedVerbPath(u.rawVerb) || u.envAssignments.length > 0) {
-      return false;
-    }
+    if (u.opaque || u.verbObfuscated || u.changesCwd || !isTrustedVerbPath(u.rawVerb) || u.envAssignments.length > 0) return false;
     if (words.some((w) => w === '--test-reporter-destination' || w.startsWith('--test-reporter-destination='))) return false;
     if (!isReadOnlyNodeTest(seg) && !isReadOnlyNpmTest(seg)) return false;
   }
   return true;
 }
 
-export function isReadOnlyAdlcHollowTest(segment) {
-  if (!/^adlc\s+hollow-test(?:\s|$)/.test(segment)) return false;
+function isSafeAdlcFlagValue(val, rejectDotDot = false) {
+  if (!val || /[\0\r\n]/.test(val)) return false;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.startsWith('-')) return false;
+  if (rejectDotDot && val.replace(/\\/g, '/').split('/').includes('..')) return false;
+  return true;
+}
+
+function validateAdlcSubcommand(segment, sub, { boolFlags, valueFlags, allowTestCmd = false, allowPositional = false }) {
   const detailed = tokenizeCommandWordsDetailed(segment, { keepEmpty: true });
   const tokens = detailed.map((d) => d.word);
-  if (tokens[0] !== 'adlc' || tokens[1] !== 'hollow-test') return false;
+  if (tokens[0] !== 'adlc' || tokens[1] !== sub || detailed[0]?.obfuscated || detailed[1]?.obfuscated) return false;
   let afterDoubleDash = false;
   for (let i = 2; i < tokens.length; i += 1) {
     const tok = tokens[i];
-    if (!afterDoubleDash && tok === '--') { afterDoubleDash = true; continue; }
+    if (!afterDoubleDash && tok === '--') {
+      if (!allowPositional) return false;
+      afterDoubleDash = true;
+      continue;
+    }
     if (!afterDoubleDash && tok.startsWith('-')) {
       const eqIdx = tok.indexOf('=');
       const flag = eqIdx === -1 ? tok : tok.slice(0, eqIdx);
       const inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
       if (inlineVal === null && detailed[i]?.obfuscated) return false;
-      if (HOLLOW_TEST_SAFE_BOOL_FLAGS.has(flag)) { if (inlineVal !== null) return false; continue; }
-      if (HOLLOW_TEST_SAFE_VALUE_FLAGS.has(flag)) {
+      if (boolFlags.has(flag)) { if (inlineVal !== null) return false; continue; }
+      if (valueFlags.has(flag)) {
         const val = inlineVal !== null ? inlineVal : tokens[++i];
-        if (!val) return false;
+        if (!isSafeAdlcFlagValue(val, flag === '--tickets')) return false;
         continue;
       }
-      if (flag === '--test-cmd') {
+      if (allowTestCmd && flag === '--test-cmd') {
         const val = inlineVal !== null ? inlineVal : tokens[++i];
         if (!isSafeNestedTestCmd(val)) return false;
         continue;
       }
       return false;
     }
+    if (!allowPositional) return false;
     const norm = tok.replace(/\\/g, '/');
     if (!norm || norm.split('/').includes('..')) return false;
   }
   return true;
+}
+
+export function isReadOnlyAdlcHollowTest(segment) {
+  if (!/^adlc[ \t]+hollow-test(?=$|[ \t])/.test(segment)) return false;
+  return validateAdlcSubcommand(segment, 'hollow-test', {
+    boolFlags: HOLLOW_TEST_SAFE_BOOL_FLAGS, valueFlags: HOLLOW_TEST_SAFE_VALUE_FLAGS, allowTestCmd: true, allowPositional: true,
+  });
+}
+
+export function isReadOnlyAdlcPreflight(segment) {
+  if (!/^adlc[ \t]+preflight(?=$|[ \t])/.test(segment)) return false;
+  return validateAdlcSubcommand(segment, 'preflight', {
+    boolFlags: PREFLIGHT_SAFE_BOOL_FLAGS, valueFlags: PREFLIGHT_SAFE_VALUE_FLAGS, allowTestCmd: true, allowPositional: false,
+  });
+}
+
+export function isReadOnlyAdlcRailsGuard(segment) {
+  if (!/^adlc[ \t]+rails-guard(?=$|[ \t])/.test(segment)) return false;
+  return validateAdlcSubcommand(segment, 'rails-guard', {
+    boolFlags: RAILS_GUARD_SAFE_BOOL_FLAGS, valueFlags: RAILS_GUARD_SAFE_VALUE_FLAGS, allowTestCmd: false, allowPositional: false,
+  });
 }
 
 export function printfHasVarAssign(args) {

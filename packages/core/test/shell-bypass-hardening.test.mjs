@@ -964,3 +964,150 @@ test('adlc hollow-test, find -delete redirects, 1-positional ln, git global allo
   assert.equal(safeGit.mutating, true);
   assert.equal(safeGit.opaque, false);
 });
+
+test('adlc preflight and rails-guard enforce strict flag allowlists and block dash-prefixed --base', () => {
+  for (const ok of [
+    'adlc preflight --json',
+    'adlc preflight --test-cmd "npm test" --json',
+    'adlc preflight --base main --no-mutation --skip-mutation --json',
+    'adlc preflight --help',
+    'adlc rails-guard --ticket T1 --json',
+    'adlc rails-guard --base main --rails src/frozen.mjs --json',
+    'adlc rails-guard --quiet --strict --json',
+  ]) {
+    const c = classifyShellCommand(ok);
+    assert.equal(c.readOnly, true, ok);
+    assert.equal(c.opaque, false, ok);
+  }
+
+  for (const bad of [
+    'adlc preflight --test-cmd "rm src/frozen.mjs"',
+    'adlc preflight --test-cmd="echo PWNED > src/frozen.mjs"',
+    'adlc preflight --test-cmd "rm src/frozen.mjs" > safe2.txt',
+    'adlc preflight --dir src',
+    'adlc preflight --dir=src',
+    'adlc preflight --worktrees',
+    'adlc preflight --base=--output=src/frozen.mjs',
+    'adlc preflight --base --ext-diff',
+    'adlc preflight --unknown-flag',
+    'adlc preflight extra-positional',
+    'adlc rails-guard --rails src/frozen.mjs --base=--output=src/frozen.mjs',
+    'adlc rails-guard --rails foo --base=--output=src/frozen.mjs > safe2.txt',
+    'adlc rails-guard --rails src/frozen.mjs --base=--ext-diff',
+    'adlc rails-guard --rails src/frozen.mjs --base --no-text',
+    'adlc rails-guard --rails src/frozen.mjs --base " --output=src/frozen.mjs"',
+    'adlc rails-guard --dir src',
+    'adlc rails-guard --sanctioned-add src/frozen.mjs',
+    'adlc rails-guard --ticket T1 --record --json',
+    'adlc rails-guard --unknown-flag',
+    'adlc hollow-test --test-cmd "npm test" --base=--output=src/frozen.mjs',
+    'adlc hollow-test --test-cmd "npm test" --base --ext-diff',
+  ]) {
+    const c = classifyShellCommand(bad);
+    assert.equal(c.readOnly, false, bad);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${bad}`);
+  }
+});
+
+test('rg --hostname-bin, test -v/[, dangerous OpenSSL/ADLC/resolver env vars, non-word command suffixes, non-POSIX whitespace, and quoted-newline expansions fail closed', () => {
+  for (const cmd of [
+    'rg --hostname-bin ./evil.sh --hyperlink-format="file://{host}{path}" hello safe.txt',
+    'rg --hostname-bin=./evil.sh --hyperlink-format="file://{host}{path}" hello safe.txt',
+    'rg --hostname""-bin ./evil.sh --hyperlink-format="file://{host}{path}" hello safe.txt',
+    'rg --hostname-bin ./evil.sh --hyperlink-format="file://{host}{path}" hello safe.txt > safe2.txt',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, cmd);
+    assert.equal(c.writeOption, true, cmd);
+  }
+
+  for (const cmd of [
+    "test -v 'a[$(rm src/frozen.mjs)]' > safe2.txt",
+    "test -v 'a[$(rm src/frozen.mjs)]' || touch safe2.txt",
+    "test ! -v 'a[PATH=10]'",
+    "test -R 'a[$(rm src/frozen.mjs)]'",
+    "[ -v 'a[$(rm src/frozen.mjs)]' ] > safe2.txt",
+    "[[ -v 'a[$(rm src/frozen.mjs)]' ]]",
+    'OPENSSL_CONF="evil.cnf" curl -s https://127.0.0.1:1 > safe2.txt',
+    'OPENSSL_MODULES="/tmp" curl -o safe2.txt https://127.0.0.1:1',
+    'OPENSSL_ENGINES="/tmp" wget -O safe2.txt https://127.0.0.1:1',
+    'GCONV_PATH="/tmp" curl -s https://127.0.0.1:1 > safe2.txt',
+    'HOSTALIASES="/tmp/hosts" curl -s https://127.0.0.1:1 > safe2.txt',
+    'RES_OPTIONS="debug" curl -s https://127.0.0.1:1 > safe2.txt',
+    'ADLC_DIR=src adlc preflight --json',
+    'ADLC_CONFIG=evil.json adlc preflight --json',
+    'ADLC_ROOT=/tmp adlc preflight --json',
+    "sed\r-n '1e id' safe.txt",
+    "sed\u000b-n '1e id' safe.txt",
+    "sed\u00A0-n '1e id' safe.txt",
+    'git\rdiff --ext-diff',
+    'git\rshow --textconv',
+    'adlc\rrails-guard --record',
+    '\r',
+    'ls\r',
+    'cat safe.txt ; \r',
+    'ls\u000b',
+    'ls\f',
+    'ls\u00A0',
+    'ls\u2000',
+    'ls\uFEFF',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, JSON.stringify(cmd));
+    assert.equal(c.opaque, true, `expected opaque=true for: ${JSON.stringify(cmd)}`);
+  }
+
+  for (const cmd of [
+    'ls-evil',
+    'ls.sh',
+    'cat-evil',
+    'pwd-pwn',
+    'grep-evil',
+    'wc-evil',
+    'nl-evil',
+    'ls+evil',
+    'cat@evil',
+    'git status-evil',
+    'adlc run p4-evil',
+  ]) {
+    assert.equal(shellIsPositivelyReadOnly(cmd), false, cmd);
+    assert.equal(classifyShellCommand(cmd).readOnly, false, cmd);
+  }
+
+  for (const cmd of [
+    "rm src/{'a\nb',frozen.mjs}",
+    'rm src/{"a\nb",frozen.mjs}',
+    "truncate -s 0 src/{'a\nb',frozen.mjs}",
+    "sed -i 's/a/b/' src/{'a\nb',frozen.mjs}",
+    "rm src/['a\nb'f]rozen.mjs",
+    'rm src/["a\nb"f]rozen.mjs',
+    "truncate -s 0 src/['a\nb'f]rozen.mjs",
+    'rm src/[]f]rozen.mjs',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, JSON.stringify(cmd));
+    assert.equal(c.expands, true, `expected expands=true for: ${JSON.stringify(cmd)}`);
+  }
+});
+
+test('classifyShellCommand completes in linear time (<200ms) on 50KB adversarial bracket, brace, newline, and keyword inputs', () => {
+  classifyShellCommand('git status');
+  const cases = [
+    ['50KB open brackets', '['.repeat(50_000)],
+    ['50KB open braces', '{'.repeat(50_000)],
+    ['48KB brace-ident-bracket', '{a['.repeat(16_000)],
+    ['48KB nested brace-comma', `${'{a,'.repeat(16_000)}}`],
+    ['50KB newlines', '\n'.repeat(50_000)],
+    ['50KB CRLF newlines', '\r\n'.repeat(25_000)],
+    ['50KB node words', 'node '.repeat(10_000)],
+    ['50KB sh words', 'sh '.repeat(16_666)],
+    ['50KB open calls', 'open('.repeat(10_000)],
+  ];
+  for (const [label, input] of cases) {
+    const t0 = performance.now();
+    classifyShellCommand(input);
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 200, `${label} took ${elapsedMs.toFixed(1)}ms (expected <200ms)`);
+  }
+});

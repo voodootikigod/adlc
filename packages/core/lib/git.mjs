@@ -85,7 +85,21 @@ const FORCE_TEXTUAL_DIFF_CONFIG = [
   '-c', 'diff.relative=false',
 ];
 
+function assertSafeGitRef(ref, label = 'git ref') {
+  if (typeof ref !== 'string') {
+    throw new Error(`Invalid ${label}: expected non-empty string`);
+  }
+  const trimmed = ref.trim();
+  if (trimmed.length === 0) {
+    throw new Error(`Invalid ${label}: empty ref`);
+  }
+  if (trimmed.startsWith('-') || /[\0\r\n]/.test(ref)) {
+    throw new Error(`Invalid ${label}: unsafe ref ${JSON.stringify(ref)}`);
+  }
+}
+
 export function gitDiff(base = 'HEAD', cwd = process.cwd()) {
+  assertSafeGitRef(base, 'base ref');
   // -c core.quotepath=false stops git octal-escaping non-ASCII BYTES in the patch
   // headers (+++/---), so a non-ASCII filename no longer desyncs a header parser
   // (rails-guard's parseAddedLines, mutate's changedLinesFromDiff). NOTE: unlike a
@@ -96,13 +110,14 @@ export function gitDiff(base = 'HEAD', cwd = process.cwd()) {
   // splits raw -z bytes and FAILS CLOSED on any path it cannot decode faithfully
   // (#249) — so that set is trustworthy where these header paths are not. Marker
   // and content detection match on line bodies, not header paths.
-  return git([...FORCE_TEXTUAL_DIFF_CONFIG, 'diff', ...FORCE_TEXTUAL_DIFF, base, '--'], { cwd });
+  return git([...FORCE_TEXTUAL_DIFF_CONFIG, 'diff', ...FORCE_TEXTUAL_DIFF, '--end-of-options', base, '--'], { cwd });
 }
 
 /** True if `ref` resolves to a commit in this repo. */
 export function refExists(ref, cwd = process.cwd()) {
   try {
-    git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+    assertSafeGitRef(ref, 'ref');
+    git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], {
       cwd,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -138,6 +153,7 @@ export function resolveBase(
 }
 
 export function changedFiles(base = 'HEAD', cwd = process.cwd()) {
+  assertSafeGitRef(base, 'base ref');
   // -z emits NUL-delimited raw paths, immune to git's C-quoting of non-ASCII/
   // special characters. Splitting on '\n' the quoted form would hand a downstream
   // matcher (e.g. rails-guard's checkRailEdits) a display string that never matches
@@ -157,8 +173,8 @@ export function changedFiles(base = 'HEAD', cwd = process.cwd()) {
   // unstaged one; a Set de-duplicates the overlap. Both invocations go through the
   // same buffer-safe split, so the #249 fidelity guarantee applies to each half.
   const raw = (args) => git(args, { cwd, encoding: 'buffer' });
-  const worktree = splitNulPaths(raw(['-c', 'diff.relative=false', 'diff', '--name-only', '--no-renames', '-z', base, '--']));
-  const staged = splitNulPaths(raw(['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '--no-renames', '-z', base, '--']));
+  const worktree = splitNulPaths(raw(['-c', 'diff.relative=false', 'diff', '--name-only', '--no-renames', '-z', '--end-of-options', base, '--']));
+  const staged = splitNulPaths(raw(['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '--no-renames', '-z', '--end-of-options', base, '--']));
   return [...new Set([...worktree, ...staged])];
 }
 export function isDirty(cwd = process.cwd()) {

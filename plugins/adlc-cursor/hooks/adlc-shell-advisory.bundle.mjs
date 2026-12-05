@@ -905,14 +905,30 @@ function isDigit(ch) {
   const code = ch.charCodeAt(0);
   return code >= 48 && code <= 57;
 }
-function scanRegexEnd(src, start) {
+function scanRegexEnd(src, start, cache) {
+  if (cache.lineEnd !== -1 && start >= cache.lineEnd) {
+    cache.failedOut.clear();
+    cache.failedIn.clear();
+    cache.lineEnd = -1;
+  }
   let j = start + 1;
   let inClass = false;
+  let stopAt = -1;
   while (j < src.length) {
+    if (cache.lineEnd !== -1 && (inClass ? cache.failedIn : cache.failedOut).has(j)) {
+      stopAt = j;
+      break;
+    }
     const ch = src[j];
-    if (ch === "\n" || ch === "\r") return null;
+    if (ch === "\n" || ch === "\r") {
+      stopAt = j;
+      break;
+    }
     if (ch === "\\") {
-      if (j + 1 >= src.length || src[j + 1] === "\n" || src[j + 1] === "\r") return null;
+      if (j + 1 >= src.length || src[j + 1] === "\n" || src[j + 1] === "\r") {
+        stopAt = Math.min(j + 1, src.length);
+        break;
+      }
       j += 2;
       continue;
     }
@@ -934,6 +950,37 @@ function scanRegexEnd(src, start) {
     }
     j += 1;
   }
+  if (stopAt === -1) stopAt = src.length;
+  if (cache.lineEnd === -1) {
+    if (!cache.failedOut) {
+      cache.failedOut = /* @__PURE__ */ new Set();
+      cache.failedIn = /* @__PURE__ */ new Set();
+    }
+    cache.lineEnd = stopAt;
+  }
+  let k = start + 1;
+  let kInClass = false;
+  while (k < stopAt) {
+    const set = kInClass ? cache.failedIn : cache.failedOut;
+    if (set.has(k)) break;
+    set.add(k);
+    const ch = src[k];
+    if (ch === "\\") {
+      k += 2;
+      continue;
+    }
+    if (kInClass) {
+      if (ch === "]") kInClass = false;
+      k += 1;
+      continue;
+    }
+    if (ch === "[") {
+      kInClass = true;
+      k += 1;
+      continue;
+    }
+    k += 1;
+  }
   return null;
 }
 function scanJsLexemes(source) {
@@ -953,6 +1000,7 @@ function scanJsLexemes(source) {
   let lastWord = "";
   const parenStack = [];
   const templateBraceStack = [];
+  const regexCache = { lineEnd: -1, failedOut: null, failedIn: null };
   const setToken = (regex, sig, dot = false, word = "") => {
     canStartRegex = regex;
     lastSig = sig;
@@ -1130,7 +1178,7 @@ function scanJsLexemes(source) {
       const isJsxClosingTag = lastSig === "<" && (next === ">" || /^[A-Za-z_$][\w$.:-]*\s*>/.test(src.slice(i + 1, i + 64)));
       const isJsxSelfClose = next === ">" && lastSig === "}";
       if (canStartRegex && !isJsxClosingTag && !isJsxSelfClose) {
-        const re = scanRegexEnd(src, i);
+        const re = scanRegexEnd(src, i, regexCache);
         if (re !== null) {
           flushCode(i);
           const masked = "/" + " ".repeat(re.bodyEnd - (i + 1)) + src.slice(re.bodyEnd, re.end);

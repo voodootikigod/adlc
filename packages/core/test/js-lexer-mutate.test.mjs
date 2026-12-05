@@ -336,3 +336,26 @@ test('value-substitute skips commented undefined/null, dropObjectArgKey ignores 
     assert.ok(generateMutants(src).every((m) => !m.mutated.includes('/a >= b/')), JSON.stringify(src));
   }
 });
+
+test('scanJsLexemes completes in linear time (<200ms) on 50KB unclosed regex-class and escaped-slash inputs while preserving later valid regexes', () => {
+  scanJsLexemes('const warm = /ok/;');
+
+  const afterUnclosed = scanJsLexemes('/[ /foo/');
+  assert.equal(afterUnclosed.spans.map((s) => s.text).join(''), '/[ /foo/');
+  assert.ok(afterUnclosed.spans.some((s) => s.kind === 'regex' && s.text === '/foo/'));
+
+  for (const [label, src] of [
+    ['50KB unclosed slash-bracket', '/['.repeat(25_000)],
+    ['50KB closed trailing bracket without slash', `${'/['.repeat(25_000)}]`],
+    ['50KB escaped slashes', '\\/'.repeat(25_000)],
+    ['50KB escaped slash + char class', '\\/[a]'.repeat(10_000)],
+    ['50KB escaped slash + empty bracket', '\\/[]'.repeat(12_500)],
+  ]) {
+    const t0 = performance.now();
+    const scan = scanJsLexemes(src);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(scan.spans.map((s) => s.text).join(''), src, `${label} must partition losslessly`);
+    assert.equal(scan.codeMask.length, src.length, `${label} must preserve length`);
+    assert.ok(elapsedMs < 200, `${label} took ${elapsedMs.toFixed(1)}ms (expected <200ms)`);
+  }
+});

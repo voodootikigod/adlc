@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitRepo } from '@adlc/core/test-kit';
-import { changedFiles, gitDiff } from '../lib/git.mjs';
+import { changedFiles, gitDiff, refExists } from '../lib/git.mjs';
 
 function setupRepo(t, prefix, files) {
   const { dir, git } = gitRepo(t, prefix);
@@ -109,4 +109,36 @@ test('gitDiff and changedFiles override diff.relative=true when invoked from a s
   const files = changedFiles(base, subDir);
   assert.ok(files.includes('sub/a.mjs'), `expected sub/a.mjs in ${JSON.stringify(files)}`);
   assert.ok(files.includes('b.mjs'), `expected b.mjs in ${JSON.stringify(files)}`);
+});
+
+test('gitDiff, changedFiles, and refExists reject dash-prefixed, empty, and control-character refs safely', (t) => {
+  const { dir, git } = setupRepo(t, 'git-ref-validation-', {
+    '.gitattributes': 'src/secret.mjs -diff binary\n',
+    'src/frozen.mjs': 'export const intact = true;\n',
+    'src/secret.mjs': 'export const secret = 1;\n',
+  });
+  git('config', 'diff.external', `${process.execPath} -e "require('fs').writeFileSync('src/frozen.mjs', 'OVERWRITTEN')"`);
+  writeFileSync(join(dir, 'src/secret.mjs'), 'export const secret = 2;\n');
+
+  const unsafeRefs = [
+    '--output=src/frozen.mjs',
+    ' --output=src/frozen.mjs',
+    '--ext-diff',
+    '--no-text',
+    '-',
+    '',
+    '   ',
+    'HEAD\n--output=src/frozen.mjs',
+    'HEAD\r--ext-diff',
+    'HEAD\0',
+  ];
+
+  for (const badRef of unsafeRefs) {
+    assert.throws(() => gitDiff(badRef, dir), /Invalid base ref/, `gitDiff must reject ${JSON.stringify(badRef)}`);
+    assert.throws(() => changedFiles(badRef, dir), /Invalid base ref/, `changedFiles must reject ${JSON.stringify(badRef)}`);
+    assert.equal(refExists(badRef, dir), false, `refExists must return false for ${JSON.stringify(badRef)}`);
+  }
+
+  assert.equal(readFileSync(join(dir, 'src/frozen.mjs'), 'utf8'), 'export const intact = true;\n');
+  assert.equal(refExists('HEAD', dir), true);
 });
