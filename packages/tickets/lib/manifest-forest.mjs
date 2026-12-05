@@ -236,6 +236,7 @@ export function verifyManifestForest(
     segmentResults,
     key,
     publicKey: effectivePublicKey,
+    hasHmacKey,
     hasEd25519Verifier,
     forestSawEd25519,
     attestedSegments,

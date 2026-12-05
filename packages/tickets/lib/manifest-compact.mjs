@@ -106,17 +106,15 @@ export function compactManifestSegments(dir = '.adlc', opts = {}) {
     const rootCheck = verifyChain(rootRawLines, { key, publicKey: effectivePublicKey, requireSignatures: false, anchorOnFirst: false });
     const segInfoMap = new Map(allSegments.map((name) => [name, inspectSegment(resolvedDir, name, key, effectivePublicKey)]));
 
+    const forestHasEd25519 = rootCheck.sawEd25519Entry || [...segInfoMap.values()].some((i) => i.sawEd25519Entry);
     if (!parsedOpts.dryRun) {
       const rootHasSigs = rootCheck.sawSignedEntry || rootCheck.sawSigField;
       const anySegmentHasSigs = [...segInfoMap.values()].some((i) => i.sawSignedEntry || i.sawSigField);
       if (key === null && (marker.auth === 'keyed' || effectivePublicKey !== null || preVerify.signed || rootHasSigs || anySegmentHasSigs)) {
         throw policy('MANIFEST_KEY_REQUIRED', 'cannot compact a signed or keyed manifest forest without a signing key');
       }
-      if (key !== null && !isEd25519PrivateKey(key)) {
-        const forestHasEd25519 = rootCheck.sawEd25519Entry || [...segInfoMap.values()].some((i) => i.sawEd25519Entry);
-        if (forestHasEd25519) {
-          throw policy('ED25519_REQUIRED', 'manifest forest is in the Ed25519 era — refusing to sign compaction checkpoint with an HMAC key');
-        }
+      if (key !== null && !isEd25519PrivateKey(key) && forestHasEd25519) {
+        throw policy('ED25519_REQUIRED', 'manifest forest is in the Ed25519 era — refusing to sign compaction checkpoint with an HMAC key');
       }
     }
 
@@ -127,6 +125,7 @@ export function compactManifestSegments(dir = '.adlc', opts = {}) {
       allSegments,
       key,
       publicKey: effectivePublicKey,
+      forestSawEd25519: forestHasEd25519,
     });
 
     const token = readLineageToken(resolvedDir);
@@ -201,6 +200,7 @@ export function compactManifestSegments(dir = '.adlc', opts = {}) {
       preservedBypassMarker: built.preservedBypassMarker,
       checkpoint: built.entries[0],
     };
+    const pruneOrder = computePruneOrder(eligible, segInfoMap, retainedSet, checkpointDeps);
     if (parsedOpts.dryRun) return summary;
 
     const verifyPub = isEd25519PrivateKey(key) ? derivePublicKeyPem(key) : effectivePublicKey;
@@ -217,7 +217,6 @@ export function compactManifestSegments(dir = '.adlc', opts = {}) {
     fsyncDirectory(segmentDirPath(resolvedDir));
     parsedOpts.faultInjector?.('after-checkpoint-write', { targetSegment: targetName, targetPath });
 
-    const pruneOrder = computePruneOrder(eligible, segInfoMap, retainedSet, checkpointDeps);
     for (const segName of pruneOrder) {
       unlinkSync(segmentPath(resolvedDir, segName));
       parsedOpts.faultInjector?.('after-prune-one', { segment: segName });

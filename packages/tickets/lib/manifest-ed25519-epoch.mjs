@@ -89,7 +89,7 @@ export function extractCompactedSegments({ segmentRawByName, key, publicKey }) {
           || prev.preEd25519Lines !== next.preEd25519Lines
         )
       ) {
-        return fail(segName, parsed.first.seq, parsed.lineNo, 'invalid manifest compaction', `manifest.d/${segName}: conflicting compacted record for '${rec.segment}'`);
+        return fail(segName, parsed.first.seq, parsed.lineNo, 'conflicting compacted record', `manifest.d/${segName}: conflicting compacted record for '${rec.segment}'`);
       }
       compacted.set(rec.segment, next);
     }
@@ -233,10 +233,19 @@ export function verifyEd25519EpochBindings({
     if (!segRes || segRes.nonEd25519Count === 0) continue;
     const expectedLines = comp.preEd25519Lines ?? comp.lines;
     const expectedSha256 = comp.preEd25519Sha256 ?? comp.sha256;
-    const prefix = segRes.count >= comp.lines && segRes.nonEd25519Count === expectedLines
-      ? rawPrefixBytesForLineCount(segmentPath(dir, segName), expectedLines)
+    const segFile = segmentPath(dir, segName);
+    const prefix = segRes.count === comp.lines && segRes.nonEd25519Count === expectedLines
+      ? rawPrefixBytesForLineCount(segFile, expectedLines)
       : null;
-    if (prefix === null || sha256(prefix) !== expectedSha256) {
+    const fullBytes = prefix !== null && comp.preEd25519Lines !== null
+      ? rawPrefixBytesForLineCount(segFile, comp.lines)
+      : prefix;
+    if (
+      prefix === null
+      || sha256(prefix) !== expectedSha256
+      || fullBytes === null
+      || sha256(fullBytes) !== comp.sha256
+    ) {
       return fail(
         segName,
         null,
