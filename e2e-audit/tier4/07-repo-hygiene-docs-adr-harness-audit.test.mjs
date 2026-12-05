@@ -167,7 +167,6 @@ describe('Tier 4 — Scenario 7: Repo Hygiene, CI Hardening, ADRs, Docs & Harnes
             {
               id: 'T-DRIFT-1',
               title: 'Shipped open ticket awaiting ceremony',
-              status: 'open',
               completed: false,
               scope: ['packages/core/**'],
               rails: ['packages/core/a.mjs'],
@@ -188,12 +187,41 @@ describe('Tier 4 — Scenario 7: Repo Hygiene, CI Hardening, ADRs, Docs & Harnes
     );
     chmodSync(ghStub, 0o755);
 
+    // Positive control (passes GREEN on origin/main): explicit DRY_RUN=1 detects T-DRIFT-1 without invoking gh
+    const cdDryPosRes = runTargetBin('scripts/ceremony-drift.mjs', [], {
+      cwd: cdRepo.dir,
+      env: {
+        DRY_RUN: '1',
+        APPLY: undefined,
+        WRITE: undefined,
+        CEREMONY_DRIFT_APPLY: undefined,
+        CEREMONY_DRIFT_WRITE: undefined,
+        BASE_REF: 'HEAD',
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      },
+    });
+    const posGhCalls = existsSync(ghLog) ? readFileSync(ghLog, 'utf8').trim() : '';
+    assert.equal(
+      cdDryPosRes.status,
+      0,
+      `positive control: ceremony-drift.mjs with DRY_RUN=1 must exit 0 (status=${cdDryPosRes.status}, stderr=${cdDryPosRes.stderr})`,
+    );
+    assert.equal(posGhCalls, '', `positive control: ceremony-drift.mjs with DRY_RUN=1 must not invoke gh (called=${JSON.stringify(posGhCalls)})`);
+    assert.match(
+      cdDryPosRes.stdout,
+      /1 ticket\(s\) awaiting the completion ceremony/,
+      `positive control: ceremony-drift.mjs with DRY_RUN=1 must report T-DRIFT-1 awaiting ceremony (stdout=${cdDryPosRes.stdout})`,
+    );
+
+    // Bug assertion: default invocation (no DRY_RUN/APPLY/WRITE) must default to safe dry-run
     const cdRes = runTargetBin('scripts/ceremony-drift.mjs', [], {
       cwd: cdRepo.dir,
       env: {
         DRY_RUN: undefined,
         APPLY: undefined,
         WRITE: undefined,
+        CEREMONY_DRIFT_APPLY: undefined,
+        CEREMONY_DRIFT_WRITE: undefined,
         BASE_REF: 'HEAD',
         PATH: `${binDir}:${process.env.PATH ?? ''}`,
       },
@@ -244,24 +272,45 @@ describe('Tier 4 — Scenario 7: Repo Hygiene, CI Hardening, ADRs, Docs & Harnes
     for (const [label, re] of [
       ['Claude Code Bash not gated', /\|\s*Shell \(Bash\) gating in-session\s*\|\s*❌ intentional \(CI catches\)\s*\|/],
       ['Claude Code no shell gating', /no shell gating \(intentional\)/],
-      ['Claude Code stale /adlc:* (5)', /\/adlc:\*\s*\(5\)/],
-      ['Cursor failClosed: false', /fail-open by config \(failClosed: false\)/],
+      ['Claude Code stale /adlc:* (5)', /\/adlc:\*`?\s*\(5\)/],
+      ['Cursor failClosed: false', /fail-open by config\s*\(`?failClosed:\s*false`?\)/i],
       ['Cursor weakest independence', /sequential, one context \(weakest independence\)/],
       ['Cursor P5 one context', /P5 runs in one context/],
       ['Gemini PreToolUse only', /❌ \(PreToolUse only\)/],
       ['Gemini skill/CLI only', /❌ skill\/CLI only/],
-      ['Gemini deterministic gates only', /single prosecutor agent, deterministic gates only/],
+      ['Gemini deterministic gates only', /single\s+`?prosecutor`?\s+agent,\s*deterministic gates only/i],
     ]) {
       if (re.test(matrix)) {
         failures.push(`F23 harness-capability-matrix.md still has stale claim: ${label}`);
       }
     }
-    const compactLine = matrix.split('\n').find((l) => /Compaction survival defense/i.test(l));
-    if (compactLine && /\|\s*❌\s*\|/.test(compactLine)) {
-      failures.push(`F23 harness-capability-matrix.md still shows bare ❌ in Compaction survival defense row: ${compactLine}`);
+    const parseMdRow = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim());
+    const matrixLines = matrix.split(/\r?\n/);
+    const compactIdx = matrixLines.findIndex((l) => /^\|\s*Compaction survival defense\s*\|/i.test(l));
+    assert.ok(compactIdx !== -1, 'positive control: harness-capability-matrix.md has Compaction survival defense row');
+    let compactHeaderIdx = -1;
+    for (let i = compactIdx - 1; i >= 0; i -= 1) {
+      if (/^\|\s*Capability\s*\|/i.test(matrixLines[i])) {
+        compactHeaderIdx = i;
+        break;
+      }
     }
-    if (/All harnesses share the same invariants:\s*`ADLC_P4_ENFORCEMENT=1`/i.test(matrix) && !/OpenCode/i.test(matrix.match(/ADLC_P4_ENFORCEMENT=1[^\n]*/)?.[0] ?? '')) {
-      failures.push('F23 harness-capability-matrix.md must qualify ADLC_P4_ENFORCEMENT=1 shared-invariant sentence for OpenCode');
+    assert.ok(compactHeaderIdx !== -1, 'positive control: Compaction survival defense table has header row');
+    const compactHeaders = parseMdRow(matrixLines[compactHeaderIdx]);
+    const cursorColIdx = compactHeaders.findIndex((h) => /^cursor$/i.test(h));
+    assert.ok(
+      cursorColIdx > 0,
+      `positive control: Compaction survival defense table has Cursor column (headers=${JSON.stringify(compactHeaders)})`,
+    );
+    const compactCells = parseMdRow(matrixLines[compactIdx]);
+    const cursorCompactCell = compactCells[cursorColIdx] ?? '';
+    if (!cursorCompactCell || cursorCompactCell.includes('❌')) {
+      failures.push(
+        `F23 harness-capability-matrix.md Compaction survival defense Cursor cell still shows ❌ (got ${JSON.stringify(cursorCompactCell)})`,
+      );
+    }
+    if (/\(conflict fails closed\),\s*scopes enforcement to\s*`?ADLC_P4_ENFORCEMENT=1`?,\s*freezes the trust-root files/i.test(matrix)) {
+      failures.push('F23 harness-capability-matrix.md must qualify ADLC_P4_ENFORCEMENT=1 shared-invariant sentence (OpenCode/others enforce by default)');
     }
 
     // 3. Core repo & plugin docs
@@ -278,8 +327,8 @@ describe('Tier 4 — Scenario 7: Repo Hygiene, CI Hardening, ADRs, Docs & Harnes
     if (!/adlc-herdr|docs\/integrations\/herdr/.test(rootReadme)) {
       failures.push('F23 README.md omits adlc-herdr / docs/integrations/herdr');
     }
-    if (!/skills\//.test(rootReadme)) {
-      failures.push('F23 README.md omits skills/');
+    if (!/(?<![./\w-])skills\//.test(rootReadme)) {
+      failures.push('F23 README.md omits top-level skills/');
     }
     if (!/\.cursor-plugin\//.test(rootReadme)) {
       failures.push('F23 README.md omits .cursor-plugin/');

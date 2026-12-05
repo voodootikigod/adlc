@@ -178,9 +178,12 @@ describe('Tier 4 — Scenario 3: P7 End-to-End Compounding Workflow', () => {
       failures.push(`F19 buildSkillStub path "${yamlStub.path}" does not match <safeName>/SKILL.md`);
     }
     const yamlParsed = fmMod.parseFrontmatter(yamlStub.content);
+    const rawFm = yamlStub.content.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? '';
     for (const [k, bare] of [['name', 'null'], ['description', 'false'], ['category', 'yes']]) {
-      if ((yamlParsed.frontmatter[k] ?? '') === bare) {
-        failures.push(`F19 buildSkillStub left YAML scalar "${k}" unquoted as bare "${bare}"`);
+      const lineMatch = rawFm.match(new RegExp(`^${k}:[ \\t]*(.*)$`, 'm'));
+      const rawVal = lineMatch ? lineMatch[1].trim() : '';
+      if (!lineMatch || rawVal === bare) {
+        failures.push(`F19 buildSkillStub left YAML scalar "${k}" unquoted as bare "${bare}" (got "${rawVal}")`);
       }
     }
     if (/^## Bad$/m.test(yamlParsed.body) || /^# BadRule$/m.test(yamlParsed.body) || /^---$/m.test(yamlParsed.body)) {

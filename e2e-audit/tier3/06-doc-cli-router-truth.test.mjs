@@ -162,7 +162,11 @@ describe('Tier 3 — File 6: Doc-vs-CLI Truth, Package Bin Contracts, Routers & 
       {
         name: 'adlc-decision',
         bin: 'packages/prosecute/bin/adlc-decision.mjs',
-        variants: [['--prompt-only'], ['evaluate', '--pack', 'change-risk-v1', '--prompt-only']],
+        variants: [
+          ['--prompt-only'],
+          ['evaluate', '--pack', 'change-risk-v1', '--prompt-only'],
+          ['evaluate', '--mode', 'shadow', '--pack', 'change-risk-v1', '--prompt-only'],
+        ],
       },
       {
         name: 'backlog-groom',

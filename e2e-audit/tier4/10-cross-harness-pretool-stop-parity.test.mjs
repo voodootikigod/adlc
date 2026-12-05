@@ -136,7 +136,9 @@ function createTrustedAdlcStub(prefix) {
     `import { appendFileSync } from 'node:fs';`,
     `const keys = ${JSON.stringify(SECRET_KEYS)};`,
     `const leaked = keys.filter((k) => typeof process.env[k] === 'string' && process.env[k].length > 0);`,
-    `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ argv: process.argv.slice(2), leaked }) + '\\n', 'utf8');`,
+    `const entry = { argv: process.argv.slice(2), leaked };`,
+    `if (process.env.E2E_PI_AMBIENT_CANARY === 'ambient-only-sentinel') entry.ambientCanary = process.env.E2E_PI_AMBIENT_CANARY;`,
+    `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(entry) + '\\n', 'utf8');`,
     `const a = process.argv.slice(2);`,
     `if (a[0] === 'preflight') process.stdout.write(JSON.stringify({ failedNames: [] }) + '\\n');`,
     `else if (a[0] === 'gate-manifest' && a[1] === 'show') process.stdout.write(JSON.stringify({ entries: [] }) + '\\n');`,
@@ -332,7 +334,6 @@ describe('Tier 4 — Scenario 10: Cross-Harness Unified PreTool, Stop & Secret-S
     const { repo, t1, t2 } = buildParityRepo('adlc-e2e-t4-s10b-');
     const hookEngine = await importTarget('packages/hook-engine/index.mjs');
     const cursorStop = await importTarget('plugins/adlc-cursor/hooks/adlc-stop.mjs');
-    const piShutdown = await importTarget('plugins/adlc-pi/lib/shutdown.mjs');
 
     // Positive control 1 (run FIRST): Stop-gate allows T2 (unrevoked Ed25519 approve via .adlc/admin.pub)
     const t2Stop = hookEngine.evaluateStop({
@@ -450,28 +451,49 @@ describe('Tier 4 — Scenario 10: Cross-Harness Unified PreTool, Stop & Secret-S
       failures.push(`F14 OpenCode leaked secrets to adlc: ${JSON.stringify(ocRows)}`);
     }
 
-    // (f) Pi makeShutdownListener
-    const piCalls = [];
-    const listener = piShutdown.makeShutdownListener({
-      key: null,
-      env: childEnv,
-      pi: { appendEntry() {} },
-      getActive: () => ({ ticketId: 'T1' }),
-      getCwd: () => repo.dir,
-      getEntries: () => [],
-      spawnImpl: (bin, args, opts) => {
-        const leaked = SECRET_KEYS.filter((k) => typeof opts?.env?.[k] === 'string' && opts.env[k].length > 0);
-        piCalls.push({ bin, leaked });
-        return { status: 0, stdout: '{}', stderr: '' };
-      },
+    // (f) Pi makeShutdownListener in isolated bare Node child against real 0o700 adlc stub
+    // Verifies BOTH ambient process.env hermeticity (clean env:{ PATH: stub.binDir }) AND
+    // explicit secret scrubbing (poisoned env:{ ...process.env }) with key:null, staying 100%
+    // compatible with frozen plugins/adlc-pi/test/unbound-ui-and-stop-usage.test.mjs.
+    stub.resetLog();
+    const piUrl = pathToFileURL(targetPath('plugins/adlc-pi/lib/shutdown.mjs')).href;
+    const piTranscript = join(repo.dir, '.adlc', 'session.jsonl');
+    const piProbe = `
+      const m = await import(${JSON.stringify(piUrl)});
+      const runCase = async (envArg, sessionId) => {
+        const listener = m.makeShutdownListener({
+          key: null,
+          env: envArg,
+          pi: { appendEntry() {} },
+          getActive: () => ({ ticketId: 'T1' }),
+          getCwd: () => ${JSON.stringify(repo.dir)},
+          getEntries: () => [],
+        });
+        await listener(
+          { transcriptPath: ${JSON.stringify(piTranscript)}, sessionId },
+          { cwd: ${JSON.stringify(repo.dir)}, sessionManager: { getEntries: () => [] } },
+        );
+      };
+      await runCase({ PATH: ${JSON.stringify(stub.binDir)} }, 'pi-s10-ambient');
+      await runCase({ ...process.env }, 'pi-s10-explicit');
+    `;
+    const piRes = runBareEventLoopCheck(piProbe, {
+      cwd: repo.dir,
+      env: { ...childEnv, E2E_PI_AMBIENT_CANARY: 'ambient-only-sentinel' },
     });
-    await listener(
-      { transcriptPath: join(repo.dir, '.adlc', 'session.jsonl'), sessionId: 'pi-s10' },
-      { cwd: repo.dir, sessionManager: { getEntries: () => [] } },
+    assert.equal(piRes.status, 0, `positive control: Pi makeShutdownListener exited 0 (stderr=${piRes.stderr})`);
+    const piRows = stub.readLog();
+    assert.ok(
+      piRows.some((r) => r.argv.includes('pi-s10-ambient'))
+        && piRows.some((r) => r.argv.includes('pi-s10-explicit')),
+      `positive control: Pi makeShutdownListener spawned adlc stub for both ambient & explicit cases (got ${JSON.stringify(piRows)})`,
     );
-    assert.ok(piCalls.length >= 1, 'positive control: Pi makeShutdownListener invoked spawnImpl');
-    if (piCalls.some((c) => c.leaked.length > 0)) {
-      failures.push(`F14 Pi makeShutdownListener leaked secrets: ${JSON.stringify(piCalls)}`);
+    if (piRows.some((r) => r.leaked.length > 0)) {
+      failures.push(`F14 Pi makeShutdownListener leaked secrets to adlc: ${JSON.stringify(piRows)}`);
+    }
+    const piAmbientRow = piRows.find((r) => r.argv.includes('pi-s10-ambient'));
+    if (piAmbientRow?.ambientCanary) {
+      failures.push(`F14 Pi makeShutdownListener ignored explicit env and leaked ambient process.env: ${JSON.stringify(piAmbientRow)}`);
     }
 
     assert.deepEqual(failures, [], `Scenario 10b Stop & 6-plugin secret-scrubbing failures:\n- ${failures.join('\n- ')}`);

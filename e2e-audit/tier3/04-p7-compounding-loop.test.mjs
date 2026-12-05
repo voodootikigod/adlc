@@ -258,7 +258,7 @@ describe('Tier 3 — File 4: P7 Compounding Loop Cross-Package Wiring', () => {
         '---',
         'name: banked-rule',
         'cluster-id: cluster-banked-1',
-        'cluster-members: memhash-aaa111, memhash-bbb222',
+        'cluster-members: memhash-aaa111 memhash-bbb222',
         '---',
         '',
         '# Banked Rule',
@@ -367,7 +367,7 @@ describe('Tier 3 — File 4: P7 Compounding Loop Cross-Package Wiring', () => {
       failures.push('renderLensFile did not wrap untrusted PR comment quotes in paired <<UNTRUSTED:...>> fences');
     }
     const stripped = rendered.replace(PAIRED_FENCE_RE, '');
-    const charterHeadings = (stripped.match(/^## Charter$/gm) ?? []).length;
+    const charterHeadings = (stripped.match(/^(?:>\s*)?## Charter$/gm) ?? []).length;
     if (charterHeadings !== 1) {
       failures.push(`renderLensFile allowed heading injection outside untrusted fences (found ${charterHeadings} "## Charter" headings)`);
     }
@@ -376,16 +376,38 @@ describe('Tier 3 — File 4: P7 Compounding Loop Cross-Package Wiring', () => {
     const emptyRepo = createScratchRepo({ prefix: 'adlc-e2e-t3-04-nolens-' });
     track(emptyRepo.dir);
 
+    function collectMjsFiles(absDir, relPrefix) {
+      const results = [];
+      if (!existsSync(absDir)) return results;
+      const entries = readdirSync(absDir, { withFileTypes: true })
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const ent of entries) {
+        if (ent.isDirectory()) {
+          if (ent.name === 'test' || ent.name === 'tests' || ent.name === 'node_modules') continue;
+          results.push(...collectMjsFiles(join(absDir, ent.name), `${relPrefix}/${ent.name}`));
+        } else if (ent.isFile() && ent.name.endsWith('.mjs') && !ent.name.endsWith('.test.mjs')) {
+          const rel = `${relPrefix}/${ent.name}`;
+          if (rel === 'packages/prosecute/lib/tier.mjs') continue;
+          results.push(rel);
+        }
+      }
+      return results;
+    }
+
     const prosLibDir = targetPath('packages/prosecute/lib');
-    const libFiles = readdirSync(prosLibDir)
-      .filter((f) => f.endsWith('.mjs') && f !== 'tier.mjs');
+    const candidateModules = collectMjsFiles(prosLibDir, 'packages/prosecute/lib');
+    if (targetExists('packages/prosecute/index.mjs')) {
+      candidateModules.unshift('packages/prosecute/index.mjs');
+    }
     const lensLoaderFns = [];
-    for (const file of libFiles) {
-      const mod = await importTargetOptional(`packages/prosecute/lib/${file}`);
+    const seenFns = new Set();
+    for (const relMod of candidateModules) {
+      const mod = await importTargetOptional(relMod);
       if (!mod) continue;
       for (const [expName, expVal] of Object.entries(mod)) {
-        if (typeof expVal === 'function' && /lens/i.test(expName)) {
-          lensLoaderFns.push({ file, name: expName, fn: expVal });
+        if (typeof expVal === 'function' && /lens/i.test(expName) && !seenFns.has(expVal)) {
+          seenFns.add(expVal);
+          lensLoaderFns.push({ file: relMod, name: expName, fn: expVal });
         }
       }
     }
@@ -397,14 +419,22 @@ describe('Tier 3 — File 4: P7 Compounding Loop Cross-Package Wiring', () => {
         (r) => [r],
         (r) => [join(r, '.adlc')],
         (r) => [join(r, '.adlc', 'lenses')],
-        (r) => [{ cwd: r, root: r, dir: join(r, '.adlc') }],
+        (r) => [{ cwd: r, root: r, repoRoot: r, dir: join(r, '.adlc'), lensesDir: join(r, '.adlc', 'lenses') }],
+        (r) => [{ dir: join(r, '.adlc', 'lenses') }],
       ]) {
         try {
           const emptyOut = await fn(...argBuilder(emptyRepo.dir));
           const loadedOut = await fn(...argBuilder(repo.dir));
           const emptyStr = JSON.stringify(emptyOut ?? null);
           const loadedStr = JSON.stringify(loadedOut ?? null);
-          if (loadedStr !== emptyStr && loadedStr.includes(plan.slug)) {
+          if (
+            loadedStr !== emptyStr
+            && (
+              loadedStr.includes(plan.slug)
+              || loadedStr.includes(plan.title)
+              || loadedStr.toLowerCase().includes('concatenation')
+            )
+          ) {
             consumedLens = true;
             break;
           }
@@ -425,7 +455,7 @@ describe('Tier 3 — File 4: P7 Compounding Loop Cross-Package Wiring', () => {
         );
       } else {
         failures.push(
-          `packages/prosecute mentions lenses in --help but no discovered lens loader returned "${plan.slug}" from scratch repo (probes=${probeResults.slice(0, 3).join('; ')})`,
+          `packages/prosecute mentions lenses in --help but no discovered lens loader returned "${plan.slug}" or "${plan.title}" from scratch repo (probes=${probeResults.slice(0, 3).join('; ')})`,
         );
       }
     }

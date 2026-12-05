@@ -101,10 +101,14 @@ describe('Tier 4 — Scenario 8: Node 18/20/22 Bare-Event-Loop Keepalive & { key
       const { runCommand } = await import(pathToFileURL(process.env.ADLC_E2E_TARGET + '/packages/prosecute/lib/consensus-fix/runner.mjs').href);
       const fakePid = 987654321;
       let child = null;
+      let closed = false;
       const origKill = process.kill;
       process.kill = (pid, sig) => {
         if (pid === -fakePid) {
-          if (child) child.emit('close', null);
+          if (!closed && child) {
+            closed = true;
+            queueMicrotask(() => child.emit('close', null));
+          }
           return true;
         }
         return origKill.call(process, pid, sig);

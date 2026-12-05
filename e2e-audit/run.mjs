@@ -4,7 +4,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import * as os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scrubEnv } from './lib/proc.mjs';
@@ -13,13 +13,21 @@ const SUITE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
 const REPORTER_PATH = join(SUITE_ROOT, 'lib', 'json-reporter.mjs');
 const VALID_TIERS = new Set(['1', '2', '3', '4', 'all']);
 
+function getDefaultConcurrency() {
+  const parallelism = typeof os.availableParallelism === 'function'
+    ? os.availableParallelism()
+    : os.cpus().length;
+  return Math.min(4, Math.max(2, parallelism));
+}
+
 function printHelp() {
+  const defaultConcurrency = getDefaultConcurrency();
   console.log(`Usage: node e2e-audit/run.mjs [options]
 
 Options:
   --target <path>       Target ADLC worktree/checkout (env: ADLC_E2E_TARGET, default: cwd)
   --tier <1|2|3|4|all>  Tier to execute (default: all)
-  --concurrency <n>     Optional node:test concurrency override
+  --concurrency <n>     node:test file concurrency (default: min(4, max(2, availableParallelism)) = ${defaultConcurrency}; override e.g. --concurrency 1)
   --json                Emit machine-readable JSON summary to stdout
   -h, --help            Show this help message
 
@@ -97,7 +105,7 @@ function emitOperationalError(message, { json, target, tier }) {
   } else {
     console.error(`e2e-audit operational error: ${message}`);
   }
-  process.exit(1);
+  process.exitCode = 1;
 }
 
 function discoverTierFiles(tierNum) {
@@ -126,11 +134,13 @@ function main() {
   const parsed = parseCliArgs(process.argv.slice(2));
   if (parsed.error) {
     emitOperationalError(parsed.error, { json: process.argv.includes('--json') });
+    return;
   }
   const { opts } = parsed;
   if (opts.help) {
     printHelp();
-    process.exit(0);
+    process.exitCode = 0;
+    return;
   }
 
   let rawTarget = opts.target;
@@ -138,6 +148,7 @@ function main() {
     if (Object.hasOwn(process.env, 'ADLC_E2E_TARGET')) {
       if (!String(process.env.ADLC_E2E_TARGET ?? '').trim()) {
         emitOperationalError('Empty value for ADLC_E2E_TARGET', { json: opts.json, target: null, tier: opts.tier });
+        return;
       }
       rawTarget = process.env.ADLC_E2E_TARGET;
     } else {
@@ -147,6 +158,7 @@ function main() {
   const absTarget = resolve(rawTarget);
   if (!existsSync(absTarget)) {
     emitOperationalError(`Target directory does not exist: ${absTarget}`, { json: opts.json, target: absTarget, tier: opts.tier });
+    return;
   }
   let resolvedTarget;
   try {
@@ -156,12 +168,14 @@ function main() {
   }
   if (!existsSync(join(resolvedTarget, 'package.json'))) {
     emitOperationalError(`Target is missing package.json: ${resolvedTarget}`, { json: opts.json, target: resolvedTarget, tier: opts.tier });
+    return;
   }
   if (!existsSync(join(resolvedTarget, 'node_modules', '@adlc', 'core'))) {
     emitOperationalError(
       `Target is missing node_modules/@adlc/core: ${resolvedTarget} (run npm ci --ignore-scripts in the target worktree first)`,
       { json: opts.json, target: resolvedTarget, tier: opts.tier },
     );
+    return;
   }
 
   const requestedTiers = opts.tier === 'all' ? ['1', '2', '3', '4'] : [String(opts.tier)];
@@ -175,6 +189,7 @@ function main() {
           target: resolvedTarget,
           tier: opts.tier,
         });
+        return;
       }
       continue;
     }
@@ -186,9 +201,10 @@ function main() {
       target: resolvedTarget,
       tier: opts.tier,
     });
+    return;
   }
 
-  const runTmpBase = mkdtempSync(join(tmpdir(), 'adlc-e2e-run-'));
+  const runTmpBase = mkdtempSync(join(os.tmpdir(), 'adlc-e2e-run-'));
   const startMs = Date.now();
 
   let total = 0;
@@ -208,17 +224,17 @@ function main() {
     mkdirSync(isolatedTmp, { recursive: true });
     const runEnv = buildChildEnv(resolvedTarget, isolatedTmp);
 
+    const effectiveConcurrency = opts.concurrency ?? getDefaultConcurrency();
+
     for (const { tier, files } of tierPlan) {
       const reportFile = join(reportDir, `tier${tier}.json`);
-      const nodeArgs = ['--test'];
-      if (opts.concurrency !== null) {
-        nodeArgs.push(`--test-concurrency=${opts.concurrency}`);
-      }
-      nodeArgs.push(
+      const nodeArgs = [
+        '--test',
+        `--test-concurrency=${effectiveConcurrency}`,
         `--test-reporter=${REPORTER_PATH}`,
         `--test-reporter-destination=${reportFile}`,
         ...files,
-      );
+      ];
 
       const res = spawnSync(process.execPath, nodeArgs, {
         cwd: isolatedTmp,
@@ -347,12 +363,14 @@ function main() {
   }
 
   if (operationalError || total === 0 || (passed === 0 && failed === 0 && cancelled === 0)) {
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   if (failed > 0 || cancelled > 0) {
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
-  process.exit(0);
+  process.exitCode = 0;
 }
 
 main();

@@ -167,11 +167,26 @@ describe('Tier 4 — Scenario 6: Gate-Fuzzing & Mutation Integrity Workflow', ()
     repo.commit('update zero-mutant executable file');
     const multiRes = runTargetBin(
       'packages/hollow-test/bin/hollow-test.mjs',
-      ['--base', baseSha, '--max', '1', '--test-cmd', `${process.execPath} test/app.test.mjs`, '--json'],
+      ['--base', baseSha, '--max', '4', '--test-cmd', `${process.execPath} test/app.test.mjs`, '--json'],
       { cwd: repo.dir },
     );
-    if (multiRes.status === 0) {
-      failures.push(`F15 hollow-test silently exited 0 on multi-file diff containing zero-mutant executable src/announce.mjs (stdout=${multiRes.stdout.slice(0, 260)})`);
+    assert.doesNotMatch(
+      multiRes.stderr,
+      /received no mutation budget/i,
+      `positive control: --max 4 must allocate mutation budget to both changed files without starvation (stderr=${multiRes.stderr})`,
+    );
+    assert.doesNotMatch(
+      multiRes.stderr,
+      /commit or stash first/i,
+      `positive control: scratch repo must be clean before hollow-test (stderr=${multiRes.stderr})`,
+    );
+    if (
+      (multiRes.status !== 1 && multiRes.status !== 2)
+      || !/announce\.mjs/.test(`${multiRes.stdout}\n${multiRes.stderr}`)
+    ) {
+      failures.push(
+        `F15 hollow-test did not fail closed (exit 1 or 2 naming src/announce.mjs) on multi-file diff containing zero-mutant executable src/announce.mjs (status=${multiRes.status}, stdout=${multiRes.stdout.slice(0, 260)}, stderr=${multiRes.stderr.slice(0, 260)})`,
+      );
     }
 
     // 3. F15 behavior-diff readBoundedBody chunk-invariance
