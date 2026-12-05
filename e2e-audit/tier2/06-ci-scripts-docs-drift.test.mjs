@@ -594,7 +594,7 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
 
     // Bug assertions
     assert.match(doc, /ULID|T-<ULID>|T-01/i, 'docs/ticket-authoring.md must document ULID ticket IDs');
-    const budgetEntry = doc.match(/^(?:-\s+`budget`:|\|\s*`budget`\s*\|)[\s\S]*?(?=\n(?:-\s|\||#|\n)|$)/m);
+    const budgetEntry = doc.match(/^(?:-\s+`budget`:|\|\s*`budget`\s*\|)[\s\S]*?(?=\r?\n(?:-\s|\||#|\r?\n)|(?![\s\S]))/m);
     assert.ok(budgetEntry, 'docs/ticket-authoring.md must retain and document the `budget` schema field');
     assert.match(
       budgetEntry[0],
@@ -742,7 +742,7 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
     // (permits M6 to add an assert.doesNotMatch regression guard without false-RED)
     assert.doesNotMatch(
       docsVisSrc,
-      /assert\.match\s*\([^)]*@adlc\\?\/rails-guard-ci/,
+      /assert\.match\s*\(\s*(?:\((?:\([^()]*\)|[^()])*\)|[^,()])+,\s*(?:\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\[\\\n])*@adlc(?:\\\/|\[\/\])rails-guard-ci(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\[\\\n])*\/|new\s+RegExp\s*\(\s*(?:'[^'\n]*@adlc\\{0,2}\/rails-guard-ci[^'\n]*'|"[^"\n]*@adlc\\{0,2}\/rails-guard-ci[^"\n]*"|`[^`\n]*@adlc\\{0,2}\/rails-guard-ci[^`\n]*`))/,
       'plugins/adlc-gemini/test/docs-visibility.test.mjs must drop its stale assert.match pin on nonexistent @adlc/rails-guard-ci',
     );
   });
