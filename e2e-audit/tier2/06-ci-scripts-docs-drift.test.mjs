@@ -723,11 +723,36 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
     assert.equal(rgPkg.name, '@adlc/rails-guard', 'positive control: published package is @adlc/rails-guard');
     assert.ok(rgPkg.bin?.['rails-guard-ci'], 'positive control: @adlc/rails-guard exposes rails-guard-ci bin');
     assert.match(initMd, /scripts\/rails-guard-ci\.mjs/, 'positive control: adlc-init.md documents scripts/rails-guard-ci.mjs');
-    const visRun = runNode('--test', [targetPath('plugins/adlc-gemini/test/docs-visibility.test.mjs')], { cwd: targetPath() });
+    const visPath = targetPath('plugins/adlc-gemini/test/docs-visibility.test.mjs');
+    const visRun = runNode('--test', ['--test-reporter=tap', visPath], { cwd: targetPath() });
     assert.equal(
       visRun.status,
       0,
       `plugins/adlc-gemini/test/docs-visibility.test.mjs must pass in target repo (status=${visRun.status}, stderr=${visRun.stderr})`,
+    );
+    assert.doesNotMatch(
+      visRun.stderr,
+      /skipping running files/i,
+      `plugins/adlc-gemini/test/docs-visibility.test.mjs must actually execute and not be skipped recursively (stderr=${visRun.stderr})`,
+    );
+    assert.ok(
+      !visRun.stdout.includes(`ok 1 - ${visPath}`),
+      `plugins/adlc-gemini/test/docs-visibility.test.mjs must define real tests rather than running as an empty file (stdout=${visRun.stdout})`,
+    );
+    assert.match(
+      visRun.stdout,
+      /^# pass [1-9]\d*\r?$/m,
+      `plugins/adlc-gemini/test/docs-visibility.test.mjs must execute at least one passing test (stdout=${visRun.stdout})`,
+    );
+    assert.doesNotMatch(
+      visRun.stdout,
+      /^# pass 0\r?$/m,
+      `plugins/adlc-gemini/test/docs-visibility.test.mjs must not finish with 0 passing tests (stdout=${visRun.stdout})`,
+    );
+    assert.match(
+      visRun.stdout,
+      /^# fail 0\r?$/m,
+      `plugins/adlc-gemini/test/docs-visibility.test.mjs must report 0 failing tests (stdout=${visRun.stdout})`,
     );
 
     // Bug assertion 1: adlc-init.md drops nonexistent @adlc/rails-guard-ci AND positively documents a real published invocation
@@ -742,7 +767,7 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
     // (permits M6 to add an assert.doesNotMatch regression guard without false-RED)
     assert.doesNotMatch(
       docsVisSrc,
-      /assert\.match\s*\(\s*(?:\((?:\([^()]*\)|[^()])*\)|[^,()])+,\s*(?:\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\[\\\n])*@adlc(?:\\\/|\[\/\])rails-guard-ci(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\[\\\n])*\/|new\s+RegExp\s*\(\s*(?:'[^'\n]*@adlc\\{0,2}\/rails-guard-ci[^'\n]*'|"[^"\n]*@adlc\\{0,2}\/rails-guard-ci[^"\n]*"|`[^`\n]*@adlc\\{0,2}\/rails-guard-ci[^`\n]*`))/,
+      /assert\.match\s*\(\s*(?:\((?:\([^()]*\)|[^()])*\)|[^,()])+,\s*(?:\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\[\\\n])*@adlc(?:\\\/|\[\/\])rails-guard-ci(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\[\\\n])*\/|(?:new\s+)?RegExp\s*\(\s*(?:'[^'\n]*@adlc\\{0,2}\/rails-guard-ci[^'\n]*'|"[^"\n]*@adlc\\{0,2}\/rails-guard-ci[^'\n]*"|`[^`\n]*@adlc\\{0,2}\/rails-guard-ci[^`\n]*`))/,
       'plugins/adlc-gemini/test/docs-visibility.test.mjs must drop its stale assert.match pin on nonexistent @adlc/rails-guard-ci',
     );
   });

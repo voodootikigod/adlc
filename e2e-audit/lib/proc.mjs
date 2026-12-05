@@ -52,6 +52,7 @@ export const SCRUBBED_ENV_KEYS = Object.freeze([
   'ADLC_CURSOR_SESSION_ID',
   'CURSOR_PROJECT_DIR',
   'AGY_WORKSPACE',
+  'NODE_TEST_CONTEXT',
 ]);
 
 export function scrubEnv(baseEnv = process.env, overrides = {}) {
