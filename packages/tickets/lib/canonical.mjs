@@ -22,7 +22,12 @@ function normalize(value, path = '$') {
     if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
       throw invalid('NON_JSON_VALUE', `${path}.${key} is not JSON`);
     }
-    output[key] = normalize(item, `${path}.${key}`);
+    Object.defineProperty(output, key, {
+      value: normalize(item, `${path}.${key}`),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return output;
 }

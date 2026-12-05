@@ -157,7 +157,7 @@ export function parseAndValidateCompactionSegment(segName, entries, { key = null
   }
 
   // 1. Validate compactedSegments / batchCount / compactedDigest
-  const rawBatchCount = d.batchCount ?? 0;
+  const rawBatchCount = d.batchCount === undefined ? 0 : d.batchCount;
   if (!Number.isInteger(rawBatchCount) || rawBatchCount < 0) {
     return fail(segName, first.seq, lineNo, 'invalid manifest compaction', `manifest.d/${segName}: invalid batchCount`);
   }
@@ -191,7 +191,7 @@ export function parseAndValidateCompactionSegment(segName, entries, { key = null
   if (!compRecValid.ok) return compRecValid;
 
   // 2. Validate retainedSegmentDigests / retainedBatchCount / retainedDigest
-  const rawRetainedBatchCount = d.retainedBatchCount ?? 0;
+  const rawRetainedBatchCount = d.retainedBatchCount === undefined ? 0 : d.retainedBatchCount;
   if (!Number.isInteger(rawRetainedBatchCount) || rawRetainedBatchCount < 0) {
     return fail(segName, first.seq, lineNo, 'invalid manifest compaction', `manifest.d/${segName}: invalid retainedBatchCount`);
   }
@@ -235,9 +235,21 @@ export function parseAndValidateCompactionSegment(segName, entries, { key = null
   }
   const retRecValid = validateSegmentRecordList(retainedRecords, 'retained', segName, first.seq, lineNo);
   if (!retRecValid.ok) return retRecValid;
+  const compactedNames = new Set(compactedRecords.map((r) => r.segment));
+  for (const rec of retainedRecords) {
+    if (compactedNames.has(rec.segment)) {
+      return fail(
+        segName,
+        first.seq,
+        lineNo,
+        'invalid manifest compaction',
+        `manifest.d/${segName}: segment '${rec.segment}' appears in both compactedSegments and retainedSegmentDigests`,
+      );
+    }
+  }
 
   // 3. Validate preserved cross-model revocations count & digest
-  const expectedRevCount = d.preservedRevocations ?? 0;
+  const expectedRevCount = d.preservedRevocations === undefined ? 0 : d.preservedRevocations;
   if (!Number.isInteger(expectedRevCount) || expectedRevCount < 0) {
     return fail(segName, first.seq, lineNo, 'invalid manifest compaction', `manifest.d/${segName}: invalid preservedRevocations count`);
   }

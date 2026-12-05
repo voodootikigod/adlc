@@ -272,6 +272,26 @@ export function verifyEd25519EpochBindings({
     }
   }
 
+  for (const [segName, comp] of compExtract.compacted.entries()) {
+    const segRes = segmentResults.get(segName);
+    if (!segRes || segRes.nonEd25519Count === 0) continue;
+    const expectedLines = comp.preEd25519Lines ?? comp.lines;
+    const expectedSha256 = comp.preEd25519Sha256 ?? comp.sha256;
+    const prefix = segRes.count >= comp.lines && segRes.nonEd25519Count === expectedLines
+      ? rawPrefixBytesForLineCount(segmentPath(dir, segName), expectedLines)
+      : null;
+    if (prefix === null || sha256(prefix) !== expectedSha256) {
+      return fail(
+        segName,
+        null,
+        null,
+        'ed25519 epoch checkpoint segment mismatch',
+        `manifest.d/${segName}: digest or line count does not match attested Ed25519 compaction record`,
+      );
+    }
+    attestedSegments.add(segName);
+  }
+
   if (forestSawEd25519 && explicitCheckpoints.length === 0 && compactionCheckpoints.length === 0 && segmentResults.size > 0) {
     if (rootResult.count > 0 && !rootResult.sawEd25519Entry) {
       let rootTipPinned = false;

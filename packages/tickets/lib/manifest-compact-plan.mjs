@@ -286,11 +286,14 @@ export function readCompactedSegments(entries) {
   if (!Array.isArray(entries) || entries.length === 0 || entries[0]?.gate !== COMPACTION_GATE) {
     throw invalid('INVALID_COMPACTION_SEGMENT', `expected entries starting with ${COMPACTION_GATE}`);
   }
+  if (entries.slice(1).some((entry) => entry?.gate === COMPACTION_GATE)) {
+    throw invalid('INVALID_COMPACTION_SEGMENT', `${COMPACTION_GATE} may appear only at index 0`);
+  }
   const header = entries[0].data;
-  if (!header || typeof header !== 'object' || typeof header.compactedDigest !== 'string' || !HEX64_RE.test(header.compactedDigest)) {
+  if (!header || typeof header !== 'object' || Array.isArray(header) || typeof header.compactedDigest !== 'string' || !HEX64_RE.test(header.compactedDigest)) {
     throw invalid('INVALID_COMPACTION_SEGMENT', 'compaction header missing valid compactedDigest');
   }
-  const batchCount = header.batchCount ?? 0;
+  const batchCount = header.batchCount === undefined ? 0 : header.batchCount;
   if (!Number.isInteger(batchCount) || batchCount < 0) {
     throw invalid('INVALID_COMPACTION_SEGMENT', 'compaction header has invalid batchCount');
   }
@@ -298,6 +301,9 @@ export function readCompactedSegments(entries) {
   if (batchCount === 0) {
     if (!Array.isArray(header.compactedSegments)) {
       throw invalid('INVALID_COMPACTION_SEGMENT', 'compaction header missing compactedSegments array');
+    }
+    if (entries.slice(1).some((entry) => entry?.gate === COMPACTION_BATCH_GATE)) {
+      throw invalid('INVALID_COMPACTION_SEGMENT', `unexpected ${COMPACTION_BATCH_GATE} when batchCount is 0`);
     }
     records = header.compactedSegments;
   } else {
@@ -307,7 +313,12 @@ export function readCompactedSegments(entries) {
     const batches = new Map();
     for (const entry of entries.slice(1)) {
       if (entry?.gate !== COMPACTION_BATCH_GATE) continue;
-      if (entry.data?.compactionDigest !== header.compactedDigest) continue;
+      if (entry.data?.compactionDigest !== header.compactedDigest) {
+        throw invalid('INVALID_COMPACTION_SEGMENT', `${COMPACTION_BATCH_GATE} compactionDigest mismatch`);
+      }
+      if (entry.data?.batchCount !== undefined && entry.data.batchCount !== batchCount) {
+        throw invalid('INVALID_COMPACTION_SEGMENT', `${COMPACTION_BATCH_GATE} batchCount mismatch`);
+      }
       const idx = entry.data?.batchIndex;
       if (!Number.isInteger(idx) || idx < 0 || idx >= batchCount || batches.has(idx) || !Array.isArray(entry.data?.segments)) {
         throw invalid('INVALID_COMPACTION_SEGMENT', 'invalid or duplicate compaction batch entry');

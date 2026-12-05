@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   existsSync,
   mkdirSync,
+  readFileSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -29,6 +30,7 @@ import {
   repoDeclaresRails,
   restoreTicket,
   ticketFilename,
+  ticketHash,
 } from '../index.mjs';
 
 function initGitRepo(root, branch = 'feature/archive-test') {
@@ -237,3 +239,36 @@ test('F08 archive: forward crash recovery, key contract hermeticity, and restore
   assert.ok(restored.active.get('T-R1'));
   assert.equal(verifyManifestForest(join(root, '.adlc'), { key: hmacKey, requireSignatures: true }).valid, true);
 });
+
+test('F08 Iter 3 archive: injecting __proto__ into archived ticket fails ticketHash & restoreTicket with ARCHIVE_HASH_MISMATCH', (t) => {
+  const hmacKey = 'archive-proto-key';
+  const root = tmp(t, 'f08-arch-proto-');
+  const { store, archivePath } = seedTickets(root, [
+    { id: 'T-PROTO-1', title: 'Archived Ticket', completed: true },
+  ], { key: hmacKey, allowUnsigned: false });
+
+  const res = archiveCompletedTickets(store, archivePath, {
+    root, write: true, authorized: true, key: hmacKey,
+  });
+  assert.equal(res.applied, true);
+
+  const archivedFile = join(archivePath, ticketFilename('T-PROTO-1'));
+  const originalJson = readFileSync(archivedFile, 'utf8');
+  const injectedJson = originalJson.replace('"title": "Archived Ticket"', '"title": "Archived Ticket",\n  "__proto__": { "forged": true }');
+  assert.notEqual(injectedJson, originalJson);
+
+  // ticketHash distinguishes the injected "__proto__" key
+  const origObj = JSON.parse(originalJson);
+  const injObj = JSON.parse(injectedJson);
+  delete origObj._adlcArchive;
+  delete injObj._adlcArchive;
+  assert.notEqual(ticketHash(injObj), ticketHash(origObj));
+
+  writeFileSync(archivedFile, injectedJson);
+  assert.throws(
+    () => restoreTicket(store, archivePath, 'T-PROTO-1', { root, authorized: true, key: hmacKey }),
+    (err) => err.code === 'ARCHIVE_HASH_MISMATCH',
+  );
+  assert.equal(store.load().get('T-PROTO-1'), undefined);
+});
+

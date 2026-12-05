@@ -37,7 +37,7 @@ import {
   verifyManifestForest,
   writeEd25519EpochCheckpoint,
 } from '@adlc/tickets/lib/manifest-primitives.mjs';
-import { readOwnChains, recordTicketEvidence, sha256 } from '../index.mjs';
+import { canonicalJson, canonicalValue, readOwnChains, recordTicketEvidence, sha256 } from '../index.mjs';
 
 const LIB_DIR = fileURLToPath(new URL('../lib', import.meta.url));
 
@@ -832,4 +832,53 @@ test('F01 Iter 2 (D5): recordTicketEvidence refuses non-Ed25519 appends into act
   }
   assert.equal(verifyManifestForest(dirMono, { key: null, requireSignatures: true }).valid, true);
 });
+
+test('F01 Iter 3: canonicalJson/canonicalValue preserve __proto__ without prototype pollution and block keyless Ed25519/HMAC-v2 injection', (t) => {
+  // 1. canonicalJson & canonicalValue preserve own enumerable "__proto__" without mutating prototype
+  const parsedPrim = JSON.parse('{"a":1,"__proto__":2}');
+  assert.equal(canonicalJson(parsedPrim), '{"__proto__":2,"a":1}');
+  assert.equal(canonicalJson({ ['__proto__']: 1 }), '{"__proto__":1}');
+
+  const parsedObj = JSON.parse('{"verdict":"pass","__proto__":{"polluted":true,"bypass":"yes"}}');
+  const norm = canonicalValue(parsedObj);
+  assert.equal(Object.getPrototypeOf(norm), Object.prototype);
+  assert.equal(norm.polluted, undefined);
+  assert.equal(norm.bypass, undefined);
+  assert.equal(Object.hasOwn(norm, '__proto__'), true);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(norm, '__proto__').value, { bypass: 'yes', polluted: true });
+  assert.equal(canonicalJson(parsedObj), '{"__proto__":{"bypass":"yes","polluted":true},"verdict":"pass"}');
+
+  // 2. Keyless "__proto__" injection into ANY Ed25519-signed entry MUST fail verifyManifestForest
+  const kp = generateEd25519KeyPair();
+  const dirEd = setupKeyedForest(tmp(t, 'f01-proto-ed-'), kp.publicKey);
+  const segEd = `ed-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const edEntry = makeEd(1, null, kp.privateKey, { anchor: null, data: { verdict: 'pass' } });
+  writeJsonl(segmentPath(dirEd, segEd), [edEntry]);
+  assert.equal(verifyManifestForest(dirEd, { key: null, requireSignatures: true }).valid, true);
+
+  const rawEd = readFileSync(segmentPath(dirEd, segEd), 'utf8');
+  const tamperedEd = rawEd.replace('"verdict":"pass"', '"verdict":"pass","__proto__":{"injected":true}');
+  assert.notEqual(tamperedEd, rawEd);
+  writeFileSync(segmentPath(dirEd, segEd), tamperedEd);
+  const vEd = verifyManifestForest(dirEd, { key: null, requireSignatures: true });
+  assert.equal(vEd.valid, false, 'keyless __proto__ injection into Ed25519 entry must fail verification');
+  assert.equal(vEd.break.reason, 'signature invalid');
+
+  // 3. Keyless "__proto__" injection into HMAC-v2 entry MUST fail verifyManifestForest
+  const hmacKey = 'hmac-v2-proto-secret';
+  const dirHmac = setupKeyedForest(tmp(t, 'f01-proto-hmac-'));
+  const segHmac = `hm-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  const hmEntry = makeHmac(1, null, hmacKey, { sigVersion: 2, anchor: null, data: { ok: true } });
+  writeJsonl(segmentPath(dirHmac, segHmac), [hmEntry]);
+  assert.equal(verifyManifestForest(dirHmac, { key: hmacKey, requireSignatures: true }).valid, true);
+
+  const rawHmac = readFileSync(segmentPath(dirHmac, segHmac), 'utf8');
+  const tamperedHmac = rawHmac.replace('"ok":true', '"ok":true,"__proto__":12345');
+  assert.notEqual(tamperedHmac, rawHmac);
+  writeFileSync(segmentPath(dirHmac, segHmac), tamperedHmac);
+  const vHmac = verifyManifestForest(dirHmac, { key: hmacKey, requireSignatures: true });
+  assert.equal(vHmac.valid, false, 'keyless __proto__ injection into HMAC-v2 entry must fail verification');
+  assert.equal(vHmac.break.reason, 'signature invalid');
+});
+
 

@@ -824,3 +824,331 @@ test('F08 Iter 2 (B4c, D6, Finding 2, B3b, B11): multi-mode batch truncation, st
   assert.equal(verifyManifestForest(dirHuge, { key: null, requireSignatures: true }).valid, true);
 });
 
+test('F08 Iter 3: keyless gateCounts.__proto__ tampering fails Ed25519 verifyManifestForest', (t) => {
+  const kp = generateEd25519KeyPair();
+  const root = tmp(t, 'f08-gatecounts-proto-');
+  const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: kp.publicKey, rootKey: kp.privateKey });
+  const s1 = `gp1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const s2 = `gp2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  writeJsonl(segmentPath(dir, s1), [makeSignedEntry(1, null, kp.privateKey, { anchor: rootAnchor, gate: '__proto__' })]);
+  writeJsonl(segmentPath(dir, s2), [makeSignedEntry(1, null, kp.privateKey, { anchor: rootAnchor, gate: 'p4-build' })]);
+
+  const res = compactManifestSegments(dir, { dryRun: false, key: kp.privateKey });
+  assert.equal(res.applied, true);
+  assert.equal(verifyManifestForest(dir, { key: null, requireSignatures: true }).valid, true);
+
+  const compFile = segmentPath(dir, res.targetSegment);
+  const original = readFileSync(compFile, 'utf8');
+  assert.match(original, /"__proto__":1/);
+  const tampered = original.replace('"__proto__":1', '"__proto__":999');
+  assert.notEqual(tampered, original);
+  writeFileSync(compFile, tampered);
+
+  const v = verifyManifestForest(dir, { key: null, requireSignatures: true });
+  assert.equal(v.valid, false, 'keyless tampering of gateCounts.__proto__ must fail Ed25519 signature verification');
+  assert.equal(v.break.segment, res.targetSegment);
+  assert.equal(v.break.reason, 'signature invalid');
+});
+
+test('F08 Iter 3: direct Ed25519 compaction crash atomicity (after-checkpoint-write & after-prune-one) on uncheckpointed legacy segments', (t) => {
+  const kp = generateEd25519KeyPair();
+  const hmacKey = 'direct-ed-crash-hmac';
+
+  // 1. Crash right after writing compaction checkpoint (no prior ed25519-epoch-checkpoint, keepRecent: 0)
+  const root1 = tmp(t, 'f08-direct-after-write-');
+  const { dir: dir1, rootAnchor: anchor1 } = makeForest(root1, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+  const h1 = `h1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const h2 = `h2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  const [h1Line] = writeJsonl(segmentPath(dir1, h1), [makeSignedEntry(1, null, hmacKey, { anchor: anchor1, data: { seg: 1 } })]);
+  writeJsonl(segmentPath(dir1, h2), [makeSignedEntry(1, null, hmacKey, { anchor: anchor1, data: { seg: 2 } })]);
+
+  assert.throws(
+    () => compactManifestSegments(dir1, {
+      dryRun: false,
+      key: kp.privateKey,
+      keepRecent: 0,
+      faultInjector: (step) => { if (step === 'after-checkpoint-write') throw new Error('crash-after-write-direct'); },
+    }),
+    /crash-after-write-direct/,
+  );
+
+  // Unpruned h1 & h2 are attested by the Ed25519 compaction checkpoint -> forest stays valid & signed!
+  const vAfterWrite = verifyManifestForest(dir1, { key: null, requireSignatures: true });
+  assert.equal(vAfterWrite.valid, true, vAfterWrite.message);
+  assert.equal(vAfterWrite.signed, true);
+
+  // Tampering even 1 byte of unpruned h1 MUST fail closed with ed25519 epoch checkpoint segment mismatch!
+  const h1Orig = readFileSync(segmentPath(dir1, h1), 'utf8');
+  writeFileSync(segmentPath(dir1, h1), `${h1Line}\n\n`);
+  const vTampered = verifyManifestForest(dir1, { key: null, requireSignatures: true });
+  assert.equal(vTampered.valid, false);
+  assert.equal(vTampered.break.segment, h1);
+  assert.equal(vTampered.break.reason, 'ed25519 epoch checkpoint segment mismatch');
+  writeFileSync(segmentPath(dir1, h1), h1Orig);
+
+  // Forged unattested sibling anchored to root is STILL rejected during the crash window!
+  const evilSib = `evil-${generateSegmentUlid(1_700_000_099_000)}.jsonl`;
+  writeJsonl(segmentPath(dir1, evilSib), [makeSignedEntry(1, null, 'evil-key', { anchor: anchor1 })]);
+  const vEvil = verifyManifestForest(dir1, { key: null, requireSignatures: true });
+  assert.equal(vEvil.valid, false);
+  assert.equal(vEvil.break.segment, evilSib);
+  assert.equal(vEvil.break.reason, 'downgrade after ed25519 entry');
+  unlinkSync(segmentPath(dir1, evilSib));
+
+  // Retry converges cleanly to a single valid Ed25519 compaction segment!
+  const retry1 = compactManifestSegments(dir1, { dryRun: false, key: kp.privateKey, keepRecent: 0 });
+  assert.equal(retry1.applied, true);
+  assert.deepEqual(discoverSegments(dir1).valid, [retry1.targetSegment]);
+  const vRetry1 = verifyManifestForest(dir1, { key: null, requireSignatures: true });
+  assert.equal(vRetry1.valid, true, vRetry1.message);
+  assert.equal(vRetry1.signed, true);
+
+  // 2. Crash after pruning 1 legacy segment (after-prune-one) on uncheckpointed [h1, h2]
+  const root2 = tmp(t, 'f08-direct-after-prune-');
+  const { dir: dir2, rootAnchor: anchor2 } = makeForest(root2, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+  const a1 = `a1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const a2 = `a2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  writeJsonl(segmentPath(dir2, a1), [makeSignedEntry(1, null, hmacKey, { anchor: anchor2 })]);
+  writeJsonl(segmentPath(dir2, a2), [makeSignedEntry(1, null, hmacKey, { anchor: anchor2 })]);
+
+  assert.throws(
+    () => compactManifestSegments(dir2, {
+      dryRun: false,
+      key: kp.privateKey,
+      keepRecent: 0,
+      faultInjector: (step) => { if (step === 'after-prune-one') throw new Error('crash-after-prune-direct'); },
+    }),
+    /crash-after-prune-direct/,
+  );
+  const vAfterPrune = verifyManifestForest(dir2, { key: null, requireSignatures: true });
+  assert.equal(vAfterPrune.valid, true, vAfterPrune.message);
+  assert.equal(vAfterPrune.signed, true);
+
+  const retry2 = compactManifestSegments(dir2, { dryRun: false, key: kp.privateKey, keepRecent: 0 });
+  assert.equal(retry2.applied, true);
+  assert.deepEqual(discoverSegments(dir2).valid, [retry2.targetSegment]);
+  assert.equal(verifyManifestForest(dir2, { key: null, requireSignatures: true }).valid, true);
+});
+
+test('F08 Iter 3: prune order removes on-disk pinned pre-Ed25519 segments strictly before checkpoint holders across all crash scenarios', (t) => {
+  const kp = generateEd25519KeyPair();
+  const hmacKey = 'prune-order-hmac';
+
+  // Scenario 1 (NEW-1): [h1, ed25519-cutover] -> h1 MUST be pruned before ed25519-cutover
+  const root1 = tmp(t, 'f08-prune-new1-');
+  const { dir: dir1, rootAnchor: anchor1 } = makeForest(root1, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+  const h1 = `h1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  writeJsonl(segmentPath(dir1, h1), [makeSignedEntry(1, null, hmacKey, { anchor: anchor1 })]);
+  const cp1 = writeEd25519EpochCheckpoint(dir1, { key: kp.privateKey, ulid: generateSegmentUlid(1_700_000_050_000) });
+
+  const pruned1 = [];
+  assert.throws(
+    () => compactManifestSegments(dir1, {
+      dryRun: false,
+      key: kp.privateKey,
+      keepRecent: 0,
+      faultInjector: (step, ctx) => {
+        if (step === 'after-prune-one') {
+          pruned1.push(ctx.segment);
+          if (pruned1.length === 1) throw new Error('crash-new1');
+        }
+      },
+    }),
+    /crash-new1/,
+  );
+  assert.deepEqual(pruned1, [h1], 'on-disk pinned h1 must be pruned before ed25519-cutover');
+  assert.equal(existsSync(segmentPath(dir1, cp1.segment)), true);
+  assert.equal(verifyManifestForest(dir1, { key: null, requireSignatures: true }).valid, true);
+  const retry1 = compactManifestSegments(dir1, { dryRun: false, key: kp.privateKey, keepRecent: 0 });
+  assert.equal(retry1.applied, true);
+  assert.equal(verifyManifestForest(dir1, { key: null, requireSignatures: true }).valid, true);
+
+  // Scenario 2 (NEW-2): [h2, comp1] after partial Ed25519 compaction -> h2 pruned before comp1
+  const root2 = tmp(t, 'f08-prune-new2-');
+  const { dir: dir2, rootAnchor: anchor2 } = makeForest(root2, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+  const p0 = `p0-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const p1 = `p1-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  const p2 = `p2-${generateSegmentUlid(1_700_000_003_000)}.jsonl`;
+  writeJsonl(segmentPath(dir2, p0), [makeSignedEntry(1, null, hmacKey, { anchor: anchor2 })]);
+  writeJsonl(segmentPath(dir2, p1), [makeSignedEntry(1, null, hmacKey, { anchor: anchor2 })]);
+  writeJsonl(segmentPath(dir2, p2), [makeSignedEntry(1, null, hmacKey, { anchor: anchor2 })]);
+  const comp1 = compactManifestSegments(dir2, { dryRun: false, key: kp.privateKey, keepRecent: 1 });
+  assert.deepEqual(comp1.retainedSegments, [p2]);
+
+  const pruned2 = [];
+  assert.throws(
+    () => compactManifestSegments(dir2, {
+      dryRun: false,
+      key: kp.privateKey,
+      keepRecent: 0,
+      faultInjector: (step, ctx) => {
+        if (step === 'after-prune-one') {
+          pruned2.push(ctx.segment);
+          if (pruned2.length === 1) throw new Error('crash-new2');
+        }
+      },
+    }),
+    /crash-new2/,
+  );
+  assert.deepEqual(pruned2, [p2], 'retained pre-Ed25519 p2 must be pruned before comp1');
+  assert.equal(existsSync(segmentPath(dir2, comp1.targetSegment)), true);
+  assert.equal(verifyManifestForest(dir2, { key: null, requireSignatures: true }).valid, true);
+  assert.equal(compactManifestSegments(dir2, { dryRun: false, key: kp.privateKey, keepRecent: 0 }).applied, true);
+  assert.equal(verifyManifestForest(dir2, { key: null, requireSignatures: true }).valid, true);
+
+  // Scenario 3 (NEW-3): chained legacy [h1, h2->h1, ed25519-cutover] -> exact order [h2, h1, cp]
+  const root3 = tmp(t, 'f08-prune-new3-');
+  const { dir: dir3, rootAnchor: anchor3 } = makeForest(root3, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+  const c1 = `c1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const c2 = `c2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  const [c1Line] = writeJsonl(segmentPath(dir3, c1), [makeSignedEntry(1, null, hmacKey, { anchor: anchor3 })]);
+  writeJsonl(segmentPath(dir3, c2), [makeSignedEntry(1, null, hmacKey, { anchor: { segment: c1, seq: 1, lineHash: sha256(c1Line) } })]);
+  const cp3 = writeEd25519EpochCheckpoint(dir3, { key: kp.privateKey, ulid: generateSegmentUlid(1_700_000_050_000) });
+
+  const pruned3 = [];
+  assert.throws(
+    () => compactManifestSegments(dir3, {
+      dryRun: false,
+      key: kp.privateKey,
+      keepRecent: 0,
+      faultInjector: (step, ctx) => {
+        if (step === 'after-prune-one') {
+          pruned3.push(ctx.segment);
+          const vMid = verifyManifestForest(dir3, { key: null, requireSignatures: true });
+          assert.equal(vMid.valid, true, `mid-prune verification failed after unlinking ${ctx.segment}: ${vMid.message}`);
+          if (pruned3.length === 2) throw new Error('crash-new3-step2');
+        }
+      },
+    }),
+    /crash-new3-step2/,
+  );
+  assert.deepEqual(pruned3, [c2, c1], 'chained legacy segments must prune child c2 then parent c1 before checkpoint cp3');
+  assert.equal(existsSync(segmentPath(dir3, cp3.segment)), true);
+  assert.equal(verifyManifestForest(dir3, { key: null, requireSignatures: true }).valid, true);
+  assert.equal(compactManifestSegments(dir3, { dryRun: false, key: kp.privateKey, keepRecent: 0 }).applied, true);
+  assert.equal(verifyManifestForest(dir3, { key: null, requireSignatures: true }).valid, true);
+
+  // Scenario 4 (NEW-4b): mixed present + absent pinned [h1, cp (pins h1 & absent h2), compA (proves h2 & pins h1)] -> exact order [h1, cp, compA]
+  const root4 = tmp(t, 'f08-prune-new4b-');
+  const { dir: dir4, rootAnchor: anchor4 } = makeForest(root4, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+  const m1 = `m1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const m2 = `m2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  writeJsonl(segmentPath(dir4, m1), [makeSignedEntry(1, null, hmacKey, { anchor: anchor4 })]);
+  writeJsonl(segmentPath(dir4, m2), [makeSignedEntry(1, null, hmacKey, { anchor: anchor4 })]);
+  const cp4 = writeEd25519EpochCheckpoint(dir4, { key: kp.privateKey, ulid: generateSegmentUlid(1_700_000_050_000) });
+  const comp4 = compactManifestSegments(dir4, { dryRun: false, key: kp.privateKey, segments: [m2], ulid: generateSegmentUlid(1_700_000_060_000) });
+  assert.equal(comp4.applied, true);
+
+  const pruned4 = [];
+  assert.throws(
+    () => compactManifestSegments(dir4, {
+      dryRun: false,
+      key: kp.privateKey,
+      keepRecent: 0,
+      faultInjector: (step, ctx) => {
+        if (step === 'after-prune-one') {
+          pruned4.push(ctx.segment);
+          const vMid = verifyManifestForest(dir4, { key: null, requireSignatures: true });
+          assert.equal(vMid.valid, true, `mid-prune verification failed after unlinking ${ctx.segment}: ${vMid.message}`);
+          if (pruned4.length === 2) throw new Error('crash-new4b-step2');
+        }
+      },
+    }),
+    /crash-new4b-step2/,
+  );
+  assert.deepEqual(pruned4, [m1, cp4.segment], 'mixed present/absent retirement must prune m1, then cp4, before comp4');
+  assert.equal(existsSync(segmentPath(dir4, comp4.targetSegment)), true);
+  assert.equal(verifyManifestForest(dir4, { key: null, requireSignatures: true }).valid, true);
+  assert.equal(compactManifestSegments(dir4, { dryRun: false, key: kp.privateKey, keepRecent: 0 }).applied, true);
+  assert.equal(verifyManifestForest(dir4, { key: null, requireSignatures: true }).valid, true);
+});
+
+test('F08 Iter 3: readCompactedSegments & verifyManifestForest reject rogue batches, null batch counts, and compacted/retained overlap', (t) => {
+  const kp = generateEd25519KeyPair();
+  const root = tmp(t, 'f08-strict-batch-');
+  const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: kp.publicKey, rootKey: kp.privateKey });
+
+  const segA = `sa-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const recA = { segment: segA, entries: 1, bytes: 10, sha256: 'a'.repeat(64), firstSeq: 1, lastSeq: 1, firstLineHash: 'b'.repeat(64), lastLineHash: 'b'.repeat(64), anchor: rootAnchor };
+  const digestA = sha256(canonicalJson([recA]));
+
+  // 1. readCompactedSegments rejects rogue manifest-compaction-batch when batchCount === 0
+  assert.throws(
+    () => readCompactedSegments([
+      { gate: COMPACTION_GATE, data: { compactedSegments: [recA], compactedDigest: digestA, batchCount: 0 } },
+      { gate: COMPACTION_BATCH_GATE, data: { compactionDigest: digestA, batchIndex: 0, batchCount: 1, segments: [recA] } },
+    ]),
+    (err) => err.code === 'INVALID_COMPACTION_SEGMENT' && /unexpected manifest-compaction-batch/.test(err.message),
+  );
+
+  // 2. readCompactedSegments rejects batchCount: null and mismatched compactionDigest/batchCount on batches
+  assert.throws(
+    () => readCompactedSegments([
+      { gate: COMPACTION_GATE, data: { compactedSegments: [recA], compactedDigest: digestA, batchCount: null } },
+    ]),
+    (err) => err.code === 'INVALID_COMPACTION_SEGMENT' && /invalid batchCount/.test(err.message),
+  );
+  assert.throws(
+    () => readCompactedSegments([
+      { gate: COMPACTION_GATE, data: { compactedDigest: digestA, batchCount: 1 } },
+      { gate: COMPACTION_BATCH_GATE, data: { compactionDigest: digestA, batchIndex: 0, batchCount: 1, segments: [recA] } },
+      { gate: COMPACTION_BATCH_GATE, data: { compactionDigest: '0'.repeat(64), batchIndex: 0, batchCount: 1, segments: [recA] } },
+    ]),
+    (err) => err.code === 'INVALID_COMPACTION_SEGMENT' && /compactionDigest mismatch/.test(err.message),
+  );
+  assert.throws(
+    () => readCompactedSegments([
+      { gate: COMPACTION_GATE, data: { compactedDigest: digestA, batchCount: 1 } },
+      { gate: COMPACTION_BATCH_GATE, data: { compactionDigest: digestA, batchIndex: 0, batchCount: 2, segments: [recA] } },
+    ]),
+    (err) => err.code === 'INVALID_COMPACTION_SEGMENT' && /batchCount mismatch/.test(err.message),
+  );
+
+  // 3. verifyManifestForest rejects batchCount: null, retainedBatchCount: null, preservedRevocations: null, and compacted/retained overlap
+  const compSeg = `compaction-${generateSegmentUlid(1_700_000_020_000)}.jsonl`;
+  const rootSha = sha256(readFileSync(join(dir, 'manifest.jsonl')));
+  const retRecA = { segment: segA, entries: 1, bytes: 10, sha256: 'a'.repeat(64) };
+  const strictCases = [
+    {
+      label: 'batchCount: null',
+      match: /invalid batchCount/,
+      data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [recA], compactedDigest: digestA, batchCount: null },
+    },
+    {
+      label: 'retainedBatchCount: null',
+      match: /invalid retainedBatchCount/,
+      data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [recA], compactedDigest: digestA, batchCount: 0, retainedBatchCount: null },
+    },
+    {
+      label: 'preservedRevocations: null',
+      match: /invalid preservedRevocations/,
+      data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [recA], compactedDigest: digestA, batchCount: 0, preservedRevocations: null },
+    },
+    {
+      label: 'overlapping compactedSegments & retainedSegmentDigests',
+      match: /appears in both compactedSegments and retainedSegmentDigests/,
+      data: {
+        rootLines: 1,
+        rootSha256: rootSha,
+        compactedSegments: [recA],
+        compactedDigest: digestA,
+        batchCount: 0,
+        retainedSegmentDigests: [retRecA],
+        retainedDigest: sha256(canonicalJson([retRecA])),
+        retainedSegmentCount: 1,
+        retainedBatchCount: 0,
+      },
+    },
+  ];
+  for (const { label, match, data } of strictCases) {
+    writeJsonl(segmentPath(dir, compSeg), [
+      makeSignedEntry(1, null, kp.privateKey, { anchor: rootAnchor, gate: COMPACTION_GATE, data }),
+    ]);
+    const v = verifyManifestForest(dir, { key: null, requireSignatures: true });
+    assert.equal(v.valid, false, `must reject ${label}`);
+    assert.equal(v.break.reason, 'invalid manifest compaction');
+    assert.match(v.message, match, `expected ${match} for ${label}, got: ${v.message}`);
+  }
+});
+
+

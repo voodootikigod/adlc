@@ -22,20 +22,21 @@ export function compareByUlid(a, b) {
 
 export function collectCheckpointRetirementDeps({ rootRaw, segmentRawByName, allSegments, key, publicKey }) {
   const pinnedByHolder = new Map();
+  const presentPinnedByHolder = new Map();
   const proofsBySegment = new Map();
   const hasEd25519Verifier = publicKey !== null || isEd25519PrivateKey(key);
-  if (!hasEd25519Verifier) return { pinnedByHolder, proofsBySegment };
+  if (!hasEd25519Verifier) return { pinnedByHolder, presentPinnedByHolder, proofsBySegment };
 
   const allSegmentsSet = new Set(allSegments);
   const cpExtract = extractValidEpochCheckpoints({ rootRaw, segmentRawByName, key, publicKey });
   if (cpExtract.ok) {
     for (const cp of cpExtract.checkpoints) {
-      let holderPins = pinnedByHolder.get(cp.segment);
       for (const [pinnedSeg, pinnedInfo] of Object.entries(cp.data.segments)) {
-        if (allSegmentsSet.has(pinnedSeg)) continue;
+        const targetMap = allSegmentsSet.has(pinnedSeg) ? presentPinnedByHolder : pinnedByHolder;
+        let holderPins = targetMap.get(cp.segment);
         if (!holderPins) {
           holderPins = new Map();
-          pinnedByHolder.set(cp.segment, holderPins);
+          targetMap.set(cp.segment, holderPins);
         }
         holderPins.set(pinnedSeg, pinnedInfo);
       }
@@ -57,7 +58,7 @@ export function collectCheckpointRetirementDeps({ rootRaw, segmentRawByName, all
     }
     proofsBySegment.set(segName, segProofs);
   }
-  return { pinnedByHolder, proofsBySegment };
+  return { pinnedByHolder, presentPinnedByHolder, proofsBySegment };
 }
 
 function findProvingSegments(pinnedSeg, pinnedInfo, candidatePool, proofsBySegment) {
@@ -171,28 +172,61 @@ export function computePruneOrder(eligible, segInfoMap, retainedSet, checkpointD
   // Edge u -> v means "u depends on v", so u MUST be pruned strictly BEFORE v.
   const depsOf = new Map(eligible.map((s) => [s, new Set()]));
   const dependentsOf = new Map(eligible.map((s) => [s, new Set()]));
+  const canReach = (start, target) => {
+    const stack = [start];
+    const seen = new Set();
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (cur === target) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      for (const next of depsOf.get(cur) ?? []) stack.push(next);
+    }
+    return false;
+  };
   const addEdge = (u, v) => {
     if (u === v || !eligibleSet.has(u) || !eligibleSet.has(v)) return;
-    if (!depsOf.get(u).has(v)) {
-      depsOf.get(u).add(v);
-      dependentsOf.get(v).add(u);
-    }
+    if (depsOf.get(u).has(v) || canReach(v, u)) return;
+    depsOf.get(u).add(v);
+    dependentsOf.get(v).add(u);
   };
 
   const pinnedByHolder = checkpointDeps?.pinnedByHolder ?? new Map();
+  const presentPinnedByHolder = checkpointDeps?.presentPinnedByHolder ?? new Map();
   const proofsBySegment = checkpointDeps?.proofsBySegment ?? new Map();
 
+  // 1. Hard anchor constraints first: children strictly before anchor ancestors.
   for (const seg of eligible) {
     const anchorSeg = segInfoMap.get(seg)?.firstAnchor?.segment;
     if (anchorSeg && anchorSeg !== 'root' && eligibleSet.has(anchorSeg)) {
       addEdge(seg, anchorSeg);
     }
+  }
+
+  // 2. Checkpoint retirement constraints: holders before provers of already-absent
+  //    segments, and on-disk pinned pre-Ed25519 segments before holders attesting them.
+  for (const seg of eligible) {
     const pinnedMap = pinnedByHolder.get(seg);
-    if (!pinnedMap) continue;
-    for (const [pinnedSeg, pinnedInfo] of pinnedMap.entries()) {
-      if (findProvingSegments(pinnedSeg, pinnedInfo, retainedSet, proofsBySegment).length > 0) continue;
-      for (const prover of findProvingSegments(pinnedSeg, pinnedInfo, eligible, proofsBySegment)) {
-        addEdge(seg, prover);
+    if (pinnedMap) {
+      for (const [pinnedSeg, pinnedInfo] of pinnedMap.entries()) {
+        if (findProvingSegments(pinnedSeg, pinnedInfo, retainedSet, proofsBySegment).length > 0) continue;
+        for (const prover of findProvingSegments(pinnedSeg, pinnedInfo, eligible, proofsBySegment)) {
+          addEdge(seg, prover);
+        }
+      }
+    }
+    const presentPinned = presentPinnedByHolder.get(seg);
+    if (presentPinned) {
+      for (const pinnedSeg of presentPinned.keys()) {
+        addEdge(pinnedSeg, seg);
+      }
+    }
+    const segProofs = proofsBySegment.get(seg);
+    if (segProofs) {
+      for (const provedSeg of segProofs.keys()) {
+        if (segInfoMap.get(provedSeg)?.preEd25519Lines > 0) {
+          addEdge(provedSeg, seg);
+        }
       }
     }
   }
