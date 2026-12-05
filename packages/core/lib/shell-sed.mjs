@@ -158,7 +158,10 @@ function scanSedScript(script) {
       continue;
     }
     if (':btTqQlv'.includes(cmd)) {
-      while (pos < script.length && script[pos] !== ';' && script[pos] !== '}' && script[pos] !== '\n' && script[pos] !== '\r') {
+      while (pos < script.length && (script[pos] === ' ' || script[pos] === '\t' || script[pos] === '\v' || script[pos] === '\f' || script[pos] === '\r')) {
+        pos += 1;
+      }
+      while (pos < script.length && !/[\s;{}\n\r#]/.test(script[pos])) {
         pos += 1;
       }
       continue;
@@ -302,8 +305,16 @@ export function analyzeSedSegment(args) {
     }
   } else if (!hasExplicitScript && positionals.length > 0) {
     scripts.push(positionals.shift());
-  } else if (bareInPlace && positionals[0] === '') {
-    opaque = true;
+  } else if (bareInPlace) {
+    if (
+      positionals.length === 0 ||
+      positionals.length >= 2 ||
+      positionals[0] === '' ||
+      (positionals[0].startsWith('.') && !positionals[0].startsWith('./')) ||
+      positionals[0].includes('*')
+    ) {
+      opaque = true;
+    }
   }
 
   for (const script of scripts) {

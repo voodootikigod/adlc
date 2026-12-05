@@ -2,7 +2,11 @@
 // Leaf module with zero dependencies.
 
 export function isWordSeparator(ch) {
-  return /\s/.test(ch) || ch === ';' || ch === '&' || ch === '|' || ch === '<' || ch === '>' || ch === '(' || ch === ')';
+  return (
+    ch === ' ' || ch === '\t' || ch === '\n' ||
+    ch === ';' || ch === '&' || ch === '|' ||
+    ch === '<' || ch === '>' || ch === '(' || ch === ')'
+  );
 }
 
 /**
@@ -65,7 +69,6 @@ export function stripUnquotedLineContinuations(text) {
   for (let i = 0; i < s.length; i += 1) {
     if (s[i] === '\\') {
       if (s[i + 1] === '\n') { i += 1; continue; }
-      if (s[i + 1] === '\r' && s[i + 2] === '\n') { i += 2; continue; }
       out += s[i] + (s[i + 1] ?? '');
       i += 1;
       continue;
@@ -76,9 +79,9 @@ export function stripUnquotedLineContinuations(text) {
 }
 
 /**
- * Strip POSIX `\<LF>` / `\<CR><LF>` line continuations strictly outside single
- * quotes (`'...'`) and `#` comments, preserving literal `\<LF>` inside single
- * quotes and keeping `#` comments terminated at their physical newline.
+ * Strip POSIX `\<LF>` line continuations strictly outside single quotes
+ * (`'...'`) and `#` comments, preserving literal `\<LF>` inside single quotes
+ * and keeping `#` comments terminated at their physical newline.
  */
 export function stripShellLineContinuations(text) {
   const s = String(text ?? '');
@@ -95,7 +98,6 @@ export function stripShellLineContinuations(text) {
     if (quote === '"') {
       if (c === '\\') {
         if (s[i + 1] === '\n') { i += 1; continue; }
-        if (s[i + 1] === '\r' && s[i + 2] === '\n') { i += 2; continue; }
         out += c + (s[i + 1] ?? '');
         i += 1;
         continue;
@@ -114,7 +116,6 @@ export function stripShellLineContinuations(text) {
     }
     if (c === '\\') {
       if (s[i + 1] === '\n') { i += 1; continue; }
-      if (s[i + 1] === '\r' && s[i + 2] === '\n') { i += 2; continue; }
       atWordStart = false;
       out += c + (s[i + 1] ?? '');
       i += 1;
@@ -134,7 +135,7 @@ export function stripShellLineContinuations(text) {
 
 /**
  * Read one logical POSIX command line starting at `start`:
- * - Deletes `\<LF>` / `\<CR><LF>` continuations outside single quotes and `#` comments.
+ * - Deletes `\<LF>` continuations outside single quotes and `#` comments.
  * - Drops `#` comments starting at word boundaries through the physical newline.
  * - Keeps newlines inside `'...'` and `"..."` as part of the logical line.
  */
@@ -155,7 +156,6 @@ export function readLogicalCommandLine(s, start) {
     if (quote === '"') {
       if (c === '\\') {
         if (s[i + 1] === '\n') { hadLineContinuation = true; i += 2; continue; }
-        if (s[i + 1] === '\r' && s[i + 2] === '\n') { hadLineContinuation = true; i += 3; continue; }
         out += c + (s[i + 1] ?? '');
         i += 2;
         continue;
@@ -174,7 +174,6 @@ export function readLogicalCommandLine(s, start) {
     }
     if (c === '\\') {
       if (s[i + 1] === '\n') { hadLineContinuation = true; i += 2; continue; }
-      if (s[i + 1] === '\r' && s[i + 2] === '\n') { hadLineContinuation = true; i += 3; continue; }
       atWordStart = false;
       out += c + (s[i + 1] ?? '');
       i += 2;
@@ -242,9 +241,10 @@ export function tokenizeCommandWordsDetailed(text, { keepEmpty = false } = {}) {
   const s = stripShellLineContinuations(text);
   const words = [];
   for (let i = 0; i < s.length;) {
-    while (i < s.length && (/\s/.test(s[i]) || s[i] === ';' || s[i] === '|')) i += 1;
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t' || s[i] === '\n' || s[i] === ';' || s[i] === '|')) i += 1;
     if (i >= s.length) break;
     if (s[i] === '#') { i = commentEnd(s, i) + 1; continue; }
+    if (s[i] === '(' && s[i + 1] === '(') { words.push({ word: '((', obfuscated: false }); i += 2; continue; }
     if (s[i] === '(' || s[i] === ')') { words.push({ word: s[i], obfuscated: false }); i += 1; continue; }
     let r = i;
     while (r < s.length && s[r] >= '0' && s[r] <= '9') r += 1;
@@ -269,4 +269,58 @@ export function tokenizeCommandWordsDetailed(text, { keepEmpty = false } = {}) {
 /** Tokenize a command segment into argv words, skipping unquoted redirection operators and their targets. */
 export function tokenizeCommandWords(text, { keepEmpty = false } = {}) {
   return tokenizeCommandWordsDetailed(text, { keepEmpty }).map((entry) => entry.word);
+}
+
+export const EXPANSION_DOLLAR_NEXT = /^[A-Za-z_@*#?$!0-9-]$/;
+
+export function hasClosingBracket(s, openIdx) {
+  let inner = 0;
+  for (let j = openIdx + 1; j < s.length; j += 1) {
+    const ch = s[j];
+    if (ch === '\n') return false;
+    if (ch === '\\') { j += 1; inner += 1; continue; }
+    if (ch === ']') return inner > 0;
+    inner += 1;
+  }
+  return false;
+}
+
+export function hasBraceExpansion(s, openIdx) {
+  let depth = 1;
+  let sawTopLevelSplit = false;
+  let quote = null;
+  for (let j = openIdx + 1; j < s.length; j += 1) {
+    const ch = s[j];
+    if (ch === '\n') return false;
+    if (quote === null && ch === '\\') { j += 1; continue; }
+    if (quote === null && (ch === "'" || ch === '"')) { quote = ch; continue; }
+    if (quote !== null) {
+      if (quote === '"' && ch === '\\') { j += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '{') { depth += 1; continue; }
+    if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return sawTopLevelSplit;
+      continue;
+    }
+    if (depth === 1 && (ch === ',' || (ch === '.' && s[j + 1] === '.'))) sawTopLevelSplit = true;
+  }
+  return false;
+}
+
+export function hasUnquotedHeredocExpansion(body) {
+  for (let k = 0; k < body.length; k += 1) {
+    const ch = body[k];
+    if (ch === '\\') { k += 1; continue; }
+    if (ch === '`') return true;
+    if (ch === '$') {
+      const next = body[k + 1];
+      if (next === '(' || next === '{' || next === '[' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }

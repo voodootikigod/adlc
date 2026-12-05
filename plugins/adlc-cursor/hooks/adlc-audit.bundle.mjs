@@ -5525,6 +5525,7 @@ var init_shell_commands = __esm({
   "packages/core/lib/shell-commands.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
     init_shell_lexer();
+    init_shell_prefix();
   }
 });
 
@@ -5540,6 +5541,7 @@ var init_shell_filters = __esm({
 var init_shell_targets = __esm({
   "packages/core/lib/shell-targets.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
+    init_shell_commands();
     init_shell_filters();
   }
 });

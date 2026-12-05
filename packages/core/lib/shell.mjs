@@ -16,10 +16,10 @@ import {
 import { isCwdEnvVar, isDangerousEnvVar, isTrustedVerbPath, unwrapCommandPrefix } from './shell-prefix.mjs';
 import { analyzeSedSegment } from './shell-sed.mjs';
 import {
-  analyzeAwkSegment,
   gitHasCwdFlag,
   gitHasDangerousGlobalFlag,
   gitSubcommand,
+  isReadOnlyAdlcHollowTest,
   isReadOnlyGitBranch,
   isReadOnlyGitSegment,
   isReadOnlyNodeCheck,
@@ -30,13 +30,16 @@ import {
   SAFE_STDOUT_VERBS,
 } from './shell-commands.mjs';
 import {
+  analyzeAwkSegment,
   analyzeCurlArgs,
+  analyzeFileArgs,
   analyzeSortArgs,
   analyzeUniqArgs,
   analyzeWgetArgs,
   analyzeXxdArgs,
 } from './shell-filters.mjs';
 import {
+  analyzeNpmArgs,
   COPY_MOVE_VERBS,
   extractVerbTargetPaths,
   FIND_CWD_FLAGS,
@@ -104,11 +107,7 @@ const GIT_MUTATING_SUBCOMMANDS = new Set([
 const SHELL_BIN_VERBS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh', 'fish']);
 const INTERPRETER_VERBS = new Set(['python', 'python3', 'perl', 'ruby', 'php', 'lua', 'deno', 'bun']);
 const AWK_VERBS = new Set(['awk', 'gawk', 'mawk', 'nawk']);
-const NPM_INSTALL_OPAQUE_FLAGS = [
-  '--script-shell', '--prefix', '-C', '--userconfig', '--globalconfig',
-  '--shell', '--before', '--onload-script',
-];
-const READ_ONLY_PREFIX = /^(?:git\s+(?:status|diff|show|log|rev-parse|ls-files)\b|pwd\b|ls\b|rg\b|grep\b|cat\b|sed\s+-n\b|head\b|tail\b|wc\b|nl\b|adlc\s+(?:hollow-test|rails-guard|flail-detector|preflight|run\s+p[34])\b)/;
+const READ_ONLY_PREFIX = /^(?:git\s+(?:status|diff|show|log|rev-parse|ls-files)\b|pwd\b|ls\b|rg\b|grep\b|cat\b|sed\s+-n\b|head\b|tail\b|wc\b|nl\b|adlc\s+(?:rails-guard|flail-detector|preflight|run\s+p[34])\b)/;
 const WRITE_OPTION_WORD_RE = /^--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)(?:=(.+)|$)/;
 
 function unwrapDetailed(seg) {
@@ -146,9 +145,10 @@ function segmentHasMutation(u) {
   if (u.verb === 'sort' && analyzeSortArgs(u.args).mutating) return true;
   if (u.verb === 'uniq' && analyzeUniqArgs(u.args).mutating) return true;
   if (u.verb === 'xxd' && analyzeXxdArgs(u.args).mutating) return true;
+  if (u.verb === 'file' && analyzeFileArgs(u.args).mutating) return true;
   if (u.verb === 'find' && u.args.some((a) => FIND_MUTATING_FLAGS.has(a))) return true;
   if (u.verb === 'git' && GIT_MUTATING_SUBCOMMANDS.has(gitSubcommand(u.args))) return true;
-  if (u.verb === 'npm' && u.args[0] === 'install') return true;
+  if (u.verb === 'npm' && analyzeNpmArgs(u.args).mutating) return true;
   return false;
 }
 
@@ -165,6 +165,7 @@ function isReadOnlySegment(segment) {
     isReadOnlyNodeTest(segment) ||
     isReadOnlyNodeCheck(segment) ||
     isReadOnlyNpmTest(segment) ||
+    isReadOnlyAdlcHollowTest(segment) ||
     READ_ONLY_PREFIX.test(segment)
   );
 }
@@ -189,7 +190,7 @@ export function shellHasMutation(text) {
 export function shellHasOpaqueMutation(text) {
   const scan = scanShellStructure(text);
   const cmd = scan.stripped;
-  if (scan.hasProcessSubstitution) return true;
+  if (scan.hasProcessSubstitution || scan.unterminated || scan.hasOpaqueSyntax) return true;
   const hasSingleLiteralWrite = singleLiteralInterpreterWriteTarget(cmd) !== null;
   if (
     /\b(?:sh|bash|dash|zsh|ksh|fish)\b[^;&|]*\s-[a-zA-Z]*c(?:\s|$)/.test(cmd) ||
@@ -215,7 +216,7 @@ export function shellHasOpaqueMutation(text) {
     if (u.verb === 'git' && (gitHasDangerousGlobalFlag(u.args) || GIT_MUTATING_SUBCOMMANDS.has(gitSubcommand(u.args)))) {
       return true;
     }
-    if (u.verb === 'patch' || u.verb === 'tar' || u.verb === 'unzip' || u.verb === 'xargs') return true;
+    if (u.verb === 'patch' || u.verb === 'tar' || u.verb === 'unzip' || u.verb === 'xargs' || u.verb === 'mktemp') return true;
     if (u.verb === 'printf' && printfHasVarAssign(u.args)) return true;
     if (u.verb === 'ln' && isCompoundOrRedirected) return true;
     if (COPY_MOVE_VERBS.has(u.verb) && isOpaqueCopyMoveArgs(u.verb, u.args)) return true;
@@ -226,12 +227,12 @@ export function shellHasOpaqueMutation(text) {
     if (u.verb === 'sort' && analyzeSortArgs(u.args).opaque) return true;
     if (u.verb === 'uniq' && analyzeUniqArgs(u.args).opaque) return true;
     if (u.verb === 'xxd' && analyzeXxdArgs(u.args).opaque) return true;
-    if (u.verb === 'find' && isOpaqueFindArgs(u.args)) return true;
+    if (u.verb === 'file' && analyzeFileArgs(u.args).opaque) return true;
+    if (u.verb === 'find' && isOpaqueFindArgs(u.args, seg)) return true;
     if (AWK_VERBS.has(u.verb) && analyzeAwkSegment(u.args).opaque) return true;
     if (u.verb === 'rg' && (hasFlagOrPrefix(u.args, '--pre') || hasFlagOrPrefix(u.args, '--pre-glob'))) return true;
-    if (u.verb === 'npm' && u.args[0] === 'install' && NPM_INSTALL_OPAQUE_FLAGS.some((f) => hasFlagOrPrefix(u.args, f))) {
-      return true;
-    }
+    if (u.verb === 'adlc' && u.args[0] === 'hollow-test' && !isReadOnlyAdlcHollowTest(seg)) return true;
+    if (u.verb === 'npm' && analyzeNpmArgs(u.args, isCompoundOrRedirected).opaque) return true;
     if (SHELL_BIN_VERBS.has(u.verb) && !isVersionOrHelpOnly(u.args)) return true;
     if ((u.verb === 'eval' || u.verb === 'exec' || u.verb === 'source' || u.verb === '.') && u.args.length > 0) return true;
     if (u.verb === 'node') {
@@ -252,9 +253,8 @@ export function shellHasOpaqueMutation(text) {
         MUTATING_VERBS.has(u.verb) ||
         u.verb === 'sed' || AWK_VERBS.has(u.verb) ||
         u.verb === 'curl' || u.verb === 'wget' || u.verb === 'sort' ||
-        u.verb === 'uniq' || u.verb === 'xxd' || u.verb === 'find' ||
+        u.verb === 'uniq' || u.verb === 'xxd' || u.verb === 'file' || u.verb === 'find' ||
         u.verb === 'cd' || u.verb === 'pushd' || u.verb === 'popd' ||
-        (u.verb === 'npm' && u.args[0] === 'install') ||
         u.verb === '';
       if (!knownTransparent) return true;
     }
@@ -266,7 +266,14 @@ export function shellIsPositivelyReadOnly(text) {
   const normalized = String(text ?? '').trim();
   if (normalized === '') return true;
   const scan = scanShellStructure(normalized);
-  if (scan.unterminated || scan.segments === null || scan.hasProcessSubstitution || scan.hasExpansion || scan.hasFileRedirect) {
+  if (
+    scan.unterminated ||
+    scan.segments === null ||
+    scan.hasProcessSubstitution ||
+    scan.hasExpansion ||
+    scan.hasFileRedirect ||
+    scan.hasOpaqueSyntax
+  ) {
     return false;
   }
   if (shellHasMutation(normalized) || shellHasOpaqueMutation(normalized) || shellChangesCwd(normalized)) {
@@ -367,7 +374,8 @@ export function classifyShellCommand(text) {
     !changesCwd &&
     !writeOption &&
     !scan.hasProcessSubstitution &&
-    !scan.unterminated;
+    !scan.unterminated &&
+    !scan.hasOpaqueSyntax;
   const paths = new Set();
   if (mutating) collectShellPaths(command, paths);
   return { readOnly, mutating, opaque, changesCwd, expands, writeOption, paths: [...paths] };

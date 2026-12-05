@@ -1,6 +1,6 @@
-// Strict safe-flag allowlist analyzers for file-writing downloaders and filter
-// utilities (`curl`, `wget`, `sort`, `uniq`, `xxd`). Internal helper module
-// imported by shell-targets.mjs / shell.mjs and bundled automatically.
+// Strict safe-flag allowlist analyzers for file-writing downloaders, package
+// managers, and filter utilities (`curl`, `wget`, `sort`, `uniq`, `xxd`, `file`,
+// `npm`). Internal helper module imported by shell-targets.mjs / shell.mjs.
 
 import { isVersionOrHelpOnly } from './shell-commands.mjs';
 
@@ -293,4 +293,88 @@ export function analyzeXxdArgs(args) {
     return { mutating: true, opaque: true, targets: positionals.length >= 2 ? [positionals[1]] : [] };
   }
   return { mutating: false, opaque: false, targets: [] };
+}
+
+const FILE_SAFE_BOOL_LONG = new Set([
+  '--brief', '--mime', '--mime-type', '--mime-encoding',
+  '--dereference', '--uncompress', '--keep-going', '--no-pad',
+  '--help', '--version',
+]);
+const FILE_SAFE_BOOL_SHORT = new Set(['b', 'i', 'L', 'z', 'k', 'N', 'h', 'v']);
+
+export function analyzeFileArgs(args) {
+  if (isVersionOrHelpOnly(args)) return { mutating: false, opaque: false };
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg || arg === '(' || arg === ')' || arg === '-') continue;
+    if (!afterDoubleDash && arg === '--') { afterDoubleDash = true; continue; }
+    if (afterDoubleDash || !arg.startsWith('-')) continue;
+    if (arg.startsWith('--')) {
+      if (!FILE_SAFE_BOOL_LONG.has(arg)) return { mutating: true, opaque: true };
+      continue;
+    }
+    for (let j = 1; j < arg.length; j += 1) {
+      if (!FILE_SAFE_BOOL_SHORT.has(arg[j])) return { mutating: true, opaque: true };
+    }
+  }
+  return { mutating: false, opaque: false };
+}
+
+const AWK_DANGEROUS_PROGRAM_RE =
+  /[>|@]|::|inplace|\b(?:system|getline|ARGV|ARGC|ENVIRON|SYMTAB|FUNCTAB|PROCINFO|close|fflush|BEGIN|END|BEGINFILE|ENDFILE)\b/i;
+
+/**
+ * Analyze an awk/gawk/mawk/nawk segment.
+ * Marks in-place edits and side-effecting scripts as mutating/opaque while keeping
+ * pure `-i inplace` transforms without redirection/exec/ARGV/extension tricks
+ * path-transparent so literal target paths can be matched directly against rails.
+ */
+export function analyzeAwkSegment(args) {
+  let inPlace = false;
+  let mutating = false;
+  let opaque = false;
+  const positionals = [];
+
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (tok === '(' || tok === ')') continue;
+    if (tok === '--') { positionals.push(...args.slice(i + 1)); break; }
+    if (tok.startsWith('-') && tok.length > 1 && positionals.length > 0) opaque = true;
+    if (tok === '-i') {
+      const val = args[++i];
+      if (val === 'inplace') { inPlace = true; mutating = true; }
+      else { mutating = true; opaque = true; }
+      continue;
+    }
+    if (tok === '-iinplace') { inPlace = true; mutating = true; continue; }
+    if (tok.startsWith('-i') || tok === '--in-place' || tok.startsWith('--in-place=')) {
+      mutating = true; opaque = true;
+      continue;
+    }
+    if (tok === '-F' || tok === '--field-separator') { i += 1; continue; }
+    if (tok.startsWith('-F') || tok.startsWith('--field-separator=')) continue;
+    if (tok.startsWith('-')) {
+      opaque = true;
+      if (tok === '-f' || tok === '--file' || tok === '-E' || tok === '--exec' || tok === '-l' || tok === '--load' || tok === '-v' || tok === '--assign' || tok === '-e' || tok === '--source') {
+        i += 1;
+      }
+      continue;
+    }
+    positionals.push(tok);
+  }
+
+  const program = positionals[0] ?? '';
+  const files = positionals.slice(1);
+  if (AWK_DANGEROUS_PROGRAM_RE.test(program) || args.some((a) => /inplace_suffix|inplace::/i.test(a))) {
+    mutating = true;
+    opaque = true;
+  }
+  if (files.some((f) => f.includes('='))) {
+    opaque = true;
+  }
+  if (!inPlace) {
+    opaque = true;
+  }
+  return { mutating, opaque, inPlace, files };
 }

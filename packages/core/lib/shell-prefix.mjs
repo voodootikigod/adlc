@@ -5,15 +5,11 @@ const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SYSTEM_BIN_PATH_RE = /^\/(?:usr\/(?:local\/)?)?s?bin\/[A-Za-z0-9._+-]+$/;
 
 const DANGEROUS_ENV_VARS = new Set([
-  'PATH', 'HOME', 'AWKPATH', 'AWKLIBPATH',
-  'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS', 'CURL_HOME', 'WGETRC', 'RIPGREP_CONFIG_PATH',
+  'PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'AWKPATH', 'AWKLIBPATH',
+  'CURL_HOME', 'WGETRC', 'RIPGREP_CONFIG_PATH',
   'SIMPLE_BACKUP_SUFFIX', 'VERSION_CONTROL',
-  'GIT_EXTERNAL_DIFF', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_EXEC_PATH',
-  'GIT_CONFIG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_PARAMETERS',
-  'GIT_CONFIG_COUNT', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PAGER',
-  'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SEQUENCE_EDITOR',
-  'GIT_EDITOR', 'GIT_ASKPASS', 'GIT_TEMPLATE_DIR',
-  'NODE_OPTIONS', 'NODE_PATH',
+  'NODE_OPTIONS', 'NODE_PATH', 'NODE_V8_COVERAGE', 'NODE_COMPILE_CACHE',
+  'NODE_EXTRA_CA_CERTS', 'SSLKEYLOGFILE',
   'PYTHONPATH', 'PYTHONSTARTUP', 'RUBYOPT', 'RUBYLIB', 'PERL5OPT', 'PERL5LIB',
   'BASH_ENV', 'ENV', 'IFS', 'SHELL', 'EDITOR', 'VISUAL', 'PAGER',
   'LESSOPEN', 'LESSCLOSE', 'ZDOTDIR', 'GCONV_PATH', 'LOCPATH', 'HOSTALIASES',
@@ -26,7 +22,7 @@ export function isDangerousEnvVar(name) {
     name.startsWith('LD_') ||
     name.startsWith('DYLD_') ||
     /^npm_config_/i.test(name) ||
-    /^GIT_CONFIG_/i.test(name) ||
+    /^GIT_/i.test(name) ||
     /^CURL_/i.test(name) ||
     /^WGET/i.test(name) ||
     /^XDG_/i.test(name)
@@ -61,6 +57,9 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
 
   while (idx < words.length && (words[idx] === '(' || words[idx] === '{' || words[idx] === '!')) {
     idx += 1;
+  }
+  if (words[idx] === '((') {
+    opaque = true;
   }
 
   while (idx < words.length) {

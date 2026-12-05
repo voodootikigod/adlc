@@ -770,3 +770,197 @@ test('obfuscated mutating verbs/flags, strict allowlists, backup suffixes, print
     assert.ok(c.paths.includes(expectedPath), `expected ${expectedPath} in ${JSON.stringify(c.paths)} for ${cmd}`);
   }
 });
+
+test('CR handling preserves POSIX LF-only line continuations and literal heredoc delimiters', () => {
+  for (const [cmd, expectedPath] of [
+    ['ls \\\r\nrm src/frozen.mjs', 'src/frozen.mjs'],
+    ['git status \\\r\nrm src/frozen.mjs', 'src/frozen.mjs'],
+    ['cat safe.txt \\\r\nrm src/frozen.mjs', 'src/frozen.mjs'],
+    ['ls "ok\\\r\n" \\\r\nrm src/frozen.mjs', 'src/frozen.mjs'],
+    ["cat <<'EOF\r'\nEOF\r\nrm src/frozen.mjs", 'src/frozen.mjs'],
+    ["cat <<-'EOF\r'\n\tEOF\r\nrm src/frozen.mjs", 'src/frozen.mjs'],
+    ['cat <<EOF\r\nEOF\r\nrm src/frozen.mjs', 'src/frozen.mjs'],
+    ["cat <<'' > safe.txt\n'\n\necho PWNED > src/frozen.mjs", 'src/frozen.mjs'],
+    ['cat <<"" > safe.txt\n"\n\necho PWNED > src/frozen.mjs', 'src/frozen.mjs'],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.ok(c.paths.includes(expectedPath), `expected ${expectedPath} in ${JSON.stringify(c.paths)} for ${cmd}`);
+  }
+
+  for (const unterminated of [
+    "cat <<'EOF'\nno closing delimiter",
+    "cat <<'EOF\r'\nEOF\nrm src/frozen.mjs",
+    "cat <<'' > safe.txt\nno blank line",
+    'ls "unterminated',
+  ]) {
+    const c = classifyShellCommand(unterminated);
+    assert.equal(c.readOnly, false, unterminated);
+    assert.equal(c.opaque, true, unterminated);
+  }
+});
+
+test('Bash variable-FD redirects and arithmetic commands fail closed without spoofing heredocs', () => {
+  for (const cmd of [
+    'pwd {PATH}<safe.txt && cat safe.txt',
+    'echo ok {PATH}>safe.txt && touch safe2.txt',
+    'pwd {arr[0]}<safe.txt',
+    '(( cat << 2 )) > safe.txt\nrm src/frozen.mjs\n2',
+    '(( (1 + 2) << 3 )) > safe.txt\nrm src/frozen.mjs\n3',
+    '(( PATH=10 )) && cat safe.txt',
+    'echo $(( 1 << 2 )) > safe.txt\nrm src/frozen.mjs\n2',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, cmd);
+    assert.equal(c.expands, true, cmd);
+  }
+
+  const arithFollowedByRm = classifyShellCommand('(( cat << 2 )) > safe.txt\nrm src/frozen.mjs\n2');
+  assert.equal(arithFollowedByRm.mutating, true);
+  assert.ok(arithFollowedByRm.paths.includes('src/frozen.mjs'));
+});
+
+test('GNU sed whitespace-terminated branch/label/version commands and BSD -e ... -i backup suffixes fail closed', () => {
+  for (const cmd of [
+    "sed -n ':x e ./evil.sh' safe.txt",
+    "sed -n 'v 4.0 e ./evil.sh' safe.txt",
+    "sed -n 't x e ./evil.sh\n:x' safe.txt",
+    "sed -n 's/hello/hello/; T x e ./evil.sh\n:x' safe.txt",
+    "sed -n '2b x e ./evil.sh\n:x' safe.txt",
+    "sed -e 's/a/a/' -i .mjs src/frozen",
+    "sed -e 's/a/b/' -i bak src/frozen",
+    "sed -e 's/a/b/' -i 'src/*' frozen.mjs",
+    "sed --expression='s/a/b/' --in-place .mjs src/frozen",
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.equal(c.opaque, true, cmd);
+  }
+
+  for (const [cmd, expectedPath] of [
+    ["sed -n ':x w src/frozen.mjs' safe.txt", 'src/frozen.mjs'],
+    ["sed -n 'v 4.0 w src/frozen.mjs' safe.txt", 'src/frozen.mjs'],
+    ["sed -n 't x w src/frozen.mjs\n:x' safe.txt", 'src/frozen.mjs'],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.ok(c.paths.includes(expectedPath), `expected ${expectedPath} in ${JSON.stringify(c.paths)} for ${cmd}`);
+  }
+
+  assert.equal(classifyShellCommand("sed -n ':done; p' safe.txt").readOnly, true);
+  assert.equal(classifyShellCommand("sed -n 'b done\n:done\np' safe.txt").readOnly, true);
+  const gnuInPlaceExpr = classifyShellCommand("sed -i -e 's/a/b/' safe.txt");
+  assert.equal(gnuInPlaceExpr.mutating, true);
+  assert.equal(gnuInPlaceExpr.opaque, false);
+  assert.ok(gnuInPlaceExpr.paths.includes('safe.txt'));
+});
+
+test('adlc hollow-test, find -delete redirects, 1-positional ln, git global allowlist, GIT_*/TMPDIR, npm, mktemp, and file flags', () => {
+  // adlc hollow-test strict flag allowlist and nested --test-cmd validation
+  for (const ok of [
+    'adlc hollow-test --test-cmd "npm test"',
+    'adlc hollow-test --test-cmd="node --test test/a.test.mjs" --base main --json --dry-run',
+    'adlc hollow-test --base main --max 5 --timeout-ms 5000 --files src/a.mjs',
+  ]) {
+    assert.equal(classifyShellCommand(ok).readOnly, true, ok);
+  }
+
+  for (const bad of [
+    'adlc hollow-test --test-cmd "rm src/frozen.mjs" --base main',
+    'adlc hollow-test --test-cmd "true" --file-test-map \'{"app.mjs":"rm src/frozen.mjs"}\' --base main',
+    'adlc hollow-test --test-cmd "npm test" --file-test-map \'{"app.mjs":"rm src/frozen.mjs"}\'',
+    'adlc hollow-test --test-cmd "npm test && rm src/frozen.mjs"',
+    'adlc hollow-test --test-cmd "node --test --test-reporter-destination=src/frozen.mjs"',
+    'adlc hollow-test --test-cmd "NODE_OPTIONS=--import=./evil.mjs npm test"',
+    'adlc hollow-test --record --ticket T1',
+    'adlc hollow-test --unknown-flag',
+    // find -delete with embedded redirections
+    'find src 2>&1 -delete',
+    'find src -name frozen.mjs 2>&1 -delete',
+    'find src > safe2.txt 2>&1 -delete',
+    'find src 1>&2 -delete',
+    'find src > safe2.txt -delete',
+    // git global flag allowlist rejections
+    'git --attr-source status -c diff.external=./evil.sh diff > safe2.txt',
+    'git --attr-source status clean -fd src > safe2.txt',
+    'git --attr-source=HEAD diff',
+    'git --bare diff > safe2.txt',
+    'git -p diff',
+    'git --paginate log',
+    'git --unknown-flag status',
+    // GIT_* and TMPDIR env vars
+    'GIT_DIFF_OPTS=--ext-diff git diff > safe2.txt',
+    'GIT_TRACE="src/my frozen.mjs" git status > safe2.txt',
+    'GIT_TRACE2="src/my frozen.mjs" git status > safe2.txt',
+    'GIT_TRACE2_EVENT="src/my frozen.mjs" git status > safe2.txt',
+    'GIT_TRACE2_PERF="src/my frozen.mjs" git status > safe2.txt',
+    'GIT_TRACE_PERFORMANCE="src/my frozen.mjs" git status > safe2.txt',
+    'GIT_TRACE_SETUP="src/my frozen.mjs" git status > safe2.txt',
+    'TMPDIR=src sort safe.txt > safe2.txt',
+    // npm mutating / opaque forms
+    'npm install',
+    'npm install --offline --no-audit --no-fund',
+    'npm install --offline --no-audit --no-fund ./safe_pkg',
+    'npm install ./safe_pkg',
+    'npm install file:./safe_pkg',
+    'npm install evil.tgz',
+    'npm install left-pad && touch safe.txt',
+    'npm i left-pad',
+    'npm ci',
+    'npm update',
+    'npm uninstall left-pad',
+    'npm add left-pad',
+    'npm remove left-pad',
+    'npm rebuild',
+    'npm --prefix /tmp install left-pad',
+    // mktemp opacity
+    'mktemp',
+    'mktemp -p src',
+    'mktemp --tmpdir=src tmp.XXXXXX',
+    'mktemp --tmpdir=src',
+    'TMPDIR=src mktemp -t tmp.XXXXXX',
+    // file compile / magic-file flags
+    'file -C -m safe.txt > safe2.txt',
+    'file -C safe.txt',
+    'file --compile safe.txt',
+    'file -Cm safe.txt > safe2.txt',
+    'file -m custom.magic safe.txt > safe2.txt',
+    'file --magic-file=custom.magic safe.txt > safe2.txt',
+  ]) {
+    const c = classifyShellCommand(bad);
+    assert.equal(c.readOnly, false, bad);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${bad}`);
+  }
+
+  // 1-positional ln emits CWD basename target alongside source
+  for (const [cmd, expectedBase] of [
+    ['ln -sf safe/frozen.mjs', 'frozen.mjs'],
+    ['ln -f safe/frozen.mjs', 'frozen.mjs'],
+    ['ln -sf safe/.gitattributes', '.gitattributes'],
+    ['ln -sf ../safe/frozen.mjs', 'frozen.mjs'],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.ok(c.paths.includes(expectedBase), `expected ${expectedBase} in ${JSON.stringify(c.paths)} for ${cmd}`);
+  }
+  assert.equal(classifyShellCommand('ln -sf .').opaque, true);
+
+  // Bare single registry npm install emits manifest targets for rail matching
+  const bareNpm = classifyShellCommand('npm install left-pad');
+  assert.equal(bareNpm.mutating, true);
+  assert.equal(bareNpm.opaque, false);
+  assert.ok(bareNpm.paths.includes('package.json'));
+  assert.ok(bareNpm.paths.includes('package-lock.json'));
+
+  // Safe stdout-only file and git --no-pager redirected stay transparent
+  const safeFile = classifyShellCommand('file -b safe.txt > out.txt');
+  assert.equal(safeFile.mutating, true);
+  assert.equal(safeFile.opaque, false);
+  const safeGit = classifyShellCommand('git --no-pager diff > out.txt');
+  assert.equal(safeGit.mutating, true);
+  assert.equal(safeGit.opaque, false);
+});

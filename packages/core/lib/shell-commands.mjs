@@ -1,12 +1,20 @@
 // Command-specific analyzers and safe-flag allowlists for shell.mjs.
 // Internal helper module: imported by shell.mjs and bundled automatically.
 
-import { tokenizeCommandWords } from './shell-lexer.mjs';
+import { scanShellStructure, tokenizeCommandWords, tokenizeCommandWordsDetailed } from './shell-lexer.mjs';
+import { isTrustedVerbPath, unwrapCommandPrefix } from './shell-prefix.mjs';
 
 const GIT_VALUE_GLOBAL_FLAGS = new Set([
   '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix',
-  '--config-env', '--exec-path',
+  '--config-env', '--exec-path', '--attr-source',
 ]);
+const GIT_SAFE_GLOBAL_FLAGS = new Set([
+  '--no-pager', '--no-replace-objects', '--literal-pathspecs',
+  '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs',
+  '--no-optional-locks', '--no-advice',
+]);
+const HOLLOW_TEST_SAFE_BOOL_FLAGS = new Set(['--json', '--dry-run', '--help', '-h', '--version']);
+const HOLLOW_TEST_SAFE_VALUE_FLAGS = new Set(['--base', '--max', '--files', '--timeout-ms']);
 const MUTATING_BRANCH_FLAGS = new Set([
   '-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy',
   '-f', '--force', '-u', '--set-upstream-to', '--unset-upstream', '--edit-description',
@@ -50,14 +58,11 @@ const GIT_READONLY_SUBCOMMANDS = new Set([
   'status', 'diff', 'show', 'log', 'rev-parse', 'ls-files',
 ]);
 
-const AWK_DANGEROUS_PROGRAM_RE =
-  /[>|@]|::|inplace|\b(?:system|getline|ARGV|ARGC|ENVIRON|SYMTAB|FUNCTAB|PROCINFO|close|fflush|BEGIN|END|BEGINFILE|ENDFILE)\b/i;
-
 export const SAFE_STDOUT_VERBS = new Set([
   'echo', 'printf', 'cat', 'head', 'tail', 'wc', 'nl', 'ls', 'pwd',
   'rg', 'grep', 'egrep', 'fgrep', 'base64', 'tr', 'cut',
   'jq', 'rev', 'true', 'false', 'test', '[', 'date', 'uname', 'whoami', 'id',
-  'basename', 'dirname', 'realpath', 'readlink', 'stat', 'file', 'diff',
+  'basename', 'dirname', 'realpath', 'readlink', 'stat', 'diff',
   'cmp', 'comm', 'paste', 'fold', 'fmt', 'od', 'hexdump',
   'sha256sum', 'md5sum', 'shasum', 'cksum', 'seq', 'yes', 'sleep', 'which',
 ]);
@@ -91,20 +96,8 @@ export function gitHasDangerousGlobalFlag(args) {
     const tok = args[i];
     if (tok === '--') return false;
     if (!tok.startsWith('-')) return false;
-    if (
-      tok === '-c' || tok.startsWith('-c') ||
-      tok === '-C' || tok.startsWith('-C') ||
-      tok === '-p' || tok === '--paginate' ||
-      tok === '--config-env' || tok.startsWith('--config-env=') ||
-      tok === '--exec-path' || tok.startsWith('--exec-path=') ||
-      tok === '--git-dir' || tok.startsWith('--git-dir=') ||
-      tok === '--work-tree' || tok.startsWith('--work-tree=') ||
-      tok === '--namespace' || tok.startsWith('--namespace=') ||
-      tok === '--super-prefix' || tok.startsWith('--super-prefix=')
-    ) {
-      return true;
-    }
-    if (GIT_VALUE_GLOBAL_FLAGS.has(tok)) { i += 1; continue; }
+    if (GIT_SAFE_GLOBAL_FLAGS.has(tok)) continue;
+    return true;
   }
   return false;
 }
@@ -286,59 +279,59 @@ export function isReadOnlyNpmTest(segment) {
   return true;
 }
 
-/**
- * Analyze an awk/gawk/mawk/nawk segment.
- * Marks in-place edits and side-effecting scripts as mutating/opaque while keeping
- * pure `-i inplace` transforms without redirection/exec/ARGV/extension tricks
- * path-transparent so literal target paths can be matched directly against rails.
- */
-export function analyzeAwkSegment(args) {
-  let inPlace = false;
-  let mutating = false;
-  let opaque = false;
-  const positionals = [];
+function isSafeNestedTestCmd(rawCmd) {
+  const cmd = String(rawCmd ?? '').trim();
+  if (!cmd) return false;
+  const scan = scanShellStructure(cmd);
+  if (scan.unterminated || scan.segments === null || scan.hasProcessSubstitution || scan.hasExpansion || scan.hasFileRedirect || scan.hasOpaqueSyntax) {
+    return false;
+  }
+  const segs = scan.segments.map((s) => s.trim()).filter((s) => s !== '');
+  if (segs.length === 0) return false;
+  for (const seg of segs) {
+    const detailed = tokenizeCommandWordsDetailed(seg, { keepEmpty: true });
+    const words = detailed.map((d) => d.word);
+    const u = unwrapCommandPrefix(words, detailed);
+    if (u.opaque || u.verbObfuscated || u.changesCwd || !isTrustedVerbPath(u.rawVerb) || u.envAssignments.length > 0) {
+      return false;
+    }
+    if (words.some((w) => w === '--test-reporter-destination' || w.startsWith('--test-reporter-destination='))) return false;
+    if (!isReadOnlyNodeTest(seg) && !isReadOnlyNpmTest(seg)) return false;
+  }
+  return true;
+}
 
-  for (let i = 0; i < args.length; i += 1) {
-    const tok = args[i];
-    if (tok === '(' || tok === ')') continue;
-    if (tok === '--') { positionals.push(...args.slice(i + 1)); break; }
-    if (tok.startsWith('-') && tok.length > 1 && positionals.length > 0) opaque = true;
-    if (tok === '-i') {
-      const val = args[++i];
-      if (val === 'inplace') { inPlace = true; mutating = true; }
-      else { mutating = true; opaque = true; }
-      continue;
-    }
-    if (tok === '-iinplace') { inPlace = true; mutating = true; continue; }
-    if (tok.startsWith('-i') || tok === '--in-place' || tok.startsWith('--in-place=')) {
-      mutating = true; opaque = true;
-      continue;
-    }
-    if (tok === '-F' || tok === '--field-separator') { i += 1; continue; }
-    if (tok.startsWith('-F') || tok.startsWith('--field-separator=')) continue;
-    if (tok.startsWith('-')) {
-      opaque = true;
-      if (tok === '-f' || tok === '--file' || tok === '-E' || tok === '--exec' || tok === '-l' || tok === '--load' || tok === '-v' || tok === '--assign' || tok === '-e' || tok === '--source') {
-        i += 1;
+export function isReadOnlyAdlcHollowTest(segment) {
+  if (!/^adlc\s+hollow-test(?:\s|$)/.test(segment)) return false;
+  const detailed = tokenizeCommandWordsDetailed(segment, { keepEmpty: true });
+  const tokens = detailed.map((d) => d.word);
+  if (tokens[0] !== 'adlc' || tokens[1] !== 'hollow-test') return false;
+  let afterDoubleDash = false;
+  for (let i = 2; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!afterDoubleDash && tok === '--') { afterDoubleDash = true; continue; }
+    if (!afterDoubleDash && tok.startsWith('-')) {
+      const eqIdx = tok.indexOf('=');
+      const flag = eqIdx === -1 ? tok : tok.slice(0, eqIdx);
+      const inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
+      if (inlineVal === null && detailed[i]?.obfuscated) return false;
+      if (HOLLOW_TEST_SAFE_BOOL_FLAGS.has(flag)) { if (inlineVal !== null) return false; continue; }
+      if (HOLLOW_TEST_SAFE_VALUE_FLAGS.has(flag)) {
+        const val = inlineVal !== null ? inlineVal : tokens[++i];
+        if (!val) return false;
+        continue;
       }
-      continue;
+      if (flag === '--test-cmd') {
+        const val = inlineVal !== null ? inlineVal : tokens[++i];
+        if (!isSafeNestedTestCmd(val)) return false;
+        continue;
+      }
+      return false;
     }
-    positionals.push(tok);
+    const norm = tok.replace(/\\/g, '/');
+    if (!norm || norm.split('/').includes('..')) return false;
   }
-
-  const program = positionals[0] ?? '';
-  const files = positionals.slice(1);
-  if (AWK_DANGEROUS_PROGRAM_RE.test(program) || args.some((a) => /inplace_suffix|inplace::/i.test(a))) {
-    mutating = true;
-    opaque = true;
-  }
-  if (files.some((f) => f.includes('='))) {
-    opaque = true;
-  }
-  if (!inPlace) {
-    opaque = true;
-  }
-  return { mutating, opaque, inPlace, files };
+  return true;
 }
 
 export function printfHasVarAssign(args) {

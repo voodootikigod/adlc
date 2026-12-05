@@ -1,6 +1,7 @@
 // Target path extraction and strict safe-flag allowlist checkers for copy/move,
 // chmod/chown, and find helpers used by shell.mjs.
 
+import { isVersionOrHelpOnly } from './shell-commands.mjs';
 import {
   analyzeCurlArgs,
   analyzeSortArgs,
@@ -141,6 +142,10 @@ export function analyzeCopyMoveArgs(verb, args) {
       const base = posixBasename(src);
       if (base && base !== '.' && base !== '..') targets.add(joinPosix(dest, base));
     }
+  } else if (verb === 'ln' && positionals.length === 1) {
+    const base = posixBasename(positionals[0]);
+    if (base && base !== '.' && base !== '..') targets.add(base);
+    else opaque = true;
   }
 
   return { opaque, targets: [...targets] };
@@ -238,6 +243,10 @@ export function extractVerbTargetPaths(u, out, mutatingVerbs) {
     }
     return;
   }
+  if (verb === 'npm') {
+    for (const target of analyzeNpmArgs(args).targets) out.add(target);
+    return;
+  }
   if (COPY_MOVE_VERBS.has(verb)) {
     for (const target of analyzeCopyMoveArgs(verb, args).targets) out.add(target);
     return;
@@ -275,9 +284,12 @@ const FIND_PATTERN_VALUE_FLAGS = new Set([
 ]);
 export const FIND_CWD_FLAGS = new Set(['-execdir', '-okdir']);
 
-export function isOpaqueFindArgs(args) {
+export function isOpaqueFindArgs(args, rawSeg = '') {
   if (args.some((a) => FIND_OPAQUE_FLAGS.has(a))) return true;
   if (!args.includes('-delete')) return false;
+  if (rawSeg && (/[<>]/.test(rawSeg) || !/\bfind\b[^\n;|&]*\s-delete\b/.test(rawSeg))) {
+    return true;
+  }
   return args.some((a) => (
     a === '-L' || a === '-H' || a === '-follow' ||
     a === '-files0-from' || a.startsWith('-files0-from=') || /[\n;|&]/.test(a)
@@ -314,4 +326,37 @@ export function singleLiteralInterpreterWriteTarget(text) {
     if (m) return m[1];
   }
   return null;
+}
+
+const NPM_OPAQUE_SUBCOMMANDS = new Set([
+  'i', 'ci', 'update', 'up', 'upgrade', 'uninstall', 'un', 'remove', 'rm',
+  'r', 'add', 'rebuild', 'rb', 'link', 'ln', 'unlink', 'it', 'install-test',
+]);
+const NPM_PURE_REGISTRY_SPEC_RE = /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*(?:@[A-Za-z0-9._^~>=<*-]+)?$/;
+const NPM_TARBALL_EXT_RE = /\.(?:tgz|tar\.gz|tar)$/i;
+const NPM_INSTALL_TARGET_PATHS = ['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'node_modules'];
+
+export function analyzeNpmArgs(args, isCompoundOrRedirected = false) {
+  const clean = args.filter((a) => a && a !== '(' && a !== ')');
+  const sub = clean[0] ?? '';
+  if (NPM_OPAQUE_SUBCOMMANDS.has(sub) || (sub.startsWith('-') && !isVersionOrHelpOnly(clean))) {
+    return { mutating: true, opaque: true, targets: NPM_INSTALL_TARGET_PATHS };
+  }
+  if (sub !== 'install') {
+    return { mutating: false, opaque: false, targets: [] };
+  }
+  const rest = clean.slice(1);
+  const isSinglePureRegistryPkg =
+    !isCompoundOrRedirected &&
+    rest.length === 1 &&
+    !rest[0].startsWith('-') &&
+    !rest[0].includes('..') &&
+    !rest[0].includes(':') &&
+    !NPM_TARBALL_EXT_RE.test(rest[0]) &&
+    NPM_PURE_REGISTRY_SPEC_RE.test(rest[0]);
+  return {
+    mutating: true,
+    opaque: !isSinglePureRegistryPkg,
+    targets: NPM_INSTALL_TARGET_PATHS,
+  };
 }
