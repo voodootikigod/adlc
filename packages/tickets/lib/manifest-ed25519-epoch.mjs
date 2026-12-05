@@ -11,18 +11,27 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalJson, sha256 } from './canonical.mjs';
-import { SIG_ALG_ED25519, entrySigValid } from './manifest-crypto.mjs';
 import { SEGMENT_NAME_RE, segmentPath } from './manifest-layout.mjs';
+import {
+  MANIFEST_COMPACTION_BATCH_GATE,
+  MANIFEST_COMPACTION_GATE,
+  MANIFEST_COMPACTION_RETAINED_BATCH_GATE,
+  compactedMatchesPinned,
+  isVerifiedEd25519Entry,
+  parseAndValidateCompactionSegment,
+  parseRawManifestEntries,
+} from './manifest-compaction-verify.mjs';
 
 export const ED25519_EPOCH_CHECKPOINT_GATE = 'ed25519-epoch-checkpoint';
 export const ED25519_EPOCH_CHECKPOINT_BATCH_GATE = 'ed25519-epoch-checkpoint-batch';
 export const ED25519_EPOCH_CHECKPOINT_VERSION = 1;
-export const MANIFEST_COMPACTION_GATE = 'manifest-compaction';
-export const MANIFEST_COMPACTION_BATCH_GATE = 'manifest-compaction-batch';
-export const MANIFEST_COMPACTION_RETAINED_BATCH_GATE = 'manifest-compaction-retained-batch';
+export {
+  MANIFEST_COMPACTION_GATE,
+  MANIFEST_COMPACTION_BATCH_GATE,
+  MANIFEST_COMPACTION_RETAINED_BATCH_GATE,
+};
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
-
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isHex64 = (v) => typeof v === 'string' && HEX64_RE.test(v);
 const fail = (segment, seq, lineNo, reason, message) => ({ ok: false, segment, seq, lineNo, reason, message });
@@ -83,7 +92,7 @@ export function rawPrefixBytesForLineCount(filePath, lineCount) {
   }
 
   let totalNonEmpty = 0;
-  let prefixEnd = -1;
+  let nextNonEmptyStart = -1;
   let start = 0;
   while (start < buf.length) {
     const nl = buf.indexOf(0x0a, start);
@@ -91,95 +100,42 @@ export function rawPrefixBytesForLineCount(filePath, lineCount) {
     const nextStart = nl === -1 ? buf.length : nl + 1;
     if (buf.subarray(start, lineEnd).toString('utf8').trim() !== '') {
       totalNonEmpty += 1;
-      if (totalNonEmpty === lineCount) prefixEnd = nextStart;
+      if (totalNonEmpty === lineCount + 1) nextNonEmptyStart = start;
     }
     start = nextStart;
   }
   if (lineCount > totalNonEmpty) return null;
   if (lineCount === totalNonEmpty) return buf;
-  return prefixEnd >= 0 ? buf.subarray(0, prefixEnd) : null;
-}
-
-function isVerifiedEd25519Entry(entry, key, publicKey) {
-  return Boolean(entry)
-    && entry.sigVersion === 2
-    && entry.sigAlg === SIG_ALG_ED25519
-    && entrySigValid(key, entry, { publicKey });
-}
-
-function parseRawEntries(raw) {
-  const out = [];
-  for (const { line, lineNo } of raw) {
-    try {
-      const entry = JSON.parse(line);
-      if (isPlainObject(entry)) out.push({ entry, lineNo });
-    } catch {
-      // malformed JSON already caught by verifyChain
-    }
-  }
-  return out;
-}
-
-function assembleCompactionBatches(entries, batchGate, expectedDigest, expectedCount, key, publicKey) {
-  const batches = new Map();
-  for (const { entry } of entries) {
-    if (entry.gate !== batchGate || !isVerifiedEd25519Entry(entry, key, publicKey)) continue;
-    if (entry.data?.compactionDigest !== expectedDigest) continue;
-    const idx = entry.data?.batchIndex;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= expectedCount || batches.has(idx) || !Array.isArray(entry.data?.segments)) {
-      return { ok: false, reason: `invalid or duplicate ${batchGate} entry` };
-    }
-    batches.set(idx, entry.data.segments);
-  }
-  if (batches.size !== expectedCount) {
-    return { ok: false, reason: `missing ${batchGate} entries (found ${batches.size}, expected ${expectedCount})` };
-  }
-  const records = [];
-  for (let i = 0; i < expectedCount; i += 1) records.push(...batches.get(i));
-  return { ok: true, records };
+  return nextNonEmptyStart >= 0 ? buf.subarray(0, nextNonEmptyStart) : null;
 }
 
 export function extractCompactedSegments({ segmentRawByName, key, publicKey }) {
   const compacted = new Map();
   for (const [segName, raw] of segmentRawByName.entries()) {
-    const entries = parseRawEntries(raw);
-    if (entries.length === 0) continue;
-    const { entry: first, lineNo } = entries[0];
-    if (first.gate !== MANIFEST_COMPACTION_GATE || !isVerifiedEd25519Entry(first, key, publicKey)) continue;
+    const entries = parseRawManifestEntries(raw);
+    const parsed = parseAndValidateCompactionSegment(segName, entries, { key, publicKey, requireEd25519: true });
+    if (!parsed.ok) return parsed;
+    if (!parsed.isCompaction) continue;
 
-    const data = first.data;
-    if (!isPlainObject(data) || !isHex64(data.compactedDigest)) {
-      return fail(segName, first.seq, lineNo, 'invalid manifest compaction', `manifest.d/${segName}: invalid manifest-compaction digest`);
-    }
-    const batchCount = data.batchCount ?? 0;
-    let records;
-    if (batchCount === 0) {
-      if (!Array.isArray(data.compactedSegments)) {
-        return fail(segName, first.seq, lineNo, 'invalid manifest compaction', `manifest.d/${segName}: missing compactedSegments array`);
-      }
-      records = data.compactedSegments;
-    } else if (Number.isInteger(batchCount) && batchCount > 0) {
-      const assembled = assembleCompactionBatches(entries, MANIFEST_COMPACTION_BATCH_GATE, data.compactedDigest, batchCount, key, publicKey);
-      if (!assembled.ok) {
-        return fail(segName, first.seq, lineNo, 'invalid manifest compaction', `manifest.d/${segName}: ${assembled.reason}`);
-      }
-      records = assembled.records;
-    } else {
-      return fail(segName, first.seq, lineNo, 'invalid manifest compaction', `manifest.d/${segName}: invalid batchCount`);
-    }
-    if (sha256(canonicalJson(records)) !== data.compactedDigest) {
-      return fail(segName, first.seq, lineNo, 'invalid manifest compaction', `manifest.d/${segName}: compactedSegments digest mismatch`);
-    }
-    for (const rec of records) {
-      if (!isPlainObject(rec) || typeof rec.segment !== 'string' || !isHex64(rec.sha256) || !Number.isInteger(rec.entries) || rec.entries < 1) {
-        return fail(segName, first.seq, lineNo, 'invalid manifest compaction', `manifest.d/${segName}: malformed compacted segment record`);
-      }
-      compacted.set(rec.segment, {
+    for (const rec of parsed.compactedRecords) {
+      const next = {
         sha256: rec.sha256,
         lines: rec.entries,
         preEd25519Sha256: isHex64(rec.preEd25519Sha256) ? rec.preEd25519Sha256 : null,
         preEd25519Lines: Number.isInteger(rec.preEd25519Lines) && rec.preEd25519Lines >= 1 ? rec.preEd25519Lines : null,
-      });
+      };
+      const prev = compacted.get(rec.segment);
+      if (
+        prev && (
+          prev.sha256 !== next.sha256
+          || prev.lines !== next.lines
+          || prev.preEd25519Sha256 !== next.preEd25519Sha256
+          || prev.preEd25519Lines !== next.preEd25519Lines
+        )
+      ) {
+        return fail(segName, parsed.first.seq, parsed.lineNo, 'invalid manifest compaction', `manifest.d/${segName}: conflicting compacted record for '${rec.segment}'`);
+      }
+      compacted.set(rec.segment, next);
     }
   }
   return { ok: true, compacted };
@@ -219,7 +175,7 @@ export function extractValidEpochCheckpoints({ rootRaw, segmentRawByName, key, p
   const chains = [{ name: 'root', raw: rootRaw }, ...[...segmentRawByName.entries()].map(([name, raw]) => ({ name, raw }))];
 
   for (const { name, raw } of chains) {
-    const entries = parseRawEntries(raw);
+    const entries = parseRawManifestEntries(raw);
     for (const { entry, lineNo } of entries) {
       if (entry.gate === ED25519_EPOCH_CHECKPOINT_GATE) {
         if (!isVerifiedEd25519Entry(entry, key, publicKey)) continue;
@@ -236,26 +192,14 @@ export function extractValidEpochCheckpoints({ rootRaw, segmentRawByName, key, p
         checkpoints.push({ segment: name, seq: entry.seq, lineNo, source: 'epoch-checkpoint', data: { ...entry.data, segments } });
       } else if (entry.gate === MANIFEST_COMPACTION_GATE && entry.seq === 1) {
         if (!isVerifiedEd25519Entry(entry, key, publicKey)) continue;
-        const d = entry.data;
-        if (!isPlainObject(d) || !Number.isInteger(d.rootLines) || d.rootLines < 0) continue;
-        if (d.rootLines === 0 ? d.rootSha256 !== null : !isHex64(d.rootSha256)) continue;
-        let retainedList = [];
-        const retainedBatchCount = d.retainedBatchCount ?? 0;
-        if (retainedBatchCount > 0) {
-          const assembled = assembleCompactionBatches(entries, MANIFEST_COMPACTION_RETAINED_BATCH_GATE, d.retainedDigest, retainedBatchCount, key, publicKey);
-          if (!assembled.ok) return fail(name, entry.seq, lineNo, 'invalid manifest compaction', `manifest.d/${name}: ${assembled.reason}`);
-          retainedList = assembled.records;
-        } else if (Array.isArray(d.retainedSegmentDigests)) {
-          retainedList = d.retainedSegmentDigests;
-        }
-        if (isHex64(d.retainedDigest) && (retainedBatchCount > 0 || Array.isArray(d.retainedSegmentDigests))) {
-          if (sha256(canonicalJson(retainedList)) !== d.retainedDigest) {
-            return fail(name, entry.seq, lineNo, 'invalid manifest compaction', `manifest.d/${name}: retainedSegmentDigests digest mismatch`);
-          }
+        const parsed = parseAndValidateCompactionSegment(name, entries, { key, publicKey, requireEd25519: true });
+        if (!parsed.ok) return parsed;
+        const d = parsed.data;
+        if (!Number.isInteger(d.rootLines) || d.rootLines < 0 || (d.rootLines === 0 ? d.rootSha256 !== null : !isHex64(d.rootSha256))) {
+          return fail(name, entry.seq, lineNo, 'invalid manifest compaction', `manifest.d/${name}: compaction header missing valid rootLines/rootSha256`);
         }
         const segments = {};
-        for (const rec of retainedList) {
-          if (!isPlainObject(rec) || typeof rec.segment !== 'string' || !SEGMENT_NAME_RE.test(rec.segment)) continue;
+        for (const rec of parsed.retainedRecords) {
           const lines = Number.isInteger(rec.preEd25519Lines) ? rec.preEd25519Lines : 0;
           const digest = rec.preEd25519Sha256 ?? (lines === rec.entries ? rec.sha256 : null);
           if (lines >= 1 && isHex64(digest)) segments[rec.segment] = { sha256: digest, lines };
@@ -265,12 +209,6 @@ export function extractValidEpochCheckpoints({ rootRaw, segmentRawByName, key, p
     }
   }
   return { ok: true, checkpoints };
-}
-
-function compactedMatchesPinned(comp, pinned) {
-  if (!comp) return false;
-  return (comp.sha256 === pinned.sha256 && comp.lines === pinned.lines)
-    || (comp.preEd25519Sha256 === pinned.sha256 && comp.preEd25519Lines === pinned.lines);
 }
 
 export function verifyEd25519EpochBindings({
@@ -288,18 +226,21 @@ export function verifyEd25519EpochBindings({
 
   if (explicitCheckpoints.length > 1) {
     const first = explicitCheckpoints[0];
-    const seen = new Map(Object.entries(first.data.segments));
+    const firstMap = new Map(Object.entries(first.data.segments));
     for (let i = 1; i < explicitCheckpoints.length; i += 1) {
       const cp = explicitCheckpoints[i];
       if (cp.data.rootLines !== first.data.rootLines || cp.data.rootSha256 !== first.data.rootSha256) {
         return fail(cp.segment, cp.seq, cp.lineNo, 'conflicting ed25519 epoch checkpoints', `conflicting ed25519 epoch checkpoints for root in ${cp.segment}`);
       }
-      for (const [seg, info] of Object.entries(cp.data.segments)) {
-        const prev = seen.get(seg);
-        if (prev && (prev.sha256 !== info.sha256 || prev.lines !== info.lines)) {
+      const cpEntries = Object.entries(cp.data.segments);
+      if (cpEntries.length !== firstMap.size) {
+        return fail(cp.segment, cp.seq, cp.lineNo, 'conflicting ed25519 epoch checkpoints', `conflicting ed25519 epoch checkpoints: segment set mismatch in ${cp.segment}`);
+      }
+      for (const [seg, info] of cpEntries) {
+        const prev = firstMap.get(seg);
+        if (!prev || prev.sha256 !== info.sha256 || prev.lines !== info.lines) {
           return fail(cp.segment, cp.seq, cp.lineNo, 'conflicting ed25519 epoch checkpoints', `conflicting ed25519 epoch checkpoints for segment ${seg}`);
         }
-        seen.set(seg, info);
       }
     }
   }

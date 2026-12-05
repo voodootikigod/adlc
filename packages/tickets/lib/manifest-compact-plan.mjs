@@ -1,11 +1,19 @@
-// manifest-compact-plan.mjs — pure planning, partitioning, entry assembly,
-// and digest reconstruction for ADR-0015 manifest segment compaction.
+// manifest-compact-plan.mjs — option validation, segment inspection, entry
+// assembly (with preservedRevocationsDigest & MAX_FIRST_LINE_BYTES cap), and
+// compacted-record reconstruction for ADR-0015 manifest segment compaction.
 
 import { readFileSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 import { canonicalJson, sha256 } from './canonical.mjs';
-import { conflict, invalid } from './errors.mjs';
+import { invalid } from './errors.mjs';
 import {
+  MANIFEST_COMPACTION_BATCH_GATE,
+  MANIFEST_COMPACTION_GATE,
+  MANIFEST_COMPACTION_RETAINED_BATCH_GATE,
+  computePreservedRevocationsDigest,
+} from './manifest-compaction-verify.mjs';
+import {
+  MAX_FIRST_LINE_BYTES,
   SIG_ALG_ED25519,
   canonicalEntryBytes,
   isEd25519PrivateKey,
@@ -13,27 +21,20 @@ import {
   readRawLines,
   segmentPath,
   signEntryEd25519,
-  ulidOf,
   verifyChain,
 } from './manifest-primitives.mjs';
 
-export const COMPACTION_GATE = 'manifest-compaction';
-export const COMPACTION_BATCH_GATE = 'manifest-compaction-batch';
-export const COMPACTION_RETAINED_BATCH_GATE = 'manifest-compaction-retained-batch';
+export const COMPACTION_GATE = MANIFEST_COMPACTION_GATE;
+export const COMPACTION_BATCH_GATE = MANIFEST_COMPACTION_BATCH_GATE;
+export const COMPACTION_RETAINED_BATCH_GATE = MANIFEST_COMPACTION_RETAINED_BATCH_GATE;
 export const COMPACTION_SCHEMA_VERSION = 1;
 
 const MAX_INLINE_RECORDS = 50;
 const BATCH_SIZE = 50;
 const LINE1_BUDGET_BYTES = 48 * 1024;
+const MAX_REASON_LENGTH = 4096;
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
-
-export function compareByUlid(a, b) {
-  const ua = ulidOf(a);
-  const ub = ulidOf(b);
-  if (ua !== ub) return ua < ub ? -1 : 1;
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 export function signCompactionEntry(entry, key) {
   if (key === null) return entry;
@@ -63,6 +64,7 @@ export function validateCompactionOptions(opts) {
   const effectiveMin = minSegments ?? (segments !== null ? 1 : 2);
   if (!Number.isInteger(effectiveMin) || effectiveMin < 1) throw invalid('INVALID_COMPACTION_OPTIONS', 'minSegments must be an integer >= 1');
   if (typeof reason !== 'string' || reason.trim().length === 0) throw invalid('INVALID_COMPACTION_OPTIONS', 'reason must be a non-empty string');
+  if (reason.length > MAX_REASON_LENGTH) throw invalid('INVALID_COMPACTION_OPTIONS', `reason must be at most ${MAX_REASON_LENGTH} characters`);
   if (segments !== null) {
     if (!Array.isArray(segments) || segments.some((s) => typeof s !== 'string' || s.length === 0)) {
       throw invalid('INVALID_COMPACTION_OPTIONS', 'segments must be null or an array of non-empty strings');
@@ -101,74 +103,17 @@ export function inspectSegment(dir, name, key, publicKey) {
     name, filePath, rawBytes, rawLines, entries,
     firstAnchor: entries[0]?.anchor ?? null,
     sawEd25519Entry: check.sawEd25519Entry,
+    sawSignedEntry: check.sawSignedEntry,
+    sawSigField: check.sawSigField,
     preEd25519Lines,
     preEd25519Sha256,
   };
 }
 
-export function selectCompactionPartitions(allSegments, segInfoMap, { openLineage, keepRecent, explicitSegments }) {
-  const retainedSet = new Set();
-  const skippedMap = new Map();
-  const addRetained = (name, reason) => {
-    retainedSet.add(name);
-    if (!skippedMap.has(name)) skippedMap.set(name, reason);
-  };
-
-  if (explicitSegments !== null) {
-    const validSet = new Set(allSegments);
-    for (const seg of explicitSegments) {
-      if (!validSet.has(seg)) throw invalid('UNKNOWN_SEGMENT', `segment not found in manifest.d/: ${seg}`);
-      if (seg === openLineage) throw conflict('SEGMENT_IN_USE', `cannot compact active lineage segment ${openLineage}`);
-    }
-    const targetSet = new Set(explicitSegments);
-    for (const seg of allSegments) {
-      if (!targetSet.has(seg)) retainedSet.add(seg);
-    }
-    const queue = [...retainedSet];
-    const visited = new Set(retainedSet);
-    while (queue.length > 0) {
-      const cur = queue.shift();
-      const anchorSeg = segInfoMap.get(cur)?.firstAnchor?.segment;
-      if (anchorSeg && anchorSeg !== 'root' && segInfoMap.has(anchorSeg)) {
-        if (targetSet.has(anchorSeg)) {
-          throw conflict('ANCHOR_DEPENDENCY', `cannot compact segment ${anchorSeg}: retained segment ${cur} anchors into it`);
-        }
-        if (!visited.has(anchorSeg)) {
-          visited.add(anchorSeg);
-          queue.push(anchorSeg);
-        }
-      }
-    }
-    const eligible = [...explicitSegments].sort(compareByUlid);
-    const skippedSegments = [...retainedSet].sort().map((segment) => ({ segment, reason: segment === openLineage ? 'open-lineage' : 'not-selected' }));
-    return { eligible, retainedSet, skippedSegments };
-  }
-
-  if (openLineage && segInfoMap.has(openLineage)) addRetained(openLineage, 'open-lineage');
-  const candidates = allSegments.filter((s) => !retainedSet.has(s)).sort(compareByUlid);
-  if (keepRecent > 0) {
-    for (const seg of candidates.slice(-keepRecent)) addRetained(seg, 'keep-recent');
-  }
-  const queue = [...retainedSet];
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    const anchorSeg = segInfoMap.get(cur)?.firstAnchor?.segment;
-    if (anchorSeg && anchorSeg !== 'root' && segInfoMap.has(anchorSeg) && !retainedSet.has(anchorSeg)) {
-      addRetained(anchorSeg, 'anchor-dependency');
-      queue.push(anchorSeg);
-    }
-  }
-  const eligible = allSegments.filter((s) => !retainedSet.has(s)).sort(compareByUlid);
-  const skippedSegments = [...skippedMap.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([segment, reason]) => ({ segment, reason }));
-  return { eligible, retainedSet, skippedSegments };
-}
-
 export function buildCompactionEntries({
   eligibleInfos, retainedInfos, rootLines, rootSha256, anchor, reason, ts, key,
 }) {
-  const gateCounts = {};
+  const gateCounts = Object.create(null);
   const revocations = [];
   const seenRevocations = new Set();
   let hasBypass = false;
@@ -184,12 +129,15 @@ export function buildCompactionEntries({
       if (entry?.data?.bypass === true || entry?.gate === 'rails-bypass') hasBypass = true;
       if ((entry.gate ?? entry.type) === 'cross-model-review' && entry.data?.verdict === 'needs-attention') {
         const provider = String(entry.data?.provider ?? '').trim();
+        const authorProvider = typeof entry.data?.authorProvider === 'string' && entry.data.authorProvider.length > 0
+          ? entry.data.authorProvider
+          : null;
         const revision = String(entry.data?.revision ?? '');
-        const ticket = entry.ticket ?? null;
+        const ticket = typeof entry.ticket === 'string' && entry.ticket.length > 0 ? entry.ticket : null;
         const dedupeKey = [provider.toLowerCase(), revision, ticket ?? ''].join('\u0000');
         if (!seenRevocations.has(dedupeKey)) {
           seenRevocations.add(dedupeKey);
-          revocations.push({ provider, authorProvider: entry.data?.authorProvider ?? null, revision, ticket, sourceSegment: info.name });
+          revocations.push({ provider, authorProvider, revision, ticket, sourceSegment: info.name });
         }
       }
     }
@@ -223,12 +171,16 @@ export function buildCompactionEntries({
 
   const compactedDigest = sha256(canonicalJson(compactedRecords));
   const retainedDigest = sha256(canonicalJson(retainedSegmentDigests));
+  const preservedRevocationsDigest = computePreservedRevocationsDigest(revocations);
   let inlineCompacted = compactedRecords.length <= MAX_INLINE_RECORDS;
   let inlineRetained = retainedSegmentDigests.length <= MAX_INLINE_RECORDS;
+  let includeGateCounts = true;
 
-  const makeLine1 = (useInlineCompacted, useInlineRetained) => {
-    const batchCount = useInlineCompacted ? 0 : Math.ceil(compactedRecords.length / BATCH_SIZE);
-    const retainedBatchCount = useInlineRetained ? 0 : Math.ceil(retainedSegmentDigests.length / BATCH_SIZE);
+  const makeLine1 = (useInlineCompacted, useInlineRetained, useGateCounts) => {
+    const inlineComp = useInlineCompacted || compactedRecords.length === 0;
+    const inlineRet = useInlineRetained || retainedSegmentDigests.length === 0;
+    const batchCount = inlineComp ? 0 : Math.ceil(compactedRecords.length / BATCH_SIZE);
+    const retainedBatchCount = inlineRet ? 0 : Math.ceil(retainedSegmentDigests.length / BATCH_SIZE);
     return signCompactionEntry({
       seq: 1,
       anchor,
@@ -245,27 +197,36 @@ export function buildCompactionEntries({
         compactedDigest,
         retainedSegmentCount: retainedSegmentDigests.length,
         retainedDigest,
-        ...(useInlineRetained ? { retainedSegmentDigests } : { retainedBatchCount }),
-        gateCounts,
+        ...(inlineRet ? { retainedSegmentDigests } : { retainedBatchCount }),
+        gateCounts: useGateCounts ? gateCounts : Object.create(null),
+        ...(useGateCounts ? {} : { gateCountsOmitted: true }),
         preservedRevocations: revocations.length,
+        preservedRevocationsDigest,
         preservedBypassMarker: hasBypass,
         ...(hasBypass ? { bypass: true } : {}),
         batchCount,
-        ...(useInlineCompacted ? { compactedSegments: compactedRecords } : {}),
+        ...(inlineComp ? { compactedSegments: compactedRecords } : {}),
       },
       files: {},
       prev: null,
     }, key);
   };
 
-  let line1 = makeLine1(inlineCompacted, inlineRetained);
-  if (Buffer.byteLength(JSON.stringify(line1), 'utf8') > LINE1_BUDGET_BYTES && inlineCompacted) {
+  let line1 = makeLine1(inlineCompacted, inlineRetained, includeGateCounts);
+  if (Buffer.byteLength(JSON.stringify(line1), 'utf8') > LINE1_BUDGET_BYTES && inlineCompacted && compactedRecords.length > 0) {
     inlineCompacted = false;
-    line1 = makeLine1(inlineCompacted, inlineRetained);
+    line1 = makeLine1(inlineCompacted, inlineRetained, includeGateCounts);
   }
-  if (Buffer.byteLength(JSON.stringify(line1), 'utf8') > LINE1_BUDGET_BYTES && inlineRetained) {
+  if (Buffer.byteLength(JSON.stringify(line1), 'utf8') > LINE1_BUDGET_BYTES && inlineRetained && retainedSegmentDigests.length > 0) {
     inlineRetained = false;
-    line1 = makeLine1(inlineCompacted, inlineRetained);
+    line1 = makeLine1(inlineCompacted, inlineRetained, includeGateCounts);
+  }
+  if (Buffer.byteLength(JSON.stringify(line1), 'utf8') >= MAX_FIRST_LINE_BYTES && includeGateCounts) {
+    includeGateCounts = false;
+    line1 = makeLine1(inlineCompacted, inlineRetained, includeGateCounts);
+  }
+  if (Buffer.byteLength(JSON.stringify(line1), 'utf8') >= MAX_FIRST_LINE_BYTES) {
+    throw invalid('OVERSIZED_COMPACTION_HEADER', `compaction header entry exceeds ${MAX_FIRST_LINE_BYTES}-byte limit`);
   }
 
   const entries = [line1];
@@ -308,7 +269,7 @@ export function buildCompactionEntries({
     appendChained('cross-model-review', {
       verdict: 'needs-attention',
       provider: rev.provider,
-      ...(rev.authorProvider ? { authorProvider: rev.authorProvider } : {}),
+      ...(rev.authorProvider !== null ? { authorProvider: rev.authorProvider } : {}),
       revision: rev.revision,
       preservedByCompaction: true,
       sourceSegment: rev.sourceSegment,
@@ -329,14 +290,20 @@ export function readCompactedSegments(entries) {
   if (!header || typeof header !== 'object' || typeof header.compactedDigest !== 'string' || !HEX64_RE.test(header.compactedDigest)) {
     throw invalid('INVALID_COMPACTION_SEGMENT', 'compaction header missing valid compactedDigest');
   }
-  let records;
   const batchCount = header.batchCount ?? 0;
+  if (!Number.isInteger(batchCount) || batchCount < 0) {
+    throw invalid('INVALID_COMPACTION_SEGMENT', 'compaction header has invalid batchCount');
+  }
+  let records;
   if (batchCount === 0) {
     if (!Array.isArray(header.compactedSegments)) {
       throw invalid('INVALID_COMPACTION_SEGMENT', 'compaction header missing compactedSegments array');
     }
     records = header.compactedSegments;
   } else {
+    if (header.compactedSegments !== undefined) {
+      throw invalid('INVALID_COMPACTION_SEGMENT', 'compaction header must not mix inline compactedSegments with batchCount > 0');
+    }
     const batches = new Map();
     for (const entry of entries.slice(1)) {
       if (entry?.gate !== COMPACTION_BATCH_GATE) continue;

@@ -1,14 +1,6 @@
 import {
-  closeSync,
-  constants as fsConstants,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
+  closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync,
+  openSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
@@ -77,61 +69,44 @@ function sameStaleOwner(movedOwner, judgedOwner) {
 
 function tryReclaimStaleLock(path, { staleMs, now, isPidAlive, procStartTime, host, removeLock, renameLock }) {
   let st;
-  try {
-    st = lstatSync(path);
-  } catch (err) {
-    return err?.code === 'ENOENT';
-  }
+  try { st = lstatSync(path); } catch (err) { return err?.code === 'ENOENT'; }
   if (st.isSymbolicLink() || !st.isDirectory()) return false;
   const judgedIno = st.ino;
   const ownerPath = join(path, 'owner.json');
   let judgedOwner = null;
   let ownerStat = null;
-  try {
-    ownerStat = lstatSync(ownerPath);
-  } catch (err) {
-    if (err?.code !== 'ENOENT') return false;
-  }
+  try { ownerStat = lstatSync(ownerPath); } catch (err) { if (err?.code !== 'ENOENT') return false; }
   if (ownerStat === null) {
     if (now() - st.mtimeMs <= staleMs) return false;
   } else {
     judgedOwner = readLockMetadata(ownerPath);
     if (!judgedOwner) return false;
-    try {
-      if (lstatSync(path).ino !== judgedIno) return false;
-    } catch {
-      return false;
-    }
+    try { if (lstatSync(path).ino !== judgedIno) return false; } catch { return false; }
     if (!isStaleTicketLock(judgedOwner, { staleMs, now, isPidAlive, procStartTime, host })) return false;
   }
 
   const staleDir = `${path}.stale-${process.pid}-${randomUUID()}`;
-  try {
-    renameLock(path, staleDir);
-  } catch {
-    return false;
-  }
+  try { renameLock(path, staleDir); } catch { return false; }
 
   let sameLock = false;
   try {
     const movedStat = lstatSync(staleDir);
     if (judgedOwner === null) {
-      sameLock = movedStat.ino === judgedIno && !existsSync(join(staleDir, 'owner.json'));
+      let ownerMissing = false;
+      try { lstatSync(join(staleDir, 'owner.json')); }
+      catch (err) { ownerMissing = err?.code === 'ENOENT'; }
+      sameLock = movedStat.ino === judgedIno && ownerMissing;
     } else {
       const movedOwner = readLockMetadata(join(staleDir, 'owner.json'));
       sameLock = movedStat.ino === judgedIno && sameStaleOwner(movedOwner, judgedOwner);
     }
-  } catch {
-    sameLock = false;
-  }
+  } catch { sameLock = false; }
 
   if (!sameLock) {
     try { renameSync(staleDir, path); } catch {}
     return false;
   }
-  try {
-    removeLock(staleDir, { recursive: true, force: true });
-  } catch {}
+  try { removeLock(staleDir, { recursive: true, force: true }); } catch {}
   return true;
 }
 
@@ -151,11 +126,10 @@ export function acquireTicketLock(root = '.', {
 } = {}) {
   const path = join(root, LOCK_DIRECTORY);
   if (!isLockMetadata({ version: 1, pid: process.pid, hostname: '', startedAt: '', command, transactionId })) {
-    throw invalid(
-      'INVALID_LOCK_OPTIONS',
-      'acquireTicketLock requires a string command and a string-or-null transactionId; '
-      + 'a lock written from other values could not be released by its own owner.',
-    );
+    throw invalid('INVALID_LOCK_OPTIONS', 'acquireTicketLock requires a string command and a string-or-null transactionId; a lock written from other values could not be released by its own owner.');
+  }
+  if (staleMs !== undefined && (typeof staleMs !== 'number' || !Number.isFinite(staleMs) || staleMs < 0)) {
+    throw invalid('INVALID_LOCK_OPTIONS', 'acquireTicketLock requires staleMs to be undefined or a finite number >= 0.');
   }
   mkdirSync(dirname(path), { recursive: true });
 
@@ -179,6 +153,8 @@ export function acquireTicketLock(root = '.', {
       makeLockDirectory(stageDir);
       stageCreated = true;
       writeOwner(join(stageDir, 'owner.json'), serialized, { flag: 'wx', mode: 0o600 });
+      let stageIno;
+      try { stageIno = lstatSync(stageDir).ino; } catch { stageIno = undefined; }
       let existing = null;
       try {
         existing = lstatSync(path);
@@ -197,6 +173,7 @@ export function acquireTicketLock(root = '.', {
           renameErr?.code === 'ENOTEMPTY'
           || renameErr?.code === 'EPERM'
           || renameErr?.code === 'EEXIST'
+          || renameErr?.code === 'ENOTDIR'
           || (process.platform === 'win32' && renameErr?.code === 'EACCES' && existsSync(path))
         ) {
           const existsErr = new Error(renameErr.message);
@@ -206,7 +183,7 @@ export function acquireTicketLock(root = '.', {
         throw renameErr;
       }
       stageCreated = false;
-      const { ino } = lstatSync(path);
+      const ino = stageIno !== undefined ? stageIno : lstatSync(path).ino;
       return { path, metadata, token, ino };
     } catch (error) {
       if (stageCreated) {
@@ -375,15 +352,20 @@ export function releaseTicketLock(lock, { removeLock = rmSync, renameLock = rena
 /** Acquire the ticket lock, run `fn(lock)` (sync or async), and always release. */
 export function withTicketLock(root, fn, options = {}) {
   const lock = acquireTicketLock(root, options);
+  const releaseOpts = {
+    ...(options?.removeLock ? { removeLock: options.removeLock } : {}),
+    ...(options?.renameLock ? { renameLock: options.renameLock } : {}),
+  };
   let settledAsync = false;
   try {
     const result = fn(lock);
-    if (result && typeof result.then === 'function') {
+    if (result && (typeof result === 'object' || typeof result === 'function') && typeof result.then === 'function') {
+      const wrapped = Promise.resolve(result).finally(() => { releaseTicketLock(lock, releaseOpts); });
       settledAsync = true;
-      return result.finally(() => { releaseTicketLock(lock); });
+      return wrapped;
     }
     return result;
   } finally {
-    if (!settledAsync) releaseTicketLock(lock);
+    if (!settledAsync) releaseTicketLock(lock, releaseOpts);
   }
 }

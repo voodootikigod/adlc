@@ -1,10 +1,10 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { createHmac, randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { conflict } from './errors.mjs';
+import { conflict, policy } from './errors.mjs';
 import { sha256, canonicalJson } from './canonical.mjs';
 import { fsyncDirectory } from './durability.mjs';
+import { withManifestLock } from './manifest-lock.mjs';
 import { isSegmentedRepo, resolveOpenSegment, readForestEntries, forestChainsIntact, segmentPath, lineagePath, entrySigValid } from './manifest-segments.mjs';
 import {
   ADMIN_PUB_FILENAME,
@@ -16,34 +16,7 @@ import {
 } from './manifest-primitives.mjs';
 import { validateKeyParam } from './key-contract.mjs';
 
-const sleep = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
-
-export function withManifestLock(path, fn, { retries = 400, delayMs = 5 } = {}) {
-  const lockPath = `${path}.lock`;
-  mkdirSync(dirname(path), { recursive: true });
-  const owner = { version: 1, token: randomUUID(), pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() };
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    let descriptor;
-    try { descriptor = openSync(lockPath, 'wx'); }
-    catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (attempt < retries) sleep(delayMs);
-      continue;
-    }
-    try {
-      writeFileSync(descriptor, `${JSON.stringify(owner)}\n`);
-      fsyncSync(descriptor);
-    } finally { closeSync(descriptor); }
-    try { return fn(); }
-    finally {
-      try {
-        const current = JSON.parse(readFileSync(lockPath, 'utf8'));
-        if (current.token === owner.token) unlinkSync(lockPath);
-      } catch {}
-    }
-  }
-  throw conflict('MANIFEST_LOCK_TIMEOUT', `could not acquire manifest lock: ${lockPath}`);
-}
+export { withManifestLock };
 
 function lastLine(content) {
   return content.split('\n').reverse().find((line) => line.trim()) ?? null;
@@ -169,8 +142,12 @@ function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operati
     if (!forestChainsIntact(dir, { key, publicKey })) {
       throw conflict('INVALID_MANIFEST', 'manifest forest is invalid: a segment or root chain is broken, or an entry is unsigned/forged — refusing to append or trust the idempotency scan');
     }
-    const existing = findMatchingEvidence(readForestEntries(dir), { gate, data, transactionId, operation, action, ticketId, ticketHash, storeHash, archiveHash, key, publicKey, acceptLegacyMatch });
+    const forestEntries = readForestEntries(dir);
+    const existing = findMatchingEvidence(forestEntries, { gate, data, transactionId, operation, action, ticketId, ticketHash, storeHash, archiveHash, key, publicKey, acceptLegacyMatch });
     if (existing) return existing;
+    if (!isEd25519PrivateKey(key) && forestEntries.some((entry) => entry?.sigAlg === SIG_ALG_ED25519)) {
+      throw policy('ED25519_REQUIRED', 'manifest has entered the Ed25519 era — refusing to append non-Ed25519 entry');
+    }
 
     const resolved = resolveOpenSegment(dir, { cwd: dirname(dir), key, publicKey });
     const targetPath = segmentPath(dir, resolved.name);
@@ -303,9 +280,11 @@ export function recordTicketEvidence(root, {
     if (isSegmentedRepo(dir)) {
       throw conflict('MANIFEST_FROZEN', 'manifest chain is frozen; this repo uses .adlc/manifest.d/ — upgrade adlc if you are seeing this locally');
     }
+    let rootHasEd25519 = false;
     for (const line of lines) {
       try {
         const entry = JSON.parse(line);
+        if (entry?.sigAlg === SIG_ALG_ED25519) rootHasEd25519 = true;
         if (entry.data?.transactionId === transactionId && entry.data?.action === action) {
           // `signingKey`, when configured, means the candidate must carry a valid
           // signature to be trusted as genuine (P5 prosecution finding —
@@ -331,6 +310,9 @@ export function recordTicketEvidence(root, {
         if (error?.code === 'EVIDENCE_IDEMPOTENCY_CONFLICT') throw error;
         throw conflict('INVALID_MANIFEST', 'cannot append ticket evidence to a malformed manifest');
       }
+    }
+    if (rootHasEd25519 && !isEd25519PrivateKey(signingKey)) {
+      throw policy('ED25519_REQUIRED', 'manifest has entered the Ed25519 era — refusing to append non-Ed25519 entry');
     }
     if (lines.length === 0) {
       // Adversarial-review finding (mirrors gate-manifest/lib/record.mjs's

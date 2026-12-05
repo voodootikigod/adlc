@@ -607,3 +607,229 @@ test('F01: manifest-primitives.mjs preserves all 61 legacy exports and every lib
     assert.ok(lines < 400, `${file} has ${lines} lines (must be <400 per CONVENTIONS.md Rule 10)`);
   }
 });
+
+test('F01 Iter 2 (Finding 2, D2, Finding 5, Finding 7): writeEd25519EpochCheckpoint validates ulid/reason/symlinks, pre-verifies before mutating disk, handles missing newline', (t) => {
+  const kp = generateEd25519KeyPair();
+  const hmacKey = 'cutover-hmac';
+
+  // 1. Path traversal / malformed ulid rejected with zero escaped file written
+  const root1 = tmp(t, 'f01-cp-ulid-');
+  const dir1 = setupKeyedForest(root1, kp.publicKey);
+  const r1 = makeHmac(1, null, hmacKey, { gate: 'manifest-cutover' });
+  writeJsonl(join(dir1, 'manifest.jsonl'), [r1]);
+  assert.throws(
+    () => writeEd25519EpochCheckpoint(dir1, { key: kp.privateKey, ulid: '/../../../escaped' }),
+    (err) => err.code === 'INVALID_CHECKPOINT_OPTIONS',
+  );
+  assert.throws(
+    () => writeEd25519EpochCheckpoint(dir1, { key: kp.privateKey, ulid: 'not-a-valid-ulid' }),
+    (err) => err.code === 'INVALID_CHECKPOINT_OPTIONS',
+  );
+  assert.equal(readdirSync(segmentDirPath(dir1)).filter((n) => n.endsWith('.jsonl')).length, 0);
+
+  // 2. Empty or oversized reason (> 4096) rejected before touching disk
+  assert.throws(
+    () => writeEd25519EpochCheckpoint(dir1, { key: kp.privateKey, reason: '   ' }),
+    (err) => err.code === 'INVALID_CHECKPOINT_OPTIONS',
+  );
+  assert.throws(
+    () => writeEd25519EpochCheckpoint(dir1, { key: kp.privateKey, reason: 'x'.repeat(4097) }),
+    (err) => err.code === 'INVALID_CHECKPOINT_OPTIONS',
+  );
+
+  // 3. Symlinked .adlc directory rejected
+  const symParent = tmp(t, 'f01-cp-sym-');
+  const realDir = join(symParent, 'real-adlc');
+  mkdirSync(realDir, { recursive: true });
+  const symDir = join(symParent, '.adlc');
+  symlinkSync(realDir, symDir);
+  assert.throws(
+    () => writeEd25519EpochCheckpoint(symDir, { key: kp.privateKey }),
+    (err) => err.code === 'UNSAFE_MANIFEST_PATH',
+  );
+
+  // 4. Pre-verify invalid segmented forest (dangling anchor) -> throws with ZERO orphan checkpoint file
+  const segBad = `bad-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  writeJsonl(segmentPath(dir1, segBad), [
+    makeHmac(1, null, hmacKey, { sigVersion: 2, anchor: { segment: 'root', seq: 99, lineHash: '0'.repeat(64) } }),
+  ]);
+  assert.throws(() => writeEd25519EpochCheckpoint(dir1, { key: kp.privateKey }), /invalid manifest forest/);
+  assert.deepEqual(readdirSync(segmentDirPath(dir1)).filter((n) => n.endsWith('.jsonl')), [segBad]);
+
+  // 5. Pre-verify invalid monolithic manifest ([HMAC, unsigned]) -> throws with ZERO mutation to manifest.jsonl
+  const rootMonoBad = tmp(t, 'f01-cp-mono-bad-');
+  const dirMonoBad = join(rootMonoBad, '.adlc');
+  mkdirSync(dirMonoBad, { recursive: true });
+  writeFileSync(join(dirMonoBad, ADMIN_PUB_FILENAME), kp.publicKey);
+  const m1 = makeHmac(1, null, hmacKey);
+  const m2 = makeUnsigned(2, JSON.stringify(m1));
+  writeJsonl(join(dirMonoBad, 'manifest.jsonl'), [m1, m2]);
+  const beforeMono = readFileSync(join(dirMonoBad, 'manifest.jsonl'), 'utf8');
+  assert.throws(() => writeEd25519EpochCheckpoint(dirMonoBad, { key: kp.privateKey }), /invalid manifest forest/);
+  assert.equal(readFileSync(join(dirMonoBad, 'manifest.jsonl'), 'utf8'), beforeMono);
+
+  // 6. Monolithic manifest.jsonl missing trailing newline -> appends clean newline and verifies validly
+  const rootNoNl = tmp(t, 'f01-cp-mono-nonl-');
+  const dirNoNl = join(rootNoNl, '.adlc');
+  mkdirSync(dirNoNl, { recursive: true });
+  writeFileSync(join(dirNoNl, ADMIN_PUB_FILENAME), kp.publicKey);
+  const mn1 = makeHmac(1, null, hmacKey);
+  writeFileSync(join(dirNoNl, 'manifest.jsonl'), JSON.stringify(mn1)); // intentionally NO trailing '\n'
+  const cpNoNl = writeEd25519EpochCheckpoint(dirNoNl, { key: kp.privateKey });
+  assert.equal(cpNoNl.verified.valid, true);
+  assert.equal(cpNoNl.verified.signed, true);
+  assert.equal(readFileSync(join(dirNoNl, 'manifest.jsonl'), 'utf8').trim().split('\n').length, 2);
+});
+
+test('F01 Iter 2 (D1, D3, D4, B5g): forked attested child after Ed25519 continuation, disjoint checkpoint conflict, v1 Ed25519 rejection, and trailing blank lines', (t) => {
+  const kp = generateEd25519KeyPair();
+  const hmacKey = 'd1-d3-hmac';
+
+  // D1 + B5g: attested hist1 (with trailing blank line!) + attested hist2 anchored to hist1:1, then Ed25519 continuation on hist1
+  const dir1 = setupKeyedForest(tmp(t, 'f01-d1-fork-'), kp.publicKey);
+  const r1 = makeHmac(1, null, hmacKey, { gate: 'manifest-cutover' });
+  const [r1Line] = writeJsonl(join(dir1, 'manifest.jsonl'), [r1]);
+  const rootAnchor = { segment: 'root', seq: 1, lineHash: sha256(r1Line) };
+
+  const hist1 = `hist1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const hist2 = `hist2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  const h1 = makeHmac(1, null, hmacKey, { sigVersion: 2, anchor: rootAnchor });
+  const h1Line = JSON.stringify(h1);
+  // B5g: hist1 ends with a trailing blank line BEFORE epoch checkpoint
+  writeFileSync(segmentPath(dir1, hist1), `${h1Line}\n\n`);
+  const h2 = makeHmac(1, null, hmacKey, { sigVersion: 2, anchor: { segment: hist1, seq: 1, lineHash: sha256(h1Line) } });
+  writeJsonl(segmentPath(dir1, hist2), [h2]);
+
+  const cp = writeEd25519EpochCheckpoint(dir1, { key: kp.privateKey });
+  assert.equal(cp.verified.valid, true);
+
+  // Append legitimate Ed25519 continuation entry onto hist1 (preserving the trailing blank line before seq 2)
+  const h1Ed = makeEd(2, h1Line, kp.privateKey, { gate: 'ed-cont' });
+  const h1EdLine = JSON.stringify(h1Ed);
+  writeFileSync(segmentPath(dir1, hist1), `${h1Line}\n\n${h1EdLine}\n`);
+  const okAfterCont = verifyManifestForest(dir1, { key: null, requireSignatures: true });
+  assert.equal(okAfterCont.valid, true, okAfterCont.message);
+  assert.equal(okAfterCont.signed, true);
+
+  // Unattested non-Ed25519 child anchored to hist1:1 is STILL rejected
+  const unattestedChild = `evil-${generateSegmentUlid(1_700_000_010_000)}.jsonl`;
+  writeJsonl(segmentPath(dir1, unattestedChild), [
+    makeHmac(1, null, 'evil', { sigVersion: 2, anchor: { segment: hist1, seq: 1, lineHash: sha256(h1Line) } }),
+  ]);
+  const rUnatt = verifyManifestForest(dir1, { key: null, requireSignatures: true });
+  assert.equal(rUnatt.valid, false);
+  assert.equal(rUnatt.break.segment, unattestedChild);
+  unlinkSync(segmentPath(dir1, unattestedChild));
+
+  // Non-Ed25519 child anchored to hist1:2 (Ed25519 seq!) is ALWAYS rejected
+  const postEdChild = `evil2-${generateSegmentUlid(1_700_000_011_000)}.jsonl`;
+  writeJsonl(segmentPath(dir1, postEdChild), [
+    makeHmac(1, null, 'evil', { sigVersion: 2, anchor: { segment: hist1, seq: 2, lineHash: sha256(h1EdLine) } }),
+  ]);
+  const rPostEd = verifyManifestForest(dir1, { key: null, requireSignatures: true });
+  assert.equal(rPostEd.valid, false);
+  assert.equal(rPostEd.break.segment, postEdChild);
+  unlinkSync(segmentPath(dir1, postEdChild));
+
+  // D3: Two conflicting signed epoch checkpoints with disjoint segment sets MUST fail closed
+  const dir3 = setupKeyedForest(tmp(t, 'f01-d3-disjoint-'), kp.publicKey);
+  const [d3rLine] = writeJsonl(join(dir3, 'manifest.jsonl'), [r1]);
+  const d3Anchor = { segment: 'root', seq: 1, lineHash: sha256(d3rLine) };
+  const sA = `sa-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const sB = `sb-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  writeJsonl(segmentPath(dir3, sA), [makeHmac(1, null, hmacKey, { sigVersion: 2, anchor: d3Anchor })]);
+  writeJsonl(segmentPath(dir3, sB), [makeHmac(1, null, hmacKey, { sigVersion: 2, anchor: d3Anchor })]);
+  const fullData = buildEd25519EpochCheckpointData(dir3);
+  const cpA = `cpa-${generateSegmentUlid(1_700_000_003_000)}.jsonl`;
+  const cpB = `cpb-${generateSegmentUlid(1_700_000_004_000)}.jsonl`;
+  writeJsonl(segmentPath(dir3, cpA), [
+    makeEd(1, null, kp.privateKey, { anchor: d3Anchor, gate: ED25519_EPOCH_CHECKPOINT_GATE, data: { ...fullData, segments: { [sA]: fullData.segments[sA] } } }),
+  ]);
+  writeJsonl(segmentPath(dir3, cpB), [
+    makeEd(1, null, kp.privateKey, { anchor: d3Anchor, gate: ED25519_EPOCH_CHECKPOINT_GATE, data: { ...fullData, segments: { [sB]: fullData.segments[sB] } } }),
+  ]);
+  const rDisjoint = verifyManifestForest(dir3, { key: null, requireSignatures: true });
+  assert.equal(rDisjoint.valid, false);
+  assert.equal(rDisjoint.break.reason, 'conflicting ed25519 epoch checkpoints');
+
+  // D4: sigAlg: 'ed25519' without sigVersion: 2 MUST be rejected (prevents unsigned anchor tampering)
+  const v1Ed = {
+    seq: 1,
+    anchor: { segment: 'root', seq: 2, lineHash: 'a'.repeat(64) },
+    gate: 'test-gate',
+    ts: '2026-01-01T00:00:00.000Z',
+    files: {},
+    prev: null,
+    sigAlg: SIG_ALG_ED25519,
+  };
+  v1Ed.sig = signEntryEd25519(kp.privateKey, v1Ed);
+  const tamperedV1Ed = { ...v1Ed, anchor: { segment: 'root', seq: 1, lineHash: 'b'.repeat(64) } };
+  assert.equal(primitives.entrySigValid(null, v1Ed, { publicKey: kp.publicKey }), false);
+  assert.equal(primitives.entrySigValid(null, tamperedV1Ed, { publicKey: kp.publicKey }), false);
+  const v1Check = verifyChain([{ line: JSON.stringify(tamperedV1Ed), lineNo: 1 }], {
+    key: null,
+    publicKey: kp.publicKey,
+    requireSignatures: true,
+    anchorOnFirst: true,
+  });
+  assert.equal(v1Check.valid, false);
+  assert.equal(v1Check.break.reason, 'signature invalid');
+});
+
+test('F01 Iter 2 (D5): recordTicketEvidence refuses non-Ed25519 appends into active Ed25519 forest/root while preserving idempotent retries', (t) => {
+  const kp = generateEd25519KeyPair();
+
+  // 1. Segmented active Ed25519 forest
+  const rootSeg = tmp(t, 'f01-d5-seg-');
+  initGitRepo(rootSeg, 'feature/d5-seg');
+  const dirSeg = setupKeyedForest(rootSeg, kp.publicKey);
+  const segEd = recordTicketEvidence(rootSeg, {
+    key: kp.privateKey,
+    transactionId: 'tx-d5-seg-1',
+    operation: 'create',
+    storeHash: '1'.repeat(64),
+  });
+  // Idempotent retry under HMAC key & key: null still succeeds
+  assert.equal(
+    recordTicketEvidence(rootSeg, { key: 'legacy-hmac', transactionId: 'tx-d5-seg-1', operation: 'create', storeHash: '1'.repeat(64) }).seq,
+    segEd.seq,
+  );
+  // New transaction under HMAC key or key: null MUST throw ED25519_REQUIRED without bricking forest
+  for (const badKey of ['legacy-hmac', null]) {
+    assert.throws(
+      () => recordTicketEvidence(rootSeg, { key: badKey, transactionId: `tx-d5-new-${String(badKey)}`, operation: 'create', storeHash: '2'.repeat(64) }),
+      (err) => err.code === 'ED25519_REQUIRED',
+    );
+  }
+  assert.equal(verifyManifestForest(dirSeg, { key: null, requireSignatures: true }).valid, true);
+
+  // 2. Monolithic active Ed25519 root
+  const rootMono = tmp(t, 'f01-d5-mono-');
+  const dirMono = join(rootMono, '.adlc');
+  mkdirSync(dirMono, { recursive: true });
+  writeFileSync(join(dirMono, ADMIN_PUB_FILENAME), kp.publicKey);
+  const monoEd = recordTicketEvidence(rootMono, {
+    key: kp.privateKey,
+    transactionId: 'tx-d5-mono-1',
+    operation: 'create',
+    storeHash: '3'.repeat(64),
+  });
+  // Idempotent retries under HMAC key & key: null still succeed
+  assert.equal(
+    recordTicketEvidence(rootMono, { key: 'legacy-hmac', transactionId: 'tx-d5-mono-1', operation: 'create', storeHash: '3'.repeat(64) }).seq,
+    monoEd.seq,
+  );
+  assert.equal(
+    recordTicketEvidence(rootMono, { key: null, transactionId: 'tx-d5-mono-1', operation: 'create', storeHash: '3'.repeat(64) }).seq,
+    monoEd.seq,
+  );
+  // New transaction under HMAC key or key: null MUST throw ED25519_REQUIRED without bricking root
+  for (const badKey of ['legacy-hmac', null]) {
+    assert.throws(
+      () => recordTicketEvidence(rootMono, { key: badKey, transactionId: `tx-d5-mono-new-${String(badKey)}`, operation: 'create', storeHash: '4'.repeat(64) }),
+      (err) => err.code === 'ED25519_REQUIRED',
+    );
+  }
+  assert.equal(verifyManifestForest(dirMono, { key: null, requireSignatures: true }).valid, true);
+});
+

@@ -308,8 +308,8 @@ export type Ed25519EpochCheckpointData = {
 export function validateEd25519EpochCheckpointData(data: unknown): { ok: true } | { ok: false; reason: string };
 export function buildEd25519EpochCheckpointData(dir?: string, opts?: { reason?: string }): Ed25519EpochCheckpointData;
 export function writeEd25519EpochCheckpoint(
-  dir?: string,
-  opts?: { key: string | null; reason?: string; branch?: string; ulid?: string; now?: () => number },
+  dir: string | undefined,
+  opts: { key: string; reason?: string; branch?: string; ulid?: string; now?: () => number },
 ): {
   segment: string;
   entry: Record<string, unknown>;

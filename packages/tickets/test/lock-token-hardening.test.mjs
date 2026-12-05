@@ -261,3 +261,104 @@ test('F05: withTicketLock releases on sync return, sync throw, async resolve, an
   );
   assert.equal(existsSync(lockPath), false);
 });
+
+test('F05 Iter 2 (A8a, A8b, A8c, A3c, A7b): staleMs validation, pre-rename ino, dangling symlink owner, ENOTDIR retry, and custom thenable release', async (t) => {
+  const root = tmp(t, 'f05-iter2-lock-');
+  const lockPath = join(root, LOCK_DIRECTORY);
+
+  // 1. A8a: Invalid staleMs values fail fast with INVALID_LOCK_OPTIONS without touching disk or stealing locks
+  for (const badStaleMs of [NaN, -1, Infinity, -Infinity, '500', null]) {
+    assert.throws(
+      () => acquireTicketLock(root, { retries: 0, staleMs: badStaleMs }),
+      (err) => err.code === 'INVALID_LOCK_OPTIONS',
+      `staleMs=${String(badStaleMs)} must throw INVALID_LOCK_OPTIONS`,
+    );
+  }
+  assert.equal(existsSync(lockPath), false);
+
+  // 2. A8c: Pre-rename stageDir inode capture prevents adopting a foreign directory's inode on post-rename swap
+  let capturedStageIno = null;
+  let swappedForeignLock = null;
+  const acquired = acquireTicketLock(root, {
+    retries: 0,
+    command: 'original',
+    renameLock: (from, to) => {
+      capturedStageIno = lstatSync(from).ino;
+      renameSync(from, to);
+      // Simulate immediate release + foreign re-acquire right after renameLock before acquireTicketLock returns
+      rmSync(to, { recursive: true, force: true });
+      swappedForeignLock = acquireTicketLock(root, { retries: 0, command: 'foreign-incumbent' });
+    },
+  });
+  assert.equal(acquired.ino, capturedStageIno, 'acquireTicketLock must record its own stageDir inode, not the foreign replacement');
+  assert.notEqual(acquired.ino, swappedForeignLock.ino);
+  const relOrig = releaseTicketLock(acquired);
+  assert.equal(relOrig.released, false);
+  assert.equal(relOrig.reason, 'not-ours');
+  assert.equal(readTicketLock(root)?.token, swappedForeignLock.token);
+  assert.deepEqual(releaseTicketLock(swappedForeignLock), { released: true });
+
+  // 3. A8b: Aged ownerless dir with dangling symlink owner.json planted before quarantine rename must NOT be deleted
+  mkdirSync(lockPath, { recursive: true });
+  const oldTime = new Date(Date.now() - 120_000);
+  utimesSync(lockPath, oldTime, oldTime);
+  let plantedDangling = false;
+  assert.throws(
+    () => acquireTicketLock(root, {
+      retries: 0,
+      staleMs: 5_000,
+      renameLock: (from, to) => {
+        if (!plantedDangling && to.includes('.stale-')) {
+          plantedDangling = true;
+          symlinkSync(join(root, 'nonexistent-target.json'), join(from, 'owner.json'));
+        }
+        renameSync(from, to);
+      },
+    }),
+    (err) => err.code === 'LOCK_TIMEOUT',
+  );
+  assert.equal(plantedDangling, true);
+  assert.equal(lstatSync(join(lockPath, 'owner.json')).isSymbolicLink(), true, 'directory with dangling symlink owner.json must be restored, not deleted');
+  rmSync(lockPath, { recursive: true, force: true });
+
+  // 4. A3c: Concurrent regular file planted between lstatSync and renameLock (ENOTDIR) normalizes to EEXIST -> LOCK_TIMEOUT
+  assert.throws(
+    () => acquireTicketLock(root, {
+      retries: 0,
+      renameLock: (from, to) => {
+        writeFileSync(to, 'planted-file');
+        renameSync(from, to);
+      },
+    }),
+    (err) => err.code === 'LOCK_TIMEOUT',
+  );
+  rmSync(lockPath, { force: true });
+
+  // 5. A7b: withTicketLock releases lock on custom non-Promise thenables (lacking .finally) & forwards release options
+  let customRenameCalls = 0;
+  const thenableVal = await withTicketLock(root, () => ({
+    then(onFulfilled) {
+      queueMicrotask(() => onFulfilled('thenable-ok'));
+    },
+  }), {
+    retries: 0,
+    renameLock: (from, to) => {
+      customRenameCalls += 1;
+      renameSync(from, to);
+    },
+  });
+  assert.equal(thenableVal, 'thenable-ok');
+  assert.equal(existsSync(lockPath), false, 'custom thenable must not leak lock');
+  assert.equal(customRenameCalls, 2, 'withTicketLock must forward renameLock to releaseTicketLock');
+
+  await assert.rejects(
+    () => withTicketLock(root, () => ({
+      then(_onFulfilled, onRejected) {
+        queueMicrotask(() => onRejected(new Error('thenable-boom')));
+      },
+    }), { retries: 0 }),
+    /thenable-boom/,
+  );
+  assert.equal(existsSync(lockPath), false, 'rejected custom thenable must not leak lock');
+});
+

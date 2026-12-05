@@ -21,6 +21,7 @@ import {
   resolveAnchor,
   verifyChain,
 } from './manifest-chain.mjs';
+import { verifyCompactionSegments } from './manifest-compaction-verify.mjs';
 import { verifyEd25519EpochBindings } from './manifest-ed25519-epoch.mjs';
 
 function seqMap(nonEmpty) {
@@ -194,6 +195,17 @@ export function verifyManifestForest(
     }
   }
 
+  const compactionCheck = verifyCompactionSegments({
+    segmentRawByName,
+    key,
+    publicKey: effectivePublicKey,
+  });
+  if (!compactionCheck.ok) {
+    return forestFail(compactionCheck.message, totalCount, segmentNames.length, {
+      seq: compactionCheck.seq, lineNo: compactionCheck.lineNo, reason: compactionCheck.reason, segment: compactionCheck.segment,
+    });
+  }
+
   let ed25519Cutover = null;
   if (hasEd25519Verifier) {
     const binding = verifyEd25519EpochBindings({
@@ -208,7 +220,9 @@ export function verifyManifestForest(
     ed25519Cutover = binding.ed25519Cutover;
 
     const edEra = checkForestEd25519Era({
-      segmentNames, anchorBySegment, rootSawEd25519: rootResult.sawEd25519Entry,
+      segmentNames, anchorBySegment,
+      rootSawEd25519: rootResult.sawEd25519Entry,
+      rootNonEd25519Count: rootResult.nonEd25519Count,
       segmentResults, forestSawEd25519, attestedSegments: binding.attestedSegments,
     });
     if (!edEra.ok) {

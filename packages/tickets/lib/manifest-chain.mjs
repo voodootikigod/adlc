@@ -125,27 +125,32 @@ export function checkForestEd25519Era({
   segmentNames,
   anchorBySegment,
   rootSawEd25519,
+  rootNonEd25519Count = 0,
   segmentResults,
   forestSawEd25519 = false,
   attestedSegments = null,
 }) {
   const ordered = orderSegmentNames(segmentNames, anchorBySegment);
-  const ed25519Segments = new Set();
+  const ed25519InheritedSegments = new Set();
   for (const name of ordered) {
     const res = segmentResults.get(name);
     const anchor = anchorBySegment.get(name);
     const parentSeg = anchor && anchor.segment !== 'root' ? anchor.segment : null;
+    const parentRes = parentSeg !== null ? segmentResults.get(parentSeg) : null;
     const parentInEd25519Era =
-      (anchor?.segment === 'root' && Boolean(rootSawEd25519)) ||
-      (parentSeg !== null && ed25519Segments.has(parentSeg));
+      (anchor?.segment === 'root' && Boolean(rootSawEd25519) && anchor.seq > rootNonEd25519Count) ||
+      (parentSeg !== null && (
+        ed25519InheritedSegments.has(parentSeg) ||
+        (Boolean(parentRes?.sawEd25519Entry) && anchor.seq > (parentRes?.nonEd25519Count ?? 0))
+      ));
     if (parentInEd25519Era && res?.firstNonEd25519) {
       return { ok: false, segment: name, firstNonEd25519: res.firstNonEd25519 };
     }
     if (forestSawEd25519 && res?.firstNonEd25519 && !(attestedSegments && attestedSegments.has(name))) {
       return { ok: false, segment: name, firstNonEd25519: res.firstNonEd25519, unattested: true };
     }
-    if (parentInEd25519Era || res?.sawEd25519Entry) {
-      ed25519Segments.add(name);
+    if (parentInEd25519Era) {
+      ed25519InheritedSegments.add(name);
     }
   }
   return { ok: true };

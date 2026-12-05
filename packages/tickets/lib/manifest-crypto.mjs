@@ -183,6 +183,7 @@ export function readAdminPublicKey(dir = '.adlc') {
 export function entrySigValid(key, entry, { publicKey = null } = {}) {
   if (typeof entry?.sig !== 'string' || entry.sig.length === 0) return false;
   if (entry.sigAlg === SIG_ALG_ED25519) {
+    if (entry.sigVersion !== 2) return false;
     let verifierKey = publicKey;
     if (verifierKey === null && isEd25519PrivateKey(key)) {
       try {

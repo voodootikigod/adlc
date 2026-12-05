@@ -35,6 +35,7 @@ import {
   COMPACTION_GATE,
   COMPACTION_RETAINED_BATCH_GATE,
   DirectoryTicketStore,
+  canonicalJson,
   compactManifestSegments,
   discoverSegments,
   doctorTicketStore,
@@ -462,3 +463,364 @@ test('F08: fail-closed refusals and crash-atomicity via faultInjector', (t) => {
   assert.equal(verifyManifestForest(dir, { key: null, requireSignatures: true }).valid, true);
   assert.equal(existsSync(segmentPath(dir, converged.targetSegment)), true);
 });
+
+test('F08 Iter 2 (B4d): keyless revocation truncation and tampering fail verifyManifestForest across Ed25519, HMAC, and keyless modes', (t) => {
+  const kp = generateEd25519KeyPair();
+  const hmacKey = 'rev-trunc-hmac';
+
+  const runMode = (label, { auth, publicKey, writeKey, verifyOpts }) => {
+    const root = tmp(t, `f08-rev-trunc-${label}-`);
+    const { dir, rootAnchor } = makeForest(root, { auth, publicKey, rootKey: writeKey });
+    const seg1 = `r1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+    const seg2 = `r2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+    writeJsonl(segmentPath(dir, seg1), [
+      makeSignedEntry(1, null, writeKey, {
+        anchor: rootAnchor,
+        gate: 'cross-model-review',
+        ticket: 'T-42',
+        data: { verdict: 'needs-attention', provider: 'anthropic', authorProvider: 'openai', revision: 'rev-1' },
+      }),
+    ]);
+    writeJsonl(segmentPath(dir, seg2), [makeSignedEntry(1, null, writeKey, { anchor: rootAnchor })]);
+
+    const res = compactManifestSegments(dir, { dryRun: false, key: writeKey });
+    assert.equal(res.applied, true);
+    assert.equal(res.preservedRevocations, 1);
+    assert.match(res.checkpoint.data.preservedRevocationsDigest, /^[0-9a-f]{64}$/);
+    assert.equal(verifyManifestForest(dir, verifyOpts).valid, true);
+
+    // Attack: keyless truncation of line 2 (the preserved revocation)
+    const segFile = segmentPath(dir, res.targetSegment);
+    const lines = readFileSync(segFile, 'utf8').trim().split('\n');
+    assert.equal(lines.length, 2);
+    writeFileSync(segFile, `${lines[0]}\n`);
+    const afterTrunc = verifyManifestForest(dir, verifyOpts);
+    assert.equal(afterTrunc.valid, false, `${label}: truncating preserved revocation must fail verifyManifestForest`);
+    assert.equal(afterTrunc.break.segment, res.targetSegment);
+    assert.equal(afterTrunc.break.reason, 'invalid manifest compaction');
+
+    // Attack (keyless): replacing line 2 with an altered revocation fails preservedRevocationsDigest
+    if (writeKey === null) {
+      const alteredRev = JSON.parse(lines[1]);
+      alteredRev.data.provider = 'fake-provider';
+      writeFileSync(segFile, `${lines[0]}\n${JSON.stringify(alteredRev)}\n`);
+      const afterAlter = verifyManifestForest(dir, verifyOpts);
+      assert.equal(afterAlter.valid, false, 'keyless: altering preserved revocation must fail digest check');
+      assert.equal(afterAlter.break.reason, 'invalid manifest compaction');
+    }
+  };
+
+  runMode('ed25519', { auth: 'keyed', publicKey: kp.publicKey, writeKey: kp.privateKey, verifyOpts: { key: null, requireSignatures: true } });
+  runMode('hmac', { auth: 'keyed', publicKey: null, writeKey: hmacKey, verifyOpts: { key: hmacKey, requireSignatures: true } });
+  runMode('keyless', { auth: 'keyless', publicKey: null, writeKey: null, verifyOpts: { key: null, requireSignatures: false } });
+});
+
+test('F08 Iter 2 (B5c): mid-prune crash on chained segments prunes children before parents with zero dangling anchors', (t) => {
+  const kp = generateEd25519KeyPair();
+  const root = tmp(t, 'f08-chain-prune-');
+  const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: kp.publicKey, rootKey: kp.privateKey });
+
+  const parentSeg = `parent-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const childSeg = `child-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  const grandSeg = `grand-${generateSegmentUlid(1_700_000_003_000)}.jsonl`;
+  const [pLine] = writeJsonl(segmentPath(dir, parentSeg), [makeSignedEntry(1, null, kp.privateKey, { anchor: rootAnchor })]);
+  const [cLine] = writeJsonl(segmentPath(dir, childSeg), [makeSignedEntry(1, null, kp.privateKey, { anchor: { segment: parentSeg, seq: 1, lineHash: sha256(pLine) } })]);
+  writeJsonl(segmentPath(dir, grandSeg), [makeSignedEntry(1, null, kp.privateKey, { anchor: { segment: childSeg, seq: 1, lineHash: sha256(cLine) } })]);
+
+  const pruned = [];
+  assert.throws(
+    () => compactManifestSegments(dir, {
+      dryRun: false,
+      key: kp.privateKey,
+      keepRecent: 0,
+      faultInjector: (step, ctx) => {
+        if (step === 'after-prune-one') {
+          pruned.push(ctx.segment);
+          if (pruned.length === 1) throw new Error('crash-after-first-prune');
+        }
+      },
+    }),
+    /crash-after-first-prune/,
+  );
+
+  // Grandchild MUST be pruned first (never parent or child before their descendants!)
+  assert.deepEqual(pruned, [grandSeg]);
+  assert.equal(existsSync(segmentPath(dir, grandSeg)), false);
+  assert.equal(existsSync(segmentPath(dir, childSeg)), true);
+  assert.equal(existsSync(segmentPath(dir, parentSeg)), true);
+
+  const afterCrash = verifyManifestForest(dir, { key: null, requireSignatures: true });
+  assert.equal(afterCrash.valid, true, afterCrash.message);
+
+  // Retrying compaction succeeds cleanly and leaves a valid single-segment forest
+  const retry = compactManifestSegments(dir, { dryRun: false, key: kp.privateKey, keepRecent: 0 });
+  assert.equal(retry.applied, true);
+  assert.equal(verifyManifestForest(dir, { key: null, requireSignatures: true }).valid, true);
+});
+
+test('F08 Iter 2 (Finding 1, B5d, B10): rolling compaction protects checkpoint-retirement dependencies in explicit and auto modes', (t) => {
+  const kp = generateEd25519KeyPair();
+  const hmacKey = 'rolling-hmac';
+
+  // Scenario 1: Explicit compaction of comp1 while ed25519-cutover remains retained -> CHECKPOINT_DEPENDENCY, disk untouched
+  const root1 = tmp(t, 'f08-roll-cp-');
+  const { dir: dir1, rootAnchor: anchor1 } = makeForest(root1, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+  const oldA = `olda-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const oldB = `oldb-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  writeJsonl(segmentPath(dir1, oldA), [makeSignedEntry(1, null, hmacKey, { anchor: anchor1 })]);
+  writeJsonl(segmentPath(dir1, oldB), [makeSignedEntry(1, null, hmacKey, { anchor: anchor1 })]);
+  const cp1 = writeEd25519EpochCheckpoint(dir1, { key: kp.privateKey, ulid: generateSegmentUlid(1_700_000_090_000) });
+  const comp1 = compactManifestSegments(dir1, { dryRun: false, key: kp.privateKey, segments: [oldA, oldB], ulid: generateSegmentUlid(1_700_000_050_000) });
+  assert.equal(comp1.applied, true);
+  const segsBefore1 = discoverSegments(dir1).valid;
+
+  assert.throws(
+    () => compactManifestSegments(dir1, { dryRun: false, key: kp.privateKey, segments: [comp1.targetSegment] }),
+    (err) => err.code === 'CHECKPOINT_DEPENDENCY',
+  );
+  assert.deepEqual(discoverSegments(dir1).valid, segsBefore1, 'refused compaction must leave disk untouched');
+  assert.equal(verifyManifestForest(dir1, { key: null, requireSignatures: true }).valid, true);
+
+  // Scenario 2 (B10): Rolling partial compaction [compA (retained h3, h4), compB (compacted h3, h4)] -> explicit [compB] refused
+  const root2 = tmp(t, 'f08-roll-partial-');
+  const { dir: dir2, rootAnchor: anchor2 } = makeForest(root2, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+  for (let i = 0; i < 5; i += 1) {
+    const seg = `h-${i}-${generateSegmentUlid(1_700_000_000_000 + i * 1000)}.jsonl`;
+    writeJsonl(segmentPath(dir2, seg), [makeSignedEntry(1, null, hmacKey, { anchor: anchor2 })]);
+  }
+  const compA = compactManifestSegments(dir2, { dryRun: false, key: kp.privateKey, keepRecent: 2 });
+  const compB = compactManifestSegments(dir2, { dryRun: false, key: kp.privateKey, segments: compA.retainedSegments });
+  const ns2 = `ns-${generateSegmentUlid(1_700_000_200_000)}.jsonl`;
+  writeJsonl(segmentPath(dir2, ns2), [makeSignedEntry(1, null, kp.privateKey, { anchor: anchor2 })]);
+  const segsBefore2 = discoverSegments(dir2).valid;
+
+  assert.throws(
+    () => compactManifestSegments(dir2, { dryRun: false, key: kp.privateKey, segments: [compB.targetSegment, ns2] }),
+    (err) => err.code === 'CHECKPOINT_DEPENDENCY',
+  );
+  assert.deepEqual(discoverSegments(dir2).valid, segsBefore2);
+  assert.equal(verifyManifestForest(dir2, { key: null, requireSignatures: true }).valid, true);
+
+  // Scenario 3 (B5d auto keepRecent): newer ed25519-cutover retained via keepRecent: 1 protects older compA & compB
+  const root3 = tmp(t, 'f08-roll-auto-');
+  const { dir: dir3, rootAnchor: anchor3 } = makeForest(root3, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+  const hA = `ha-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const hB = `hb-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  const hC = `hc-${generateSegmentUlid(1_700_000_003_000)}.jsonl`;
+  writeJsonl(segmentPath(dir3, hA), [makeSignedEntry(1, null, hmacKey, { anchor: anchor3 })]);
+  writeJsonl(segmentPath(dir3, hB), [makeSignedEntry(1, null, hmacKey, { anchor: anchor3 })]);
+  writeJsonl(segmentPath(dir3, hC), [makeSignedEntry(1, null, hmacKey, { anchor: anchor3 })]);
+  const cp3 = writeEd25519EpochCheckpoint(dir3, { key: kp.privateKey, ulid: generateSegmentUlid(1_700_000_900_000) });
+  const cA = compactManifestSegments(dir3, { dryRun: false, key: kp.privateKey, segments: [hA, hB], ulid: generateSegmentUlid(1_700_000_100_000) });
+  const cB = compactManifestSegments(dir3, { dryRun: false, key: kp.privateKey, segments: [hC], ulid: generateSegmentUlid(1_700_000_200_000) });
+  const autoRes = compactManifestSegments(dir3, { dryRun: false, key: kp.privateKey, keepRecent: 1 });
+  assert.equal(autoRes.applied, false);
+  assert.equal(autoRes.reason, 'nothing-to-compact');
+  assert.ok(autoRes.skippedSegments.some((s) => s.segment === cp3.segment && s.reason === 'keep-recent'));
+  assert.ok(autoRes.skippedSegments.some((s) => s.segment === cA.targetSegment && s.reason === 'checkpoint-dependency'));
+  assert.ok(autoRes.skippedSegments.some((s) => s.segment === cB.targetSegment && s.reason === 'checkpoint-dependency'));
+  assert.equal(verifyManifestForest(dir3, { key: null, requireSignatures: true }).valid, true);
+
+  // Mid-prune crash when compacting [cp1, comp1] together prunes cp1 strictly before comp1
+  const prunedOrder = [];
+  assert.throws(
+    () => compactManifestSegments(dir1, {
+      dryRun: false,
+      key: kp.privateKey,
+      segments: [cp1.segment, comp1.targetSegment],
+      faultInjector: (step, ctx) => {
+        if (step === 'after-prune-one') {
+          prunedOrder.push(ctx.segment);
+          if (prunedOrder.length === 1) throw new Error('crash-after-cp-prune');
+        }
+      },
+    }),
+    /crash-after-cp-prune/,
+  );
+  assert.deepEqual(prunedOrder, [cp1.segment]);
+  assert.equal(verifyManifestForest(dir1, { key: null, requireSignatures: true }).valid, true);
+});
+
+test('F08 Iter 2 (B5e, B13, B2b): legacy signed forests refuse key:null and validateKeyParam rejects key:undefined and omitted key on apply', (t) => {
+  const kp = generateEd25519KeyPair();
+  const hmacKey = 'legacy-no-auth-hmac';
+
+  // B5e: Legacy .store.json omitting auth + signed HMAC segments
+  const rootH = tmp(t, 'f08-legacy-noauth-hmac-');
+  const dirH = join(rootH, '.adlc');
+  mkdirSync(segmentDirPath(dirH), { recursive: true });
+  writeFileSync(markerPath(dirH), JSON.stringify({ format: MARKER_FORMAT, version: MARKER_VERSION }));
+  const r1 = makeSignedEntry(1, null, hmacKey, { gate: 'manifest-cutover' });
+  const [r1Line] = writeJsonl(join(dirH, 'manifest.jsonl'), [r1]);
+  const rAnchor = { segment: 'root', seq: 1, lineHash: sha256(r1Line) };
+  const s1 = `s1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const s2 = `s2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  writeJsonl(segmentPath(dirH, s1), [makeSignedEntry(1, null, hmacKey, { anchor: rAnchor })]);
+  writeJsonl(segmentPath(dirH, s2), [makeSignedEntry(1, null, hmacKey, { anchor: rAnchor })]);
+
+  assert.throws(
+    () => compactManifestSegments(dirH, { dryRun: false, key: null }),
+    (err) => err.code === 'MANIFEST_KEY_REQUIRED',
+  );
+  assert.deepEqual(discoverSegments(dirH).valid, [s1, s2].sort());
+  assert.equal(verifyManifestForest(dirH, { key: hmacKey, requireSignatures: true }).valid, true);
+
+  // B13: Legacy .store.json omitting auth + admin.pub + Ed25519 segments
+  const rootE = tmp(t, 'f08-legacy-noauth-ed-');
+  const dirE = join(rootE, '.adlc');
+  mkdirSync(segmentDirPath(dirE), { recursive: true });
+  writeFileSync(markerPath(dirE), JSON.stringify({ format: MARKER_FORMAT, version: MARKER_VERSION }));
+  writeFileSync(join(dirE, ADMIN_PUB_FILENAME), kp.publicKey);
+  const re1 = makeSignedEntry(1, null, kp.privateKey, { gate: 'manifest-cutover' });
+  const [re1Line] = writeJsonl(join(dirE, 'manifest.jsonl'), [re1]);
+  const reAnchor = { segment: 'root', seq: 1, lineHash: sha256(re1Line) };
+  const se1 = `se1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const se2 = `se2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  writeJsonl(segmentPath(dirE, se1), [makeSignedEntry(1, null, kp.privateKey, { anchor: reAnchor })]);
+  writeJsonl(segmentPath(dirE, se2), [makeSignedEntry(1, null, kp.privateKey, { anchor: reAnchor })]);
+
+  assert.throws(
+    () => compactManifestSegments(dirE, { dryRun: false, key: null }),
+    (err) => err.code === 'MANIFEST_KEY_REQUIRED',
+  );
+  assert.deepEqual(discoverSegments(dirE).valid, [se1, se2].sort());
+
+  // B2b: validateKeyParam strictness on key: undefined and omitted key with dryRun: false (keyed AND keyless)
+  const rootK = tmp(t, 'f08-keyless-contract-');
+  const { dir: dirK, rootAnchor: anchorK } = makeForest(rootK, { auth: 'keyless', rootKey: null });
+  for (let i = 0; i < 2; i += 1) {
+    const seg = `k-${i}-${generateSegmentUlid(1_700_000_001_000 + i * 1000)}.jsonl`;
+    writeJsonl(segmentPath(dirK, seg), [makeSignedEntry(1, null, null, { anchor: anchorK })]);
+  }
+
+  for (const targetDir of [dirE, dirK]) {
+    assert.throws(() => compactManifestSegments(targetDir, { key: undefined }), TypeError);
+    assert.throws(() => compactManifestSegments(targetDir, { dryRun: false, key: undefined }), TypeError);
+    assert.throws(() => compactManifestSegments(targetDir, { dryRun: false }), TypeError);
+    assert.throws(() => planManifestCompaction(targetDir, { key: undefined }), TypeError);
+    // Zero-arg dry-run default still works cleanly
+    const dryPlan = compactManifestSegments(targetDir);
+    assert.equal(dryPlan.dryRun, true);
+    assert.equal(dryPlan.applied, false);
+  }
+  assert.equal(discoverSegments(dirK).valid.length, 2, 'keyless forest must remain untouched after TypeError');
+});
+
+test('F08 Iter 2 (B4c, D6, Finding 2, B3b, B11): multi-mode batch truncation, strict compaction validation, gateCounts safety & line-1 cap', (t) => {
+  const hmacKey = 'batch-hmac-key';
+  const kp = generateEd25519KeyPair();
+
+  // B4c: HMAC-mode batch truncation MUST fail verifyManifestForest
+  const rootH = tmp(t, 'f08-hmac-batch-trunc-');
+  const { dir: dirH, rootAnchor: anchorH } = makeForest(rootH, { auth: 'keyed', rootKey: hmacKey });
+  for (let i = 0; i < 55; i += 1) {
+    const seg = `hb-${String(i).padStart(3, '0')}-${generateSegmentUlid(1_700_000_000_000 + i * 100)}.jsonl`;
+    writeJsonl(segmentPath(dirH, seg), [makeSignedEntry(1, null, hmacKey, { anchor: anchorH })]);
+  }
+  const doneH = compactManifestSegments(dirH, { dryRun: false, key: hmacKey });
+  assert.equal(doneH.checkpoint.data.batchCount, 2);
+  const segFileH = segmentPath(dirH, doneH.targetSegment);
+  const linesH = readFileSync(segFileH, 'utf8').trim().split('\n');
+  assert.equal(linesH.length, 3);
+  writeFileSync(segFileH, `${linesH.slice(0, 2).join('\n')}\n`);
+  const afterTruncH = verifyManifestForest(dirH, { key: hmacKey, requireSignatures: true });
+  assert.equal(afterTruncH.valid, false, 'truncating HMAC manifest-compaction-batch must fail');
+  assert.equal(afterTruncH.break.reason, 'invalid manifest compaction');
+
+  // Keyless-mode batch truncation MUST also fail verifyManifestForest
+  const rootK = tmp(t, 'f08-keyless-batch-trunc-');
+  const { dir: dirK, rootAnchor: anchorK } = makeForest(rootK, { auth: 'keyless', rootKey: null });
+  for (let i = 0; i < 55; i += 1) {
+    const seg = `kb-${String(i).padStart(3, '0')}-${generateSegmentUlid(1_700_000_000_000 + i * 100)}.jsonl`;
+    writeJsonl(segmentPath(dirK, seg), [makeSignedEntry(1, null, null, { anchor: anchorK })]);
+  }
+  const doneK = compactManifestSegments(dirK, { dryRun: false, key: null });
+  const segFileK = segmentPath(dirK, doneK.targetSegment);
+  const linesK = readFileSync(segFileK, 'utf8').trim().split('\n');
+  writeFileSync(segFileK, `${linesK.slice(0, 2).join('\n')}\n`);
+  const afterTruncK = verifyManifestForest(dirK, { key: null, requireSignatures: false });
+  assert.equal(afterTruncK.valid, false, 'truncating keyless manifest-compaction-batch must fail');
+  assert.equal(afterTruncK.break.reason, 'invalid manifest compaction');
+
+  // D6 / Finding 2: negative retainedBatchCount, missing retainedDigest, mixed inline+batch, invalid segment name, duplicate records
+  const rootBad = tmp(t, 'f08-bad-comp-schema-');
+  const { dir: dirBad, rootAnchor: anchorBad } = makeForest(rootBad, { auth: 'keyed', publicKey: kp.publicKey, rootKey: kp.privateKey });
+  const validSegName = `ok-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const baseRec = { segment: validSegName, entries: 1, bytes: 10, sha256: 'a'.repeat(64), firstSeq: 1, lastSeq: 1, firstLineHash: 'b'.repeat(64), lastLineHash: 'b'.repeat(64), anchor: anchorBad };
+  const badCompSeg = `compaction-${generateSegmentUlid(1_700_000_010_000)}.jsonl`;
+  const rootSha = sha256(readFileSync(join(dirBad, 'manifest.jsonl')));
+  const okCompDigest = sha256(canonicalJson([baseRec]));
+  const retRec = { segment: validSegName, entries: 1, bytes: 10, sha256: 'a'.repeat(64) };
+
+  const badPayloads = [
+    { label: 'retainedBatchCount: -1', match: /invalid retainedBatchCount/, data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [baseRec], compactedDigest: okCompDigest, batchCount: 0, retainedBatchCount: -1 } },
+    { label: 'retainedBatchCount > 0 missing retainedDigest', match: /requires valid retainedDigest/, data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [baseRec], compactedDigest: okCompDigest, batchCount: 0, retainedBatchCount: 1 } },
+    { label: 'mixed inline retainedSegmentDigests with retainedBatchCount > 0', match: /must not mix inline retainedSegmentDigests/, data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [baseRec], compactedDigest: okCompDigest, batchCount: 0, retainedBatchCount: 1, retainedDigest: sha256(canonicalJson([retRec])), retainedSegmentDigests: [retRec] } },
+    { label: 'missing retainedSegmentDigests with retainedDigest', match: /missing retainedSegmentDigests array/, data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [baseRec], compactedDigest: okCompDigest, batchCount: 0, retainedBatchCount: 0, retainedDigest: sha256(canonicalJson([retRec])) } },
+    { label: 'duplicate retainedSegmentDigests record', match: /duplicate retained segment record/, data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [baseRec], compactedDigest: okCompDigest, batchCount: 0, retainedBatchCount: 0, retainedSegmentDigests: [retRec, retRec], retainedDigest: sha256(canonicalJson([retRec, retRec])) } },
+    { label: 'mixed inline compactedSegments with batchCount > 0', match: /must not mix inline compactedSegments/, data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [baseRec], compactedDigest: okCompDigest, batchCount: 1 } },
+    { label: 'invalid segment name in compactedSegments', match: /malformed compacted segment record/, data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [{ ...baseRec, segment: '../evil.jsonl' }], compactedDigest: sha256(canonicalJson([{ ...baseRec, segment: '../evil.jsonl' }])), batchCount: 0 } },
+    { label: 'duplicate compactedSegments record', match: /duplicate compacted segment record/, data: { rootLines: 1, rootSha256: rootSha, compactedSegments: [baseRec, baseRec], compactedDigest: sha256(canonicalJson([baseRec, baseRec])), batchCount: 0 } },
+  ];
+  for (const { label, match, data } of badPayloads) {
+    writeJsonl(segmentPath(dirBad, badCompSeg), [
+      makeSignedEntry(1, null, kp.privateKey, { anchor: anchorBad, gate: COMPACTION_GATE, data }),
+    ]);
+    const v = verifyManifestForest(dirBad, { key: null, requireSignatures: true });
+    assert.equal(v.valid, false, `must reject ${label}`);
+    assert.equal(v.break.reason, 'invalid manifest compaction');
+    assert.match(v.message, match, `expected ${match} for ${label}, got: ${v.message}`);
+  }
+  assert.throws(
+    () => readCompactedSegments([{ gate: COMPACTION_GATE, data: { compactedDigest: 'a'.repeat(64), batchCount: -1 } }]),
+    (err) => err.code === 'INVALID_COMPACTION_SEGMENT',
+  );
+
+  // B11 + B3b: gateCounts prototype collision (toString / constructor) + reason length cap + huge gateCounts line-1 cap
+  const rootProto = tmp(t, 'f08-proto-and-cap-');
+  initGitRepo(rootProto, 'feature/proto-cap');
+  const { dir: dirProto, rootAnchor: anchorProto } = makeForest(rootProto, { auth: 'keyed', publicKey: kp.publicKey, rootKey: kp.privateKey });
+  const pSeg1 = `p1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const pSeg2 = `p2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  writeJsonl(segmentPath(dirProto, pSeg1), [makeSignedEntry(1, null, kp.privateKey, { anchor: anchorProto, gate: 'toString' })]);
+  writeJsonl(segmentPath(dirProto, pSeg2), [makeSignedEntry(1, null, kp.privateKey, { anchor: anchorProto, gate: 'constructor' })]);
+
+  // Oversized reason (> 4096 chars) rejected cleanly
+  assert.throws(
+    () => compactManifestSegments(dirProto, { dryRun: true, key: kp.privateKey, reason: 'r'.repeat(4097) }),
+    (err) => err.code === 'INVALID_COMPACTION_OPTIONS',
+  );
+
+  const protoRes = compactManifestSegments(dirProto, { dryRun: false, key: kp.privateKey });
+  assert.equal(protoRes.checkpoint.data.gateCounts.toString, 1);
+  assert.equal(protoRes.checkpoint.data.gateCounts.constructor, 1);
+  assert.equal(verifyManifestForest(dirProto, { key: null, requireSignatures: true }).valid, true);
+
+  // Huge distinct gateCounts (> 65 KiB of unique gate names) stays < MAX_FIRST_LINE_BYTES and passes recoverOpenSegment
+  const rootHuge = tmp(t, 'f08-huge-gates-');
+  initGitRepo(rootHuge, 'feature/huge-gates');
+  const { dir: dirHuge, rootAnchor: anchorHuge } = makeForest(rootHuge, { auth: 'keyed', publicKey: kp.publicKey, rootKey: kp.privateKey });
+  const entriesA = [];
+  let prevA = null;
+  for (let i = 0; i < 1500; i += 1) {
+    const e = makeSignedEntry(i + 1, prevA, kp.privateKey, {
+      ...(i === 0 ? { anchor: anchorHuge } : {}),
+      gate: `unique-very-long-custom-gate-name-${String(i).padStart(5, '0')}-padding-xyz`,
+    });
+    prevA = JSON.stringify(e);
+    entriesA.push(e);
+  }
+  const hSeg1 = `hg1-${generateSegmentUlid(1_700_000_001_000)}.jsonl`;
+  const hSeg2 = `hg2-${generateSegmentUlid(1_700_000_002_000)}.jsonl`;
+  writeJsonl(segmentPath(dirHuge, hSeg1), entriesA);
+  writeJsonl(segmentPath(dirHuge, hSeg2), [makeSignedEntry(1, null, kp.privateKey, { anchor: anchorHuge })]);
+
+  const hugeRes = compactManifestSegments(dirHuge, { dryRun: false, key: kp.privateKey });
+  assert.equal(hugeRes.applied, true);
+  assert.equal(hugeRes.checkpoint.data.gateCountsOmitted, true);
+  const firstLine = readFileSync(segmentPath(dirHuge, hugeRes.targetSegment), 'utf8').split('\n')[0];
+  assert.ok(Buffer.byteLength(firstLine, 'utf8') < MAX_FIRST_LINE_BYTES);
+  assert.equal(recoverOpenSegment(dirHuge, { cwd: rootHuge }), null);
+  assert.equal(verifyManifestForest(dirHuge, { key: null, requireSignatures: true }).valid, true);
+});
+
