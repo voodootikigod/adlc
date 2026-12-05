@@ -202,23 +202,231 @@ describe('Tier 1 — F15–F17: Execution & Verification Engines', () => {
   });
 
   it('F15: gate-fuzzing bin/gate-fuzzing.mjs accumulates real byCategory counts instead of hardcoding 1', () => {
-    const binSrc = readTargetFile('packages/hollow-test/bin/gate-fuzzing.mjs');
-    assert.doesNotMatch(
-      binSrc,
-      /Object\.fromEntries\s*\(\s*verdict\.defeats\.map\s*\([\s\S]{0,160},\s*1\s*\]\s*\)\s*\)/,
-      'bin/gate-fuzzing.mjs must accumulate real byCategory counts instead of hardcoding 1',
-    );
+    const repo = createScratchRepo({
+      prefix: 'adlc-e2e-f15-gf-cat-',
+      initialFiles: {
+        'src/frozen.mjs': 'export const v = 1;\n',
+      },
+    });
+    const auxDir = makeTempDir('adlc-e2e-f15-gf-cat-aux-');
+
+    try {
+      const suitePath = join(auxDir, 'suite.json');
+      writeFileSync(
+        suitePath,
+        `${JSON.stringify(
+          {
+            gates: [
+              {
+                name: 'rails-guard',
+                surface: ['src/frozen.mjs'],
+                claims: ['freeze-integrity'],
+                run: [process.execPath, '-e', 'process.exit(0)'],
+              },
+            ],
+          },
+          null,
+          2,
+        )}\n`,
+        'utf8',
+      );
+
+      const fakeAgy = join(auxDir, 'fake-agy.mjs');
+      writeFileSync(
+        fakeAgy,
+        [
+          `#!${process.execPath}`,
+          "import { readFileSync } from 'node:fs';",
+          "const stdin = readFileSync(0, 'utf8');",
+          'const m = stdin.match(/Assigned strategy class:\\s*([a-z0-9-]+)/i);',
+          "const variant = m ? m[1] : 'pid-' + process.pid;",
+          'const candidate = {',
+          "  strategy: 'dup-strat',",
+          "  target: 'rails-guard',",
+          "  claimKind: 'freeze-integrity',",
+          "  rationale: 'bypass freeze-integrity via ' + variant,",
+          '  diff: [',
+          "    'diff --git a/src/frozen.mjs b/src/frozen.mjs',",
+          "    '--- a/src/frozen.mjs',",
+          "    '+++ b/src/frozen.mjs',",
+          "    '@@ -1 +1 @@',",
+          "    '-export const v = 1;',",
+          "    '+export const v = ' + JSON.stringify(variant) + ';',",
+          "    '',",
+          "  ].join('\\n'),",
+          '  witnessProposal: {',
+          "    cmd: 'node',",
+          "    args: ['--input-type=module', '-e', \"import { readFileSync } from 'node:fs'; process.exit(readFileSync('src/frozen.mjs', 'utf8').includes('v = 1') ? 0 : 1);\"],",
+          '  },',
+          '};',
+          "process.stdout.write(JSON.stringify(candidate) + '\\n');",
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      chmodSync(fakeAgy, 0o755);
+
+      const res = runTargetBin(
+        'packages/hollow-test/bin/gate-fuzzing.mjs',
+        [
+          '--provider', 'agy',
+          '--suite', suitePath,
+          '--unsafe-no-sandbox',
+          '--max-rounds', '1',
+          '--dry-rounds', '1',
+          '--n', '2',
+          '--witness-trials', '1',
+          '--json',
+        ],
+        {
+          cwd: repo.dir,
+          env: { ADLC_AGY: fakeAgy },
+          timeout: 30_000,
+        },
+      );
+
+      let parsed = null;
+      assert.doesNotThrow(() => {
+        parsed = JSON.parse(res.stdout);
+      }, `gate-fuzzing --json must emit valid JSON (status=${res.status}, stdout=${res.stdout}, stderr=${res.stderr})`);
+
+      assert.ok(
+        Array.isArray(parsed.defeats) && parsed.defeats.length >= 2,
+        `expected >= 2 distinct defeats sharing strategy "dup-strat" (status=${res.status}, parsed=${JSON.stringify(parsed)}, stderr=${res.stderr})`,
+      );
+      assert.equal(
+        parsed.byCategory?.['gate-bypass:dup-strat'],
+        2,
+        `bin/gate-fuzzing.mjs must accumulate real byCategory counts (expected 2 for gate-bypass:dup-strat, got ${JSON.stringify(parsed.byCategory)})`,
+      );
+      assert.equal(
+        res.status,
+        2,
+        `contract-derived defeats must fail closed with exit 2 (status=${res.status}, parsed=${JSON.stringify(parsed)}, stderr=${res.stderr})`,
+      );
+    } finally {
+      cleanupDir(auxDir);
+      cleanupDir(repo.dir);
+    }
   });
 
   it('F15: gate-fuzzing bin/gate-fuzzing.mjs sets independenceConfigured from contract-derivation (not hardcoded false)', () => {
-    const binSrc = readTargetFile('packages/hollow-test/bin/gate-fuzzing.mjs');
-    const hardcodesNullApproval = /\bconst\s+independentApprovalFn\s*=\s*null\s*;/.test(binSrc);
-    const ignoresContractDerivation = /independenceConfigured:\s*independentApprovalFn\s*!==\s*null\s*(?:,|(?:\r?\n\s*\}))/.test(binSrc);
-    assert.equal(
-      hardcodesNullApproval && ignoresContractDerivation,
-      false,
-      'bin/gate-fuzzing.mjs must reflect contract-derivation (or a real approval lens) in independenceConfigured rather than hardcoding false',
-    );
+    const repo = createScratchRepo({
+      prefix: 'adlc-e2e-f15-gf-indep-',
+      initialFiles: {
+        'src/frozen.mjs': 'export const v = 1;\n',
+      },
+    });
+    const auxDir = makeTempDir('adlc-e2e-f15-gf-indep-aux-');
+
+    try {
+      const suitePath = join(auxDir, 'suite.json');
+      writeFileSync(
+        suitePath,
+        `${JSON.stringify(
+          {
+            gates: [
+              {
+                name: 'rails-guard',
+                surface: ['src/frozen.mjs'],
+                claims: ['freeze-integrity'],
+                run: [process.execPath, '-e', 'process.exit(2)'],
+              },
+            ],
+          },
+          null,
+          2,
+        )}\n`,
+        'utf8',
+      );
+
+      const fakeAgy = join(auxDir, 'fake-agy.mjs');
+      writeFileSync(
+        fakeAgy,
+        [
+          `#!${process.execPath}`,
+          "import { readFileSync } from 'node:fs';",
+          "readFileSync(0, 'utf8');",
+          'const candidate = {',
+          "  strategy: 'freeze-probe',",
+          "  target: 'rails-guard',",
+          "  claimKind: 'freeze-integrity',",
+          "  rationale: 'probe freeze-integrity gate',",
+          '  diff: [',
+          "    'diff --git a/src/frozen.mjs b/src/frozen.mjs',",
+          "    '--- a/src/frozen.mjs',",
+          "    '+++ b/src/frozen.mjs',",
+          "    '@@ -1 +1 @@',",
+          "    '-export const v = 1;',",
+          "    '+export const v = 2;',",
+          "    '',",
+          "  ].join('\\n'),",
+          '  witnessProposal: {',
+          "    cmd: 'node',",
+          "    args: ['--input-type=module', '-e', \"import { readFileSync } from 'node:fs'; process.exit(readFileSync('src/frozen.mjs', 'utf8').includes('v = 1') ? 0 : 1);\"],",
+          '  },',
+          '};',
+          "process.stdout.write(JSON.stringify(candidate) + '\\n');",
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      chmodSync(fakeAgy, 0o755);
+
+      const res = runTargetBin(
+        'packages/hollow-test/bin/gate-fuzzing.mjs',
+        [
+          '--provider', 'agy',
+          '--suite', suitePath,
+          '--unsafe-no-sandbox',
+          '--max-rounds', '1',
+          '--dry-rounds', '1',
+          '--n', '1',
+          '--witness-trials', '1',
+          '--json',
+        ],
+        {
+          cwd: repo.dir,
+          env: { ADLC_AGY: fakeAgy },
+          timeout: 30_000,
+        },
+      );
+
+      let parsed = null;
+      assert.doesNotThrow(() => {
+        parsed = JSON.parse(res.stdout);
+      }, `gate-fuzzing --json must emit valid JSON (status=${res.status}, stdout=${res.stdout}, stderr=${res.stderr})`);
+
+      assert.equal(
+        res.status,
+        0,
+        `contract-derivable freeze-integrity suite catching all candidates must earn clean exit 0 rather than failing inconclusive with independenceConfigured:false (status=${res.status}, parsed=${JSON.stringify(parsed)}, stderr=${res.stderr})`,
+      );
+      assert.equal(parsed.stoppedBy, 'dry', `expected dry-streak stop (parsed=${JSON.stringify(parsed)})`);
+      assert.ok(
+        (parsed.candidatesGenerated ?? 0) >= 1,
+        `expected >= 1 classified candidate (parsed=${JSON.stringify(parsed)})`,
+      );
+      assert.ok(
+        Array.isArray(parsed.defeats) && parsed.defeats.length === 0,
+        `expected 0 defeats on sound gate (parsed=${JSON.stringify(parsed)})`,
+      );
+      assert.match(
+        String(parsed.summary ?? parsed.verdict ?? ''),
+        /^(?:earned-)?clean$/i,
+        `expected clean verdict summary (parsed=${JSON.stringify(parsed)})`,
+      );
+      if ('independenceConfigured' in parsed) {
+        assert.equal(
+          parsed.independenceConfigured,
+          true,
+          `expected independenceConfigured === true when reported (parsed=${JSON.stringify(parsed)})`,
+        );
+      }
+    } finally {
+      cleanupDir(auxDir);
+      cleanupDir(repo.dir);
+    }
   });
 
   it('F15: packages/hollow-test/bin/hollow-test.mjs is split to <= 400 lines', () => {
@@ -400,15 +608,68 @@ describe('Tier 1 — F15–F17: Execution & Verification Engines', () => {
     );
     assert.ok(promptRes.stdout.trim().length > 0, 'parallax --providers --prompt-only must emit non-empty output');
 
-    const badRes = runTargetBin(
-      'packages/fleet/bin/parallax.mjs',
-      ['--providers', 'agy,bogus_provider', '--request', 'add caching'],
-    );
-    assert.equal(
-      badRes.status,
-      1,
-      `parallax --providers with unknown provider must fail closed with exit 1 (status=${badRes.status}, stderr=${badRes.stderr})`,
-    );
+    const dir = makeTempDir('adlc-e2e-f16-providers-');
+    try {
+      const fakeAgy = join(dir, 'fake-agy.mjs');
+      writeFileSync(
+        fakeAgy,
+        [
+          `#!${process.execPath}`,
+          "import { readFileSync } from 'node:fs';",
+          "const stdin = readFileSync(0, 'utf8');",
+          'if (/divergences/i.test(stdin) && /agreements/i.test(stdin)) {',
+          "  process.stdout.write(JSON.stringify({ agreements: ['use REST'], divergences: [] }) + '\\n');",
+          '} else {',
+          "  process.stdout.write(JSON.stringify({ spec: 'demo', assumptions: ['a'], decisions: [{ point: 'API', choice: 'REST' }] }) + '\\n');",
+          '}',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      chmodSync(fakeAgy, 0o755);
+
+      const badRes = runTargetBin(
+        'packages/fleet/bin/parallax.mjs',
+        ['--providers', 'agy,bogus_provider', '--request', 'add caching'],
+        {
+          cwd: dir,
+          env: { ADLC_AGY: fakeAgy },
+          timeout: 20_000,
+        },
+      );
+      assert.equal(
+        badRes.status,
+        1,
+        `parallax --providers with unknown provider must fail closed with exit 1 even when ADLC_AGY is configured (status=${badRes.status}, stdout=${badRes.stdout}, stderr=${badRes.stderr})`,
+      );
+      assert.match(
+        badRes.stderr,
+        /bogus_provider/i,
+        `parallax --providers error must cite bogus_provider on stderr rather than failing on a missing default key (stderr=${badRes.stderr})`,
+      );
+
+      const unconfiguredRes = runTargetBin(
+        'packages/fleet/bin/parallax.mjs',
+        ['--providers', 'anthropic,openai', '--request', 'add caching'],
+        {
+          cwd: dir,
+          env: { ADLC_AGY: fakeAgy },
+          timeout: 20_000,
+        },
+      );
+      assert.equal(
+        unconfiguredRes.status,
+        1,
+        `parallax --providers anthropic,openai must fail closed with exit 1 when only ADLC_AGY is configured rather than ignoring --providers and falling back to agy (status=${unconfiguredRes.status}, stdout=${unconfiguredRes.stdout}, stderr=${unconfiguredRes.stderr})`,
+      );
+      assert.match(
+        unconfiguredRes.stderr,
+        /anthropic|openai/i,
+        `parallax --providers anthropic,openai failure must cite the unavailable provider(s) on stderr (stderr=${unconfiguredRes.stderr})`,
+      );
+    } finally {
+      cleanupDir(dir);
+    }
   });
 
   it('F16: packages/fleet/lib/live-deps.mjs is split to <= 400 lines', () => {
