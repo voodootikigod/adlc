@@ -85,3 +85,35 @@ test('boundary non-matches, unknown providers, and prototype keys behave safely'
   assert.equal(normalizeProviderFamily(undefined), '');
   assert.equal(normalizeProviderFamily('   '), '');
 });
+
+test('strips zero-width characters, prioritizes concrete model families over cloud hosts, and closes slash/spaced router and trailing-boundary gaps', () => {
+  // Concrete model families override cloud host prefixes
+  assert.equal(normalizeProviderFamily('vertex/claude-3-5-sonnet'), 'anthropic');
+  assert.equal(normalizeProviderFamily('vertexai/claude-opus-4-6'), 'anthropic');
+  assert.equal(normalizeProviderFamily('google-vertex/anthropic/claude-3-5-sonnet'), 'anthropic');
+  assert.equal(normalizeProviderFamily('vertex/gemini-2.5-pro'), 'google');
+
+  // Zero-width format characters and spaced/slash ambiguous routers fail closed
+  for (const ambiguous of [
+    'agy\u200B',
+    'a\u200Bgy',
+    'a g y:unknown',
+    'agy/unknown-model',
+    'agy/',
+    'antigravity/unknown',
+    'jetski/unknown',
+    'agy unknown-model',
+  ]) {
+    assert.equal(normalizeProviderFamily(ambiguous), '', `strict: ${ambiguous}`);
+    assert.equal(normalizeProviderFamily(ambiguous, { allowUnknown: true }), '', `allowUnknown: ${ambiguous}`);
+  }
+
+  assert.equal(normalizeProviderFamily('anthro\u200Bpic'), 'anthropic');
+  assert.equal(normalizeProviderFamily('a g y:claude-opus-4-6'), 'anthropic');
+  assert.equal(normalizeProviderFamily('agy/claude-opus-4-6'), 'anthropic');
+  assert.equal(normalizeProviderFamily('agy claude-opus-4-6'), 'anthropic');
+
+  // Folded model regexes require trailing boundaries
+  assert.equal(normalizeProviderFamily('claudeopusx'), '');
+  assert.equal(normalizeProviderFamily('geminiprox'), '');
+});

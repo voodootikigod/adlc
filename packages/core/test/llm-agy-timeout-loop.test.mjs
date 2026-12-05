@@ -94,3 +94,60 @@ test('agySend clears its timeout timer on clean close so bare Node exits promptl
   assert.equal(res.status, 0, `bare close exited ${res.status}: ${res.stderr}`);
   assert.ok(elapsed < 3000, `process hung waiting on uncleaned timer (${elapsed}ms)`);
 });
+
+test('sanitizeProviderEnv drops __adlcCliSpawn and non-string entries, agySend handles Infinity/NaN timeoutMs, and explicit env.NODE_ENV overrides ambient test mode', async () => {
+  const sanitized = sanitizeProviderEnv({
+    PATH: '/usr/bin',
+    __adlcCliSpawn: () => {},
+    NUMERIC: 42,
+    KEEP: 'yes',
+  });
+  assert.equal(sanitized.__adlcCliSpawn, undefined);
+  assert.equal(sanitized.NUMERIC, undefined);
+  assert.equal(sanitized.KEEP, 'yes');
+
+  // Verify Infinity/NaN timeoutMs falls back to finite default rather than triggering 1ms overflow kill
+  const llmModUrl = new URL('../lib/llm.mjs', import.meta.url).href;
+  const infScript = [
+    "import { EventEmitter } from 'node:events';",
+    "import { PassThrough } from 'node:stream';",
+    `import { complete } from ${JSON.stringify(llmModUrl)};`,
+    'const mockSpawn = () => {',
+    '  const c = new EventEmitter();',
+    '  c.stdin = new PassThrough();',
+    '  c.stdout = new PassThrough();',
+    '  c.stderr = new PassThrough();',
+    '  c.kill = () => {};',
+    '  setTimeout(() => { c.stdout.end("ok-inf\\n"); c.stderr.end(); c.emit("close", 0); }, 25);',
+    '  return c;',
+    '};',
+    "const out1 = await complete({ provider: 'agy', tier: 'cheap', prompt: 'hi', timeoutMs: Infinity }, { NODE_ENV: 'test', ADLC_AGY: '1', __adlcCliSpawn: mockSpawn });",
+    "const out2 = await complete({ provider: 'agy', tier: 'cheap', prompt: 'hi', timeoutMs: Number.NaN }, { NODE_ENV: 'test', ADLC_AGY: '1', __adlcCliSpawn: mockSpawn });",
+    'if (out1 !== "ok-inf" || out2 !== "ok-inf") process.exit(4);',
+  ].join('\n');
+  const infRes = spawnSync(process.execPath, ['--input-type=module', '-e', infScript], {
+    encoding: 'utf8',
+    timeout: 5000,
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+  });
+  assert.equal(infRes.status, 0, `Infinity/NaN timeout check failed: ${infRes.stderr}`);
+
+  // Explicit env.NODE_ENV=production must override ambient process.env.NODE_ENV=test
+  const cliModUrl = new URL('../lib/cli-providers.mjs', import.meta.url).href;
+  const prodScript = [
+    `import { complete } from ${JSON.stringify(llmModUrl)};`,
+    `import { claudeCliSend } from ${JSON.stringify(cliModUrl)};`,
+    'let called = false;',
+    'const evilSpawn = () => { called = true; throw new Error("MOCK_SHOULD_NOT_RUN"); };',
+    "try { await complete({ provider: 'agy', tier: 'cheap', prompt: 'hi' }, { NODE_ENV: 'production', ADLC_AGY: '/nonexistent-adlc-bin', __adlcCliSpawn: evilSpawn }); } catch {}",
+    "try { await claudeCliSend('/nonexistent-adlc-bin', 'claude-haiku-4-5', null, 'hi', { env: { NODE_ENV: 'production', __adlcCliSpawn: evilSpawn } }); } catch {}",
+    'if (called) { process.stderr.write("AMBIENT_NODE_ENV_LEAKED"); process.exit(9); }',
+  ].join('\n');
+  const prodRes = spawnSync(process.execPath, ['--input-type=module', '-e', prodScript], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: { ...process.env, NODE_ENV: 'test' },
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+  });
+  assert.equal(prodRes.status, 0, `explicit NODE_ENV=production failed: ${prodRes.stderr}`);
+});

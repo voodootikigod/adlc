@@ -3,8 +3,10 @@
 
 const EXPANSION_DOLLAR_NEXT = /^[A-Za-z_@*#?$!0-9-]$/;
 
+const FD_DUP_WORD_RE = /^(?:[0-9]+-?|-)$/;
+
 function isWordSeparator(ch) {
-  return /\s/.test(ch) || ch === ';' || ch === '&' || ch === '|' || ch === '<' || ch === '>';
+  return /\s/.test(ch) || ch === ';' || ch === '&' || ch === '|' || ch === '<' || ch === '>' || ch === '(' || ch === ')';
 }
 
 function hasClosingBracket(s, openIdx) {
@@ -83,14 +85,30 @@ function readShellWordAt(s, start) {
   return { word, nextIndex: j };
 }
 
+function hasUnquotedHeredocExpansion(line) {
+  for (let k = 0; k < line.length; k += 1) {
+    const ch = line[k];
+    if (ch === '\\') { k += 1; continue; }
+    if (ch === '`') return true;
+    if (ch === '$') {
+      const next = line[k + 1];
+      if (next === '(' || next === '{' || next === '[' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Single-pass POSIX quote/escape scanner.
  * Splits unquoted command segments and detects unquoted file redirects,
- * process substitutions (`<(` / `>(`), shell expansions, and unterminated quotes.
+ * process substitutions (`<(` / `>(`), shell expansions, heredocs, and unterminated quotes.
  */
 export function scanShellStructure(text) {
   const s = String(text ?? '');
   const segments = [];
+  const pendingHeredocs = [];
   let current = '';
   let quote = null;
   let hasFileRedirect = false;
@@ -109,7 +127,7 @@ export function scanShellStructure(text) {
       if (c === '"') { quote = null; current += c; continue; }
       if (c === '$') {
         const next = s[i + 1];
-        if (next === '(' || next === '{' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
+        if (next === '(' || next === '{' || next === '[' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
           hasExpansion = true;
         }
       } else if (c === '`') {
@@ -138,35 +156,52 @@ export function scanShellStructure(text) {
     }
     if (c === '>') {
       if (s[i + 1] === '&') {
-        const afterAmp = s[i + 2];
-        if (afterAmp !== undefined && !/[0-9-]/.test(afterAmp)) {
-          let j = i + 2;
-          while (s[j] === ' ' || s[j] === '\t') j += 1;
-          if (s[j] !== undefined && !/[0-9-]/.test(s[j])) hasFileRedirect = true;
-        }
+        let j = i + 2;
+        while (s[j] === ' ' || s[j] === '\t') j += 1;
+        const { word } = readShellWordAt(s, j);
+        if (word.length > 0 && !FD_DUP_WORD_RE.test(word)) hasFileRedirect = true;
         current += '>&';
         i += 1;
         continue;
       }
-      const append = s[i + 1] === '>';
-      let j = append ? i + 2 : i + 1;
+      const twoChar = s[i + 1] === '>' || s[i + 1] === '|';
+      let j = twoChar ? i + 2 : i + 1;
       while (s[j] === ' ' || s[j] === '\t') j += 1;
       if (s[j] !== undefined && s[j] !== '&') hasFileRedirect = true;
-      current += append ? '>>' : '>';
-      if (append) i += 1;
+      current += twoChar ? s.slice(i, i + 2) : '>';
+      if (twoChar) i += 1;
       continue;
     }
     if (c === '$') {
       const next = s[i + 1];
-      if (next === '(' || next === '{' || next === "'" || next === '"' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
+      if (next === '(' || next === '{' || next === '[' || next === "'" || next === '"' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
         hasExpansion = true;
       }
+      current += c;
+      continue;
+    }
+    if (c === '~' && (i === 0 || isWordSeparator(s[i - 1]) || s[i - 1] === '=' || s[i - 1] === ':')) {
+      hasExpansion = true;
       current += c;
       continue;
     }
     if (c === '`' || c === '*' || c === '?') { hasExpansion = true; current += c; continue; }
     if (c === '[' && hasClosingBracket(s, i)) { hasExpansion = true; current += c; continue; }
     if (c === '{' && hasBraceExpansion(s, i)) { hasExpansion = true; current += c; continue; }
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') {
+      let k = i + 2;
+      const stripTabs = s[k] === '-';
+      if (stripTabs) k += 1;
+      while (s[k] === ' ' || s[k] === '\t') k += 1;
+      const { word, nextIndex } = readShellWordAt(s, k);
+      if (word.length > 0) {
+        const quoted = /['"\\]/.test(s.slice(k, nextIndex));
+        pendingHeredocs.push({ delim: word, stripTabs, quoted });
+      }
+      current += '<<';
+      i += 1;
+      continue;
+    }
     if ((c === '&' && s[i + 1] === '&') || (c === '|' && s[i + 1] === '|')) {
       segments.push(current);
       current = '';
@@ -176,6 +211,21 @@ export function scanShellStructure(text) {
     if (c === ';' || c === '&' || c === '|' || c === '\n') {
       segments.push(current);
       current = '';
+      if (c === '\n' && pendingHeredocs.length > 0) {
+        while (pendingHeredocs.length > 0 && i + 1 < s.length) {
+          const { delim, stripTabs, quoted } = pendingHeredocs.shift();
+          while (i + 1 < s.length) {
+            const lineStart = i + 1;
+            const nlIdx = s.indexOf('\n', lineStart);
+            const lineEnd = nlIdx === -1 ? s.length : nlIdx;
+            const rawLine = s.slice(lineStart, lineEnd).replace(/\r$/, '');
+            const checkLine = stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
+            i = nlIdx === -1 ? s.length - 1 : nlIdx;
+            if (checkLine === delim) break;
+            if (!quoted && hasUnquotedHeredocExpansion(rawLine)) hasExpansion = true;
+          }
+        }
+      }
       continue;
     }
     current += c;
@@ -197,8 +247,13 @@ export function tokenizeShellWords(text, { keepEmpty = false } = {}) {
   const words = [];
   let i = 0;
   while (i < s.length) {
-    while (i < s.length && isWordSeparator(s[i])) i += 1;
+    while (i < s.length && isWordSeparator(s[i]) && s[i] !== '(' && s[i] !== ')') i += 1;
     if (i >= s.length) break;
+    if (s[i] === '(' || s[i] === ')') {
+      words.push(s[i]);
+      i += 1;
+      continue;
+    }
     const { word, nextIndex } = readShellWordAt(s, i);
     if (nextIndex === i) { i += 1; continue; }
     if (keepEmpty || word.length > 0) words.push(word);
@@ -232,18 +287,23 @@ export function extractRedirectTargets(text) {
       if (s[i + 1] === '&') {
         let k = i + 2;
         while (s[k] === ' ' || s[k] === '\t') k += 1;
-        if (s[k] === undefined || /[0-9-]/.test(s[k])) { i += 1; continue; }
-        j = k;
-      } else {
-        j = s[i + 1] === '>' ? i + 2 : i + 1;
+        const { word, nextIndex } = readShellWordAt(s, k);
+        if (word.length === 0 || FD_DUP_WORD_RE.test(word)) {
+          i += 1;
+          continue;
+        }
+        targets.push(word);
+        i = Math.max(i + 1, nextIndex - 1);
+        continue;
       }
+      j = (s[i + 1] === '>' || s[i + 1] === '|') ? i + 2 : i + 1;
     }
     if (j === -1) continue;
 
     while (s[j] === ' ' || s[j] === '\t') j += 1;
     const { word, nextIndex } = readShellWordAt(s, j);
     if (word.length > 0) targets.push(word);
-    i = nextIndex - 1;
+    i = Math.max(i, nextIndex - 1);
   }
 
   return targets;

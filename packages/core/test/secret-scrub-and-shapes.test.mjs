@@ -89,4 +89,16 @@ test('secret-shapes detects ADLC manifest/private/signing/admin assignments and 
     assert.ok(masked.includes('[redacted]'), `maskSecretText missed: ${sample}`);
     assert.ok(!masked.includes('supersecretvalue1234'), `maskSecretText leaked value: ${sample}`);
   }
+
+  assert.throws(
+    () => assertPublishableFinding({ file: 'a.mjs', desc: 'leaked', ADLC_MANIFEST_KEY: '12345678' }),
+    /inline credential/i,
+  );
+  assert.throws(
+    () => assertPublishableFinding({ file: 'a.mjs', desc: 'leaked', api_key: 'abcdefgh' }),
+    /inline credential/i,
+  );
+  assert.doesNotThrow(
+    () => assertPublishableFinding({ file: 'a.mjs', desc: 'short value note', token: 'short' }),
+  );
 });

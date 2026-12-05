@@ -75,3 +75,19 @@ test('gitDiff disambiguates ref names that also exist as tracked paths via --', 
   const diff = gitDiff('conflict-ref', dir);
   assert.match(diff, /^\+updated$/m);
 });
+
+test('gitDiff disables ANSI color codes and enforces a/ and b/ prefixes even under color.diff=always and diff.noprefix=true', (t) => {
+  const { dir, git, base } = setupRepo(t, 'git-diff-color-prefix-', {
+    'src/app.mjs': 'export const token = "old";\n',
+  });
+  git('config', 'color.diff', 'always');
+  git('config', 'diff.noprefix', 'true');
+  git('config', 'diff.mnemonicPrefix', 'true');
+  writeFileSync(join(dir, 'src/app.mjs'), 'export const token = "new";\n');
+
+  const diff = gitDiff(base, dir);
+  assert.equal(diff.includes('\x1b['), false, 'gitDiff output must not include ANSI escape sequences');
+  assert.match(diff, /^--- a\/src\/app\.mjs$/m);
+  assert.match(diff, /^\+\+\+ b\/src\/app\.mjs$/m);
+  assert.match(diff, /^\+export const token = "new";$/m);
+});

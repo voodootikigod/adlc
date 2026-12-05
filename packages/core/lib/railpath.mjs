@@ -75,7 +75,24 @@ export function resolveRailPath(filePath, root) {
 }
 
 function normalizeRailInput(p) {
-  return String(p ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  const raw = String(p ?? '').trim().replace(/\\/g, '/');
+  if (!raw) return '';
+  const absolute = raw.startsWith('/');
+  const stack = [];
+  for (const seg of raw.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      } else if (!absolute) {
+        stack.push('..');
+      }
+      continue;
+    }
+    stack.push(seg);
+  }
+  const joined = stack.join('/');
+  return absolute ? `/${joined}` : joined;
 }
 
 function isOutsideRootPath(rel) {

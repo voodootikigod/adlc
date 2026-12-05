@@ -56,3 +56,19 @@ test('isAncestorDirOfRail handles Windows separators, leading ./, empty/invalid 
   assert.equal(isAncestorDirOfRail('/etc/passwd', 'src/auth/login.mjs'), false);
   assert.equal(isAncestorDirOfRail('..', 'src/auth/login.mjs'), false);
 });
+
+test('isRailMatch normalizes repeated ./, duplicate //, internal /./, and non-escaping .. while preserving outside-root rejection', () => {
+  for (const target of [
+    '././src/frozen.mjs',
+    'src//frozen.mjs',
+    'src/./frozen.mjs',
+    'src/../src/frozen.mjs',
+    './/src/sub/../frozen.mjs',
+    'src\\..\\src\\frozen.mjs',
+  ]) {
+    assert.equal(isRailMatch('src/frozen.mjs', target), true, `expected direct match for ${target}`);
+  }
+  assert.equal(isRailMatch('src/frozen.mjs', 'src/../../outside.mjs'), false);
+  assert.equal(isRailMatch('src/frozen.mjs', '../src/frozen.mjs'), false);
+  assert.equal(isAncestorDirOfRail('././src//sub/..', 'src/frozen.mjs'), true);
+});

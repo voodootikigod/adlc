@@ -3,20 +3,19 @@
 // so multi-family routers and provider aliases map identically everywhere.
 
 const AMBIGUOUS_ROUTERS = new Set(['agy', 'antigravity', 'jetski']);
+const INVISIBLE_CHARS_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
 
-function matchFamilySegment(spaced, folded) {
+function cleanModelText(raw) {
+  return raw.normalize('NFKC').replace(INVISIBLE_CHARS_RE, '').trim().toLowerCase();
+}
+
+function matchConcreteFamilySegment(spaced, folded) {
   if (
     /^(?:claude|anthropic)(?:$|[\s._/:0-9-])/.test(spaced) ||
-    /^(?:claude(?:opus|sonnet|haiku)|(?:claude|anthropic)(?:$|[-._/:0-9]))/.test(folded) ||
+    /^(?:claude(?:opus|sonnet|haiku)|claude|anthropic)(?:$|[-._/:0-9])/.test(folded) ||
     /^(?:opus|sonnet|haiku)(?:$|[\s._/:0-9-])/.test(spaced)
   ) {
     return 'anthropic';
-  }
-  if (
-    /^(?:gemini|gemma|google|vertex(?:ai)?)(?:$|[\s._/:0-9-])/.test(spaced) ||
-    /^(?:gemini(?:pro|flash|ultra|nano)|(?:gemini|gemma|google|vertex(?:ai)?)(?:$|[-._/:0-9]))/.test(folded)
-  ) {
-    return 'google';
   }
   if (
     /^(?:openai|chatgpt|codex|gpt|o1|o3|o4)(?:$|[\s._/:0-9-])/.test(spaced) ||
@@ -24,35 +23,56 @@ function matchFamilySegment(spaced, folded) {
   ) {
     return 'openai';
   }
+  if (
+    /^(?:gemini|gemma)(?:$|[\s._/:0-9-])/.test(spaced) ||
+    /^(?:gemini(?:pro|flash|ultra|nano)|gemini|gemma)(?:$|[-._/:0-9])/.test(folded)
+  ) {
+    return 'google';
+  }
+  return '';
+}
+
+function matchHostVendorSegment(spaced, folded) {
+  if (
+    /^(?:google|vertex(?:ai)?)(?:$|[\s._/:0-9-])/.test(spaced) ||
+    /^(?:google|vertex(?:ai)?)(?:$|[-._/:0-9])/.test(folded)
+  ) {
+    return 'google';
+  }
   return '';
 }
 
 /**
  * Infer the canonical vendor provider family from a model or provider slug.
- * Normalizes via NFKC and lowercase while preserving whitespace word boundaries
- * before checking boundary-sensitive prefixes and nested router slashes.
+ * Normalizes via NFKC, strips zero-width format characters, and inspects
+ * slash-delimited segments right-to-left so concrete model families override
+ * multi-model cloud hosting prefixes such as `vertex/` or `google-vertex/`.
  *
  * @param {unknown} modelId
  * @returns {'anthropic' | 'google' | 'openai' | ''}
  */
 export function inferModelProviderFamily(modelId) {
   if (typeof modelId !== 'string') return '';
-  const nfkc = modelId.normalize('NFKC').trim().toLowerCase();
-  if (!nfkc) return '';
-  const spaced = nfkc.replace(/\s+/g, ' ');
-  const folded = nfkc.replace(/\s+/g, '');
-  const direct = matchFamilySegment(spaced, folded);
-  if (direct) return direct;
+  const cleaned = cleanModelText(modelId);
+  if (!cleaned) return '';
+  const spaced = cleaned.replace(/\s+/g, ' ');
+  const folded = cleaned.replace(/\s+/g, '');
 
   if (spaced.includes('/')) {
-    const parts = spaced.split('/').filter(Boolean);
+    const parts = spaced.split('/').map((p) => p.trim()).filter(Boolean);
     for (let i = parts.length - 1; i >= 0; i -= 1) {
-      const seg = parts[i].trim();
-      const fam = matchFamilySegment(seg, seg.replace(/\s+/g, ''));
+      const seg = parts[i];
+      const fam = matchConcreteFamilySegment(seg, seg.replace(/\s+/g, ''));
+      if (fam) return fam;
+    }
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const seg = parts[i];
+      const fam = matchHostVendorSegment(seg, seg.replace(/\s+/g, ''));
       if (fam) return fam;
     }
   }
-  return '';
+
+  return matchConcreteFamilySegment(spaced, folded) || matchHostVendorSegment(spaced, folded);
 }
 
 /**
@@ -60,9 +80,10 @@ export function inferModelProviderFamily(modelId) {
  * family ('anthropic' | 'openai' | 'google'), or '' when unknown/ambiguous.
  *
  * - Bare or unknown-model multi-family routers (`agy`, `antigravity`, `jetski`)
- *   ALWAYS fail closed to '' even when `allowUnknown: true`.
+ *   across `:`, `/`, and whitespace-separated forms ALWAYS fail closed to ''
+ *   even when `allowUnknown: true`.
  * - When `allowUnknown: true`, non-ambiguous unknown concrete providers return
- *   their NFKC-folded, whitespace-stripped lowercase string for distinctness checks.
+ *   their NFKC-folded, invisible-stripped, whitespace-stripped lowercase string.
  *
  * @param {unknown} provider
  * @param {{ model?: unknown; allowUnknown?: boolean }} [options]
@@ -70,21 +91,30 @@ export function inferModelProviderFamily(modelId) {
  */
 export function normalizeProviderFamily(provider, { model, allowUnknown = false } = {}) {
   if (typeof provider !== 'string') return '';
-  const nfkc = provider.normalize('NFKC').trim().toLowerCase();
-  if (!nfkc) return '';
+  const cleaned = cleanModelText(provider);
+  if (!cleaned) return '';
 
-  const routerMatch = /^(agy|antigravity|jetski)\s*:(.*)$/.exec(nfkc);
-  if (routerMatch) {
-    const embeddedModel = routerMatch[2].trim();
-    return inferModelProviderFamily(embeddedModel || model);
+  const delimIdx = cleaned.search(/[:/]/);
+  if (delimIdx !== -1) {
+    const prefixFolded = cleaned.slice(0, delimIdx).replace(/\s+/g, '');
+    if (AMBIGUOUS_ROUTERS.has(prefixFolded)) {
+      const embeddedModel = cleaned.slice(delimIdx + 1).trim();
+      return inferModelProviderFamily(embeddedModel || model);
+    }
   }
 
-  const folded = nfkc.replace(/\s+/g, '');
+  const folded = cleaned.replace(/\s+/g, '');
   if (AMBIGUOUS_ROUTERS.has(folded)) {
     return inferModelProviderFamily(model);
   }
 
-  const fromProvider = inferModelProviderFamily(provider);
+  const spaceRouterMatch = /^(agy|antigravity|jetski)\s+(.+)$/.exec(cleaned);
+  if (spaceRouterMatch) {
+    const embeddedModel = spaceRouterMatch[2].trim();
+    return inferModelProviderFamily(embeddedModel || model);
+  }
+
+  const fromProvider = inferModelProviderFamily(cleaned);
   if (fromProvider) return fromProvider;
 
   if (typeof model === 'string' && model.trim() !== '') {

@@ -72,9 +72,17 @@ test('parseTrustRootsJson parses and freezes valid payloads and rejects malforme
     { ...base, immutableDefaults: ['bad space'] },
     { ...base, immutableDefaults: [123] },
     { ...base, immutableDefaults: ['CODEOWNERS', 'CODEOWNERS'] },
+    { ...base, extraUnknownCategory: ['a.txt'] },
+    Object.create(base),
   ]) {
     assert.throws(() => parseTrustRootsJson(bad));
   }
+
+  const protoJson = `{"__proto__":{"polluted":true},${RAW_JSON.trim().slice(1)}`;
+  assert.throws(() => parseTrustRootsJson(protoJson), /__proto__|unknown/);
+
+  const nullProto = Object.assign(Object.create(null), base);
+  assert.deepEqual(parseTrustRootsJson(nullProto), TRUST_ROOTS);
 });
 
 test('TICKET_TRUST_ROOT_RAILS and MANIFEST_TRUST_ROOT_RAILS cover ticket store, admin pubkey, config, gitattributes, and manifest ledgers', () => {

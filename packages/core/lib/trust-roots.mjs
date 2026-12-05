@@ -186,6 +186,8 @@ function validateTrustRootEntry(entry, category) {
  * Parse and validate a `trust-roots.json` payload (string or plain object),
  * returning a deeply frozen trust-root map with all required categories.
  */
+const TRUST_ROOT_CATEGORY_SET = new Set(TRUST_ROOT_CATEGORIES);
+
 export function parseTrustRootsJson(rawJson) {
   let parsed;
   if (typeof rawJson === 'string') {
@@ -198,9 +200,24 @@ export function parseTrustRootsJson(rawJson) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('trust-roots JSON root must be a plain object');
   }
+  const proto = Object.getPrototypeOf(parsed);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new Error('trust-roots JSON root must be a plain object');
+  }
+  if (Object.prototype.hasOwnProperty.call(parsed, '__proto__')) {
+    throw new Error('trust-roots JSON root must not contain __proto__');
+  }
+  for (const key of Object.keys(parsed)) {
+    if (!TRUST_ROOT_CATEGORY_SET.has(key)) {
+      throw new Error(`unknown trust-roots category: ${key}`);
+    }
+  }
 
   const out = {};
   for (const category of TRUST_ROOT_CATEGORIES) {
+    if (!Object.prototype.hasOwnProperty.call(parsed, category)) {
+      throw new Error(`trust-roots category ${category} must be a non-empty array`);
+    }
     const list = parsed[category];
     if (!Array.isArray(list) || list.length === 0) {
       throw new Error(`trust-roots category ${category} must be a non-empty array`);

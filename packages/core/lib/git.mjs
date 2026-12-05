@@ -77,7 +77,12 @@ export function isGitRepo(cwd = process.cwd()) {
 // `.gitattributes` (`-diff`, `binary`, `diff=<driver>`) or git config
 // (`diff.external`, `textconv`) so downstream diff parsers always see
 // the actual textual hunks.
-const FORCE_TEXTUAL_DIFF = ['--text', '--no-ext-diff', '--no-textconv'];
+const FORCE_TEXTUAL_DIFF = ['--text', '--no-ext-diff', '--no-textconv', '--no-color'];
+const FORCE_TEXTUAL_DIFF_CONFIG = [
+  '-c', 'core.quotepath=false',
+  '-c', 'diff.noprefix=false',
+  '-c', 'diff.mnemonicPrefix=false',
+];
 
 export function gitDiff(base = 'HEAD', cwd = process.cwd()) {
   // -c core.quotepath=false stops git octal-escaping non-ASCII BYTES in the patch
@@ -90,7 +95,7 @@ export function gitDiff(base = 'HEAD', cwd = process.cwd()) {
   // splits raw -z bytes and FAILS CLOSED on any path it cannot decode faithfully
   // (#249) — so that set is trustworthy where these header paths are not. Marker
   // and content detection match on line bodies, not header paths.
-  return git(['-c', 'core.quotepath=false', 'diff', ...FORCE_TEXTUAL_DIFF, base, '--'], { cwd });
+  return git([...FORCE_TEXTUAL_DIFF_CONFIG, 'diff', ...FORCE_TEXTUAL_DIFF, base, '--'], { cwd });
 }
 
 /** True if `ref` resolves to a commit in this repo. */

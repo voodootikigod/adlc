@@ -66,9 +66,11 @@ const ZERO_VALUE_RE = /^-?0+$/;
  * while preserving exact line length so indices address the original line.
  */
 export function maskTuningAssignments(line, ctx) {
-  const scan = ctx ?? scanJsLexemes(line);
-  const codeMask = scan.codeMask;
-  const commentFreeMask = scan.commentFreeMask;
+  const hasCodeMask = typeof ctx?.codeMask === 'string';
+  const hasCommentFreeMask = typeof ctx?.commentFreeMask === 'string';
+  const scan = hasCodeMask && hasCommentFreeMask ? null : scanJsLexemes(line);
+  const codeMask = hasCodeMask ? ctx.codeMask : scan.codeMask;
+  const commentFreeMask = hasCommentFreeMask ? ctx.commentFreeMask : scan.commentFreeMask;
   const chars = [...codeMask];
 
   for (const m of commentFreeMask.matchAll(ASSIGNMENT_RE)) {

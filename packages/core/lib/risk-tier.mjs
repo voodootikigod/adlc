@@ -36,7 +36,7 @@ export const RISK_TIER_PATTERNS = Object.freeze({
 });
 
 export function matchRiskTier(path) {
-  const norm = String(path).split('\\').join('/');
+  const norm = normalizeRelPath(path);
   for (const [tier, patterns] of Object.entries(RISK_TIER_PATTERNS)) {
     for (const pattern of patterns) {
       if (globMatch(pattern, norm)) return { tier, pattern };
@@ -68,23 +68,48 @@ function isPlainRecord(val) {
 }
 
 function normalizeRelPath(p) {
-  return String(p ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  return String(p ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/{2,}/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/\.(?=\/|$)/g, '')
+    .replace(/\/+$/, '');
+}
+
+function extractDataFileList(filesVal) {
+  if (Array.isArray(filesVal)) {
+    return filesVal.filter((f) => typeof f === 'string' && f.trim() !== '');
+  }
+  if (isPlainRecord(filesVal)) {
+    return Object.keys(filesVal);
+  }
+  return null;
 }
 
 function filesOverlapOrUnscoped(entry, matches) {
+  const gatedPaths = new Set(matches.map((m) => normalizeRelPath(m.path)));
+  const dataObj = isPlainRecord(entry?.data) ? entry.data : null;
+  if (dataObj && hasOwn(dataObj, 'files')) {
+    const dataFiles = extractDataFileList(dataObj.files);
+    if (!dataFiles || dataFiles.length === 0) return false;
+    if (!dataFiles.some((p) => gatedPaths.has(normalizeRelPath(p)))) return false;
+  }
   const files = entry && entry.files;
   if (files === undefined || files === null) return true;
   if (!isPlainRecord(files)) return false;
   const recorded = Object.keys(files);
   if (recorded.length === 0) return true;
-  const gatedPaths = new Set(matches.map((m) => normalizeRelPath(m.path)));
   return recorded.some((p) => gatedPaths.has(normalizeRelPath(p)));
 }
 
 function entryIsScoped(entry) {
   const hasTicket = typeof entry?.ticket === 'string' && entry.ticket.trim() !== '';
   const hasFiles = isPlainRecord(entry?.files) && Object.keys(entry.files).length > 0;
-  return hasTicket || hasFiles;
+  const dataObj = isPlainRecord(entry?.data) ? entry.data : null;
+  const dataFiles = dataObj && hasOwn(dataObj, 'files') ? extractDataFileList(dataObj.files) : null;
+  const hasDataFiles = Array.isArray(dataFiles) && dataFiles.length > 0;
+  return hasTicket || hasFiles || hasDataFiles;
 }
 
 function entryMatchesScope(entry, ticketId, matches) {
@@ -162,7 +187,8 @@ export function decideAdversarialReviewNotice({
 
   let approved = false;
   let revoked = false;
-  let revokedRevision = '';
+  let revokedUnscoped = false;
+  const revokedRevisions = new Set();
 
   for (const entry of manifestEntries ?? []) {
     if (!entryMatchesScope(entry, ticketId, matches)) continue;
@@ -170,20 +196,21 @@ export function decideAdversarialReviewNotice({
     if (kind === 'revoked') {
       revoked = true;
       approved = false;
-      revokedRevision = entryRevision(entry);
+      const rev = entryRevision(entry);
+      if (rev !== '') revokedRevisions.add(rev);
+      else revokedUnscoped = true;
     } else if (kind === 'explicit-approve') {
+      const nextRev = entryRevision(entry);
+      if (nextRev !== '' && revokedRevisions.has(nextRev)) continue;
       if (!revoked) {
         approved = true;
-      } else {
-        const nextRev = entryRevision(entry);
-        if (nextRev !== '' && nextRev !== revokedRevision) {
-          revoked = false;
-          approved = true;
-          revokedRevision = '';
-        }
+      } else if (nextRev !== '' && !revokedRevisions.has(nextRev)) {
+        revoked = false;
+        revokedUnscoped = false;
+        approved = true;
       }
     } else if (kind === 'legacy-approve') {
-      if (!revoked) approved = true;
+      if (!revoked && !revokedUnscoped) approved = true;
     }
   }
 

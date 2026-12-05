@@ -21,10 +21,14 @@ export function normalizeCliAnthropicUsage(u) {
   };
 }
 
+const MAX_TIMER_MS = 2_147_483_647;
+
 export function sanitizeProviderEnv(envSource = process.env) {
   const env = {};
   for (const [k, v] of Object.entries(envSource ?? {})) {
     if (
+      k === '__adlcCliSpawn' ||
+      typeof v !== 'string' ||
       k === 'ADLC_MANIFEST_KEY' ||
       k === 'ADLC_MANIFEST_PRIVATE_KEY' ||
       k === 'ADLC_SIGNING_KEY' ||
@@ -41,14 +45,18 @@ export function sanitizeProviderEnv(envSource = process.env) {
 
 function runCliCommand(bin, args, input, opts = {}) {
   const envSource = opts.env ?? process.env;
-  const isTest = envSource.NODE_ENV === 'test' || process.env.NODE_ENV === 'test';
+  const effectiveNodeEnv = Object.prototype.hasOwnProperty.call(envSource, 'NODE_ENV')
+    ? envSource.NODE_ENV
+    : process.env.NODE_ENV;
+  const isTest = effectiveNodeEnv === 'test';
   const spawnFn = isTest && typeof envSource.__adlcCliSpawn === 'function'
     ? envSource.__adlcCliSpawn
     : spawn;
 
   const env = sanitizeProviderEnv(envSource);
 
-  const timeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 120_000;
+  const rawTimeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 120_000;
+  const timeoutMs = Math.min(rawTimeoutMs, MAX_TIMER_MS);
   const isolatedCwd = mkdtempSync(join(tmpdir(), 'adlc-cli-cwd-'));
   const cleanupCwd = () => {
     try {

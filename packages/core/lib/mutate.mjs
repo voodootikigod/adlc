@@ -56,7 +56,7 @@ function splitMaskedArrayItems(line, codeMask, innerStart, innerEnd) {
   return items;
 }
 
-const TERNARY_HEAD_RE = /^(.*?)(\?(?!\.)\s*)([^?:{}]+?)(\s*:\s*)/;
+const TERNARY_HEAD_RE = /^(.*?)((?<!\?)\?(?![.?])\s*)([^?:{}]+?)(\s*:\s*)/;
 
 function findTernaryEnd(rest) {
   let depth = 0;
@@ -91,11 +91,13 @@ function parseTernary(line, ctx) {
   const trailingRaw = line.slice(falseStart + end);
   if (/[?:{}]/.test(whenFalseMasked)) return null;
   if (!/^;?\s*$/.test(trailingMasked) || !/^;?\s*$/.test(trailingRaw)) return null;
+  const trimmedFalseEnd = whenFalseMasked.trimEnd().length;
+  if (!/^\s*$/.test(line.slice(falseStart + trimmedFalseEnd, falseStart + end))) return null;
   const suffix = trailingRaw.includes(';') ? ';' : '';
   return {
     prefix: line.slice(0, prefixEnd),
     whenTrue: line.slice(trueStart, trueEnd),
-    whenFalse: line.slice(falseStart, falseStart + end),
+    whenFalse: line.slice(falseStart, falseStart + trimmedFalseEnd),
     suffix,
   };
 }

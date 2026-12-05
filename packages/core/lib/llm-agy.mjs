@@ -32,10 +32,14 @@ export function agySend({ apiKey, model, system, prompt, timeoutMs }, env = proc
   const args = ['--print', '--print-timeout', timeoutSpec, '--model', model];
   if (env.ADLC_AGY_SANDBOX === '1') args.push('--sandbox');
   const input = system ? `${system}\n\n---\n\n${prompt}` : prompt;
-  const hostTimeoutMs = (typeof timeoutMs === 'number' && timeoutMs > 0)
+  const rawHostTimeoutMs = (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0)
     ? timeoutMs
     : parseAgyTimeoutMs(timeoutSpec) + 5_000;
-  const isTest = env?.NODE_ENV === 'test' || process.env.NODE_ENV === 'test';
+  const hostTimeoutMs = Math.min(rawHostTimeoutMs, 2_147_483_647);
+  const effectiveNodeEnv = (env && Object.prototype.hasOwnProperty.call(env, 'NODE_ENV'))
+    ? env.NODE_ENV
+    : process.env.NODE_ENV;
+  const isTest = effectiveNodeEnv === 'test';
   const spawnFn = isTest && typeof env?.__adlcCliSpawn === 'function'
     ? env.__adlcCliSpawn
     : spawn;

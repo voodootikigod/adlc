@@ -6,8 +6,7 @@
 const REGEX_PRECEDING_KEYWORDS = new Set([
   'return', 'case', 'throw', 'typeof', 'void', 'delete',
   'in', 'of', 'instanceof', 'yield', 'await', 'new',
-  'else', 'do', 'default', 'export', 'import', 'from',
-  'as', 'extends', 'async', 'static', 'get', 'set', 'satisfies',
+  'else', 'do', 'default',
 ]);
 const CONTROL_FLOW_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
 
@@ -322,6 +321,7 @@ export function scanJsLexemes(source) {
   }
 
   flushCode(len);
+  if (templateBraceStack.length > 0) unterminated = true;
   const codeMask = codeParts.join('');
   const commentFreeMask = commentFreeParts.join('');
   return {

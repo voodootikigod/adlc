@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decideAdversarialReviewNotice } from '../lib/risk-tier.mjs';
+import { decideAdversarialReviewNotice, matchRiskTier } from '../lib/risk-tier.mjs';
 
 const GATED = ['src/auth/login.mjs'];
 
@@ -153,6 +153,71 @@ test('rejects array files maps, normalizes ./ and backslashes, and honors requir
       manifestEntries: [
         { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve' } },
         { gate: 'adversarial-review', ticket: 'T2', data: { verdict: 'needs-attention' } },
+      ],
+    }).needed,
+    false,
+  );
+});
+
+test('data.files empty/unrelated payloads never satisfy while overlapping data.files satisfy', () => {
+  for (const entry of [
+    { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', files: [] } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', files: {} } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', files: ['src/unrelated.mjs'] } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', files: 'src/auth/login.mjs' } },
+  ]) {
+    assert.equal(
+      decideAdversarialReviewNotice({
+        changedPaths: GATED,
+        ticketId: 'T1',
+        manifestEntries: [entry],
+      }).needed,
+      true,
+      `expected needed=true for ${JSON.stringify(entry)}`,
+    );
+  }
+
+  for (const entry of [
+    { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', files: ['././src//auth/./login.mjs'] } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', files: { 'src/auth/login.mjs': 'sha' } } },
+    { gate: 'adversarial-review', data: { verdict: 'approve', files: ['src/auth/login.mjs'] } },
+  ]) {
+    assert.equal(
+      decideAdversarialReviewNotice({
+        changedPaths: ['././src//auth/login.mjs'],
+        ticketId: 'T1',
+        manifestEntries: [entry],
+      }).needed,
+      false,
+      `expected needed=false for ${JSON.stringify(entry)}`,
+    );
+  }
+
+  assert.equal(matchRiskTier('././src//auth/./login.mjs')?.tier, 'auth-trust-boundary');
+});
+
+test('multi-revision revocations prevent replaying an earlier revoked revision', () => {
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'r1' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'r2' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r1' } },
+      ],
+    }).needed,
+    true,
+  );
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'r1' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'r2' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r3' } },
       ],
     }).needed,
     false,

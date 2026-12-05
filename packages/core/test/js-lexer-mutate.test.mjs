@@ -220,3 +220,35 @@ test('array-literal-shrink, ternary-swap, null-return, and object-arg-key-drop r
   const mStruct = generateMutants(structTpl, { includeStructural: true });
   assert.ok(mStruct.every((m) => m.line === 4), `expected no mutations inside template: ${JSON.stringify(mStruct)}`);
 });
+
+test('contextual identifiers divide cleanly without false regexes, unterminated template interpolation flags EOF, ternary-swap rejects ?? and trailing comments, and off-by-one accepts partial ctx', () => {
+  for (const divSrc of [
+    'const pct = get / total; // a < b',
+    'const ratio = get / total + count / limit;',
+    'const avg = set / count; // true',
+    'const r = from / to; // [1, 2]',
+    'const x = as / y; // a < b',
+  ]) {
+    const scan = scanJsLexemes(divSrc);
+    assert.equal(scan.spans.some((s) => s.kind === 'regex'), false, `unexpected regex in: ${divSrc}`);
+    const mutants = generateMutants(divSrc);
+    assert.ok(
+      mutants.every((m) => !m.mutated.includes('// a >= b') && !m.mutated.includes('// false')),
+      `must not mutate comment in: ${divSrc}`,
+    );
+  }
+
+  assert.equal(scanJsLexemes('const t = `unterminated ${a < b').unterminated, true);
+
+  const ternOp = OPERATORS.find((o) => o.name === 'ternary-swap');
+  assert.equal(ternOp.apply('const x = cond ? a : b // comment'), null);
+  assert.equal(ternOp.apply('const x = cond ? a : b /* comment */'), null);
+  assert.equal(ternOp.apply('case a ?? b: break;'), null);
+  assert.equal(ternOp.apply('const x = a?.b ? c : d;'), 'const x = a?.b ? d : c;');
+
+  const offOp = OPERATORS.find((o) => o.name === 'off-by-one');
+  const fullScan = scanJsLexemes('const limit = 3;');
+  assert.equal(offOp.apply('const limit = 3;', { codeMask: fullScan.codeMask }), 'const limit = 4;');
+  assert.equal(offOp.apply('const limit = 3;', { commentFreeMask: fullScan.commentFreeMask }), 'const limit = 4;');
+  assert.equal(offOp.apply('const limit = 3;', {}), 'const limit = 4;');
+});

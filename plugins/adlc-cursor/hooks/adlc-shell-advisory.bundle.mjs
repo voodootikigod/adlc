@@ -54,10 +54,11 @@ function normalizeCliAnthropicUsage(u) {
     cachedTokens: Number((u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cachedTokens ?? 0))
   };
 }
+var MAX_TIMER_MS = 2147483647;
 function sanitizeProviderEnv(envSource = process.env) {
   const env = {};
   for (const [k, v] of Object.entries(envSource ?? {})) {
-    if (k === "ADLC_MANIFEST_KEY" || k === "ADLC_MANIFEST_PRIVATE_KEY" || k === "ADLC_SIGNING_KEY" || k.startsWith("ADLC_ADMIN_")) {
+    if (k === "__adlcCliSpawn" || typeof v !== "string" || k === "ADLC_MANIFEST_KEY" || k === "ADLC_MANIFEST_PRIVATE_KEY" || k === "ADLC_SIGNING_KEY" || k.startsWith("ADLC_ADMIN_")) {
       continue;
     }
     env[k] = v;
@@ -68,10 +69,12 @@ function sanitizeProviderEnv(envSource = process.env) {
 }
 function runCliCommand(bin, args, input, opts = {}) {
   const envSource = opts.env ?? process.env;
-  const isTest = envSource.NODE_ENV === "test" || process.env.NODE_ENV === "test";
+  const effectiveNodeEnv = Object.prototype.hasOwnProperty.call(envSource, "NODE_ENV") ? envSource.NODE_ENV : process.env.NODE_ENV;
+  const isTest = effectiveNodeEnv === "test";
   const spawnFn = isTest && typeof envSource.__adlcCliSpawn === "function" ? envSource.__adlcCliSpawn : spawn;
   const env = sanitizeProviderEnv(envSource);
-  const timeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 12e4;
+  const rawTimeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 12e4;
+  const timeoutMs = Math.min(rawTimeoutMs, MAX_TIMER_MS);
   const isolatedCwd = mkdtempSync(join(tmpdir(), "adlc-cli-cwd-"));
   const cleanupCwd = () => {
     try {
@@ -198,8 +201,10 @@ function agySend({ apiKey, model, system, prompt, timeoutMs }, env = process.env
 ---
 
 ${prompt}` : prompt;
-  const hostTimeoutMs = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : parseAgyTimeoutMs(timeoutSpec) + 5e3;
-  const isTest = env?.NODE_ENV === "test" || process.env.NODE_ENV === "test";
+  const rawHostTimeoutMs = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : parseAgyTimeoutMs(timeoutSpec) + 5e3;
+  const hostTimeoutMs = Math.min(rawHostTimeoutMs, 2147483647);
+  const effectiveNodeEnv = env && Object.prototype.hasOwnProperty.call(env, "NODE_ENV") ? env.NODE_ENV : process.env.NODE_ENV;
+  const isTest = effectiveNodeEnv === "test";
   const spawnFn = isTest && typeof env?.__adlcCliSpawn === "function" ? env.__adlcCliSpawn : spawn2;
   return new Promise((resolve8, reject) => {
     let p;
@@ -554,6 +559,7 @@ var TRUST_ROOTS = Object.freeze({
     "packages/fleet/bin/ticket-sync.mjs"
   ])
 });
+var TRUST_ROOT_CATEGORY_SET = new Set(TRUST_ROOT_CATEGORIES);
 
 // packages/tickets/lib/canonical.mjs
 import { createHash } from "node:crypto";
@@ -797,7 +803,7 @@ function storeHash(tickets) {
 }
 
 // packages/core/lib/secret-shapes.mjs
-var INLINE_ASSIGNMENT = /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b\s*[:=]\s*)\S{8,}/i;
+var INLINE_ASSIGNMENT = /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b["']?\s*[:=]\s*["']?)[^\s"']{8,}/i;
 var SECRET_PATTERNS = [
   [/\bAKIA[0-9A-Z]{16}\b/, "an AWS access key id"],
   [/\bASIA[0-9A-Z]{16}\b/, "an AWS temporary access key id"],
@@ -830,17 +836,7 @@ var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
   "new",
   "else",
   "do",
-  "default",
-  "export",
-  "import",
-  "from",
-  "as",
-  "extends",
-  "async",
-  "static",
-  "get",
-  "set",
-  "satisfies"
+  "default"
 ]);
 var CONTROL_FLOW_PAREN_KEYWORDS = /* @__PURE__ */ new Set(["if", "while", "for", "with"]);
 function blankPreservingNewlines(text) {
@@ -1196,6 +1192,7 @@ function scanJsLexemes(source) {
     i += 1;
   }
   flushCode(len);
+  if (templateBraceStack.length > 0) unterminated = true;
   const codeMask = codeParts.join("");
   const commentFreeMask = commentFreeParts.join("");
   return {
