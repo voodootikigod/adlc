@@ -461,30 +461,125 @@ function classifyRiskTier(paths) {
   }
   return { gated: matches.length > 0, matches };
 }
+var REVOKING_STATUSES = /* @__PURE__ */ new Set([
+  "fail",
+  "failed",
+  "error",
+  "blocked",
+  "reject",
+  "rejected",
+  "needs-attention",
+  "revoked",
+  "no-ship",
+  "deny",
+  "denied"
+]);
+function hasOwn(obj, key) {
+  return Boolean(obj && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, key));
+}
+function isPlainRecord(val) {
+  return Boolean(val && typeof val === "object" && !Array.isArray(val));
+}
+function normalizeRelPath(p) {
+  return String(p ?? "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+}
 function filesOverlapOrUnscoped(entry, matches) {
   const files = entry && entry.files;
-  if (!files || typeof files !== "object") return true;
+  if (files === void 0 || files === null) return true;
+  if (!isPlainRecord(files)) return false;
   const recorded = Object.keys(files);
   if (recorded.length === 0) return true;
-  const gatedPaths = new Set(matches.map((m) => m.path));
-  return recorded.some((p) => gatedPaths.has(p));
-}
-function hasApprovingVerdict(entry) {
-  const verdict = entry && entry.data && typeof entry.data === "object" && Object.prototype.hasOwnProperty.call(entry.data, "verdict") ? entry.data.verdict : entry && Object.prototype.hasOwnProperty.call(entry, "verdict") ? entry.verdict : void 0;
-  return verdict === void 0 || verdict === "approve";
+  const gatedPaths = new Set(matches.map((m) => normalizeRelPath(m.path)));
+  return recorded.some((p) => gatedPaths.has(normalizeRelPath(p)));
 }
 function entryIsScoped(entry) {
   const hasTicket = typeof entry?.ticket === "string" && entry.ticket.trim() !== "";
-  const hasFiles = Boolean(entry?.files && typeof entry.files === "object" && Object.keys(entry.files).length > 0);
+  const hasFiles = isPlainRecord(entry?.files) && Object.keys(entry.files).length > 0;
   return hasTicket || hasFiles;
 }
-function decideAdversarialReviewNotice({ changedPaths = [], manifestEntries = [], ticketId = null } = {}) {
+function entryMatchesScope(entry, ticketId, matches) {
+  if (!entry || typeof entry !== "object" || entry.gate !== "adversarial-review") return false;
+  if (!entryIsScoped(entry)) return false;
+  const activeTicket = typeof ticketId === "string" ? ticketId.trim() : "";
+  const entryTicket = typeof entry.ticket === "string" ? entry.ticket.trim() : "";
+  if (activeTicket && entryTicket && entryTicket !== activeTicket) return false;
+  return filesOverlapOrUnscoped(entry, matches);
+}
+function hasRevokingSignal(obj) {
+  if (!isPlainRecord(obj)) return false;
+  if (hasOwn(obj, "verdict") && obj.verdict !== "approve") return true;
+  if (obj.pass === false || obj.passed === false || obj.ok === false) return true;
+  if (obj.revoked === true || obj.blocked === true) return true;
+  if (typeof obj.status === "string" && REVOKING_STATUSES.has(obj.status.trim().toLowerCase())) {
+    return true;
+  }
+  return false;
+}
+function hasExplicitApprovalSignal(obj) {
+  if (!isPlainRecord(obj)) return false;
+  if (obj.verdict === "approve") return true;
+  if (obj.pass === true || obj.passed === true || obj.ok === true) return true;
+  return false;
+}
+function classifyEntryVerdict(entry, { requireExplicitVerdict = false } = {}) {
+  const hasDataProp = hasOwn(entry, "data") && entry.data !== void 0;
+  const dataObj = isPlainRecord(entry.data) ? entry.data : null;
+  if (hasRevokingSignal(dataObj) || hasRevokingSignal(entry)) return "revoked";
+  if (hasDataProp && !dataObj) {
+    if (entry.data === false) return "revoked";
+    if (typeof entry.data === "string" && REVOKING_STATUSES.has(entry.data.trim().toLowerCase())) {
+      return "revoked";
+    }
+    return "unapproved";
+  }
+  if (hasExplicitApprovalSignal(dataObj) || hasExplicitApprovalSignal(entry)) {
+    return "explicit-approve";
+  }
+  if (hasDataProp) return "unapproved";
+  if (hasOwn(entry, "pass") || hasOwn(entry, "passed") || hasOwn(entry, "ok") || hasOwn(entry, "status") || hasOwn(entry, "revoked") || hasOwn(entry, "blocked")) {
+    return "unapproved";
+  }
+  return requireExplicitVerdict ? "unapproved" : "legacy-approve";
+}
+function entryRevision(entry) {
+  const dataRev = isPlainRecord(entry?.data) && typeof entry.data.revision === "string" ? entry.data.revision.trim() : "";
+  if (dataRev) return dataRev;
+  return typeof entry?.revision === "string" ? entry.revision.trim() : "";
+}
+function decideAdversarialReviewNotice({
+  changedPaths = [],
+  manifestEntries = [],
+  ticketId = null,
+  requireExplicitVerdict = false
+} = {}) {
   const { gated, matches } = classifyRiskTier(changedPaths);
   if (!gated) return { needed: false, matches: [] };
-  const hasRecord = (manifestEntries ?? []).some(
-    (e) => e && e.gate === "adversarial-review" && hasApprovingVerdict(e) && entryIsScoped(e) && (!ticketId || !e.ticket || e.ticket === ticketId) && filesOverlapOrUnscoped(e, matches)
-  );
-  return { needed: !hasRecord, matches };
+  let approved = false;
+  let revoked = false;
+  let revokedRevision = "";
+  for (const entry of manifestEntries ?? []) {
+    if (!entryMatchesScope(entry, ticketId, matches)) continue;
+    const kind = classifyEntryVerdict(entry, { requireExplicitVerdict });
+    if (kind === "revoked") {
+      revoked = true;
+      approved = false;
+      revokedRevision = entryRevision(entry);
+    } else if (kind === "explicit-approve") {
+      if (!revoked) {
+        approved = true;
+      } else {
+        const nextRev = entryRevision(entry);
+        if (nextRev !== "" && nextRev !== revokedRevision) {
+          revoked = false;
+          approved = true;
+          revokedRevision = "";
+        }
+      }
+    } else if (kind === "legacy-approve") {
+      if (!revoked) approved = true;
+    }
+  }
+  return { needed: !approved, matches };
 }
 
 // packages/core/lib/glob.mjs

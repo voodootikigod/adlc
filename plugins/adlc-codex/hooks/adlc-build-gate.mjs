@@ -535,6 +535,12 @@ function candidateRejection(dir, stats, selfUid, selfGid = null) {
   if (stats === null) return "its link or a directory above it could not be inspected";
   return selfUid === null ? null : ownershipRejection(stats, selfUid, selfGid);
 }
+var HOOK_SECRET_ENV_VARS = Object.freeze([
+  "ADLC_MANIFEST_KEY",
+  "ADLC_MANIFEST_PRIVATE_KEY",
+  "ADLC_ADMIN_KEY",
+  "ADLC_SIGNING_KEY"
+]);
 
 // plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
 function fail2(message) {
@@ -1014,7 +1020,7 @@ function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adlcBinPat
     console.error(`adlc-handoff-gate: recovery audit record errored (${err?.message ?? "unknown"}) \u2014 recovery command was still allowed`);
   }
 }
-var HOOK_SECRET_ENV_VARS = ["ADLC_MANIFEST_KEY", "ADLC_ADMIN_KEY"];
+var HOOK_SECRET_ENV_VARS2 = ["ADLC_MANIFEST_KEY", "ADLC_ADMIN_KEY"];
 var RECOVERY_AUDIT_ENV_ALLOWLIST = [
   "PATH",
   "HOME",
@@ -1029,7 +1035,7 @@ var RECOVERY_AUDIT_ENV_ALLOWLIST = [
 ];
 function scrubSecrets(env = process.env) {
   const removed = [];
-  for (const name of HOOK_SECRET_ENV_VARS) {
+  for (const name of HOOK_SECRET_ENV_VARS2) {
     if (env[name] === void 0) continue;
     delete env[name];
     removed.push(name);

@@ -1,0 +1,87 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { inferModelProviderFamily, normalizeProviderFamily } from '../lib/model-family.mjs';
+import { normalizeProviderFamily as fromLlm } from '../lib/llm.mjs';
+
+test('normalizeProviderFamily is re-exported identically from llm.mjs and resolves all canonical vendor families', () => {
+  assert.equal(fromLlm, normalizeProviderFamily);
+
+  for (const input of [
+    'anthropic',
+    'claude',
+    'claude-code',
+    'claude-cli',
+    'anthropic/claude-3-7-sonnet',
+    'openrouter/anthropic/claude-3-5-sonnet',
+    'aws/bedrock/anthropic.claude-3',
+    'Claude Opus 4.6 (Thinking)',
+    'claudesonnet4.6(thinking)',
+    'claudeopus4.6(thinking)',
+    'claudehaiku4.5',
+    '  Ｃｌａｕｄｅ  4  ',
+    'opus-4-6',
+    'sonnet-4-6',
+    'haiku-4-5',
+  ]) {
+    assert.equal(normalizeProviderFamily(input), 'anthropic', input);
+  }
+
+  for (const input of [
+    'openai',
+    'open ai',
+    'ｏｐｅｎａｉ',
+    'codex',
+    'codex-cli',
+    'chatgpt',
+    'gpt-5.1',
+    'gpt4',
+    'openai/o3-mini',
+    'o1-preview',
+    'o3-mini',
+    'o4-mini',
+  ]) {
+    assert.equal(normalizeProviderFamily(input), 'openai', input);
+  }
+
+  for (const input of [
+    'google',
+    'gemini',
+    'gemini-2.5-pro',
+    'google/gemini-2.5-flash',
+    'gemma-3-27b-it',
+    'vertex',
+    'vertexai',
+    'vertex/gemini-2.5-pro',
+  ]) {
+    assert.equal(normalizeProviderFamily(input), 'google', input);
+  }
+});
+
+test('bare or unknown-model multi-family routers (agy, antigravity, jetski) ALWAYS fail closed to empty string', () => {
+  for (const ambiguous of ['agy', 'AGY', 'antigravity', 'jetski', 'agy:', 'agy:unknown-model', 'jetski:custom-x']) {
+    assert.equal(normalizeProviderFamily(ambiguous), '', `strict: ${ambiguous}`);
+    assert.equal(normalizeProviderFamily(ambiguous, { allowUnknown: true }), '', `allowUnknown: ${ambiguous}`);
+  }
+
+  assert.equal(normalizeProviderFamily('agy', { model: 'Claude Sonnet 4.6 (Thinking)' }), 'anthropic');
+  assert.equal(normalizeProviderFamily('antigravity', { model: 'Gemini 3.5 Flash (Medium)' }), 'google');
+  assert.equal(normalizeProviderFamily('jetski', { model: 'gpt-5.1' }), 'openai');
+  assert.equal(normalizeProviderFamily('agy:Claude Opus 4.6 (Thinking)'), 'anthropic');
+  assert.equal(normalizeProviderFamily('antigravity:gpt-5.1'), 'openai');
+  assert.equal(normalizeProviderFamily('jetski:Gemini 2.5 Pro'), 'google');
+  assert.equal(normalizeProviderFamily('agy:', { model: 'claude-sonnet-4-6' }), 'anthropic');
+});
+
+test('boundary non-matches, unknown providers, and prototype keys behave safely', () => {
+  for (const unknown of ['gptx', 'codexx', 'foo1-custom', 'llama-3.3-70b', 'mistral-large', 'deepseek-r1', 'moonshot', '__proto__']) {
+    assert.equal(inferModelProviderFamily(unknown), '', unknown);
+    assert.equal(normalizeProviderFamily(unknown), '', unknown);
+  }
+  assert.equal(normalizeProviderFamily('Mistral AI', { allowUnknown: true }), 'mistralai');
+  assert.equal(normalizeProviderFamily('moonshot', { allowUnknown: true }), 'moonshot');
+  assert.equal(normalizeProviderFamily('__proto__', { allowUnknown: true }), '__proto__');
+  assert.equal(normalizeProviderFamily('custom-gateway', { model: 'claude-sonnet-4-6' }), 'anthropic');
+  assert.equal(normalizeProviderFamily(null), '');
+  assert.equal(normalizeProviderFamily(undefined), '');
+  assert.equal(normalizeProviderFamily('   '), '');
+});

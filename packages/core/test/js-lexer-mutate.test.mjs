@@ -1,0 +1,222 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { scanJsLexemes } from '../lib/js-lexer.mjs';
+import {
+  OPERATORS,
+  generateMutants,
+  scanJsLexemes as fromMutate,
+} from '../lib/mutate.mjs';
+
+test('scanJsLexemes is re-exported identically from mutate.mjs and satisfies lossless partition and length invariants', () => {
+  assert.equal(fromMutate, scanJsLexemes);
+
+  const sources = [
+    '',
+    '#!/usr/bin/env node\nconst x = 1; // tail\n',
+    'const a = "hello\\r\\n";\r\n/* block\r\nline */\r\nconst b = `tpl ${a === "x"}`;\r\n',
+    'export default /[/\\]\'"`]/gi;\nconst n = 10 / 2;\n',
+    '/* unterminated block\nconst x = 1;',
+    'const s = "unterminated\nconst y = 2;',
+    'const t = `unterminated ${1 + 2}\nline',
+  ];
+
+  for (const src of sources) {
+    const scan = scanJsLexemes(src);
+    assert.equal(scan.spans.map((s) => s.text).join(''), src, 'spans must losslessly partition source');
+    assert.equal(scan.codeMask.length, src.length, 'codeMask must preserve exact length');
+    assert.equal(scan.commentFreeMask.length, src.length, 'commentFreeMask must preserve exact length');
+    const rawLines = src.split('\n');
+    assert.equal(scan.codeLines.length, rawLines.length);
+    assert.equal(scan.commentFreeLines.length, rawLines.length);
+    for (let i = 0; i < rawLines.length; i += 1) {
+      assert.equal(scan.codeLines[i].length, rawLines[i].length);
+      assert.equal(scan.commentFreeLines[i].length, rawLines[i].length);
+    }
+    assert.deepEqual(
+      scan.comments,
+      scan.spans.filter((s) => s.kind === 'line-comment' || s.kind === 'block-comment'),
+    );
+  }
+});
+
+test('scanJsLexemes tracks exact 1-based line/column coordinates, hashbangs, and comment-like strings', () => {
+  const src = [
+    '#!/usr/bin/env node',
+    'const url = "https://example.com/#tag";',
+    'const glob = \'src/critical/**\'; // trailing',
+    '/* multi',
+    '   block */ const z = 1;',
+  ].join('\n');
+
+  const scan = scanJsLexemes(src);
+  assert.equal(scan.unterminated, false);
+  assert.equal(scan.comments.length, 3);
+  assert.equal(scan.comments[0].kind, 'line-comment');
+  assert.equal(scan.comments[0].startLine, 1);
+  assert.equal(scan.comments[0].startCol, 1);
+  assert.equal(scan.comments[1].text, '// trailing');
+  assert.equal(scan.comments[1].startLine, 3);
+  assert.equal(scan.comments[2].kind, 'block-comment');
+  assert.equal(scan.comments[2].startLine, 4);
+  assert.equal(scan.comments[2].endLine, 5);
+  assert.ok(scan.commentFreeMask.includes('"https://example.com/#tag"'));
+  assert.ok(!scan.codeMask.includes('https://example.com'));
+});
+
+test('scanJsLexemes handles nested template interpolations, objects, strings with braces, comments, and regexes', () => {
+  const src = [
+    'const msg = `static line 1',
+    'if (a < b) return true;',
+    '${fn({ a: 1, b: "}" }) /* inner comment */}',
+    'outer ${`nested ${a < b}`}',
+    '`;',
+  ].join('\n');
+
+  const scan = scanJsLexemes(src);
+  assert.equal(scan.unterminated, false);
+  assert.equal(scan.comments.length, 1);
+  assert.equal(scan.comments[0].text, '/* inner comment */');
+  assert.equal(scan.comments[0].startLine, 3);
+  assert.equal(scan.codeLines[1].trim(), '', 'static template line must be blanked in codeMask');
+  assert.ok(scan.codeLines[3].includes('a < b'), 'nested template interpolation must stay live code');
+});
+
+test('scanJsLexemes accurately disambiguates regex literals from division, postfix operators, TS non-null, and JSX', () => {
+  const regexCases = [
+    'return /a < b/g;',
+    'case /x/: break;',
+    'throw /\'/;',
+    'typeof /a/;',
+    'void /a/;',
+    'delete /a/;',
+    'x in /a/;',
+    'for (const k of /a/) {}',
+    'x instanceof /a/;',
+    'yield /a/;',
+    'await /"/;',
+    'new /a/;',
+    'if (ok) /foo/.test(s);',
+    'if (ok) {} else /foo/.test(s);',
+    'export default /===/;',
+    'const r1 = /[/]/;',
+    'const r2 = /[\'"`]/gi;',
+    'const fn = () => /a?b:c/;',
+    'return /* note */ /abc/;',
+    'const a = 1\n!/foo/.test(s);',
+  ];
+  for (const src of regexCases) {
+    const scan = scanJsLexemes(src);
+    assert.ok(
+      scan.spans.some((s) => s.kind === 'regex'),
+      `expected regex span in: ${src}`,
+    );
+  }
+
+  const divisionCases = [
+    'const q = a / b / c;',
+    'const n = 10 / 2;',
+    'const f = 60000 / 2;',
+    'const p = (a + b) / 2;',
+    'const arr = items[0] / 2;',
+    'const m = this / 2;',
+    'const t = true / 2;',
+    'const z = null / 2;',
+    'const prop = obj.return / 2;',
+    'const opt = obj?.in / 2;',
+    'const inc = n++ / 1; // "',
+    'const ts = x! / 2;',
+    'x /= 2;',
+    'const jsx1 = <div>{x}</div>;',
+    'const jsx2 = <Comp a={1} />;',
+    'const jsx3 = <Button label="x" />;',
+  ];
+  for (const src of divisionCases) {
+    const scan = scanJsLexemes(src);
+    assert.equal(
+      scan.spans.some((s) => s.kind === 'regex'),
+      false,
+      `unexpected regex span in: ${src}`,
+    );
+  }
+});
+
+test('generateMutants ignores trailing comments, unstarred block comments, multi-line templates, and regexes while mutating live code', () => {
+  const commentOnly = [
+    'const x = f(); // a < b && true; [1, 2]; a ? b : c',
+    '/*',
+    'if (a < b) return true;',
+    'const arr = [1, 2];',
+    'const val = fn();',
+    '*/',
+  ].join('\n');
+
+  const m1 = generateMutants(commentOnly);
+  // Only line 1's `const x = f();` fallback value-substitute should fire (zero primary comment mutations!)
+  assert.equal(m1.length, 1);
+  assert.equal(m1[0].line, 1);
+  assert.equal(m1[0].operator, 'value-substitute');
+  assert.equal(m1[0].mutated, 'const x = undefined; // a < b && true; [1, 2]; a ? b : c');
+
+  const tplSrc = [
+    'const tpl = `',
+    'if (a < b) return true;',
+    'const arr = [1, 2];',
+    'const y = x ? 1 : 2;',
+    'const z = compute();',
+    '${a < b}',
+    '`;',
+  ].join('\n');
+  const m2 = generateMutants(tplSrc);
+  assert.deepEqual(
+    m2.map((m) => [m.line, m.operator, m.mutated]),
+    [[6, 'invert-comparison', '${a >= b}']],
+  );
+
+  // Regex literals must never trigger primary comparison/bool/logic/array/ternary/off-by-one operators
+  const regexLines = [
+    'const r1 = /a < b/;',
+    'const r2 = /true/;',
+    'const r3 = /\\d{1,3}/;',
+    'const r4 = /[a, b]/;',
+    'const r5 = /a||b/;',
+    'const r6 = /a?b:c/;',
+  ];
+  for (const line of regexLines) {
+    for (const op of OPERATORS) {
+      assert.equal(op.apply(line), null, `${op.name} must ignore regex in: ${line}`);
+    }
+  }
+});
+
+test('array-literal-shrink, ternary-swap, null-return, and object-arg-key-drop respect full-file lexical masks', () => {
+  const arrOp = OPERATORS.find((o) => o.name === 'array-literal-shrink');
+  assert.equal(arrOp.apply('const s = "use [a, b]";'), null);
+  assert.equal(arrOp.apply('const x = 1; // [a, b]'), null);
+  assert.equal(arrOp.apply('const re = /[a, b]/;'), null);
+  assert.equal(arrOp.apply("const arr = ['a, b', 'c'];"), "const arr = ['a, b'];");
+  assert.equal(arrOp.apply("const arr = ['a', /* keep */ 'b'];"), "const arr = ['a'];");
+
+  const ternOp = OPERATORS.find((o) => o.name === 'ternary-swap');
+  assert.equal(ternOp.apply('const u = "https://a.com?x=1:2";'), null);
+  assert.equal(ternOp.apply('const re = /a?b:c/;'), null);
+  assert.equal(ternOp.apply('const v = cond ? "a:b" : "c?d";'), 'const v = cond ? "c?d" : "a:b";');
+  assert.equal(
+    ternOp.apply('const result = Array.isArray(item) ? flatten(item) : item; // keep going'),
+    null,
+  );
+
+  const nullOp = OPERATORS.find((o) => o.name === 'null-return');
+  assert.equal(nullOp.apply('  return; // comment'), null);
+  assert.equal(nullOp.apply('  return // comment'), null);
+  assert.equal(nullOp.apply('  return val; // note'), '  return null; // note');
+  assert.equal(nullOp.apply('  /* x */ return val;'), '  /* x */ return null;');
+
+  const structTpl = [
+    'const doc = `',
+    'run({ mode: "strict", retries: 2 });',
+    '`;',
+    'run({ mode: "strict", flag: true });',
+  ].join('\n');
+  const mStruct = generateMutants(structTpl, { includeStructural: true });
+  assert.ok(mStruct.every((m) => m.line === 4), `expected no mutations inside template: ${JSON.stringify(mStruct)}`);
+});

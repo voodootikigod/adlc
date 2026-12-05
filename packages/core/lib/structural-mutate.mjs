@@ -1,6 +1,7 @@
 // Structural mutation operators: drops non-tuning call-site option keys.
 
-import { isTuningIdentifier, maskStringLiterals } from './mutate.mjs';
+import { scanJsLexemes } from './js-lexer.mjs';
+import { isTuningIdentifier } from './mutate-tuning.mjs';
 
 const EXEMPT_KEYS = new Set(['encoding', 'recursive', 'force']);
 
@@ -9,11 +10,11 @@ const NON_CALL_KEYWORDS = new Set([
   'return', 'throw', 'typeof', 'void', 'delete', 'yield', 'default', 'case', 'new',
 ]);
 
-export function dropObjectArgKey(line) {
+export function dropObjectArgKey(line, ctx) {
   if (typeof line !== 'string') return null;
   if (line.includes('\n') || line.includes('\r')) return null;
 
-  const masked = maskStringLiterals(line);
+  const masked = ctx?.codeMask ?? scanJsLexemes(line).codeMask;
   if (masked.includes('...')) return null;
 
   let parenDepth = 0;

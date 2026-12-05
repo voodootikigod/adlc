@@ -35,7 +35,7 @@ const PEM_BODY = /^[A-Za-z0-9+/]+={0,2}$/;
 // characters with no `=` after it backtracks in cubic time. The padding around
 // the operator stays unbounded so column-aligned configs still match; it
 // cannot overlap the name characters, so it costs one linear scan.
-const NAME = String.raw`(?<![A-Za-z0-9])[A-Za-z0-9_.-]{0,48}?(?:secret|token|passw(?:or)?d|pwd|credentials?|api[-_]?key|access[-_]?key|private[-_]?key|auth[-_]?key)[A-Za-z0-9_.-]{0,48}["']?\s*(?::=|=>|[:=])\s*`;
+const NAME = String.raw`(?<![A-Za-z0-9])[A-Za-z0-9_.-]{0,48}?(?:secret|token|passw(?:or)?d|pwd|credentials?|api[-_]?key|access[-_]?key|private[-_]?key|auth[-_]?key|manifest[-_]?key|signing[-_]?key|admin[-_]?key)[A-Za-z0-9_.-]{0,48}["']?\s*(?::=|=>|[:=])\s*`;
 
 // Mask-only rules, applied before the shared shapes. Each keeps the name (and
 // any quotes) and replaces the value.

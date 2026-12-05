@@ -53,7 +53,7 @@ test('CLI model constants are frozen with cheap, mid, and frontier mappings', ()
   assert.ok(Object.isFrozen(CLAUDE_CLI_MODELS));
   assert.equal(CLAUDE_CLI_MODELS.cheap, 'claude-haiku-4-5');
   assert.equal(CLAUDE_CLI_MODELS.mid, 'claude-sonnet-4-6');
-  assert.equal(CLAUDE_CLI_MODELS.frontier, 'claude-opus-4-7');
+  assert.equal(CLAUDE_CLI_MODELS.frontier, 'claude-opus-4-8');
 
   assert.ok(Object.isFrozen(CODEX_CLI_MODELS));
   assert.equal(CODEX_CLI_MODELS.cheap, 'gpt-5-mini');

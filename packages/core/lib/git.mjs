@@ -73,6 +73,12 @@ export function isGitRepo(cwd = process.cwd()) {
   }
 }
 
+// Force a raw textual unified diff regardless of repository-controlled
+// `.gitattributes` (`-diff`, `binary`, `diff=<driver>`) or git config
+// (`diff.external`, `textconv`) so downstream diff parsers always see
+// the actual textual hunks.
+const FORCE_TEXTUAL_DIFF = ['--text', '--no-ext-diff', '--no-textconv'];
+
 export function gitDiff(base = 'HEAD', cwd = process.cwd()) {
   // -c core.quotepath=false stops git octal-escaping non-ASCII BYTES in the patch
   // headers (+++/---), so a non-ASCII filename no longer desyncs a header parser
@@ -84,7 +90,7 @@ export function gitDiff(base = 'HEAD', cwd = process.cwd()) {
   // splits raw -z bytes and FAILS CLOSED on any path it cannot decode faithfully
   // (#249) — so that set is trustworthy where these header paths are not. Marker
   // and content detection match on line bodies, not header paths.
-  return git(['-c', 'core.quotepath=false', 'diff', base, '--'], { cwd });
+  return git(['-c', 'core.quotepath=false', 'diff', ...FORCE_TEXTUAL_DIFF, base, '--'], { cwd });
 }
 
 /** True if `ref` resolves to a commit in this repo. */

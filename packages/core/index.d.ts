@@ -3,6 +3,21 @@ import type { ParseArgsConfig } from 'node:util';
 export const ADLC_DIR: string;
 export const TICKETS_PATH: string;
 export const TICKET_TRUST_ROOT_RAILS: readonly string[];
+export const MANIFEST_TRUST_ROOT_RAILS: readonly string[];
+
+export type TrustRootsManifest = {
+  readonly immutableDefaults: readonly string[];
+  readonly repoTrustRoots: readonly string[];
+  readonly inSessionTrustRoots: readonly string[];
+  readonly crossModelFiles: readonly string[];
+  readonly crossModelPrefixes: readonly string[];
+  readonly ciControlPrefixes: readonly string[];
+  readonly policyPrefixes: readonly string[];
+  readonly producerPrefixes: readonly string[];
+};
+export const TRUST_ROOT_CATEGORIES: readonly (keyof TrustRootsManifest)[];
+export const TRUST_ROOTS: TrustRootsManifest;
+export function parseTrustRootsJson(rawJson: string | Record<string, unknown>): TrustRootsManifest;
 
 export type ParsedArgs = {
   readonly values: Record<string, string | boolean | string[] | boolean[] | undefined>;
@@ -101,16 +116,23 @@ export const PROVIDER_NAMES: readonly string[];
 export const CLI_PROVIDER_NAMES: readonly string[];
 export const CLAUDE_CLI_MODELS: Readonly<Record<ModelTier, string>>;
 export const CODEX_CLI_MODELS: Readonly<Record<ModelTier, string>>;
+export const DEFAULT_PROVIDER_MODELS: Readonly<Record<string, Readonly<Record<ModelTier, string>>>>;
 export const VALID_ATTESTATION_MODES: readonly AttestationMode[];
 export const STRUCTURAL_FALLBACK_OPERATORS: ReadonlyArray<{
   readonly name: string;
-  readonly apply: (line: string) => string | null;
+  readonly apply: (line: string, ctx?: { readonly codeMask?: string }) => string | null;
 }>;
-export function dropObjectArgKey(line: string): string | null;
+export function dropObjectArgKey(line: string, ctx?: { readonly codeMask?: string }): string | null;
 
 export function isAgyTimeout(output: string): boolean;
 export function parseAgyTimeoutMs(spec?: string): number;
 export function inferModelProviderFamily(modelId: unknown): 'anthropic' | 'google' | 'openai' | '';
+export function normalizeProviderFamily(
+  provider: unknown,
+  options?: { readonly model?: unknown; readonly allowUnknown?: boolean }
+): string;
+export function findingIdentity(finding: unknown, options?: { readonly includeSeverity?: boolean }): string | null;
+export function canDeferFinding(openSeverity: unknown, nextSeverity: unknown): boolean;
 /** Map Gemini `usageMetadata` to usage; thinking tokens count as output. */
 export function usageFromGemini(raw: unknown): { inputTokens: number; outputTokens: number; cachedTokens: number } | null;
 export function complete(options: CompletionOptions, env?: Record<string, string | undefined>): Promise<string>;
@@ -241,6 +263,7 @@ export function decideAdversarialReviewNotice(options?: {
   changedPaths?: readonly string[];
   manifestEntries?: readonly unknown[];
   ticketId?: string | null;
+  requireExplicitVerdict?: boolean;
 }): {
   needed: boolean;
   matches: Array<{ path: string; tier: string; pattern: string }>;
@@ -321,10 +344,38 @@ export function ensureFormatterIgnores(root: string): {
   };
 };
 
+export type JsLexemeKind =
+  | 'code'
+  | 'line-comment'
+  | 'block-comment'
+  | 'string'
+  | 'template'
+  | 'regex';
+export type JsLexemeSpan = {
+  readonly kind: JsLexemeKind;
+  readonly start: number;
+  readonly end: number;
+  readonly startLine: number;
+  readonly startCol: number;
+  readonly endLine: number;
+  readonly endCol: number;
+  readonly text: string;
+};
+export type JsLexemeScan = {
+  readonly spans: readonly JsLexemeSpan[];
+  readonly comments: readonly JsLexemeSpan[];
+  readonly codeMask: string;
+  readonly codeLines: readonly string[];
+  readonly commentFreeMask: string;
+  readonly commentFreeLines: readonly string[];
+  readonly unterminated: boolean;
+};
+export function scanJsLexemes(source: string): JsLexemeScan;
+
 export namespace mutate {
   export const OPERATORS: ReadonlyArray<{
     readonly name: string;
-    readonly apply: (line: string) => string | null;
+    readonly apply: (line: string, ctx?: { readonly codeMask?: string; readonly commentFreeMask?: string }) => string | null;
   }>;
   export function generateMutants(...args: unknown[]): unknown;
   export function applyMutant(...args: unknown[]): unknown;
@@ -337,6 +388,8 @@ export namespace mutate {
   export function isTuningIdentifier(name: string): boolean;
   /** Blank string and template literal contents while preserving exact line length. */
   export function maskStringLiterals(line: string): string;
+  /** Scan JS/TS source into lossless lexical spans and length-preserving masks. */
+  export function scanJsLexemes(source: string): JsLexemeScan;
 }
 
 // lib/shell.mjs — shell-command classification for in-session rail gating
@@ -346,6 +399,7 @@ export function looksPathLike(value: string): boolean;
 export function looksBarePathLike(value: string): boolean;
 export function keyValuePath(value: string): string | null;
 export function hasUnquotedFileRedirect(text: string): boolean;
+export function shellHasProcessSubstitution(text: string): boolean;
 export function shellHasMutation(text: string): boolean;
 export function shellHasOpaqueMutation(text: string): boolean;
 export function shellIsPositivelyReadOnly(text: string): boolean;
@@ -366,6 +420,8 @@ export function classifyShellCommand(text: string): {
 // lib/railpath.mjs
 export function resolveRailPath(filePath: string, root: string): string;
 export function segmentsOf(p: string): string[];
+export function isAncestorDirOfRail(targetPath: string, rail: string): boolean;
+export function isRailMatch(rail: string, targetPath: string, options?: { readonly checkAncestorDir?: boolean }): boolean;
 
 // lib/text.mjs — shared text-shaping helpers for capping prompt payloads
 export function tail(str: string, maxChars?: number): string;
@@ -593,6 +649,15 @@ export function candidateRejection(
   selfGid?: number | null
 ): string | null;
 export function untrustedBinaryReason(name: string, pathEnv: unknown): string | null;
+export const HOOK_SECRET_ENV_VARS: readonly string[];
+export function scrubHookSecrets(
+  env?: Record<string, string | undefined> | null,
+  names?: readonly string[]
+): Record<string, string | undefined>;
+export function scrubHookSecretsInPlace(
+  env?: Record<string, string | undefined> | null,
+  names?: readonly string[]
+): string[];
 
 // lib/workspace-root.mjs
 export const SHELL_WORKDIR_KEYS: readonly string[];

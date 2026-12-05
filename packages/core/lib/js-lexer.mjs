@@ -1,0 +1,336 @@
+// Zero-dependency O(N) full-file JS/TS lexical scanner.
+// Partitions source into lossless spans (code, line-comment, block-comment,
+// string, template, regex) and builds length-preserving masks (`codeMask` and
+// `commentFreeMask`) for mutation operators and comment scanners.
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'typeof', 'void', 'delete',
+  'in', 'of', 'instanceof', 'yield', 'await', 'new',
+  'else', 'do', 'default', 'export', 'import', 'from',
+  'as', 'extends', 'async', 'static', 'get', 'set', 'satisfies',
+]);
+const CONTROL_FLOW_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+function blankPreservingNewlines(text) {
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    out += code === 10 || code === 13 ? text[i] : ' ';
+  }
+  return out;
+}
+
+function advancePos(src, from, to, pos) {
+  for (let k = from; k < to; k += 1) {
+    if (src.charCodeAt(k) === 10) { pos.line += 1; pos.col = 1; }
+    else pos.col += 1;
+  }
+}
+
+function isIdentStart(ch) {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36 || code >= 128;
+}
+
+function isIdentPart(ch) {
+  const code = ch.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36 || code >= 128;
+}
+
+function isDigit(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57;
+}
+
+function isWhitespace(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v' || ch === '\uFEFF';
+}
+
+function scanRegexEnd(src, start) {
+  let j = start + 1;
+  let inClass = false;
+  while (j < src.length) {
+    const ch = src[j];
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === '\\') {
+      if (j + 1 >= src.length || src[j + 1] === '\n' || src[j + 1] === '\r') return null;
+      j += 2;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      j += 1;
+      continue;
+    }
+    if (ch === '[') { inClass = true; j += 1; continue; }
+    if (ch === '/') {
+      const bodyEnd = j;
+      j += 1;
+      while (j < src.length && /[A-Za-z]/.test(src[j])) j += 1;
+      return { bodyEnd, end: j };
+    }
+    j += 1;
+  }
+  return null;
+}
+
+/** Scan JS/TS source into lossless lexical spans and length-preserving masks. */
+export function scanJsLexemes(source) {
+  const src = String(source ?? '');
+  const len = src.length;
+  const spans = [];
+  const comments = [];
+  const codeParts = [];
+  const commentFreeParts = [];
+  const pos = { line: 1, col: 1 };
+  let unterminated = false;
+
+  let codeStart = -1;
+  let canStartRegex = true;
+  let lastSig = '';
+  let afterDot = false;
+  let sawNewline = false;
+  let lastWord = '';
+  const parenStack = [];
+  const templateBraceStack = [];
+
+  const setToken = (regex, sig, dot = false, word = '') => {
+    canStartRegex = regex;
+    lastSig = sig;
+    afterDot = dot;
+    sawNewline = false;
+    lastWord = word;
+  };
+
+  const pushSpan = (kind, start, end, codeText, commentFreeText) => {
+    if (end <= start) return;
+    const startLine = pos.line;
+    const startCol = pos.col;
+    advancePos(src, start, end, pos);
+    const span = {
+      kind, start, end, startLine, startCol,
+      endLine: pos.line, endCol: pos.col,
+      text: src.slice(start, end),
+    };
+    spans.push(span);
+    if (kind === 'line-comment' || kind === 'block-comment') comments.push(span);
+    codeParts.push(codeText);
+    commentFreeParts.push(commentFreeText);
+  };
+
+  const flushCode = (end) => {
+    if (codeStart !== -1 && end > codeStart) {
+      const slice = src.slice(codeStart, end);
+      pushSpan('code', codeStart, end, slice, slice);
+    }
+    codeStart = -1;
+  };
+
+  const markCode = (idx) => {
+    if (codeStart === -1) codeStart = idx;
+  };
+
+  const scanTemplateChunk = (startIdx, openedWithBacktick) => {
+    const innerStart = openedWithBacktick ? startIdx + 1 : startIdx;
+    const lead = openedWithBacktick ? '`' : '';
+    let j = innerStart;
+    while (j < len) {
+      const ch = src[j];
+      if (ch === '\\') {
+        if (j + 1 >= len) { unterminated = true; j = len; break; }
+        j += 2;
+        continue;
+      }
+      if (ch === '`') {
+        const end = j + 1;
+        const masked = lead + blankPreservingNewlines(src.slice(innerStart, j)) + '`';
+        pushSpan('template', startIdx, end, masked, masked);
+        setToken(false, '`');
+        return end;
+      }
+      if (ch === '$' && src[j + 1] === '{') {
+        if (j > startIdx) {
+          const masked = lead + blankPreservingNewlines(src.slice(innerStart, j));
+          pushSpan('template', startIdx, j, masked, masked);
+        }
+        pushSpan('code', j, j + 2, '${', '${');
+        templateBraceStack.push(0);
+        setToken(true, '{');
+        return j + 2;
+      }
+      j += 1;
+    }
+    unterminated = true;
+    const masked = lead + blankPreservingNewlines(src.slice(innerStart, len));
+    pushSpan('template', startIdx, len, masked, masked);
+    return len;
+  };
+
+  let i = 0;
+  if (len >= 2 && src[0] === '#' && src[1] === '!') {
+    const nl = src.indexOf('\n');
+    const end = nl === -1 ? len : nl;
+    const masked = blankPreservingNewlines(src.slice(0, end));
+    pushSpan('line-comment', 0, end, masked, masked);
+    i = end;
+  }
+
+  while (i < len) {
+    const ch = src[i];
+    const next = src[i + 1] ?? '';
+
+    if (isWhitespace(ch)) {
+      markCode(i);
+      if (ch === '\n') sawNewline = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      flushCode(i);
+      const nl = src.indexOf('\n', i + 2);
+      const end = nl === -1 ? len : nl;
+      const masked = blankPreservingNewlines(src.slice(i, end));
+      pushSpan('line-comment', i, end, masked, masked);
+      i = end;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      flushCode(i);
+      const close = src.indexOf('*/', i + 2);
+      const end = close === -1 ? len : close + 2;
+      if (close === -1) unterminated = true;
+      const raw = src.slice(i, end);
+      if (raw.includes('\n')) sawNewline = true;
+      const masked = blankPreservingNewlines(raw);
+      pushSpan('block-comment', i, end, masked, masked);
+      i = end;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      flushCode(i);
+      let j = i + 1;
+      let closed = false;
+      while (j < len) {
+        const c = src[j];
+        if (c === '\\') {
+          if (j + 1 >= len) { unterminated = true; j = len; break; }
+          j += src[j + 1] === '\r' && src[j + 2] === '\n' ? 3 : 2;
+          continue;
+        }
+        if (c === '\n') { unterminated = true; break; }
+        if (c === ch) { closed = true; j += 1; break; }
+        j += 1;
+      }
+      if (!closed) unterminated = true;
+      const raw = src.slice(i, j);
+      const codeText = ch + blankPreservingNewlines(raw.slice(1, closed ? -1 : undefined)) + (closed ? ch : '');
+      pushSpan('string', i, j, codeText, raw);
+      setToken(false, ch);
+      i = j;
+      continue;
+    }
+    if (ch === '`') {
+      flushCode(i);
+      i = scanTemplateChunk(i, true);
+      continue;
+    }
+    if (templateBraceStack.length > 0 && (ch === '{' || ch === '}')) {
+      markCode(i);
+      if (ch === '{') {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+        setToken(true, '{');
+        i += 1;
+        continue;
+      }
+      const top = templateBraceStack[templateBraceStack.length - 1];
+      if (top === 0) {
+        templateBraceStack.pop();
+        flushCode(i + 1);
+        i = scanTemplateChunk(i + 1, false);
+        continue;
+      }
+      templateBraceStack[templateBraceStack.length - 1] = top - 1;
+      setToken(true, '}');
+      i += 1;
+      continue;
+    }
+    if (ch === '/') {
+      const isJsxClosingTag =
+        lastSig === '<' && (next === '>' || /^[A-Za-z_$][\w$.:-]*\s*>/.test(src.slice(i + 1, i + 64)));
+      const isJsxSelfClose = next === '>' && lastSig === '}';
+      if (canStartRegex && !isJsxClosingTag && !isJsxSelfClose) {
+        const re = scanRegexEnd(src, i);
+        if (re !== null) {
+          flushCode(i);
+          const masked = '/' + ' '.repeat(re.bodyEnd - (i + 1)) + src.slice(re.bodyEnd, re.end);
+          pushSpan('regex', i, re.end, masked, masked);
+          setToken(false, '/');
+          i = re.end;
+          continue;
+        }
+      }
+      markCode(i);
+      setToken(true, '/');
+      i += 1;
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      markCode(i);
+      let j = i + 1;
+      while (j < len && isIdentPart(src[j])) j += 1;
+      const word = src.slice(i, j);
+      setToken(!afterDot && REGEX_PRECEDING_KEYWORDS.has(word), 'id', false, afterDot ? '' : word);
+      i = j;
+      continue;
+    }
+    if (isDigit(ch) || (ch === '.' && isDigit(next))) {
+      markCode(i);
+      let j = i + 1;
+      while (j < len) {
+        const c = src[j];
+        if (isIdentPart(c) || c === '.') { j += 1; continue; }
+        if ((c === '+' || c === '-') && (src[j - 1] === 'e' || src[j - 1] === 'E')) { j += 1; continue; }
+        break;
+      }
+      setToken(false, 'num');
+      i = j;
+      continue;
+    }
+
+    markCode(i);
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      afterDot = false; sawNewline = false; lastWord = '';
+      i += 2;
+      continue;
+    }
+    if (ch === '!' && next === '=') { setToken(true, '='); i += 2; continue; }
+    if (ch === '!') { setToken(canStartRegex || sawNewline, '!'); i += 1; continue; }
+    if (ch === '.' && next === '.' && src[i + 2] === '.') { setToken(true, '...'); i += 3; continue; }
+    if (ch === '?' && next === '.' && !isDigit(src[i + 2] ?? '')) { setToken(false, '.', true); i += 2; continue; }
+    if (ch === '.') { setToken(false, '.', true); i += 1; continue; }
+    if (ch === '(') {
+      parenStack.push(CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord));
+      setToken(true, '(');
+      i += 1;
+      continue;
+    }
+    if (ch === ')') { setToken(Boolean(parenStack.pop()), ')'); i += 1; continue; }
+    if (ch === ']') { setToken(false, ']'); i += 1; continue; }
+    setToken(true, ch);
+    i += 1;
+  }
+
+  flushCode(len);
+  const codeMask = codeParts.join('');
+  const commentFreeMask = commentFreeParts.join('');
+  return {
+    spans,
+    comments,
+    codeMask,
+    codeLines: codeMask.split('\n'),
+    commentFreeMask,
+    commentFreeLines: commentFreeMask.split('\n'),
+    unterminated,
+  };
+}

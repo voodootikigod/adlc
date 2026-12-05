@@ -10,7 +10,10 @@
 //
 // The inline-assignment pattern captures its `name =` prefix in group 1 so a mask
 // can keep the name and replace only the value; `.test()` callers ignore groups.
-export const INLINE_ASSIGNMENT = /\b((?:api[-_]?key|secret|passwd|password|token|access[-_]?key)\b\s*[:=]\s*)\S{8,}/i;
+// Bounded prefix matches env-var spellings such as ADLC_MANIFEST_KEY=... and
+// ADLC_MANIFEST_PRIVATE_KEY=... in linear time without backtracking.
+export const INLINE_ASSIGNMENT =
+  /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b\s*[:=]\s*)\S{8,}/i;
 
 export const SECRET_PATTERNS = [
   [/\bAKIA[0-9A-Z]{16}\b/, 'an AWS access key id'],
@@ -18,6 +21,7 @@ export const SECRET_PATTERNS = [
   [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/, 'a GitHub token'],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/, 'a GitHub fine-grained token'],
   [/\bglpat-[A-Za-z0-9_-]{20,}\b/, 'a GitLab token'],
+  [/\bsk-ant-[A-Za-z0-9_-]{20,}\b/, 'an Anthropic API key'],
   [/\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/, 'an OpenAI API key'],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}\b/, 'a Slack token'],
   [/\bAIza[0-9A-Za-z_-]{35}\b/, 'a Google API key'],

@@ -134,3 +134,40 @@ export function untrustedBinaryReason(name, pathEnv) {
   const { candidate, rejection } = all[0];
   return `${JSON.stringify(candidate)} was not run because ${rejection}. Install @adlc/cli globally (npm i -g @adlc/cli) as yourself or as root.`;
 }
+
+export const HOOK_SECRET_ENV_VARS = Object.freeze([
+  'ADLC_MANIFEST_KEY',
+  'ADLC_MANIFEST_PRIVATE_KEY',
+  'ADLC_ADMIN_KEY',
+  'ADLC_SIGNING_KEY',
+]);
+
+/**
+ * Return a fresh shallow copy of `env` with ADLC signing/admin credentials removed.
+ * Non-mutating so hooks can pass `{ env: scrubHookSecrets(env) }` to child spawns
+ * without stripping credentials needed by the parent process.
+ */
+export function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
+  const out = {};
+  if (!env || typeof env !== 'object') return out;
+  const blocked = new Set(Array.isArray(names) ? names : HOOK_SECRET_ENV_VARS);
+  for (const [key, value] of Object.entries(env)) {
+    if (blocked.has(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * Delete ADLC signing/admin credentials from `env` in place and return the removed names.
+ */
+export function scrubHookSecretsInPlace(env = process.env, names = HOOK_SECRET_ENV_VARS) {
+  const removed = [];
+  if (!env || typeof env !== 'object') return removed;
+  for (const name of Array.isArray(names) ? names : HOOK_SECRET_ENV_VARS) {
+    if (env[name] === undefined) continue;
+    delete env[name];
+    removed.push(name);
+  }
+  return removed;
+}

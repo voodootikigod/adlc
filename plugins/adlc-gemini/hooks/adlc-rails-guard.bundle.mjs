@@ -5,13 +5,9 @@ import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { existsSync as existsSync17, realpathSync as realpathSync6, lstatSync as lstatSync17 } from "node:fs";
-import { dirname as dirname15, isAbsolute as isAbsolute11, join as join21, parse as parse2, relative as relative9, resolve as resolve11 } from "node:path";
+import { existsSync as existsSync18, realpathSync as realpathSync6, lstatSync as lstatSync17 } from "node:fs";
+import { dirname as dirname16, isAbsolute as isAbsolute11, join as join24, parse as parse2, relative as relative9, resolve as resolve11 } from "node:path";
 import { homedir as homedir5 } from "node:os";
-
-// packages/core/lib/llm.mjs
-import { spawn as spawn2 } from "node:child_process";
-import { StringDecoder as StringDecoder2 } from "node:string_decoder";
 
 // packages/core/lib/cli-providers.mjs
 import { spawn } from "node:child_process";
@@ -19,16 +15,40 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-var CLAUDE_CLI_MODELS = Object.freeze({
+
+// packages/core/lib/model-defaults.mjs
+var DEFAULT_ANTHROPIC_MODELS = Object.freeze({
   cheap: "claude-haiku-4-5",
   mid: "claude-sonnet-4-6",
-  frontier: "claude-opus-4-7"
+  frontier: "claude-opus-4-8"
 });
-var CODEX_CLI_MODELS = Object.freeze({
+var DEFAULT_OPENAI_MODELS = Object.freeze({
   cheap: "gpt-5-mini",
   mid: "gpt-5.1",
   frontier: "gpt-5.1"
 });
+var DEFAULT_GEMINI_MODELS = Object.freeze({
+  cheap: "gemini-2.5-flash",
+  mid: "gemini-2.5-pro",
+  frontier: "gemini-2.5-pro"
+});
+var DEFAULT_AGY_MODELS = Object.freeze({
+  cheap: "Gemini 3.5 Flash (Medium)",
+  mid: "Claude Sonnet 4.6 (Thinking)",
+  frontier: "Claude Opus 4.6 (Thinking)"
+});
+var DEFAULT_PROVIDER_MODELS = Object.freeze({
+  anthropic: DEFAULT_ANTHROPIC_MODELS,
+  "claude-cli": DEFAULT_ANTHROPIC_MODELS,
+  openai: DEFAULT_OPENAI_MODELS,
+  "codex-cli": DEFAULT_OPENAI_MODELS,
+  gemini: DEFAULT_GEMINI_MODELS,
+  agy: DEFAULT_AGY_MODELS
+});
+
+// packages/core/lib/cli-providers.mjs
+var CLAUDE_CLI_MODELS = DEFAULT_ANTHROPIC_MODELS;
+var CODEX_CLI_MODELS = DEFAULT_OPENAI_MODELS;
 function normalizeCliAnthropicUsage(u) {
   if (!u || typeof u !== "object" || Array.isArray(u)) return null;
   return {
@@ -40,7 +60,9 @@ function normalizeCliAnthropicUsage(u) {
 function sanitizeProviderEnv(envSource = process.env) {
   const env = {};
   for (const [k, v] of Object.entries(envSource ?? {})) {
-    if (k === "ADLC_MANIFEST_KEY" || k === "ADLC_MANIFEST_PRIVATE_KEY" || k.startsWith("ADLC_ADMIN_")) continue;
+    if (k === "ADLC_MANIFEST_KEY" || k === "ADLC_MANIFEST_PRIVATE_KEY" || k === "ADLC_SIGNING_KEY" || k.startsWith("ADLC_ADMIN_")) {
+      continue;
+    }
     env[k] = v;
   }
   if (!env.HOME && process.env.HOME) env.HOME = process.env.HOME;
@@ -151,13 +173,15 @@ ${prompt}` : prompt;
   return { text: stdout, usage: null };
 }
 
-// packages/core/lib/llm.mjs
+// packages/core/lib/llm-agy.mjs
+import { spawn as spawn2 } from "node:child_process";
+import { StringDecoder as StringDecoder2 } from "node:string_decoder";
+var DEFAULT_HTTP_TIMEOUT_MS = 3e5;
 function isAgyTimeout(out) {
   const lines = out.split("\n").map((l) => l.trim()).filter(Boolean);
   const last = lines.at(-1) ?? "";
   return /^Error: timed out waiting for response\.?$/.test(last) && out.length < 200;
 }
-var DEFAULT_HTTP_TIMEOUT_MS = 3e5;
 function parseAgyTimeoutMs(spec = "300s") {
   const m = String(spec).trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s|m)?$/i);
   if (!m) return DEFAULT_HTTP_TIMEOUT_MS;
@@ -166,12 +190,6 @@ function parseAgyTimeoutMs(spec = "300s") {
   if (unit === "ms") return Math.max(1, Math.round(val));
   if (unit === "m") return Math.max(1, Math.round(val * 6e4));
   return Math.max(1, Math.round(val * 1e3));
-}
-function resolveHttpTimeoutMs(timeoutMs, env = process.env) {
-  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) return timeoutMs;
-  const fromEnv = Number(env?.ADLC_HTTP_TIMEOUT_MS);
-  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
-  return DEFAULT_HTTP_TIMEOUT_MS;
 }
 function agySend({ apiKey, model, system, prompt, timeoutMs }, env = process.env) {
   const bin = apiKey === "1" || apiKey === "true" ? "agy" : apiKey;
@@ -184,8 +202,15 @@ function agySend({ apiKey, model, system, prompt, timeoutMs }, env = process.env
 
 ${prompt}` : prompt;
   const hostTimeoutMs = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : parseAgyTimeoutMs(timeoutSpec) + 5e3;
+  const isTest = env?.NODE_ENV === "test" || process.env.NODE_ENV === "test";
+  const spawnFn = isTest && typeof env?.__adlcCliSpawn === "function" ? env.__adlcCliSpawn : spawn2;
   return new Promise((resolve12, reject) => {
-    const p = spawn2(bin, args, { stdio: "pipe", env: sanitizeProviderEnv(env) });
+    let p;
+    try {
+      p = spawnFn(bin, args, { stdio: "pipe", env: sanitizeProviderEnv(env) });
+    } catch (e) {
+      return reject(new Error(`agy spawn failed: ${e.message}`));
+    }
     let out = "";
     let err = "";
     let settled = false;
@@ -198,7 +223,6 @@ ${prompt}` : prompt;
       }
       reject(new Error("agy: timed out waiting for response"));
     }, hostTimeoutMs);
-    timer.unref?.();
     const outDecoder = new StringDecoder2("utf8");
     const errDecoder = new StringDecoder2("utf8");
     p.stdout.on("data", (d) => out += outDecoder.write(d));
@@ -229,14 +253,19 @@ ${prompt}` : prompt;
     });
   });
 }
+
+// packages/core/lib/llm.mjs
+function resolveHttpTimeoutMs(timeoutMs, env = process.env) {
+  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) return timeoutMs;
+  const fromEnv = Number(env?.ADLC_HTTP_TIMEOUT_MS);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
+  return DEFAULT_HTTP_TIMEOUT_MS;
+}
 function usageFromAnthropic(raw) {
   if (!raw || typeof raw !== "object") return null;
   return {
     inputTokens: raw.input_tokens ?? 0,
     outputTokens: raw.output_tokens ?? 0,
-    // Anthropic splits cache reads and cache writes; both count as "cached"
-    // for our purposes (cheaper-than-fresh-input), tracked separately isn't
-    // needed at this granularity.
     cachedTokens: (raw.cache_read_input_tokens ?? 0) + (raw.cache_creation_input_tokens ?? 0)
   };
 }
@@ -260,11 +289,7 @@ var PROVIDERS = [
   {
     name: "anthropic",
     envKey: "ANTHROPIC_API_KEY",
-    models: {
-      cheap: "claude-haiku-4-5",
-      mid: "claude-sonnet-4-6",
-      frontier: "claude-opus-4-8"
-    },
+    models: DEFAULT_PROVIDER_MODELS.anthropic,
     async send({ apiKey, model, system, prompt, maxTokens, cacheable, timeoutMs }, env = process.env) {
       const res = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
@@ -293,11 +318,7 @@ var PROVIDERS = [
   {
     name: "openai",
     envKey: "OPENAI_API_KEY",
-    models: {
-      cheap: "gpt-5-mini",
-      mid: "gpt-5.1",
-      frontier: "gpt-5.1"
-    },
+    models: DEFAULT_PROVIDER_MODELS.openai,
     async send({ apiKey, model, system, prompt, maxTokens, timeoutMs }, env = process.env) {
       const res = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
@@ -324,11 +345,7 @@ var PROVIDERS = [
   {
     name: "gemini",
     envKey: "GEMINI_API_KEY",
-    models: {
-      cheap: "gemini-2.5-flash",
-      mid: "gemini-2.5-pro",
-      frontier: "gemini-2.5-pro"
-    },
+    models: DEFAULT_PROVIDER_MODELS.gemini,
     async send({ apiKey, model, system, prompt, maxTokens, timeoutMs }, env = process.env) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const res = await fetch(url, {
@@ -351,16 +368,10 @@ var PROVIDERS = [
     }
   },
   {
-    // Antigravity CLI subprocess provider. Last in the list so API-key
-    // providers win during auto-detection; force with ADLC_PROVIDER=agy.
     name: "agy",
     envKey: "ADLC_AGY",
     isCli: true,
-    models: {
-      cheap: "Gemini 3.5 Flash (Medium)",
-      mid: "Claude Sonnet 4.6 (Thinking)",
-      frontier: "Claude Opus 4.6 (Thinking)"
-    },
+    models: DEFAULT_PROVIDER_MODELS.agy,
     send: agySend
   }
 ];
@@ -384,15 +395,168 @@ var ALL_PROVIDERS = [...PROVIDERS, ...CLI_PROVIDERS];
 var PROVIDER_NAMES = PROVIDERS.map((p) => p.name);
 var CLI_PROVIDER_NAMES = Object.freeze(ALL_PROVIDERS.filter((p) => p.isCli).map((p) => p.name));
 
-// packages/core/lib/git.mjs
-var GIT_MAX_BUFFER = 64 * 1024 * 1024;
-
-// packages/core/lib/cli.mjs
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object") return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === null || proto === Object.prototype;
-}
+// packages/core/lib/trust-roots.mjs
+var TRUST_ROOT_CATEGORIES = Object.freeze([
+  "immutableDefaults",
+  "repoTrustRoots",
+  "inSessionTrustRoots",
+  "crossModelFiles",
+  "crossModelPrefixes",
+  "ciControlPrefixes",
+  "policyPrefixes",
+  "producerPrefixes"
+]);
+var TRUST_ROOTS = Object.freeze({
+  immutableDefaults: Object.freeze([
+    ".adlc/config.json",
+    ".adlc/admin.pub",
+    ".adlc/tickets/.store.json",
+    ".gitattributes",
+    ".github/workflows/adlc-rails-guard.yml",
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    "docs/CODEOWNERS",
+    "docs/ci/rails-guard.yml",
+    "scripts/rails-guard-ci.mjs",
+    "packages/core/trust-roots.json",
+    "packages/core/lib/trust-roots.mjs",
+    "packages/rails-guard/lib/ci/**",
+    "packages/rails-guard/lib/**",
+    "packages/rails-guard/bin/rails-guard-ci.mjs",
+    "packages/rails-guard/lib/trust-root-authorization.mjs",
+    "packages/rails-guard/bin/rails-guard.mjs"
+  ]),
+  repoTrustRoots: Object.freeze([
+    ".github/workflows/ci.yml",
+    ".github/workflows/cross-model-gate.yml",
+    "scripts/check-reviewer-directed-comments.mjs",
+    "scripts/test/check-reviewer-directed-comments.test.mjs",
+    "scripts/toolkit-floor.json",
+    "scripts/toolkit-floor-check.mjs",
+    "scripts/test/toolkit-floor.test.mjs",
+    "scripts/preflight.mjs",
+    "scripts/test/preflight.test.mjs",
+    "package.json",
+    ".npmrc",
+    "scripts/test/tmp-fixture-boundary.test.mjs"
+  ]),
+  inSessionTrustRoots: Object.freeze([
+    ".adlc",
+    ".adlc/**",
+    ".adlc/tickets",
+    ".adlc/tickets.json",
+    ".adlc/tickets/.store.json",
+    ".adlc/tickets/**",
+    ".adlc/current-ticket.json",
+    ".adlc/manifest.jsonl",
+    ".adlc/manifest.d",
+    ".adlc/manifest.d/**",
+    ".adlc/admin.pub",
+    ".adlc/config.json",
+    ".adlc/sessions.json",
+    ".adlc/sessions.lock",
+    ".adlc/sessions.lock/**",
+    ".adlc/session-ledger.jsonl",
+    ".adlc/session-ledger.jsonl*",
+    ".adlc/.session-secret",
+    ".adlc/.session-secret*",
+    ".gitattributes",
+    ".booster",
+    ".booster/**",
+    ".env.local",
+    ".env.local*"
+  ]),
+  crossModelFiles: Object.freeze([
+    "scripts/rails-guard-ci.mjs",
+    "docs/ci/rails-guard.yml",
+    "scripts/test/rails-guard-workflow-hashes.json",
+    "package.json",
+    ".npmrc",
+    "package-lock.json",
+    ".gitignore",
+    ".gitattributes",
+    ".adlc/admin.pub",
+    ".adlc/config.json",
+    "scripts/check-reviewer-directed-comments.mjs",
+    "scripts/test/check-reviewer-directed-comments.test.mjs",
+    "scripts/toolkit-floor.json",
+    "scripts/toolkit-floor-check.mjs",
+    "scripts/test/toolkit-floor.test.mjs",
+    "scripts/preflight.mjs",
+    "scripts/test/preflight.test.mjs",
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    "docs/CODEOWNERS",
+    "scripts/test/tmp-fixture-boundary.test.mjs",
+    "plugins/adlc-cursor/rails-checker.mjs",
+    "plugins/adlc-cursor/constants.mjs",
+    "plugins/adlc-cursor/hooks.json",
+    "plugins/adlc-opencode/rails-checker.mjs",
+    "plugins/adlc-opencode/index.mjs",
+    "plugins/adlc-opencode/gate-bins.mjs",
+    "plugins/adlc-pi/index.ts",
+    "plugins/adlc-gemini/constants.mjs",
+    "plugins/adlc-gemini/hooks.json",
+    "scripts/mutation-gate.mjs",
+    "scripts/run-tests.mjs",
+    "scripts/preflight-fast.mjs",
+    "scripts/build-hooks.mjs",
+    "scripts/build-cursor-mcp.mjs",
+    "scripts/scan-findings-ledger.mjs",
+    "scripts/guard-findings-ledger-append-only.mjs",
+    "scripts/run-lesson-checks.mjs",
+    "packages/lesson-foundry/bin/ledger-guard.mjs",
+    "packages/lesson-foundry/lib/ledger-guard.mjs",
+    "scripts/gate-liveness.mjs",
+    "docs/ci/required-gates.json"
+  ]),
+  crossModelPrefixes: Object.freeze([
+    "packages/rails-guard/",
+    "packages/prosecute/",
+    "packages/gate-manifest/",
+    "packages/build-gate/",
+    "packages/core/",
+    "packages/tickets/",
+    "packages/hollow-test/",
+    "packages/hook-engine/",
+    "plugins/adlc-pi/lib/",
+    "plugins/adlc-opencode/lib/",
+    "plugins/adlc-claude-code/hooks/",
+    "plugins/adlc-claude-code/lib/",
+    "plugins/adlc-claude-code/mcp/",
+    "plugins/adlc-codex/hooks/",
+    "plugins/adlc-codex/lib/",
+    "plugins/adlc-codex/mcp/",
+    "plugins/adlc-copilot/hooks/",
+    "plugins/adlc-copilot/lib/",
+    "plugins/adlc-copilot/mcp/",
+    "plugins/adlc-cursor/hooks/",
+    "plugins/adlc-cursor/lib/",
+    "plugins/adlc-cursor/bin/",
+    "plugins/adlc-gemini/hooks/",
+    "plugins/adlc-gemini/bin/",
+    "plugins/adlc-herdr/lib/",
+    "plugins/adlc-herdr/bin/"
+  ]),
+  ciControlPrefixes: Object.freeze([
+    ".github/workflows/",
+    ".github/actions/"
+  ]),
+  policyPrefixes: Object.freeze([
+    ".adlc/lessons/",
+    ".adlc/lenses/",
+    "docs/review-lenses/",
+    "skills/"
+  ]),
+  producerPrefixes: Object.freeze([
+    "packages/ticket-prune/",
+    "packages/ticket-sync/",
+    "packages/fleet/lib/ticket-prune/",
+    "packages/fleet/lib/ticket-sync/",
+    "packages/fleet/bin/ticket-prune.mjs",
+    "packages/fleet/bin/ticket-sync.mjs"
+  ])
+});
 
 // packages/core/lib/ledger.mjs
 import { closeSync as closeSync2, existsSync, fsyncSync, mkdirSync, openSync as openSync2, readFileSync as readFileSync2, unlinkSync, writeFileSync } from "node:fs";
@@ -473,7 +637,7 @@ var ok = (value) => ({ ok: true, value });
 var fail = (kind, code, message) => ({ ok: false, kind, code, message });
 var invalid2 = (code, message) => fail("invalid", code, message);
 var conflict2 = (code, message) => fail("conflict", code, message);
-var isPlainObject2 = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+var isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 var trimmed = (value) => typeof value === "string" ? value.trim() : "";
 function conflictMessage(envId, fileId) {
   return `ADLC_TICKET ("${envId}") conflicts with ${CURRENT_TICKET_FILE} ("${fileId}"): they name different tickets. The active ticket is per-worktree state \u2014 ADLC supports exactly one active ticket per worktree, and parallel work on a second ticket needs its own worktree (git worktree add <path> -b <branch>), not a second pointer in this one. Failing closed: which ticket governs this build cannot be determined.`;
@@ -496,7 +660,7 @@ function readActiveTicketPointer(root = ".") {
     if (!id2) return invalid2("INVALID_CURRENT_TICKET", `${CURRENT_TICKET_FILE} is an empty string pointer`);
     return ok({ present: true, id: id2, ticketHash: null, legacyString: true });
   }
-  if (!isPlainObject2(parsed)) {
+  if (!isPlainObject(parsed)) {
     return invalid2(
       "INVALID_CURRENT_TICKET",
       `${CURRENT_TICKET_FILE} must be an object like {"id":"T1","ticketHash":"<64 hex>"} (got ${Array.isArray(parsed) ? "an array" : JSON.stringify(parsed)}). To deactivate, delete the file.`
@@ -619,7 +783,12 @@ function normalize(value, path = "$") {
     if (item === void 0 || typeof item === "function" || typeof item === "symbol") {
       throw invalid("NON_JSON_VALUE", `${path}.${key} is not JSON`);
     }
-    output[key] = normalize(item, `${path}.${key}`);
+    Object.defineProperty(output, key, {
+      value: normalize(item, `${path}.${key}`),
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
   }
   return output;
 }
@@ -637,13 +806,14 @@ function storeHash(tickets) {
 }
 
 // packages/core/lib/secret-shapes.mjs
-var INLINE_ASSIGNMENT = /\b((?:api[-_]?key|secret|passwd|password|token|access[-_]?key)\b\s*[:=]\s*)\S{8,}/i;
+var INLINE_ASSIGNMENT = /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b\s*[:=]\s*)\S{8,}/i;
 var SECRET_PATTERNS = [
   [/\bAKIA[0-9A-Z]{16}\b/, "an AWS access key id"],
   [/\bASIA[0-9A-Z]{16}\b/, "an AWS temporary access key id"],
   [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/, "a GitHub token"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/, "a GitHub fine-grained token"],
   [/\bglpat-[A-Za-z0-9_-]{20,}\b/, "a GitLab token"],
+  [/\bsk-ant-[A-Za-z0-9_-]{20,}\b/, "an Anthropic API key"],
   [/\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/, "an OpenAI API key"],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}\b/, "a Slack token"],
   [/\bAIza[0-9A-Za-z_-]{35}\b/, "a Google API key"],
@@ -702,6 +872,13 @@ function procStartTimeOf(pid, { platform = process.platform, readFile = readFile
   }
 }
 
+// packages/core/lib/cli.mjs
+function isPlainObject2(value) {
+  if (value === null || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || proto === Object.prototype;
+}
+
 // packages/core/lib/ledger.mjs
 var ADLC_DIR = ".adlc";
 function ledgerPath(name, dir = ADLC_DIR) {
@@ -714,7 +891,7 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 function isStaleLockOwner(current, { isPidAlive: isPidAlive2, procStartTime = procStartTimeOf, staleMs, now }) {
-  if (!isPlainObject(current)) return false;
+  if (!isPlainObject2(current)) return false;
   if (current.hostname === hostname() && typeof current.pid === "number") {
     if (!isPidAlive2(current.pid)) return true;
     if (current.pidStartTime != null) {
@@ -870,6 +1047,404 @@ function hashFiles(paths, readFile = (p) => readFileSync2(p)) {
   }
   return out;
 }
+
+// packages/core/lib/js-lexer.mjs
+var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
+  "return",
+  "case",
+  "throw",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "of",
+  "instanceof",
+  "yield",
+  "await",
+  "new",
+  "else",
+  "do",
+  "default",
+  "export",
+  "import",
+  "from",
+  "as",
+  "extends",
+  "async",
+  "static",
+  "get",
+  "set",
+  "satisfies"
+]);
+var CONTROL_FLOW_PAREN_KEYWORDS = /* @__PURE__ */ new Set(["if", "while", "for", "with"]);
+function blankPreservingNewlines(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    out += code === 10 || code === 13 ? text[i] : " ";
+  }
+  return out;
+}
+function advancePos(src, from, to, pos) {
+  for (let k = from; k < to; k += 1) {
+    if (src.charCodeAt(k) === 10) {
+      pos.line += 1;
+      pos.col = 1;
+    } else pos.col += 1;
+  }
+}
+function isIdentStart(ch) {
+  const code = ch.charCodeAt(0);
+  return code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code >= 128;
+}
+function isIdentPart(ch) {
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code >= 128;
+}
+function isDigit(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57;
+}
+function isWhitespace(ch) {
+  return ch === " " || ch === "	" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v" || ch === "\uFEFF";
+}
+function scanRegexEnd(src, start) {
+  let j = start + 1;
+  let inClass = false;
+  while (j < src.length) {
+    const ch = src[j];
+    if (ch === "\n" || ch === "\r") return null;
+    if (ch === "\\") {
+      if (j + 1 >= src.length || src[j + 1] === "\n" || src[j + 1] === "\r") return null;
+      j += 2;
+      continue;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      j += 1;
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+      j += 1;
+      continue;
+    }
+    if (ch === "/") {
+      const bodyEnd = j;
+      j += 1;
+      while (j < src.length && /[A-Za-z]/.test(src[j])) j += 1;
+      return { bodyEnd, end: j };
+    }
+    j += 1;
+  }
+  return null;
+}
+function scanJsLexemes(source) {
+  const src = String(source ?? "");
+  const len = src.length;
+  const spans = [];
+  const comments = [];
+  const codeParts = [];
+  const commentFreeParts = [];
+  const pos = { line: 1, col: 1 };
+  let unterminated = false;
+  let codeStart = -1;
+  let canStartRegex = true;
+  let lastSig = "";
+  let afterDot = false;
+  let sawNewline = false;
+  let lastWord = "";
+  const parenStack = [];
+  const templateBraceStack = [];
+  const setToken = (regex, sig, dot = false, word = "") => {
+    canStartRegex = regex;
+    lastSig = sig;
+    afterDot = dot;
+    sawNewline = false;
+    lastWord = word;
+  };
+  const pushSpan = (kind, start, end, codeText, commentFreeText) => {
+    if (end <= start) return;
+    const startLine = pos.line;
+    const startCol = pos.col;
+    advancePos(src, start, end, pos);
+    const span = {
+      kind,
+      start,
+      end,
+      startLine,
+      startCol,
+      endLine: pos.line,
+      endCol: pos.col,
+      text: src.slice(start, end)
+    };
+    spans.push(span);
+    if (kind === "line-comment" || kind === "block-comment") comments.push(span);
+    codeParts.push(codeText);
+    commentFreeParts.push(commentFreeText);
+  };
+  const flushCode = (end) => {
+    if (codeStart !== -1 && end > codeStart) {
+      const slice = src.slice(codeStart, end);
+      pushSpan("code", codeStart, end, slice, slice);
+    }
+    codeStart = -1;
+  };
+  const markCode = (idx) => {
+    if (codeStart === -1) codeStart = idx;
+  };
+  const scanTemplateChunk = (startIdx, openedWithBacktick) => {
+    const innerStart = openedWithBacktick ? startIdx + 1 : startIdx;
+    const lead = openedWithBacktick ? "`" : "";
+    let j = innerStart;
+    while (j < len) {
+      const ch = src[j];
+      if (ch === "\\") {
+        if (j + 1 >= len) {
+          unterminated = true;
+          j = len;
+          break;
+        }
+        j += 2;
+        continue;
+      }
+      if (ch === "`") {
+        const end = j + 1;
+        const masked2 = lead + blankPreservingNewlines(src.slice(innerStart, j)) + "`";
+        pushSpan("template", startIdx, end, masked2, masked2);
+        setToken(false, "`");
+        return end;
+      }
+      if (ch === "$" && src[j + 1] === "{") {
+        if (j > startIdx) {
+          const masked2 = lead + blankPreservingNewlines(src.slice(innerStart, j));
+          pushSpan("template", startIdx, j, masked2, masked2);
+        }
+        pushSpan("code", j, j + 2, "${", "${");
+        templateBraceStack.push(0);
+        setToken(true, "{");
+        return j + 2;
+      }
+      j += 1;
+    }
+    unterminated = true;
+    const masked = lead + blankPreservingNewlines(src.slice(innerStart, len));
+    pushSpan("template", startIdx, len, masked, masked);
+    return len;
+  };
+  let i = 0;
+  if (len >= 2 && src[0] === "#" && src[1] === "!") {
+    const nl = src.indexOf("\n");
+    const end = nl === -1 ? len : nl;
+    const masked = blankPreservingNewlines(src.slice(0, end));
+    pushSpan("line-comment", 0, end, masked, masked);
+    i = end;
+  }
+  while (i < len) {
+    const ch = src[i];
+    const next = src[i + 1] ?? "";
+    if (isWhitespace(ch)) {
+      markCode(i);
+      if (ch === "\n") sawNewline = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      flushCode(i);
+      const nl = src.indexOf("\n", i + 2);
+      const end = nl === -1 ? len : nl;
+      const masked = blankPreservingNewlines(src.slice(i, end));
+      pushSpan("line-comment", i, end, masked, masked);
+      i = end;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      flushCode(i);
+      const close = src.indexOf("*/", i + 2);
+      const end = close === -1 ? len : close + 2;
+      if (close === -1) unterminated = true;
+      const raw = src.slice(i, end);
+      if (raw.includes("\n")) sawNewline = true;
+      const masked = blankPreservingNewlines(raw);
+      pushSpan("block-comment", i, end, masked, masked);
+      i = end;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      flushCode(i);
+      let j = i + 1;
+      let closed = false;
+      while (j < len) {
+        const c = src[j];
+        if (c === "\\") {
+          if (j + 1 >= len) {
+            unterminated = true;
+            j = len;
+            break;
+          }
+          j += src[j + 1] === "\r" && src[j + 2] === "\n" ? 3 : 2;
+          continue;
+        }
+        if (c === "\n") {
+          unterminated = true;
+          break;
+        }
+        if (c === ch) {
+          closed = true;
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) unterminated = true;
+      const raw = src.slice(i, j);
+      const codeText = ch + blankPreservingNewlines(raw.slice(1, closed ? -1 : void 0)) + (closed ? ch : "");
+      pushSpan("string", i, j, codeText, raw);
+      setToken(false, ch);
+      i = j;
+      continue;
+    }
+    if (ch === "`") {
+      flushCode(i);
+      i = scanTemplateChunk(i, true);
+      continue;
+    }
+    if (templateBraceStack.length > 0 && (ch === "{" || ch === "}")) {
+      markCode(i);
+      if (ch === "{") {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+        setToken(true, "{");
+        i += 1;
+        continue;
+      }
+      const top = templateBraceStack[templateBraceStack.length - 1];
+      if (top === 0) {
+        templateBraceStack.pop();
+        flushCode(i + 1);
+        i = scanTemplateChunk(i + 1, false);
+        continue;
+      }
+      templateBraceStack[templateBraceStack.length - 1] = top - 1;
+      setToken(true, "}");
+      i += 1;
+      continue;
+    }
+    if (ch === "/") {
+      const isJsxClosingTag = lastSig === "<" && (next === ">" || /^[A-Za-z_$][\w$.:-]*\s*>/.test(src.slice(i + 1, i + 64)));
+      const isJsxSelfClose = next === ">" && lastSig === "}";
+      if (canStartRegex && !isJsxClosingTag && !isJsxSelfClose) {
+        const re = scanRegexEnd(src, i);
+        if (re !== null) {
+          flushCode(i);
+          const masked = "/" + " ".repeat(re.bodyEnd - (i + 1)) + src.slice(re.bodyEnd, re.end);
+          pushSpan("regex", i, re.end, masked, masked);
+          setToken(false, "/");
+          i = re.end;
+          continue;
+        }
+      }
+      markCode(i);
+      setToken(true, "/");
+      i += 1;
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      markCode(i);
+      let j = i + 1;
+      while (j < len && isIdentPart(src[j])) j += 1;
+      const word = src.slice(i, j);
+      setToken(!afterDot && REGEX_PRECEDING_KEYWORDS.has(word), "id", false, afterDot ? "" : word);
+      i = j;
+      continue;
+    }
+    if (isDigit(ch) || ch === "." && isDigit(next)) {
+      markCode(i);
+      let j = i + 1;
+      while (j < len) {
+        const c = src[j];
+        if (isIdentPart(c) || c === ".") {
+          j += 1;
+          continue;
+        }
+        if ((c === "+" || c === "-") && (src[j - 1] === "e" || src[j - 1] === "E")) {
+          j += 1;
+          continue;
+        }
+        break;
+      }
+      setToken(false, "num");
+      i = j;
+      continue;
+    }
+    markCode(i);
+    if (ch === "+" && next === "+" || ch === "-" && next === "-") {
+      afterDot = false;
+      sawNewline = false;
+      lastWord = "";
+      i += 2;
+      continue;
+    }
+    if (ch === "!" && next === "=") {
+      setToken(true, "=");
+      i += 2;
+      continue;
+    }
+    if (ch === "!") {
+      setToken(canStartRegex || sawNewline, "!");
+      i += 1;
+      continue;
+    }
+    if (ch === "." && next === "." && src[i + 2] === ".") {
+      setToken(true, "...");
+      i += 3;
+      continue;
+    }
+    if (ch === "?" && next === "." && !isDigit(src[i + 2] ?? "")) {
+      setToken(false, ".", true);
+      i += 2;
+      continue;
+    }
+    if (ch === ".") {
+      setToken(false, ".", true);
+      i += 1;
+      continue;
+    }
+    if (ch === "(") {
+      parenStack.push(CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord));
+      setToken(true, "(");
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      setToken(Boolean(parenStack.pop()), ")");
+      i += 1;
+      continue;
+    }
+    if (ch === "]") {
+      setToken(false, "]");
+      i += 1;
+      continue;
+    }
+    setToken(true, ch);
+    i += 1;
+  }
+  flushCode(len);
+  const codeMask = codeParts.join("");
+  const commentFreeMask = commentFreeParts.join("");
+  return {
+    spans,
+    comments,
+    codeMask,
+    codeLines: codeMask.split("\n"),
+    commentFreeMask,
+    commentFreeLines: commentFreeMask.split("\n"),
+    unterminated
+  };
+}
+
+// packages/core/lib/git.mjs
+var GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 // packages/tickets/lib/filename.mjs
 function ticketSlug(id) {
@@ -1134,8 +1709,8 @@ var TicketSnapshot = class {
 };
 
 // packages/tickets/lib/store.mjs
-import { existsSync as existsSync11, lstatSync as lstatSync8, readdirSync as readdirSync4 } from "node:fs";
-import { isAbsolute as isAbsolute3, join as join12, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync12, lstatSync as lstatSync9, readdirSync as readdirSync4 } from "node:fs";
+import { isAbsolute as isAbsolute3, join as join15, resolve as resolve5 } from "node:path";
 
 // packages/tickets/lib/stores/directory.mjs
 import { existsSync as existsSync2, lstatSync as lstatSync2, readFileSync as readFileSync3, readdirSync } from "node:fs";
@@ -1258,16 +1833,27 @@ var DirectoryTicketStore = class {
 };
 
 // packages/tickets/lib/stores/legacy.mjs
-import { existsSync as existsSync10, lstatSync as lstatSync7, readFileSync as readFileSync10 } from "node:fs";
-import { basename as basename2, dirname as dirname9 } from "node:path";
+import { existsSync as existsSync11, lstatSync as lstatSync8, readFileSync as readFileSync12 } from "node:fs";
+import { basename as basename2, dirname as dirname10 } from "node:path";
 
 // packages/tickets/lib/transaction.mjs
-import { existsSync as existsSync9, readFileSync as readFileSync9 } from "node:fs";
-import { basename, dirname as dirname8, isAbsolute as isAbsolute2, join as join11, relative as relative2, resolve as resolve4 } from "node:path";
+import { existsSync as existsSync10, readFileSync as readFileSync11 } from "node:fs";
+import { basename, dirname as dirname9, isAbsolute as isAbsolute2, join as join14, relative as relative2, resolve as resolve4 } from "node:path";
 import { randomUUID as randomUUID5 } from "node:crypto";
 
 // packages/tickets/lib/lock.mjs
-import { existsSync as existsSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync4, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import {
+  closeSync as closeSync3,
+  constants as fsConstants2,
+  existsSync as existsSync3,
+  lstatSync as lstatSync3,
+  mkdirSync as mkdirSync2,
+  openSync as openSync3,
+  readFileSync as readFileSync4,
+  renameSync,
+  rmSync as rmSync2,
+  writeFileSync as writeFileSync2
+} from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { hostname as hostname2 } from "node:os";
 import { dirname as dirname4, join as join5 } from "node:path";
@@ -1307,6 +1893,84 @@ function isStaleTicketLock(owner, { staleMs, now, isPidAlive: isPidAlive2, procS
   }
   return true;
 }
+function ownerMatchesLock(owner, lock) {
+  const expectedToken = lock.token ?? lock.metadata?.token;
+  if (owner.token !== void 0 || expectedToken !== void 0) {
+    if (owner.token !== expectedToken) return false;
+  }
+  if (owner.pid !== lock.metadata?.pid || owner.startedAt !== lock.metadata?.startedAt) return false;
+  if (lock.metadata?.hostname !== void 0 && owner.hostname !== lock.metadata.hostname) return false;
+  return true;
+}
+function sameStaleOwner(movedOwner, judgedOwner) {
+  return movedOwner !== null && movedOwner.token === judgedOwner.token && movedOwner.pid === judgedOwner.pid && movedOwner.pidStartTime === judgedOwner.pidStartTime && movedOwner.startedAt === judgedOwner.startedAt && movedOwner.hostname === judgedOwner.hostname;
+}
+function tryReclaimStaleLock(path, { staleMs, now, isPidAlive: isPidAlive2, procStartTime, host, removeLock, renameLock }) {
+  let st;
+  try {
+    st = lstatSync3(path);
+  } catch (err) {
+    return err?.code === "ENOENT";
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  const judgedIno = st.ino;
+  const ownerPath = join5(path, "owner.json");
+  let judgedOwner = null;
+  let ownerStat = null;
+  try {
+    ownerStat = lstatSync3(ownerPath);
+  } catch (err) {
+    if (err?.code !== "ENOENT") return false;
+  }
+  if (ownerStat === null) {
+    if (now() - st.mtimeMs <= staleMs) return false;
+  } else {
+    judgedOwner = readLockMetadata(ownerPath);
+    if (!judgedOwner) return false;
+    try {
+      if (lstatSync3(path).ino !== judgedIno) return false;
+    } catch {
+      return false;
+    }
+    if (!isStaleTicketLock(judgedOwner, { staleMs, now, isPidAlive: isPidAlive2, procStartTime, host })) return false;
+  }
+  const staleDir = `${path}.stale-${process.pid}-${randomUUID2()}`;
+  try {
+    renameLock(path, staleDir);
+  } catch {
+    return false;
+  }
+  let sameLock = false;
+  try {
+    const movedStat = lstatSync3(staleDir);
+    if (judgedOwner === null) {
+      let ownerMissing = false;
+      try {
+        lstatSync3(join5(staleDir, "owner.json"));
+      } catch (err) {
+        ownerMissing = err?.code === "ENOENT";
+      }
+      sameLock = movedStat.ino === judgedIno && ownerMissing;
+    } else {
+      const movedOwner = readLockMetadata(join5(staleDir, "owner.json"));
+      sameLock = movedStat.ino === judgedIno && sameStaleOwner(movedOwner, judgedOwner);
+    }
+  } catch {
+    sameLock = false;
+  }
+  if (!sameLock) {
+    try {
+      renameSync(staleDir, path);
+    } catch {
+    }
+    return false;
+  }
+  try {
+    removeLock(staleDir, { recursive: true, force: true });
+  } catch {
+  }
+  return true;
+}
 function acquireTicketLock(root = ".", {
   retries = 50,
   delayMs = 20,
@@ -1319,66 +1983,111 @@ function acquireTicketLock(root = ".", {
   host = hostname2(),
   writeOwner = writeFileSync2,
   removeLock = rmSync2,
-  makeLockDirectory = mkdirSync2
+  makeLockDirectory = (dir) => mkdirSync2(dir, { mode: 448 }),
+  renameLock = renameSync
 } = {}) {
   const path = join5(root, LOCK_DIRECTORY);
   if (!isLockMetadata({ version: 1, pid: process.pid, hostname: "", startedAt: "", command, transactionId })) {
-    throw invalid(
-      "INVALID_LOCK_OPTIONS",
-      "acquireTicketLock requires a string command and a string-or-null transactionId; a lock written from other values could not be released by its own owner."
-    );
+    throw invalid("INVALID_LOCK_OPTIONS", "acquireTicketLock requires a string command and a string-or-null transactionId; a lock written from other values could not be released by its own owner.");
+  }
+  if (staleMs !== void 0 && (typeof staleMs !== "number" || !Number.isFinite(staleMs) || staleMs < 0)) {
+    throw invalid("INVALID_LOCK_OPTIONS", "acquireTicketLock requires staleMs to be undefined or a finite number >= 0.");
   }
   mkdirSync2(dirname4(path), { recursive: true });
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    let created = false;
-    try {
-      const pidStartTime = procStartTime(process.pid);
-      const metadata = {
-        version: 1,
-        pid: process.pid,
-        ...pidStartTime != null ? { pidStartTime } : {},
-        hostname: host,
-        startedAt: new Date(now()).toISOString(),
-        command,
-        transactionId
-      };
-      const serialized = `${JSON.stringify(metadata, null, 2)}
+  const tryAcquireOnce = () => {
+    const pidStartTime = procStartTime(process.pid);
+    const token = randomUUID2();
+    const metadata = {
+      version: 1,
+      pid: process.pid,
+      ...pidStartTime != null ? { pidStartTime } : {},
+      hostname: host,
+      startedAt: new Date(now()).toISOString(),
+      command,
+      transactionId,
+      token
+    };
+    const serialized = `${JSON.stringify(metadata, null, 2)}
 `;
-      makeLockDirectory(path);
-      created = true;
-      writeOwner(join5(path, "owner.json"), serialized, { flag: "wx" });
-      return { path, metadata };
+    const stageDir = `${path}.stage-${process.pid}-${randomUUID2()}`;
+    let stageCreated = false;
+    try {
+      makeLockDirectory(stageDir);
+      stageCreated = true;
+      writeOwner(join5(stageDir, "owner.json"), serialized, { flag: "wx", mode: 384 });
+      let stageIno;
+      try {
+        stageIno = lstatSync3(stageDir).ino;
+      } catch {
+        stageIno = void 0;
+      }
+      let existing = null;
+      try {
+        existing = lstatSync3(path);
+      } catch (statErr) {
+        if (statErr?.code !== "ENOENT") throw statErr;
+      }
+      if (existing !== null) {
+        const existsErr = new Error(`EEXIST: lock directory already exists at ${path}`);
+        existsErr.code = "EEXIST";
+        throw existsErr;
+      }
+      try {
+        renameLock(stageDir, path);
+      } catch (renameErr) {
+        if (renameErr?.code === "ENOTEMPTY" || renameErr?.code === "EPERM" || renameErr?.code === "EEXIST" || renameErr?.code === "ENOTDIR" || process.platform === "win32" && renameErr?.code === "EACCES" && existsSync3(path)) {
+          const existsErr = new Error(renameErr.message);
+          existsErr.code = "EEXIST";
+          throw existsErr;
+        }
+        throw renameErr;
+      }
+      stageCreated = false;
+      const ino = stageIno !== void 0 ? stageIno : lstatSync3(path).ino;
+      return { path, metadata, token, ino };
     } catch (error) {
-      if (created) {
+      if (stageCreated) {
         try {
-          removeLock(path, { recursive: true, force: true });
+          removeLock(stageDir, { recursive: true, force: true });
         } catch (cleanupError) {
-          throw operational(
-            "LOCK_STRANDED",
-            `could not acquire the ticket lock (${error.message}), and could not remove the partial lock at ${path} (${cleanupError.message}). Remove that directory to unblock later ticket writers.`
-          );
+          if (error?.code !== "EEXIST") {
+            throw operational(
+              "LOCK_STRANDED",
+              `could not acquire the ticket lock (${error.message}), and could not remove the partial lock at ${stageDir} (${cleanupError.message}). Remove that directory to unblock later ticket writers.`
+            );
+          }
         }
       }
-      if (error.code !== "EEXIST") throw operational("LOCK_FAILED", `cannot acquire ticket lock: ${error.message}`);
+      throw error;
+    }
+  };
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return tryAcquireOnce();
+    } catch (error) {
+      if (error?.code === "LOCK_STRANDED") throw error;
+      if (error?.code !== "EEXIST") {
+        throw operational("LOCK_FAILED", `cannot acquire ticket lock: ${error.message}`);
+      }
       if (staleMs !== void 0) {
-        const currentOwner = readLockMetadata(join5(path, "owner.json"));
-        if (isStaleTicketLock(currentOwner, { staleMs, now, isPidAlive: isPidAlive2, procStartTime, host })) {
-          const staleDir = `${path}.stale-${process.pid}-${randomUUID2()}`;
+        const reclaimed = tryReclaimStaleLock(path, {
+          staleMs,
+          now,
+          isPidAlive: isPidAlive2,
+          procStartTime,
+          host,
+          removeLock,
+          renameLock
+        });
+        if (reclaimed) {
           try {
-            renameSync(path, staleDir);
-            const movedOwner = readLockMetadata(join5(staleDir, "owner.json"));
-            const sameOwner = currentOwner === null ? movedOwner === null : movedOwner !== null && movedOwner.pid === currentOwner.pid && movedOwner.startedAt === currentOwner.startedAt && movedOwner.hostname === currentOwner.hostname;
-            if (!sameOwner) {
-              try {
-                renameSync(staleDir, path);
-              } catch {
-              }
-            } else {
-              removeLock(staleDir, { recursive: true, force: true });
+            return tryAcquireOnce();
+          } catch (retryErr) {
+            if (retryErr?.code === "LOCK_STRANDED") throw retryErr;
+            if (retryErr?.code !== "EEXIST") {
+              throw operational("LOCK_FAILED", `cannot acquire ticket lock: ${retryErr.message}`);
             }
-          } catch {
           }
-          continue;
         }
       }
       if (attempt < retries) sleep(delayMs);
@@ -1393,52 +2102,111 @@ function isLockMetadata(value) {
   if (typeof value.hostname !== "string" || typeof value.startedAt !== "string") return false;
   if (typeof value.command !== "string") return false;
   if (value.transactionId !== null && typeof value.transactionId !== "string") return false;
+  if (value.token !== void 0 && (typeof value.token !== "string" || value.token.length === 0)) return false;
+  if (value.pidStartTime !== void 0 && value.pidStartTime !== null && typeof value.pidStartTime !== "string") return false;
   return true;
 }
 function readLockMetadata(path) {
-  let parsed;
   try {
-    parsed = JSON.parse(readFileSync4(path, "utf8"));
+    const parentStat = lstatSync3(dirname4(path));
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
+    const fileStat = lstatSync3(path);
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) return null;
   } catch {
     return null;
+  }
+  let fd;
+  try {
+    fd = openSync3(path, fsConstants2.O_RDONLY | (fsConstants2.O_NOFOLLOW ?? 0));
+  } catch {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync4(fd, "utf8"));
+  } catch {
+    return null;
+  } finally {
+    closeSync3(fd);
   }
   return isLockMetadata(parsed) ? parsed : null;
 }
 function readTicketLock(root = ".") {
   return readLockMetadata(join5(root, LOCK_DIRECTORY, "owner.json"));
 }
-function releaseTicketLock(lock, { removeLock = rmSync2 } = {}) {
+function releaseTicketLock(lock, { removeLock = rmSync2, renameLock = renameSync } = {}) {
   if (!lock?.path) return { released: false, reason: "no-lock" };
-  if (!existsSync3(lock.path)) return { released: false, reason: "no-lock" };
+  let st;
+  try {
+    st = lstatSync3(lock.path);
+  } catch (cause) {
+    if (cause?.code === "ENOENT") return { released: false, reason: "no-lock" };
+    return { released: false, reason: "unverifiable", code: "LOCK_STRANDED", path: lock.path, cause };
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    return { released: false, reason: "not-ours", path: lock.path };
+  }
+  if (lock.ino !== void 0 && st.ino !== lock.ino) {
+    return { released: false, reason: "not-ours", path: lock.path };
+  }
   const owner = readLockMetadata(join5(lock.path, "owner.json"));
   if (!owner) return { released: false, reason: "unverifiable", code: "LOCK_STRANDED", path: lock.path };
-  if (owner.pid !== lock.metadata?.pid || owner.startedAt !== lock.metadata?.startedAt) {
+  if (!ownerMatchesLock(owner, lock)) {
+    return { released: false, reason: "not-ours", path: lock.path };
+  }
+  if (removeLock !== rmSync2) {
+    try {
+      removeLock(lock.path, { recursive: true, force: true });
+      return { released: true };
+    } catch (cause) {
+      return { released: false, reason: "remove-failed", code: "LOCK_STRANDED", path: lock.path, cause };
+    }
+  }
+  const releaseDir = `${lock.path}.release-${process.pid}-${randomUUID2()}`;
+  try {
+    renameLock(lock.path, releaseDir);
+  } catch (cause) {
+    if (cause?.code === "ENOENT") return { released: false, reason: "no-lock" };
+    return { released: false, reason: "remove-failed", code: "LOCK_STRANDED", path: lock.path, cause };
+  }
+  let stillOurs = false;
+  try {
+    const movedStat = lstatSync3(releaseDir);
+    const movedOwner = readLockMetadata(join5(releaseDir, "owner.json"));
+    stillOurs = !movedStat.isSymbolicLink() && movedStat.isDirectory() && (lock.ino === void 0 || movedStat.ino === lock.ino) && movedOwner !== null && ownerMatchesLock(movedOwner, lock);
+  } catch {
+    stillOurs = false;
+  }
+  if (!stillOurs) {
+    try {
+      renameSync(releaseDir, lock.path);
+    } catch {
+    }
     return { released: false, reason: "not-ours", path: lock.path };
   }
   try {
-    removeLock(lock.path, { recursive: true, force: true });
+    rmSync2(releaseDir, { recursive: true, force: true });
+    return { released: true };
   } catch (cause) {
-    return { released: false, reason: "remove-failed", code: "LOCK_STRANDED", path: lock.path, cause };
+    return { released: false, reason: "remove-failed", code: "LOCK_STRANDED", path: releaseDir, cause };
   }
-  return { released: true };
 }
 
 // packages/tickets/lib/evidence.mjs
-import { closeSync as closeSync6, existsSync as existsSync7, fsyncSync as fsyncSync3, mkdirSync as mkdirSync5, openSync as openSync6, readFileSync as readFileSync7, unlinkSync as unlinkSync4, writeFileSync as writeFileSync5 } from "node:fs";
-import { createHmac as createHmac2, randomUUID as randomUUID4 } from "node:crypto";
-import { hostname as hostname3 } from "node:os";
-import { dirname as dirname7, join as join9 } from "node:path";
+import { closeSync as closeSync9, existsSync as existsSync8, fsyncSync as fsyncSync4, mkdirSync as mkdirSync6, openSync as openSync9, readFileSync as readFileSync9, writeFileSync as writeFileSync6 } from "node:fs";
+import { createHmac as createHmac2 } from "node:crypto";
+import { dirname as dirname8, join as join12 } from "node:path";
 
 // packages/tickets/lib/durability.mjs
 import {
-  closeSync as closeSync3,
+  closeSync as closeSync4,
   constants,
   copyFileSync,
   existsSync as existsSync4,
   fsyncSync as fsyncSync2,
-  lstatSync as lstatSync3,
+  lstatSync as lstatSync4,
   mkdirSync as mkdirSync3,
-  openSync as openSync3,
+  openSync as openSync4,
   renameSync as renameSync2,
   rmSync as rmSync3,
   unlinkSync as unlinkSync2,
@@ -1447,20 +2215,20 @@ import {
 import { randomUUID as randomUUID3 } from "node:crypto";
 import { dirname as dirname5, resolve as resolve2 } from "node:path";
 function fsyncFile(path) {
-  const descriptor = openSync3(path, "r+");
+  const descriptor = openSync4(path, "r+");
   try {
     fsyncSync2(descriptor);
   } finally {
-    closeSync3(descriptor);
+    closeSync4(descriptor);
   }
 }
 function fsyncDirectory(path) {
   if (process.platform === "win32") return false;
-  const descriptor = openSync3(path, "r");
+  const descriptor = openSync4(path, "r");
   try {
     fsyncSync2(descriptor);
   } finally {
-    closeSync3(descriptor);
+    closeSync4(descriptor);
   }
   return true;
 }
@@ -1486,7 +2254,7 @@ function durableMkdir(path) {
 function durableWrite(path, content) {
   let st = null;
   try {
-    st = lstatSync3(path);
+    st = lstatSync4(path);
   } catch (err) {
     if (err.code !== "ENOENT") throw err;
   }
@@ -1496,7 +2264,7 @@ function durableWrite(path, content) {
   const openFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
   let descriptor;
   try {
-    descriptor = openSync3(path, openFlags, 438);
+    descriptor = openSync4(path, openFlags, 438);
   } catch (err) {
     if (err?.code === "ELOOP") throw new Error("refusing to write through symlink: " + path);
     throw err;
@@ -1505,14 +2273,14 @@ function durableWrite(path, content) {
     writeFileSync3(descriptor, content);
     fsyncSync2(descriptor);
   } finally {
-    closeSync3(descriptor);
+    closeSync4(descriptor);
   }
   fsyncDirectory(dirname5(resolve2(path)));
 }
 function writeFileAtomic(filePath, content, options = {}) {
   let st = null;
   try {
-    st = lstatSync3(filePath);
+    st = lstatSync4(filePath);
   } catch {
   }
   if (st && st.isSymbolicLink()) {
@@ -1523,16 +2291,16 @@ function writeFileAtomic(filePath, content, options = {}) {
   let fd = null;
   let closed = false;
   try {
-    fd = openSync3(tmpPath, "wx", mode);
+    fd = openSync4(tmpPath, "wx", mode);
     writeFileSync3(fd, content);
     fsyncSync2(fd);
-    closeSync3(fd);
+    closeSync4(fd);
     closed = true;
     renameSync2(tmpPath, filePath);
   } catch (err) {
     if (fd !== null && !closed) {
       try {
-        closeSync3(fd);
+        closeSync4(fd);
       } catch {
       }
     }
@@ -1561,43 +2329,74 @@ function durableRemove(path, options) {
   fsyncDirectory(parent);
 }
 
-// packages/tickets/lib/manifest-segments.mjs
-import { existsSync as existsSync6, readFileSync as readFileSync6 } from "node:fs";
-import { join as join8 } from "node:path";
-
-// packages/tickets/lib/manifest-primitives.mjs
+// packages/tickets/lib/manifest-lock.mjs
 import {
-  existsSync as existsSync5,
-  lstatSync as lstatSync5,
-  readdirSync as readdirSync2,
-  readFileSync as readFileSync5,
-  writeFileSync as writeFileSync4,
-  openSync as openSync5,
-  readSync as readSync3,
   closeSync as closeSync5,
-  unlinkSync as unlinkSync3,
+  fsyncSync as fsyncSync3,
   mkdirSync as mkdirSync4,
-  constants as fsConstants3
+  openSync as openSync5,
+  readFileSync as readFileSync5,
+  unlinkSync as unlinkSync3,
+  writeFileSync as writeFileSync4
 } from "node:fs";
-import { execFileSync as execFileSync2 } from "node:child_process";
-import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
-import { dirname as dirname6, isAbsolute, join as join7, relative, resolve as resolve3, sep } from "node:path";
+import { randomUUID as randomUUID4 } from "node:crypto";
+import { hostname as hostname3 } from "node:os";
+import { dirname as dirname6 } from "node:path";
+var sleep2 = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+function withManifestLock(path, fn, { retries = 400, delayMs = 5 } = {}) {
+  const lockPath = `${path}.lock`;
+  mkdirSync4(dirname6(path), { recursive: true });
+  const owner = { version: 1, token: randomUUID4(), pid: process.pid, hostname: hostname3(), startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    let descriptor;
+    try {
+      descriptor = openSync5(lockPath, "wx");
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      if (attempt < retries) sleep2(delayMs);
+      continue;
+    }
+    try {
+      writeFileSync4(descriptor, `${JSON.stringify(owner)}
+`);
+      fsyncSync3(descriptor);
+    } finally {
+      closeSync5(descriptor);
+    }
+    try {
+      return fn();
+    } finally {
+      try {
+        const current = JSON.parse(readFileSync5(lockPath, "utf8"));
+        if (current.token === owner.token) unlinkSync3(lockPath);
+      } catch {
+      }
+    }
+  }
+  throw conflict("MANIFEST_LOCK_TIMEOUT", `could not acquire manifest lock: ${lockPath}`);
+}
+
+// packages/tickets/lib/manifest-segments.mjs
+import { existsSync as existsSync7, readFileSync as readFileSync8 } from "node:fs";
+import { join as join11 } from "node:path";
 
 // packages/tickets/lib/manifest-crypto.mjs
 import {
-  lstatSync as lstatSync4,
+  lstatSync as lstatSync5,
   fstatSync as fstatSync2,
-  openSync as openSync4,
+  openSync as openSync6,
   readSync as readSync2,
-  closeSync as closeSync4,
-  constants as fsConstants2
+  closeSync as closeSync6,
+  constants as fsConstants3
 } from "node:fs";
 import {
   createHash as createHash2,
+  createHmac,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
   sign as cryptoSign,
+  timingSafeEqual,
   verify as cryptoVerify
 } from "node:crypto";
 import { join as join6 } from "node:path";
@@ -1678,7 +2477,7 @@ function readAdminPublicKey(dir = ".adlc") {
   const filePath = join6(dir, ADMIN_PUB_FILENAME);
   let st;
   try {
-    st = lstatSync4(filePath);
+    st = lstatSync5(filePath);
   } catch (err) {
     if (err?.code === "ENOENT") return { status: "absent", publicKey: null };
     return { status: "error", reason: `cannot stat ${ADMIN_PUB_FILENAME}: ${err.message}` };
@@ -1694,7 +2493,7 @@ function readAdminPublicKey(dir = ".adlc") {
   }
   let fd;
   try {
-    fd = openSync4(filePath, fsConstants2.O_RDONLY | fsConstants2.O_NOFOLLOW);
+    fd = openSync6(filePath, fsConstants3.O_RDONLY | fsConstants3.O_NOFOLLOW);
   } catch (err) {
     if (err?.code === "ENOENT") return { status: "absent", publicKey: null };
     if (err?.code === "ELOOP") return { status: "error", reason: `${ADMIN_PUB_FILENAME} is a symlink` };
@@ -1729,11 +2528,49 @@ function readAdminPublicKey(dir = ".adlc") {
   } catch (err) {
     return { status: "error", reason: `cannot read ${ADMIN_PUB_FILENAME}: ${err.message}` };
   } finally {
-    closeSync4(fd);
+    closeSync6(fd);
   }
 }
+function entrySigValid(key, entry, { publicKey = null } = {}) {
+  if (typeof entry?.sig !== "string" || entry.sig.length === 0) return false;
+  if (entry.sigAlg === SIG_ALG_ED25519) {
+    if (entry.sigVersion !== 2) return false;
+    let verifierKey = publicKey;
+    if (verifierKey === null && isEd25519PrivateKey(key)) {
+      try {
+        verifierKey = derivePublicKeyPem(key);
+      } catch {
+        return false;
+      }
+    }
+    if (typeof verifierKey !== "string" || verifierKey.length === 0) return false;
+    return verifyEntryEd25519(verifierKey, entry);
+  }
+  if (entry.sigAlg !== void 0) return false;
+  if (key === null || typeof key !== "string" || key.length === 0 || isEd25519PrivateKey(key)) {
+    return false;
+  }
+  const expected = createHmac("sha256", key).update(canonicalEntryBytes(entry)).digest("hex");
+  const a = Buffer.from(entry.sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
-// packages/tickets/lib/manifest-primitives.mjs
+// packages/tickets/lib/manifest-layout.mjs
+import {
+  existsSync as existsSync5,
+  fstatSync as fstatSync3,
+  lstatSync as lstatSync6,
+  readdirSync as readdirSync2,
+  readFileSync as readFileSync6,
+  openSync as openSync7,
+  readSync as readSync3,
+  closeSync as closeSync7,
+  constants as fsConstants4
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { join as join7 } from "node:path";
 var SEGMENT_DIRNAME = "manifest.d";
 var SEGMENT_NAME_RE = /^[a-z0-9-]{1,40}-[0-9A-HJKMNP-TV-Z]{26}\.jsonl$/;
 var RESERVED_NAMES = /* @__PURE__ */ new Set([".store.json", ".lineage"]);
@@ -1765,7 +2602,7 @@ function looksLikeGenuineLedgerLock(path, size) {
   if (size >= MAX_LOCK_OWNER_BYTES) return false;
   let parsed = null;
   try {
-    parsed = JSON.parse(readFileSync5(path, "utf8").trim());
+    parsed = JSON.parse(readFileSync6(path, "utf8").trim());
   } catch {
   }
   return Boolean(parsed) && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.token === "string" && typeof parsed.pid === "number" && typeof parsed.hostname === "string" && typeof parsed.startedAt === "string";
@@ -1773,7 +2610,7 @@ function looksLikeGenuineLedgerLock(path, size) {
 function isSymlinkOrOtherNonRegular(path) {
   let st;
   try {
-    st = lstatSync5(path);
+    st = lstatSync6(path);
   } catch {
     return false;
   }
@@ -1782,14 +2619,14 @@ function isSymlinkOrOtherNonRegular(path) {
 function readBoundedJsonNoFollow(path) {
   let st;
   try {
-    st = lstatSync5(path);
+    st = lstatSync6(path);
   } catch {
     return null;
   }
   if (!st.isFile()) return null;
   let fd;
   try {
-    fd = openSync5(path, fsConstants3.O_RDONLY | fsConstants3.O_NOFOLLOW);
+    fd = openSync7(path, fsConstants4.O_RDONLY | fsConstants4.O_NOFOLLOW);
   } catch {
     return null;
   }
@@ -1801,7 +2638,7 @@ function readBoundedJsonNoFollow(path) {
   } catch {
     return null;
   } finally {
-    closeSync5(fd);
+    closeSync7(fd);
   }
 }
 function hasActivationMarker(dir = ".adlc") {
@@ -1813,7 +2650,7 @@ function rootEndsInCutover(dir = ".adlc") {
   if (!existsSync5(rootPath)) return false;
   let content;
   try {
-    content = readFileSync5(rootPath, "utf8");
+    content = readFileSync6(rootPath, "utf8");
   } catch {
     return false;
   }
@@ -1833,7 +2670,7 @@ function discoverSegments(dir = ".adlc") {
   const segDir = segmentDirPath(dir);
   let dirStat;
   try {
-    dirStat = lstatSync5(segDir);
+    dirStat = lstatSync6(segDir);
   } catch {
     return { valid: [], invalid: [] };
   }
@@ -1857,7 +2694,7 @@ function discoverSegments(dir = ".adlc") {
     const full = join7(segDir, name);
     let st;
     try {
-      st = lstatSync5(full);
+      st = lstatSync6(full);
     } catch (err) {
       invalid3.push({ name, reason: `cannot stat: ${err.message}` });
       continue;
@@ -1918,176 +2755,87 @@ function deriveSlug(branchName) {
   const truncated = collapsed.slice(0, 40).replace(/-+$/g, "");
   return truncated || "segment";
 }
-function currentBranch(cwd = process.cwd()) {
+function readRawLines(filePath) {
+  if (!existsSync5(filePath)) return [];
+  const content = readFileSync6(filePath, "utf8");
+  return content.split("\n").map((line, i) => ({ line, lineNo: i + 1 })).filter(({ line }) => line.trim() !== "");
+}
+function validateForestMarker(dir = ".adlc") {
+  const path = markerPath(dir);
+  let st;
   try {
-    const out = execFileSync2("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    return out === "" || out === "HEAD" ? null : out;
+    st = lstatSync6(path);
+  } catch (err) {
+    if (err?.code === "ENOENT") return { ok: true, present: false, auth: null };
+    return { ok: false, reason: `cannot stat .store.json: ${err.message}` };
+  }
+  if (st.isSymbolicLink()) return { ok: false, reason: "symlink" };
+  if (!st.isFile()) return { ok: false, reason: "not a regular file" };
+  const parsed = readBoundedJsonNoFollow(path);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, reason: "invalid or oversized .store.json marker" };
+  }
+  if (parsed.format !== MARKER_FORMAT || parsed.version !== MARKER_VERSION) {
+    return { ok: false, reason: "invalid .store.json format or version" };
+  }
+  if (parsed.auth !== void 0 && parsed.auth !== "keyed" && parsed.auth !== "keyless") {
+    return { ok: false, reason: "invalid .store.json auth mode" };
+  }
+  return { ok: true, present: true, auth: parsed.auth ?? null };
+}
+function hasManifestCutoverTail(rootRaw) {
+  if (!Array.isArray(rootRaw) || rootRaw.length === 0) return false;
+  try {
+    const last = JSON.parse(rootRaw.at(-1).line);
+    return Boolean(last) && typeof last === "object" && last.gate === "manifest-cutover";
+  } catch {
+    return false;
+  }
+}
+function rawPrefixBytesForLineCount(filePath, lineCount) {
+  if (!Number.isInteger(lineCount) || lineCount < 0) return null;
+  if (lineCount === 0) return Buffer.alloc(0);
+  let st;
+  try {
+    st = lstatSync6(filePath);
   } catch {
     return null;
   }
-}
-function readLineageToken(dir = ".adlc") {
-  const token = readBoundedJsonNoFollow(lineagePath(dir));
-  if (!token || typeof token !== "object") return null;
-  if (typeof token.segment !== "string" || typeof token.ulid !== "string" || typeof token.branch !== "string") return null;
-  return token;
-}
-function writeLineageToken(dir = ".adlc", token) {
-  mkdirSync4(segmentDirPath(dir), { recursive: true });
-  const p = lineagePath(dir);
-  if (isSymlinkOrOtherNonRegular(p)) unlinkSync3(p);
-  const fd = openSync5(p, fsConstants3.O_WRONLY | fsConstants3.O_CREAT | fsConstants3.O_TRUNC | fsConstants3.O_NOFOLLOW);
-  try {
-    writeFileSync4(fd, JSON.stringify(token));
-  } finally {
-    closeSync5(fd);
-  }
-}
-function normalizeManifestDirAndCwd(dir = ".adlc", opts = {}) {
-  const effectiveDir = dir ?? ".adlc";
-  if (opts?.cwd === void 0 || opts?.cwd === null) {
-    const resolvedDir2 = resolve3(effectiveDir);
-    const defaultCwd = effectiveDir === ".adlc" ? process.cwd() : dirname6(resolvedDir2);
-    return { dir: resolvedDir2, cwd: defaultCwd };
-  }
-  const resolvedCwd = resolve3(opts.cwd);
-  const resolvedDir = isAbsolute(effectiveDir) ? resolve3(effectiveDir) : effectiveDir !== ".adlc" && resolve3(dirname6(effectiveDir)) === resolvedCwd ? resolve3(effectiveDir) : resolve3(resolvedCwd, effectiveDir);
-  return { dir: resolvedDir, cwd: resolvedCwd };
-}
-function peekOpenSegment(dir = ".adlc", opts = {}) {
-  ({ dir, cwd: opts } = normalizeManifestDirAndCwd(dir, opts));
-  const cwd = opts;
-  const branch = currentBranch(cwd);
-  const token = readLineageToken(dir);
-  if (branch !== null && token && token.branch === branch) {
-    const { valid } = discoverSegments(dir);
-    if (valid.includes(token.segment) && ulidOf(token.segment) === token.ulid) {
-      return { name: token.segment, isNew: false };
-    }
-  }
-  return null;
-}
-function firstEntryOf(dir = ".adlc", segmentName) {
+  if (st.isSymbolicLink() || !st.isFile()) return null;
   let fd;
   try {
-    fd = openSync5(segmentPath(dir, segmentName), fsConstants3.O_RDONLY);
+    fd = openSync7(filePath, fsConstants4.O_RDONLY | (fsConstants4.O_NOFOLLOW ?? 0));
   } catch {
-    return MALFORMED_FIRST_ENTRY;
+    return null;
   }
+  let buf;
   try {
-    const buf = Buffer.alloc(MAX_FIRST_LINE_BYTES);
-    const bytesRead = readSync3(fd, buf, 0, MAX_FIRST_LINE_BYTES, 0);
-    const chunk = buf.subarray(0, bytesRead).toString("utf8");
-    const newlineIndex = chunk.indexOf("\n");
-    if (newlineIndex === -1 && bytesRead >= MAX_FIRST_LINE_BYTES) return OVERSIZED_FIRST_ENTRY;
-    const firstLine = newlineIndex === -1 ? chunk : chunk.slice(0, newlineIndex);
-    if (firstLine.trim() === "") return MALFORMED_FIRST_ENTRY;
-    return JSON.parse(firstLine);
+    if (!fstatSync3(fd).isFile()) return null;
+    buf = readFileSync6(fd);
   } catch {
-    return MALFORMED_FIRST_ENTRY;
+    return null;
   } finally {
-    closeSync5(fd);
+    closeSync7(fd);
   }
-}
-function recoverOpenSegment(dir = ".adlc", opts = {}) {
-  let cwd;
-  ({ dir, cwd } = normalizeManifestDirAndCwd(dir, opts));
-  const peeked = peekOpenSegment(dir, { cwd });
-  if (peeked) return peeked;
-  const branch = currentBranch(cwd);
-  if (branch === null) return null;
-  const discovered = discoverSegments(dir);
-  if (discovered.invalid.length > 0) {
-    throw new Error(
-      `manifest.d/ contains ${discovered.invalid.length} non-conforming filesystem object(s) (${discovered.invalid.map((i) => i.name).sort().join(", ")}) \u2014 one could be a disguised or tampered segment belonging to this branch, so recovery refuses rather than guess`
-    );
-  }
-  const candidates = [];
-  for (const name of discovered.valid) {
-    const first = firstEntryOf(dir, name);
-    if (first === OVERSIZED_FIRST_ENTRY) {
-      throw new Error(
-        `segment ${name}'s first entry exceeds the ${MAX_FIRST_LINE_BYTES}-byte bounded-read cap \u2014 its branch cannot be determined, so it cannot be safely excluded as a candidate either; refusing to guess`
-      );
+  let totalNonEmpty = 0;
+  let nextNonEmptyStart = -1;
+  let start = 0;
+  while (start < buf.length) {
+    const nl = buf.indexOf(10, start);
+    const lineEnd = nl === -1 ? buf.length : nl;
+    const nextStart = nl === -1 ? buf.length : nl + 1;
+    if (buf.subarray(start, lineEnd).toString("utf8").trim() !== "") {
+      totalNonEmpty += 1;
+      if (totalNonEmpty === lineCount + 1) nextNonEmptyStart = start;
     }
-    if (first === MALFORMED_FIRST_ENTRY) {
-      throw new Error(
-        `segment ${name}'s first entry could not be read or parsed \u2014 its branch cannot be determined, so it cannot be safely excluded as a candidate either; refusing to guess`
-      );
-    }
-    if (first?.branch === branch) candidates.push(name);
+    start = nextStart;
   }
-  if (candidates.length === 0) return null;
-  if (candidates.length > 1) {
-    throw new Error(
-      `ambiguous: ${candidates.length} committed segments declare branch "${branch}" as their own (${candidates.sort().join(", ")}) and no local .lineage token disambiguates them \u2014 refusing to guess; run \`adlc gate-manifest adopt\` to see the candidates and choose which lineage this checkout continues`
-    );
-  }
-  return { name: candidates[0], isNew: false };
+  if (lineCount > totalNonEmpty) return null;
+  if (lineCount === totalNonEmpty) return buf;
+  return nextNonEmptyStart >= 0 ? buf.subarray(0, nextNonEmptyStart) : null;
 }
-function assertSegmentPathCommittable(dir = ".adlc", name, opts = {}) {
-  let probeCwd;
-  ({ dir, cwd: probeCwd } = normalizeManifestDirAndCwd(dir, opts));
-  const env = { ...process.env };
-  delete env.ADLC_MANIFEST_KEY;
-  delete env.ADLC_MANIFEST_PRIVATE_KEY;
-  delete env.GIT_DIR;
-  delete env.GIT_WORK_TREE;
-  delete env.GIT_INDEX_FILE;
-  const run = (args) => {
-    try {
-      execFileSync2("git", args, { cwd: probeCwd, env, stdio: "ignore" });
-      return 0;
-    } catch (err) {
-      if (err.code === "ENOENT") return "no-git";
-      return err.status ?? "error";
-    }
-  };
-  if (run(["rev-parse", "--is-inside-work-tree"]) !== 0) return;
-  const rel = relative(probeCwd, segmentPath(dir, name)).split(sep).join("/");
-  const status = run(["check-ignore", "-q", "--", rel]);
-  if (status === 0) {
-    throw new Error(
-      `refusing to mint segment ${name}: .gitignore would ignore its file, so evidence recorded there would exist only in this checkout \u2014 never in CI or any other clone; fix the ignore rules (gate-manifest enable names the required negation lines) and retry`
-    );
-  }
-  if (status !== 1) {
-    throw new Error(`git check-ignore failed while probing segment ${name} \u2014 cannot verify the segment is committable, refusing to record evidence blindly`);
-  }
-}
-function entrySigValid(key, entry, { publicKey = null } = {}) {
-  if (typeof entry?.sig !== "string" || entry.sig.length === 0) return false;
-  if (entry.sigAlg === SIG_ALG_ED25519) {
-    let verifierKey = publicKey;
-    if (verifierKey === null && isEd25519PrivateKey(key)) {
-      try {
-        verifierKey = derivePublicKeyPem(key);
-      } catch {
-        return false;
-      }
-    }
-    if (typeof verifierKey !== "string" || verifierKey.length === 0) return false;
-    return verifyEntryEd25519(verifierKey, entry);
-  }
-  if (entry.sigAlg !== void 0) return false;
-  if (key === null || typeof key !== "string" || key.length === 0 || isEd25519PrivateKey(key)) {
-    return false;
-  }
-  const expected = createHmac("sha256", key).update(canonicalEntryBytes(entry)).digest("hex");
-  const a = Buffer.from(entry.sig, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
-function readRawLines(filePath) {
-  if (!existsSync5(filePath)) return [];
-  const content = readFileSync5(filePath, "utf8");
-  return content.split("\n").map((line, i) => ({ line, lineNo: i + 1 })).filter(({ line }) => line.trim() !== "");
-}
+
+// packages/tickets/lib/manifest-chain.mjs
 function resolveAnchor(anchor, chainsBySeq, rootExists) {
   if (anchor === null) {
     if (rootExists) return { ok: false, reason: "anchor: null is not permitted once a root exists" };
@@ -2161,38 +2909,6 @@ function orderSegmentNames(segmentNames, anchorBySegment) {
     return a < b ? -1 : a > b ? 1 : 0;
   });
 }
-function validateForestMarker(dir = ".adlc") {
-  const path = markerPath(dir);
-  let st;
-  try {
-    st = lstatSync5(path);
-  } catch (err) {
-    if (err?.code === "ENOENT") return { ok: true, present: false, auth: null };
-    return { ok: false, reason: `cannot stat .store.json: ${err.message}` };
-  }
-  if (st.isSymbolicLink()) return { ok: false, reason: "symlink" };
-  if (!st.isFile()) return { ok: false, reason: "not a regular file" };
-  const parsed = readBoundedJsonNoFollow(path);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { ok: false, reason: "invalid or oversized .store.json marker" };
-  }
-  if (parsed.format !== MARKER_FORMAT || parsed.version !== MARKER_VERSION) {
-    return { ok: false, reason: "invalid .store.json format or version" };
-  }
-  if (parsed.auth !== void 0 && parsed.auth !== "keyed" && parsed.auth !== "keyless") {
-    return { ok: false, reason: "invalid .store.json auth mode" };
-  }
-  return { ok: true, present: true, auth: parsed.auth ?? null };
-}
-function hasManifestCutoverTail(rootRaw) {
-  if (!Array.isArray(rootRaw) || rootRaw.length === 0) return false;
-  try {
-    const last = JSON.parse(rootRaw.at(-1).line);
-    return Boolean(last) && typeof last === "object" && last.gate === "manifest-cutover";
-  } catch {
-    return false;
-  }
-}
 function checkForestSignedEra({
   declaredAuth = null,
   rootEmpty = false,
@@ -2228,26 +2944,33 @@ function checkForestEd25519Era({
   segmentNames,
   anchorBySegment,
   rootSawEd25519,
-  segmentResults
+  rootNonEd25519Count = 0,
+  segmentResults,
+  forestSawEd25519 = false,
+  attestedSegments = null
 }) {
   const ordered = orderSegmentNames(segmentNames, anchorBySegment);
-  const ed25519Segments = /* @__PURE__ */ new Set();
+  const ed25519InheritedSegments = /* @__PURE__ */ new Set();
   for (const name of ordered) {
     const res = segmentResults.get(name);
     const anchor = anchorBySegment.get(name);
     const parentSeg = anchor && anchor.segment !== "root" ? anchor.segment : null;
-    const parentInEd25519Era = anchor?.segment === "root" && Boolean(rootSawEd25519) || parentSeg !== null && ed25519Segments.has(parentSeg);
+    const parentRes = parentSeg !== null ? segmentResults.get(parentSeg) : null;
+    const parentInEd25519Era = anchor?.segment === "root" && Boolean(rootSawEd25519) && anchor.seq > rootNonEd25519Count || parentSeg !== null && (ed25519InheritedSegments.has(parentSeg) || Boolean(parentRes?.sawEd25519Entry) && anchor.seq > (parentRes?.nonEd25519Count ?? 0));
     if (parentInEd25519Era && res?.firstNonEd25519) {
       return { ok: false, segment: name, firstNonEd25519: res.firstNonEd25519 };
     }
-    if (parentInEd25519Era || res?.sawEd25519Entry) {
-      ed25519Segments.add(name);
+    if (forestSawEd25519 && res?.firstNonEd25519 && !(attestedSegments && attestedSegments.has(name))) {
+      return { ok: false, segment: name, firstNonEd25519: res.firstNonEd25519, unattested: true };
+    }
+    if (parentInEd25519Era) {
+      ed25519InheritedSegments.add(name);
     }
   }
   return { ok: true };
 }
-function isUnsignedKeyedRoot(declaredAuth, key, requireSignatures, rootResult) {
-  return key !== null && !isEd25519PrivateKey(key) && !requireSignatures && declaredAuth === "keyed" && rootResult.valid && rootResult.count > 0 && !rootResult.sawSignedEntry && rootResult.firstUnsigned !== null;
+function isUnsignedKeyedRoot(declaredAuth, _key, _requireSignatures, rootResult) {
+  return declaredAuth === "keyed" && Boolean(rootResult?.valid) && rootResult.count > 0 && !rootResult.sawSignedEntry && !rootResult.sawSigField && rootResult.firstUnsigned !== null;
 }
 function verifyChain(nonEmpty, {
   key = null,
@@ -2269,7 +2992,9 @@ function verifyChain(nonEmpty, {
         sawSignedEntry: false,
         firstUnsigned: null,
         sawEd25519Entry: false,
-        firstNonEd25519: null
+        firstNonEd25519: null,
+        sawSigField: false,
+        nonEd25519Count: 0
       };
     }
     return {
@@ -2283,7 +3008,9 @@ function verifyChain(nonEmpty, {
       sawSignedEntry: false,
       firstUnsigned: null,
       sawEd25519Entry: false,
-      firstNonEd25519: null
+      firstNonEd25519: null,
+      sawSigField: false,
+      nonEd25519Count: 0
     };
   }
   const hasHmacKey = key !== null && !isEd25519PrivateKey(key);
@@ -2293,84 +3020,107 @@ function verifyChain(nonEmpty, {
   let prevSeq = null;
   let firstAnchor;
   let seenSignedEntry = false;
+  let seenSigField = false;
   let seenEd25519Entry = false;
   let firstUnsigned = null;
   let firstNonEd25519 = null;
+  let nonEd25519Count = 0;
   for (const { line, lineNo } of nonEmpty) {
     let entry;
     try {
       entry = JSON.parse(line);
     } catch {
-      return fail2(lineNo - 1, { seq: null, lineNo, reason: "malformed JSON" }, `chain broken at line ${lineNo}: malformed JSON`);
+      return fail3(lineNo - 1, { seq: null, lineNo, reason: "malformed JSON" }, `chain broken at line ${lineNo}: malformed JSON`);
     }
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      return fail2(lineNo - 1, { seq: null, lineNo, reason: "entry must be an object" }, `chain broken at line ${lineNo}: entry must be an object`);
+      return fail3(lineNo - 1, { seq: null, lineNo, reason: "entry must be an object" }, `chain broken at line ${lineNo}: entry must be an object`);
     }
     if (!Number.isInteger(entry.seq) || entry.seq < 1) {
-      return fail2(lineNo - 1, { seq: entry.seq ?? null, lineNo, reason: "invalid seq" }, `chain broken at line ${lineNo}: seq must be a positive integer`);
+      return fail3(lineNo - 1, { seq: entry.seq ?? null, lineNo, reason: "invalid seq" }, `chain broken at line ${lineNo}: seq must be a positive integer`);
     }
     const isFirst = prevRawLine === null;
     if (isFirst) {
       if (entry.prev !== null) {
-        return fail2(0, { seq: entry.seq, lineNo, reason: "first entry prev must be null" }, `chain broken at seq ${entry.seq} (line ${lineNo}): first entry prev must be null`);
+        return fail3(0, { seq: entry.seq, lineNo, reason: "first entry prev must be null" }, `chain broken at seq ${entry.seq} (line ${lineNo}): first entry prev must be null`);
       }
     } else {
       const expected = sha256(prevRawLine);
       if (entry.prev !== expected) {
-        return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "prev hash mismatch" }, `chain broken at seq ${entry.seq} (line ${lineNo}): prev hash mismatch`);
+        return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "prev hash mismatch" }, `chain broken at seq ${entry.seq} (line ${lineNo}): prev hash mismatch`);
       }
     }
     if (isFirst) {
       if (entry.seq !== 1) {
-        return fail2(0, { seq: entry.seq, lineNo, reason: "first entry seq must be 1" }, `chain broken at seq ${entry.seq} (line ${lineNo}): first entry seq must be 1`);
+        return fail3(0, { seq: entry.seq, lineNo, reason: "first entry seq must be 1" }, `chain broken at seq ${entry.seq} (line ${lineNo}): first entry seq must be 1`);
       }
     } else if (entry.seq !== prevSeq + 1) {
-      return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "seq not contiguous" }, `chain broken at seq ${entry.seq} (line ${lineNo}): seq must be contiguous (+1 from previous)`);
+      return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "seq not contiguous" }, `chain broken at seq ${entry.seq} (line ${lineNo}): seq must be contiguous (+1 from previous)`);
     }
     const hasAnchor = Object.hasOwn(entry, "anchor");
     if (isFirst) {
       firstAnchor = hasAnchor ? entry.anchor : void 0;
       if (anchorOnFirst && !hasAnchor) {
-        return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "segment first entry missing required anchor field" }, `chain broken at seq ${entry.seq} (line ${lineNo}): segment first entry missing required anchor field`);
+        return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "segment first entry missing required anchor field" }, `chain broken at seq ${entry.seq} (line ${lineNo}): segment first entry missing required anchor field`);
       }
       if (!anchorOnFirst && hasAnchor) {
-        return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "root entry must not carry an anchor field" }, `chain broken at seq ${entry.seq} (line ${lineNo}): root entry must not carry an anchor field`);
+        return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "root entry must not carry an anchor field" }, `chain broken at seq ${entry.seq} (line ${lineNo}): root entry must not carry an anchor field`);
       }
     } else if (hasAnchor) {
-      return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "only a segment's first entry may carry an anchor field" }, `chain broken at seq ${entry.seq} (line ${lineNo}): only a segment's first entry may carry an anchor field`);
+      return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "only a segment's first entry may carry an anchor field" }, `chain broken at seq ${entry.seq} (line ${lineNo}): only a segment's first entry may carry an anchor field`);
     }
+    const hasSig = entry.sig !== void 0 && entry.sig !== null;
+    const hasNonEmptyStringSig = typeof entry.sig === "string" && entry.sig.length > 0;
     if (hasAnyVerifier) {
-      const hasSig = entry.sig !== void 0 && entry.sig !== null;
       if (entry.sigAlg === SIG_ALG_ED25519) {
         if (!hasSig) {
-          return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "unsigned entry" }, `chain broken at seq ${entry.seq} (line ${lineNo}): unsigned entry`);
+          return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "unsigned entry" }, `chain broken at seq ${entry.seq} (line ${lineNo}): unsigned entry`);
         }
         if (!entrySigValid(key, entry, { publicKey })) {
-          return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "signature invalid" }, `chain broken at seq ${entry.seq} (line ${lineNo}): signature invalid`);
+          return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "signature invalid" }, `chain broken at seq ${entry.seq} (line ${lineNo}): signature invalid`);
         }
         seenSignedEntry = true;
+        seenSigField = true;
         seenEd25519Entry = true;
       } else if (entry.sigAlg !== void 0) {
-        return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "signature invalid" }, `chain broken at seq ${entry.seq} (line ${lineNo}): unsupported signature algorithm`);
+        return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "signature invalid" }, `chain broken at seq ${entry.seq} (line ${lineNo}): unsupported signature algorithm`);
       } else {
         if (seenEd25519Entry) {
-          return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "downgrade after ed25519 entry" }, `chain broken at seq ${entry.seq} (line ${lineNo}): non-ed25519 entry after ed25519 era`);
+          return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "downgrade after ed25519 entry" }, `chain broken at seq ${entry.seq} (line ${lineNo}): non-ed25519 entry after ed25519 era`);
         }
         if (firstNonEd25519 === null) firstNonEd25519 = { seq: entry.seq, lineNo };
+        nonEd25519Count += 1;
         if (!hasSig) {
           if (firstUnsigned === null) firstUnsigned = { seq: entry.seq, lineNo };
           if (hasHmacKey) {
             const toleratedLegacyPrefix = !requireSignatures && !seenSignedEntry;
             if (!toleratedLegacyPrefix) {
-              return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "unsigned entry" }, `chain broken at seq ${entry.seq} (line ${lineNo}): unsigned entry`);
+              return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "unsigned entry" }, `chain broken at seq ${entry.seq} (line ${lineNo}): unsigned entry`);
             }
+          } else if (seenSigField) {
+            return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "unsigned entry" }, `chain broken at seq ${entry.seq} (line ${lineNo}): unsigned entry`);
           }
-        } else if (hasHmacKey) {
-          if (!entrySigValid(key, entry, { publicKey })) {
-            return fail2(lineNo - 1, { seq: entry.seq, lineNo, reason: "signature invalid" }, `chain broken at seq ${entry.seq} (line ${lineNo}): signature invalid`);
+        } else {
+          if (!hasNonEmptyStringSig) {
+            return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "signature invalid" }, `chain broken at seq ${entry.seq} (line ${lineNo}): signature invalid`);
           }
-          seenSignedEntry = true;
+          seenSigField = true;
+          if (hasHmacKey) {
+            if (!entrySigValid(key, entry, { publicKey })) {
+              return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "signature invalid" }, `chain broken at seq ${entry.seq} (line ${lineNo}): signature invalid`);
+            }
+            seenSignedEntry = true;
+          }
         }
+      }
+    } else {
+      if (entry.sigAlg !== SIG_ALG_ED25519) {
+        if (firstNonEd25519 === null) firstNonEd25519 = { seq: entry.seq, lineNo };
+        nonEd25519Count += 1;
+      }
+      if (!hasNonEmptyStringSig) {
+        if (firstUnsigned === null) firstUnsigned = { seq: entry.seq, lineNo };
+      } else {
+        seenSigField = true;
       }
     }
     prevRawLine = line;
@@ -2378,7 +3128,7 @@ function verifyChain(nonEmpty, {
   }
   if (requireSignatures && !hasHmacKey && hasEd25519Verifier && !allowPreEd25519Only && !seenEd25519Entry) {
     const target = firstNonEd25519 ?? { seq: null, lineNo: null };
-    return fail2(
+    return fail3(
       nonEmpty.length,
       { seq: target.seq, lineNo: target.lineNo, reason: "no valid ed25519 signatures" },
       "chain broken: no valid ed25519 signatures found"
@@ -2396,9 +3146,11 @@ function verifyChain(nonEmpty, {
     sawSignedEntry: seenSignedEntry,
     firstUnsigned,
     sawEd25519Entry: seenEd25519Entry,
-    firstNonEd25519
+    firstNonEd25519,
+    sawSigField: seenSigField,
+    nonEd25519Count
   };
-  function fail2(count, breakInfo, message) {
+  function fail3(count, breakInfo, message) {
     return {
       valid: false,
       message,
@@ -2410,10 +3162,653 @@ function verifyChain(nonEmpty, {
       sawSignedEntry: false,
       firstUnsigned: null,
       sawEd25519Entry: false,
-      firstNonEd25519: null
+      firstNonEd25519: null,
+      sawSigField: false,
+      nonEd25519Count: 0
     };
   }
 }
+
+// packages/tickets/lib/manifest-ed25519-epoch.mjs
+import { join as join8 } from "node:path";
+
+// packages/tickets/lib/manifest-compaction-match.mjs
+var MANIFEST_COMPACTION_GATE = "manifest-compaction";
+var MANIFEST_COMPACTION_BATCH_GATE = "manifest-compaction-batch";
+var MANIFEST_COMPACTION_RETAINED_BATCH_GATE = "manifest-compaction-retained-batch";
+var HEX64_RE = /^[0-9a-f]{64}$/;
+var isPlainObject3 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var isHex64 = (v) => typeof v === "string" && HEX64_RE.test(v);
+var failCompaction = (segment, seq, lineNo, reason, message) => ({
+  ok: false,
+  segment,
+  seq,
+  lineNo,
+  reason,
+  message
+});
+function isVerifiedEd25519Entry(entry, key, publicKey) {
+  return Boolean(entry) && entry.sigVersion === 2 && entry.sigAlg === SIG_ALG_ED25519 && entrySigValid(key, entry, { publicKey });
+}
+function parseRawManifestEntries(raw) {
+  const out = [];
+  for (const { line, lineNo } of raw) {
+    try {
+      const entry = JSON.parse(line);
+      if (isPlainObject3(entry)) out.push({ entry, lineNo });
+    } catch {
+    }
+  }
+  return out;
+}
+function canonicalPreservedRevocationRecord(rev) {
+  return {
+    gate: "cross-model-review",
+    ticket: typeof rev.ticket === "string" && rev.ticket.length > 0 ? rev.ticket : null,
+    verdict: "needs-attention",
+    provider: String(rev.provider ?? ""),
+    authorProvider: typeof rev.authorProvider === "string" && rev.authorProvider.length > 0 ? rev.authorProvider : null,
+    revision: String(rev.revision ?? ""),
+    sourceSegment: String(rev.sourceSegment ?? "")
+  };
+}
+function compactedMatchesPinned(comp, pinned) {
+  if (!comp || !pinned) return false;
+  return comp.sha256 === pinned.sha256 && comp.lines === pinned.lines || comp.preEd25519Sha256 === pinned.sha256 && comp.preEd25519Lines === pinned.lines;
+}
+function compactedMatchesRetained(prover, rec, {
+  holderIsEd25519 = false,
+  holderIsHmac = false,
+  holderHasSig = false,
+  hasHmacKey = false,
+  requireEd25519OrAttested = false,
+  attestedSegments = null
+} = {}) {
+  if (!prover || !rec) return false;
+  if (holderIsEd25519) {
+    if (!prover.isEd25519) return false;
+  } else {
+    if (holderIsHmac || holderHasSig) {
+      const proverSigned = hasHmacKey || holderIsHmac ? prover.isEd25519 || prover.isHmac : prover.isEd25519 || prover.isHmac || prover.hasSigField;
+      if (!proverSigned) return false;
+    }
+    if (requireEd25519OrAttested) {
+      if (!prover.isEd25519 && !(attestedSegments && attestedSegments.has(prover.holder))) return false;
+    }
+  }
+  if (!Number.isInteger(prover.lines) || prover.lines < rec.entries) return false;
+  if (prover.lines === rec.entries && prover.sha256 !== rec.sha256) return false;
+  if (holderIsEd25519 && Number.isInteger(rec.preEd25519Lines) && rec.preEd25519Lines >= 1) {
+    const matchesPre = prover.preEd25519Lines === rec.preEd25519Lines && prover.preEd25519Sha256 === rec.preEd25519Sha256 || prover.lines === rec.preEd25519Lines && prover.sha256 === rec.preEd25519Sha256;
+    if (!matchesPre) return false;
+  }
+  return true;
+}
+function entryMatchesMode(entry, mode, key, publicKey) {
+  if (mode === "ed25519") return isVerifiedEd25519Entry(entry, key, publicKey);
+  if (mode === "hmac") return entrySigValid(key, entry, { publicKey });
+  return true;
+}
+function assembleCompactionBatchesStrict(entries, batchGate, expectedDigest, expectedCount, mode, key, publicKey) {
+  const batches = /* @__PURE__ */ new Map();
+  for (const { entry } of entries.slice(1)) {
+    if (entry.gate !== batchGate) continue;
+    if (!entryMatchesMode(entry, mode, key, publicKey)) {
+      return { ok: false, reason: `unverified ${batchGate} entry` };
+    }
+    if (entry.data?.compactionDigest !== expectedDigest) {
+      return { ok: false, reason: `${batchGate} compactionDigest mismatch` };
+    }
+    if (entry.data?.batchCount !== void 0 && entry.data.batchCount !== expectedCount) {
+      return { ok: false, reason: `${batchGate} batchCount mismatch` };
+    }
+    const idx = entry.data?.batchIndex;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= expectedCount || batches.has(idx) || !Array.isArray(entry.data?.segments)) {
+      return { ok: false, reason: `invalid or duplicate ${batchGate} entry` };
+    }
+    batches.set(idx, entry.data.segments);
+  }
+  if (batches.size !== expectedCount) {
+    return { ok: false, reason: `missing ${batchGate} entries (found ${batches.size}, expected ${expectedCount})` };
+  }
+  const records = [];
+  for (let i = 0; i < expectedCount; i += 1) records.push(...batches.get(i));
+  return { ok: true, records };
+}
+function validateSegmentRecordList(records, kind, segName, seq, lineNo) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const rec of records) {
+    if (!isPlainObject3(rec) || typeof rec.segment !== "string" || !SEGMENT_NAME_RE.test(rec.segment) || !isHex64(rec.sha256) || !Number.isInteger(rec.entries) || rec.entries < 1) {
+      return failCompaction(segName, seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: malformed ${kind} segment record`);
+    }
+    if (seen.has(rec.segment)) {
+      return failCompaction(segName, seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: duplicate ${kind} segment record for '${rec.segment}'`);
+    }
+    seen.add(rec.segment);
+    if (rec.preEd25519Lines !== void 0 || rec.preEd25519Sha256 !== void 0) {
+      if (!Number.isInteger(rec.preEd25519Lines) || rec.preEd25519Lines < 1 || rec.preEd25519Lines > rec.entries || !isHex64(rec.preEd25519Sha256)) {
+        return failCompaction(segName, seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: malformed preEd25519 fields for '${rec.segment}'`);
+      }
+    }
+  }
+  return { ok: true };
+}
+
+// packages/tickets/lib/manifest-compaction-verify.mjs
+function parseAndValidateCompactionSegment(segName, entries, { key = null, publicKey = null, requireEd25519 = false } = {}) {
+  if (entries.length === 0) return { ok: true, isCompaction: false };
+  for (let i = 1; i < entries.length; i += 1) {
+    if (entries[i].entry.gate === MANIFEST_COMPACTION_GATE) {
+      return failCompaction(segName, entries[i].entry.seq, entries[i].lineNo, "invalid manifest compaction", `manifest.d/${segName}: ${MANIFEST_COMPACTION_GATE} may appear only at seq 1`);
+    }
+  }
+  const { entry: first, lineNo } = entries[0];
+  if (first.gate !== MANIFEST_COMPACTION_GATE) return { ok: true, isCompaction: false };
+  const hasHmacKey = key !== null && !isEd25519PrivateKey(key);
+  const hasEd25519Verifier = publicKey !== null || isEd25519PrivateKey(key);
+  const firstIsEd25519 = isVerifiedEd25519Entry(first, key, publicKey);
+  if (requireEd25519 && !firstIsEd25519) return { ok: true, isCompaction: false };
+  const firstIsVerifiedHmac = !firstIsEd25519 && hasHmacKey && entrySigValid(key, first, { publicKey });
+  const firstHasBogusSig = hasEd25519Verifier && first.sigAlg === SIG_ALG_ED25519 && !firstIsEd25519 || hasHmacKey && first.sigAlg === void 0 && typeof first.sig === "string" && first.sig.length > 0 && !firstIsVerifiedHmac || first.sigAlg !== void 0 && first.sigAlg !== SIG_ALG_ED25519;
+  const firstHasSigField = !firstHasBogusSig && typeof first.sig === "string" && first.sig.length > 0;
+  const sigMode = firstIsEd25519 ? "ed25519" : firstIsVerifiedHmac ? "hmac" : hasEd25519Verifier && first.sigAlg === SIG_ALG_ED25519 ? "ed25519" : "none";
+  const d = first.data;
+  if (!isPlainObject3(d)) {
+    return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: compaction header data must be an object`);
+  }
+  if (d.rootLines !== void 0) {
+    if (!Number.isInteger(d.rootLines) || d.rootLines < 0) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: invalid compaction rootLines`);
+    }
+    if (d.rootLines === 0 ? d.rootSha256 !== null : !isHex64(d.rootSha256)) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: invalid compaction rootSha256`);
+    }
+  }
+  const rawBatchCount = d.batchCount === void 0 ? 0 : d.batchCount;
+  if (!Number.isInteger(rawBatchCount) || rawBatchCount < 0) {
+    return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: invalid batchCount`);
+  }
+  if (!isHex64(d.compactedDigest)) {
+    return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: invalid manifest-compaction digest`);
+  }
+  let compactedRecords;
+  if (rawBatchCount > 0) {
+    if (d.compactedSegments !== void 0) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: must not mix inline compactedSegments with batchCount > 0`);
+    }
+    const assembled = assembleCompactionBatchesStrict(entries, MANIFEST_COMPACTION_BATCH_GATE, d.compactedDigest, rawBatchCount, sigMode, key, publicKey);
+    if (!assembled.ok) return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: ${assembled.reason}`);
+    compactedRecords = assembled.records;
+  } else {
+    if (!Array.isArray(d.compactedSegments)) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: missing compactedSegments array`);
+    }
+    if (entries.slice(1).some(({ entry }) => entry.gate === MANIFEST_COMPACTION_BATCH_GATE)) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: unexpected ${MANIFEST_COMPACTION_BATCH_GATE} when batchCount is 0`);
+    }
+    compactedRecords = d.compactedSegments;
+  }
+  if (sha256(canonicalJson(compactedRecords)) !== d.compactedDigest) {
+    return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: compactedSegments digest mismatch`);
+  }
+  if (d.compactedSegmentCount !== void 0 && d.compactedSegmentCount !== compactedRecords.length) {
+    return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: compactedSegmentCount mismatch`);
+  }
+  const compRecValid = validateSegmentRecordList(compactedRecords, "compacted", segName, first.seq, lineNo);
+  if (!compRecValid.ok) return compRecValid;
+  const rawRetainedBatchCount = d.retainedBatchCount === void 0 ? 0 : d.retainedBatchCount;
+  if (!Number.isInteger(rawRetainedBatchCount) || rawRetainedBatchCount < 0) {
+    return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: invalid retainedBatchCount`);
+  }
+  let retainedRecords;
+  if (rawRetainedBatchCount > 0) {
+    if (d.retainedSegmentDigests !== void 0) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: must not mix inline retainedSegmentDigests with retainedBatchCount > 0`);
+    }
+    if (!isHex64(d.retainedDigest)) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: batched retainedSegmentDigests requires valid retainedDigest`);
+    }
+    const assembled = assembleCompactionBatchesStrict(entries, MANIFEST_COMPACTION_RETAINED_BATCH_GATE, d.retainedDigest, rawRetainedBatchCount, sigMode, key, publicKey);
+    if (!assembled.ok) return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: ${assembled.reason}`);
+    retainedRecords = assembled.records;
+  } else {
+    if (entries.slice(1).some(({ entry }) => entry.gate === MANIFEST_COMPACTION_RETAINED_BATCH_GATE)) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: unexpected ${MANIFEST_COMPACTION_RETAINED_BATCH_GATE} when retainedBatchCount is 0`);
+    }
+    const expectsInlineRetained = d.retainedDigest !== void 0 || typeof d.retainedSegmentCount === "number" && d.retainedSegmentCount > 0;
+    if (expectsInlineRetained) {
+      if (!Array.isArray(d.retainedSegmentDigests)) {
+        return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: missing retainedSegmentDigests array`);
+      }
+      retainedRecords = d.retainedSegmentDigests;
+    } else if (d.retainedSegmentDigests !== void 0) {
+      if (!Array.isArray(d.retainedSegmentDigests)) {
+        return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: retainedSegmentDigests must be an array`);
+      }
+      retainedRecords = d.retainedSegmentDigests;
+    } else {
+      retainedRecords = [];
+    }
+  }
+  if (rawRetainedBatchCount > 0 || d.retainedDigest !== void 0) {
+    if (!isHex64(d.retainedDigest) || sha256(canonicalJson(retainedRecords)) !== d.retainedDigest) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: retainedSegmentDigests digest mismatch`);
+    }
+  }
+  if (d.retainedSegmentCount !== void 0 && d.retainedSegmentCount !== retainedRecords.length) {
+    return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: retainedSegmentCount mismatch`);
+  }
+  const retRecValid = validateSegmentRecordList(retainedRecords, "retained", segName, first.seq, lineNo);
+  if (!retRecValid.ok) return retRecValid;
+  const compactedNames = new Set(compactedRecords.map((r) => r.segment));
+  for (const rec of retainedRecords) {
+    if (compactedNames.has(rec.segment)) {
+      return failCompaction(
+        segName,
+        first.seq,
+        lineNo,
+        "invalid manifest compaction",
+        `manifest.d/${segName}: segment '${rec.segment}' appears in both compactedSegments and retainedSegmentDigests`
+      );
+    }
+  }
+  const expectedRevCount = d.preservedRevocations === void 0 ? 0 : d.preservedRevocations;
+  if (!Number.isInteger(expectedRevCount) || expectedRevCount < 0) {
+    return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: invalid preservedRevocations count`);
+  }
+  const preservedRevocations = [];
+  for (const { entry, lineNo: entryLineNo } of entries.slice(1)) {
+    const isPreserved = entry.data?.preservedByCompaction === true;
+    if (!isPreserved) continue;
+    if (entry.gate !== "cross-model-review" || entry.data?.verdict !== "needs-attention") {
+      return failCompaction(segName, entry.seq, entryLineNo, "invalid manifest compaction", `manifest.d/${segName}: malformed preserved revocation entry`);
+    }
+    if (typeof entry.data.provider !== "string" || typeof entry.data.revision !== "string" || typeof entry.data.sourceSegment !== "string" || !SEGMENT_NAME_RE.test(entry.data.sourceSegment)) {
+      return failCompaction(segName, entry.seq, entryLineNo, "invalid manifest compaction", `manifest.d/${segName}: preserved revocation missing required fields`);
+    }
+    if (!entryMatchesMode(entry, sigMode, key, publicKey)) {
+      return failCompaction(segName, entry.seq, entryLineNo, "invalid manifest compaction", `manifest.d/${segName}: unverified preserved revocation entry`);
+    }
+    preservedRevocations.push(canonicalPreservedRevocationRecord({
+      ticket: entry.ticket ?? null,
+      provider: entry.data.provider,
+      authorProvider: entry.data.authorProvider ?? null,
+      revision: entry.data.revision,
+      sourceSegment: entry.data.sourceSegment
+    }));
+  }
+  if (preservedRevocations.length !== expectedRevCount) {
+    return failCompaction(
+      segName,
+      first.seq,
+      lineNo,
+      "invalid manifest compaction",
+      `manifest.d/${segName}: preserved cross-model revocations count mismatch (found ${preservedRevocations.length}, expected ${expectedRevCount})`
+    );
+  }
+  if (d.preservedRevocationsDigest !== void 0 || expectedRevCount > 0) {
+    if (!isHex64(d.preservedRevocationsDigest) || sha256(canonicalJson(preservedRevocations)) !== d.preservedRevocationsDigest) {
+      return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: preservedRevocationsDigest mismatch`);
+    }
+  }
+  return {
+    ok: true,
+    isCompaction: true,
+    isVerifiedEd25519: firstIsEd25519,
+    isVerifiedHmac: firstIsVerifiedHmac,
+    hasSigField: firstHasSigField,
+    first,
+    lineNo,
+    data: d,
+    compactedRecords,
+    retainedRecords,
+    preservedRevocations
+  };
+}
+function matchesOnDiskPrefix(dir, segmentResults, rec) {
+  const segRes = segmentResults.get(rec.segment);
+  if (!segRes || segRes.count < rec.entries) return false;
+  const prefix = rawPrefixBytesForLineCount(segmentPath(dir, rec.segment), rec.entries);
+  return prefix !== null && sha256(prefix) === rec.sha256;
+}
+function matchesOnDiskExact(dir, segmentResults, rec) {
+  const segRes = segmentResults.get(rec.segment);
+  if (!segRes || segRes.count !== rec.entries) return false;
+  const prefix = rawPrefixBytesForLineCount(segmentPath(dir, rec.segment), rec.entries);
+  return prefix !== null && sha256(prefix) === rec.sha256;
+}
+function verifyCompactionSegments({
+  dir = null,
+  segmentRawByName,
+  segmentResults = null,
+  key = null,
+  publicKey = null,
+  hasHmacKey = key !== null && !isEd25519PrivateKey(key),
+  hasEd25519Verifier = publicKey !== null || isEd25519PrivateKey(key),
+  forestSawEd25519 = false,
+  attestedSegments = null
+}) {
+  const proversBySegment = /* @__PURE__ */ new Map();
+  const retainedBindings = [];
+  const compactedBindings = [];
+  for (const [segName, raw] of segmentRawByName.entries()) {
+    const entries = parseRawManifestEntries(raw);
+    const res = parseAndValidateCompactionSegment(segName, entries, { key, publicKey, requireEd25519: false });
+    if (!res.ok) return res;
+    if (!res.isCompaction) continue;
+    for (const rec of res.compactedRecords) {
+      const prover = {
+        holder: segName,
+        lines: rec.entries,
+        sha256: rec.sha256,
+        preEd25519Lines: Number.isInteger(rec.preEd25519Lines) && rec.preEd25519Lines >= 1 ? rec.preEd25519Lines : null,
+        preEd25519Sha256: isHex64(rec.preEd25519Sha256) ? rec.preEd25519Sha256 : null,
+        isEd25519: res.isVerifiedEd25519,
+        isHmac: res.isVerifiedHmac,
+        hasSigField: res.hasSigField
+      };
+      const list = proversBySegment.get(rec.segment);
+      if (list) {
+        const prev = list[0];
+        if (prev.sha256 !== prover.sha256 || prev.lines !== prover.lines || prev.preEd25519Sha256 !== prover.preEd25519Sha256 || prev.preEd25519Lines !== prover.preEd25519Lines) {
+          return failCompaction(
+            segName,
+            res.first.seq,
+            res.lineNo,
+            "conflicting compacted record",
+            `manifest.d/${segName}: conflicting compacted record for '${rec.segment}'`
+          );
+        }
+        list.push(prover);
+      } else {
+        proversBySegment.set(rec.segment, [prover]);
+      }
+      compactedBindings.push({ holder: segName, rec });
+    }
+    for (const rec of res.retainedRecords) {
+      retainedBindings.push({
+        holder: segName,
+        holderIsEd25519: res.isVerifiedEd25519,
+        holderIsHmac: res.isVerifiedHmac,
+        holderHasSig: res.isVerifiedHmac || res.hasSigField,
+        rec
+      });
+    }
+  }
+  if (dir === null || !segmentResults) return { ok: true };
+  const requireEd25519OrAttested = hasEd25519Verifier && forestSawEd25519;
+  for (const { holder, holderIsEd25519, holderIsHmac, holderHasSig, rec } of retainedBindings) {
+    if (segmentResults.has(rec.segment)) {
+      if (!matchesOnDiskPrefix(dir, segmentResults, rec)) {
+        return failCompaction(rec.segment, null, null, "compaction retained segment mismatch", `manifest.d/${rec.segment}: digest or line count does not match retained record in ${holder}`);
+      }
+    } else {
+      const provers = proversBySegment.get(rec.segment) ?? [];
+      if (!provers.some((p) => compactedMatchesRetained(p, rec, {
+        holderIsEd25519,
+        holderIsHmac,
+        holderHasSig,
+        hasHmacKey,
+        requireEd25519OrAttested,
+        attestedSegments
+      }))) {
+        return failCompaction(rec.segment, null, null, "compaction missing retained segment", `manifest.d/${rec.segment}: retained segment referenced by ${holder} is missing without a matching compaction record`);
+      }
+    }
+  }
+  for (const { holder, rec } of compactedBindings) {
+    if (segmentResults.has(rec.segment) && !matchesOnDiskExact(dir, segmentResults, rec)) {
+      return failCompaction(rec.segment, null, null, "compaction segment mismatch", `manifest.d/${rec.segment}: digest or line count does not match compaction record in ${holder}`);
+    }
+  }
+  return { ok: true };
+}
+
+// packages/tickets/lib/manifest-ed25519-epoch.mjs
+var ED25519_EPOCH_CHECKPOINT_GATE = "ed25519-epoch-checkpoint";
+var ED25519_EPOCH_CHECKPOINT_BATCH_GATE = "ed25519-epoch-checkpoint-batch";
+var ED25519_EPOCH_CHECKPOINT_VERSION = 1;
+var HEX64_RE2 = /^[0-9a-f]{64}$/;
+var isPlainObject4 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var isHex642 = (v) => typeof v === "string" && HEX64_RE2.test(v);
+var fail2 = (segment, seq, lineNo, reason, message) => ({ ok: false, segment, seq, lineNo, reason, message });
+function isValidSegmentDigestEntry(info) {
+  return isPlainObject4(info) && isHex642(info.sha256) && Number.isInteger(info.lines) && info.lines >= 1;
+}
+function validateEd25519EpochCheckpointData(data) {
+  if (!isPlainObject4(data)) return { ok: false, reason: "checkpoint data must be an object" };
+  if (data.version !== ED25519_EPOCH_CHECKPOINT_VERSION) {
+    return { ok: false, reason: `checkpoint version must be ${ED25519_EPOCH_CHECKPOINT_VERSION}` };
+  }
+  if (!Number.isInteger(data.rootLines) || data.rootLines < 0) {
+    return { ok: false, reason: "checkpoint rootLines must be a non-negative integer" };
+  }
+  if (data.rootLines === 0) {
+    if (data.rootSha256 !== null) return { ok: false, reason: "checkpoint rootSha256 must be null when rootLines is 0" };
+  } else if (!isHex642(data.rootSha256)) {
+    return { ok: false, reason: "checkpoint rootSha256 must be a 64-char hex sha256 when rootLines > 0" };
+  }
+  if (!isPlainObject4(data.segments)) return { ok: false, reason: "checkpoint segments must be a plain object" };
+  for (const [name, info] of Object.entries(data.segments)) {
+    if (!SEGMENT_NAME_RE.test(name)) return { ok: false, reason: `invalid segment name '${name}' in checkpoint` };
+    if (!isValidSegmentDigestEntry(info)) return { ok: false, reason: `invalid digest entry for segment '${name}'` };
+  }
+  if (data.batchCount !== void 0) {
+    if (!Number.isInteger(data.batchCount) || data.batchCount < 0) {
+      return { ok: false, reason: "checkpoint batchCount must be a non-negative integer" };
+    }
+    if (data.batchCount > 0) {
+      if (!isHex642(data.segmentsDigest)) return { ok: false, reason: "batched checkpoint requires 64-char hex segmentsDigest" };
+      if (Object.keys(data.segments).length > 0) {
+        return { ok: false, reason: "batched checkpoint must not mix inline segments with batchCount > 0" };
+      }
+    }
+  }
+  return { ok: true };
+}
+function extractCompactedSegments({ segmentRawByName, key, publicKey }) {
+  const compacted = /* @__PURE__ */ new Map();
+  for (const [segName, raw] of segmentRawByName.entries()) {
+    const entries = parseRawManifestEntries(raw);
+    const parsed = parseAndValidateCompactionSegment(segName, entries, { key, publicKey, requireEd25519: true });
+    if (!parsed.ok) return parsed;
+    if (!parsed.isCompaction) continue;
+    for (const rec of parsed.compactedRecords) {
+      const next = {
+        sha256: rec.sha256,
+        lines: rec.entries,
+        preEd25519Sha256: isHex642(rec.preEd25519Sha256) ? rec.preEd25519Sha256 : null,
+        preEd25519Lines: Number.isInteger(rec.preEd25519Lines) && rec.preEd25519Lines >= 1 ? rec.preEd25519Lines : null
+      };
+      const prev = compacted.get(rec.segment);
+      if (prev && (prev.sha256 !== next.sha256 || prev.lines !== next.lines || prev.preEd25519Sha256 !== next.preEd25519Sha256 || prev.preEd25519Lines !== next.preEd25519Lines)) {
+        return fail2(segName, parsed.first.seq, parsed.lineNo, "conflicting compacted record", `manifest.d/${segName}: conflicting compacted record for '${rec.segment}'`);
+      }
+      compacted.set(rec.segment, next);
+    }
+  }
+  return { ok: true, compacted };
+}
+function assembleEpochBatches(entries, headerEntry, name, lineNo, key, publicKey) {
+  const batches = /* @__PURE__ */ new Map();
+  for (const { entry: be } of entries) {
+    if (be.gate !== ED25519_EPOCH_CHECKPOINT_BATCH_GATE || !isVerifiedEd25519Entry(be, key, publicKey)) continue;
+    if (be.data?.segmentsDigest !== headerEntry.data.segmentsDigest) continue;
+    const idx = be.data?.batchIndex;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= headerEntry.data.batchCount || batches.has(idx) || !isPlainObject4(be.data?.segments)) {
+      return fail2(name, be.seq, lineNo, "invalid ed25519 epoch checkpoint", `invalid epoch checkpoint batch in ${name}`);
+    }
+    batches.set(idx, be.data.segments);
+  }
+  if (batches.size !== headerEntry.data.batchCount) {
+    return fail2(name, headerEntry.seq, lineNo, "invalid ed25519 epoch checkpoint", `incomplete epoch checkpoint batches in ${name}`);
+  }
+  const merged = {};
+  for (let i = 0; i < headerEntry.data.batchCount; i += 1) {
+    for (const [seg, info] of Object.entries(batches.get(i))) {
+      if (!SEGMENT_NAME_RE.test(seg) || !isValidSegmentDigestEntry(info) || Object.hasOwn(merged, seg)) {
+        return fail2(name, headerEntry.seq, lineNo, "invalid ed25519 epoch checkpoint", `invalid segment '${seg}' in epoch checkpoint batch`);
+      }
+      merged[seg] = info;
+    }
+  }
+  if (sha256(canonicalJson(merged)) !== headerEntry.data.segmentsDigest) {
+    return fail2(name, headerEntry.seq, lineNo, "invalid ed25519 epoch checkpoint", `epoch checkpoint segmentsDigest mismatch in ${name}`);
+  }
+  return { ok: true, segments: merged };
+}
+function extractValidEpochCheckpoints({ rootRaw, segmentRawByName, key, publicKey }) {
+  const checkpoints = [];
+  const chains = [{ name: "root", raw: rootRaw }, ...[...segmentRawByName.entries()].map(([name, raw]) => ({ name, raw }))];
+  for (const { name, raw } of chains) {
+    const entries = parseRawManifestEntries(raw);
+    for (const { entry, lineNo } of entries) {
+      if (entry.gate === ED25519_EPOCH_CHECKPOINT_GATE) {
+        if (!isVerifiedEd25519Entry(entry, key, publicKey)) continue;
+        const valid = validateEd25519EpochCheckpointData(entry.data);
+        if (!valid.ok) {
+          return fail2(name, entry.seq, lineNo, "invalid ed25519 epoch checkpoint", `${name === "root" ? "" : `manifest.d/${name}: `}${valid.reason}`);
+        }
+        let segments = entry.data.segments;
+        if (entry.data.batchCount > 0) {
+          const assembled = assembleEpochBatches(entries, entry, name, lineNo, key, publicKey);
+          if (!assembled.ok) return assembled;
+          segments = assembled.segments;
+        }
+        checkpoints.push({ segment: name, seq: entry.seq, lineNo, source: "epoch-checkpoint", data: { ...entry.data, segments } });
+      } else if (entry.gate === MANIFEST_COMPACTION_GATE && entry.seq === 1) {
+        if (!isVerifiedEd25519Entry(entry, key, publicKey)) continue;
+        const parsed = parseAndValidateCompactionSegment(name, entries, { key, publicKey, requireEd25519: true });
+        if (!parsed.ok) return parsed;
+        const d = parsed.data;
+        if (!Number.isInteger(d.rootLines) || d.rootLines < 0 || (d.rootLines === 0 ? d.rootSha256 !== null : !isHex642(d.rootSha256))) {
+          return fail2(name, entry.seq, lineNo, "invalid manifest compaction", `manifest.d/${name}: compaction header missing valid rootLines/rootSha256`);
+        }
+        const segments = {};
+        for (const rec of parsed.retainedRecords) {
+          const lines = Number.isInteger(rec.preEd25519Lines) ? rec.preEd25519Lines : 0;
+          const digest = rec.preEd25519Sha256 ?? (lines === rec.entries ? rec.sha256 : null);
+          if (lines >= 1 && isHex642(digest)) segments[rec.segment] = { sha256: digest, lines };
+        }
+        checkpoints.push({ segment: name, seq: entry.seq, lineNo, source: "compaction", data: { version: 1, rootLines: d.rootLines, rootSha256: d.rootSha256, segments } });
+      }
+    }
+  }
+  return { ok: true, checkpoints };
+}
+function verifyEd25519EpochBindings({
+  dir,
+  rootRaw,
+  rootResult,
+  segmentRawByName,
+  segmentResults,
+  key,
+  publicKey,
+  forestSawEd25519,
+  anchorBySegment
+}) {
+  const cpExtract = extractValidEpochCheckpoints({ rootRaw, segmentRawByName, key, publicKey });
+  if (!cpExtract.ok) return cpExtract;
+  const compExtract = extractCompactedSegments({ segmentRawByName, key, publicKey });
+  if (!compExtract.ok) return compExtract;
+  const explicitCheckpoints = cpExtract.checkpoints.filter((c) => c.source === "epoch-checkpoint");
+  const compactionCheckpoints = cpExtract.checkpoints.filter((c) => c.source === "compaction");
+  const attestedSegments = /* @__PURE__ */ new Set();
+  const rootPath = join8(dir, "manifest.jsonl");
+  if (explicitCheckpoints.length > 1) {
+    const first = explicitCheckpoints[0];
+    const firstMap = new Map(Object.entries(first.data.segments));
+    for (let i = 1; i < explicitCheckpoints.length; i += 1) {
+      const cp = explicitCheckpoints[i];
+      if (cp.data.rootLines !== first.data.rootLines || cp.data.rootSha256 !== first.data.rootSha256) {
+        return fail2(cp.segment, cp.seq, cp.lineNo, "conflicting ed25519 epoch checkpoints", `conflicting ed25519 epoch checkpoints for root in ${cp.segment}`);
+      }
+      const cpEntries = Object.entries(cp.data.segments);
+      if (cpEntries.length !== firstMap.size) {
+        return fail2(cp.segment, cp.seq, cp.lineNo, "conflicting ed25519 epoch checkpoints", `conflicting ed25519 epoch checkpoints: segment set mismatch in ${cp.segment}`);
+      }
+      for (const [seg, info] of cpEntries) {
+        const prev = firstMap.get(seg);
+        if (!prev || prev.sha256 !== info.sha256 || prev.lines !== info.lines) {
+          return fail2(cp.segment, cp.seq, cp.lineNo, "conflicting ed25519 epoch checkpoints", `conflicting ed25519 epoch checkpoints for segment ${seg}`);
+        }
+      }
+    }
+  }
+  for (const cp of [...explicitCheckpoints, ...compactionCheckpoints]) {
+    const expectedRootLines = cp.data.rootLines;
+    const actualRootCount = cp.source === "epoch-checkpoint" ? rootResult.nonEd25519Count : rootResult.count;
+    if (expectedRootLines === 0) {
+      if (actualRootCount !== 0) {
+        return fail2("root", null, null, "ed25519 epoch checkpoint root mismatch", "root manifest does not match attested Ed25519 epoch checkpoint (expected 0 lines)");
+      }
+    } else {
+      const rootPrefix = actualRootCount === expectedRootLines ? rawPrefixBytesForLineCount(rootPath, expectedRootLines) : null;
+      if (rootPrefix === null || sha256(rootPrefix) !== cp.data.rootSha256) {
+        return fail2("root", null, null, "ed25519 epoch checkpoint root mismatch", "root manifest digest or line count does not match attested Ed25519 epoch checkpoint");
+      }
+    }
+    for (const [segName, pinned] of Object.entries(cp.data.segments)) {
+      const segRes = segmentResults.get(segName);
+      if (segRes) {
+        const prefix = segRes.nonEd25519Count === pinned.lines ? rawPrefixBytesForLineCount(segmentPath(dir, segName), pinned.lines) : null;
+        if (prefix === null || sha256(prefix) !== pinned.sha256) {
+          return fail2(segName, null, null, "ed25519 epoch checkpoint segment mismatch", `manifest.d/${segName}: digest or line count does not match attested Ed25519 epoch checkpoint`);
+        }
+        attestedSegments.add(segName);
+      } else if (!compactedMatchesPinned(compExtract.compacted.get(segName), pinned)) {
+        return fail2(segName, null, null, "ed25519 epoch checkpoint missing attested segment", `manifest.d/${segName}: attested pre-Ed25519 segment is missing without a matching Ed25519 compaction record`);
+      }
+    }
+  }
+  for (const [segName, comp] of compExtract.compacted.entries()) {
+    const segRes = segmentResults.get(segName);
+    if (!segRes || segRes.nonEd25519Count === 0) continue;
+    const expectedLines = comp.preEd25519Lines ?? comp.lines;
+    const expectedSha256 = comp.preEd25519Sha256 ?? comp.sha256;
+    const segFile = segmentPath(dir, segName);
+    const prefix = segRes.count === comp.lines && segRes.nonEd25519Count === expectedLines ? rawPrefixBytesForLineCount(segFile, expectedLines) : null;
+    const fullBytes = prefix !== null && comp.preEd25519Lines !== null ? rawPrefixBytesForLineCount(segFile, comp.lines) : prefix;
+    if (prefix === null || sha256(prefix) !== expectedSha256 || fullBytes === null || sha256(fullBytes) !== comp.sha256) {
+      return fail2(
+        segName,
+        null,
+        null,
+        "ed25519 epoch checkpoint segment mismatch",
+        `manifest.d/${segName}: digest or line count does not match attested Ed25519 compaction record`
+      );
+    }
+    attestedSegments.add(segName);
+  }
+  if (forestSawEd25519 && explicitCheckpoints.length === 0 && compactionCheckpoints.length === 0 && segmentResults.size > 0) {
+    if (rootResult.count > 0 && !rootResult.sawEd25519Entry) {
+      let rootTipPinned = false;
+      for (const [name, res] of segmentResults.entries()) {
+        const anchor = anchorBySegment.get(name);
+        if (res.sawEd25519Entry && res.firstNonEd25519 === null && anchor?.segment === "root" && anchor?.seq === rootResult.count) {
+          rootTipPinned = true;
+          break;
+        }
+      }
+      if (!rootTipPinned) {
+        const lastLineNo = rootRaw.at(-1)?.lineNo ?? rootResult.count;
+        return fail2("root", rootResult.count, lastLineNo, "downgrade after ed25519 entry", `chain broken at seq ${rootResult.count} (line ${lastLineNo}): root manifest has unattested non-ed25519 entries beyond the ed25519 anchor`);
+      }
+    }
+  }
+  const lastExplicit = explicitCheckpoints.at(-1) ?? null;
+  const ed25519Cutover = lastExplicit ? {
+    segment: lastExplicit.segment,
+    seq: lastExplicit.seq,
+    rootSha256: lastExplicit.data.rootSha256,
+    rootLines: lastExplicit.data.rootLines,
+    attestedSegments: attestedSegments.size
+  } : null;
+  return { ok: true, attestedSegments, ed25519Cutover };
+}
+
+// packages/tickets/lib/manifest-forest.mjs
+import { join as join9 } from "node:path";
 function seqMap(nonEmpty) {
   const m = /* @__PURE__ */ new Map();
   for (const { line } of nonEmpty) {
@@ -2427,66 +3822,107 @@ function seqMap(nonEmpty) {
   }
   return m;
 }
+function forestFail(message, count, segments, breakInfo) {
+  return { valid: false, message, count, segments, signed: false, break: breakInfo };
+}
 function verifyManifestForest(dir = ".adlc", { requireSignatures = true, requireEntries = false, key = null, publicKey = void 0 } = {}) {
   let effectivePublicKey = publicKey;
   if (effectivePublicKey === void 0) {
     const adminPub = readAdminPublicKey(dir);
     if (adminPub.status === "error") {
-      return {
-        valid: false,
-        message: `${ADMIN_PUB_FILENAME}: ${adminPub.reason}`,
-        count: 0,
-        segments: 0,
-        signed: false,
-        break: { seq: null, lineNo: null, reason: adminPub.reason, segment: ADMIN_PUB_FILENAME }
-      };
+      return forestFail(`${ADMIN_PUB_FILENAME}: ${adminPub.reason}`, 0, 0, {
+        seq: null,
+        lineNo: null,
+        reason: adminPub.reason,
+        segment: ADMIN_PUB_FILENAME
+      });
     }
     effectivePublicKey = adminPub.publicKey;
   }
   const hasHmacKey = key !== null && !isEd25519PrivateKey(key);
   const hasEd25519Verifier = effectivePublicKey !== null || isEd25519PrivateKey(key);
-  const rootRaw = readRawLines(join7(dir, "manifest.jsonl"));
+  const rootRaw = readRawLines(join9(dir, "manifest.jsonl"));
   const { valid: segmentNames, invalid: invalidSegments } = discoverSegments(dir);
   if (invalidSegments.length > 0) {
     const first = invalidSegments[0];
-    return {
-      valid: false,
-      message: `manifest.d/${first.name}: ${first.reason}`,
-      count: 0,
-      segments: segmentNames.length,
-      signed: false,
-      break: { seq: null, lineNo: null, reason: first.reason, segment: first.name }
-    };
+    return forestFail(`manifest.d/${first.name}: ${first.reason}`, 0, segmentNames.length, {
+      seq: null,
+      lineNo: null,
+      reason: first.reason,
+      segment: first.name
+    });
   }
   const markerCheck = validateForestMarker(dir);
   if (!markerCheck.ok) {
-    return {
-      valid: false,
-      message: `manifest.d/.store.json: ${markerCheck.reason}`,
-      count: 0,
-      segments: segmentNames.length,
-      signed: false,
-      break: { seq: null, lineNo: null, reason: markerCheck.reason, segment: ".store.json" }
-    };
+    return forestFail(`manifest.d/.store.json: ${markerCheck.reason}`, 0, segmentNames.length, {
+      seq: null,
+      lineNo: null,
+      reason: markerCheck.reason,
+      segment: ".store.json"
+    });
   }
   if (segmentNames.length === 0) {
     if (requireEntries && rootRaw.length === 0) {
       const reason = "empty manifest (--require-entries requires at least one entry)";
-      return {
-        valid: false,
-        message: reason,
-        count: 0,
-        segments: 0,
-        signed: false,
-        break: { seq: null, lineNo: null, reason, segment: "root" }
-      };
+      return forestFail(reason, 0, 0, { seq: null, lineNo: null, reason, segment: "root" });
     }
-    const result = verifyChain(rootRaw, { key, publicKey: effectivePublicKey, requireSignatures, anchorOnFirst: false });
+    const result = verifyChain(rootRaw, {
+      key,
+      publicKey: effectivePublicKey,
+      requireSignatures,
+      anchorOnFirst: false,
+      allowPreEd25519Only: markerCheck.auth === "keyed"
+    });
     if (isUnsignedKeyedRoot(markerCheck.auth, key, requireSignatures, result)) {
       const u = result.firstUnsigned;
-      return { valid: false, message: `chain broken at seq ${u.seq} (line ${u.lineNo}): unsigned entry`, count: result.count, segments: 0, signed: false, break: { seq: u.seq, lineNo: u.lineNo, reason: "unsigned entry", segment: "root" } };
+      return forestFail(`chain broken at seq ${u.seq} (line ${u.lineNo}): unsigned entry`, result.count, 0, {
+        seq: u.seq,
+        lineNo: u.lineNo,
+        reason: "unsigned entry",
+        segment: "root"
+      });
     }
-    return { valid: result.valid, message: result.message, count: result.count, segments: 0, signed: result.signed, break: result.break ? { ...result.break, segment: "root" } : null };
+    if (result.valid && requireSignatures && !hasHmacKey && hasEd25519Verifier && result.count > 0 && !result.sawEd25519Entry) {
+      const target = result.firstNonEd25519 ?? { seq: null, lineNo: null };
+      return forestFail("chain broken: no valid ed25519 signatures found", result.count, 0, {
+        seq: target.seq,
+        lineNo: target.lineNo,
+        reason: "no valid ed25519 signatures",
+        segment: "root"
+      });
+    }
+    let ed25519Cutover2 = null;
+    if (result.valid && hasEd25519Verifier && result.sawEd25519Entry) {
+      const binding = verifyEd25519EpochBindings({
+        dir,
+        rootRaw,
+        rootResult: result,
+        segmentRawByName: /* @__PURE__ */ new Map(),
+        segmentResults: /* @__PURE__ */ new Map(),
+        key,
+        publicKey: effectivePublicKey,
+        forestSawEd25519: result.sawEd25519Entry,
+        anchorBySegment: /* @__PURE__ */ new Map()
+      });
+      if (!binding.ok) {
+        return forestFail(binding.message, result.count, 0, {
+          seq: binding.seq,
+          lineNo: binding.lineNo,
+          reason: binding.reason,
+          segment: binding.segment
+        });
+      }
+      ed25519Cutover2 = binding.ed25519Cutover;
+    }
+    return {
+      valid: result.valid,
+      message: result.message,
+      count: result.count,
+      segments: 0,
+      signed: result.signed,
+      break: result.break ? { ...result.break, segment: "root" } : null,
+      ...ed25519Cutover2 ? { ed25519Cutover: ed25519Cutover2 } : {}
+    };
   }
   const rootResult = verifyChain(rootRaw, {
     key,
@@ -2496,12 +3932,12 @@ function verifyManifestForest(dir = ".adlc", { requireSignatures = true, require
     allowPreEd25519Only: true
   });
   if (!rootResult.valid) {
-    return { valid: false, message: rootResult.message, count: rootResult.count, segments: segmentNames.length, signed: false, break: { ...rootResult.break, segment: "root" } };
+    return forestFail(rootResult.message, rootResult.count, segmentNames.length, { ...rootResult.break, segment: "root" });
   }
-  const chainsBySeq = /* @__PURE__ */ new Map();
-  chainsBySeq.set("root", seqMap(rootRaw));
+  const chainsBySeq = /* @__PURE__ */ new Map([["root", seqMap(rootRaw)]]);
   const anchorBySegment = /* @__PURE__ */ new Map();
   const segmentResults = /* @__PURE__ */ new Map();
+  const segmentRawByName = /* @__PURE__ */ new Map();
   let totalCount = rootResult.count;
   let allSigned = rootResult.count === 0 ? true : rootResult.signed;
   let forestSawEd25519 = rootResult.sawEd25519Entry;
@@ -2515,80 +3951,129 @@ function verifyManifestForest(dir = ".adlc", { requireSignatures = true, require
       allowPreEd25519Only: true
     });
     if (!result.valid) {
-      return { valid: false, message: `manifest.d/${name}: ${result.message}`, count: totalCount + result.count, segments: segmentNames.length, signed: false, break: { ...result.break, segment: name } };
+      return forestFail(`manifest.d/${name}: ${result.message}`, totalCount + result.count, segmentNames.length, { ...result.break, segment: name });
     }
     chainsBySeq.set(name, seqMap(raw));
     anchorBySegment.set(name, result.firstAnchor === void 0 ? null : result.firstAnchor);
     segmentResults.set(name, result);
+    segmentRawByName.set(name, raw);
     totalCount += result.count;
     allSigned = allSigned && (result.count === 0 ? true : result.signed);
     if (result.sawEd25519Entry) forestSawEd25519 = true;
   }
   for (const name of segmentNames) {
-    const anchor = anchorBySegment.get(name);
-    const resolved = resolveAnchor(anchor, chainsBySeq, rootResult.count > 0);
+    const resolved = resolveAnchor(anchorBySegment.get(name), chainsBySeq, rootResult.count > 0);
     if (!resolved.ok) {
-      return { valid: false, message: `manifest.d/${name}: ${resolved.reason}`, count: totalCount, segments: segmentNames.length, signed: false, break: { seq: null, lineNo: null, reason: resolved.reason, segment: name } };
+      return forestFail(`manifest.d/${name}: ${resolved.reason}`, totalCount, segmentNames.length, {
+        seq: null,
+        lineNo: null,
+        reason: resolved.reason,
+        segment: name
+      });
     }
   }
   const cycleCheck = detectAnchorCycle(anchorBySegment);
   if (!cycleCheck.ok) {
-    return { valid: false, message: `manifest.d/${cycleCheck.segment}: anchor cycle detected`, count: totalCount, segments: segmentNames.length, signed: false, break: { seq: null, lineNo: null, reason: "anchor cycle", segment: cycleCheck.segment } };
-  }
-  if (hasEd25519Verifier) {
-    const edEra = checkForestEd25519Era({
-      segmentNames,
-      anchorBySegment,
-      rootSawEd25519: rootResult.sawEd25519Entry,
-      segmentResults
+    return forestFail(`manifest.d/${cycleCheck.segment}: anchor cycle detected`, totalCount, segmentNames.length, {
+      seq: null,
+      lineNo: null,
+      reason: "anchor cycle",
+      segment: cycleCheck.segment
     });
-    if (!edEra.ok) {
-      const u = edEra.firstNonEd25519;
-      const msg = `chain broken at seq ${u.seq} (line ${u.lineNo}): non-ed25519 entry after ed25519 era`;
-      return {
-        valid: false,
-        message: `manifest.d/${edEra.segment}: ${msg}`,
-        count: totalCount,
-        segments: segmentNames.length,
-        signed: false,
-        break: { seq: u.seq, lineNo: u.lineNo, reason: "downgrade after ed25519 entry", segment: edEra.segment }
-      };
-    }
-    if (requireSignatures && !hasHmacKey && totalCount > 0 && !forestSawEd25519) {
-      return {
-        valid: false,
-        message: "manifest forest has no valid ed25519 signatures",
-        count: totalCount,
-        segments: segmentNames.length,
-        signed: false,
-        break: { seq: null, lineNo: null, reason: "no valid ed25519 signatures", segment: "root" }
-      };
-    }
   }
-  if (hasHmacKey && !requireSignatures) {
+  if (markerCheck.auth === "keyed" || hasHmacKey && !requireSignatures || hasEd25519Verifier) {
+    const effectiveSegmentResults = hasHmacKey ? segmentResults : new Map([...segmentResults.entries()].map(([name, res]) => [name, { ...res, sawSignedEntry: res.sawSignedEntry || res.sawSigField }]));
     const eraCheck = checkForestSignedEra({
       declaredAuth: markerCheck.auth,
       rootEmpty: rootRaw.length === 0,
       rootCutover: hasManifestCutoverTail(rootRaw),
       segmentNames,
       anchorBySegment,
-      rootSawSigned: rootResult.sawSignedEntry,
+      rootSawSigned: hasHmacKey ? rootResult.sawSignedEntry : rootResult.sawSignedEntry || rootResult.sawSigField,
       rootFirstUnsigned: rootResult.firstUnsigned,
-      segmentResults
+      segmentResults: effectiveSegmentResults
     });
     if (!eraCheck.ok) {
       const u = eraCheck.firstUnsigned;
-      const msg = `chain broken at seq ${u.seq} (line ${u.lineNo}): unsigned entry`;
       const prefix = eraCheck.segment === "root" ? "" : `manifest.d/${eraCheck.segment}: `;
-      return {
-        valid: false,
-        message: `${prefix}${msg}`,
-        count: totalCount,
-        segments: segmentNames.length,
-        signed: false,
-        break: { seq: u.seq, lineNo: u.lineNo, reason: "unsigned entry", segment: eraCheck.segment }
-      };
+      return forestFail(`${prefix}chain broken at seq ${u.seq} (line ${u.lineNo}): unsigned entry`, totalCount, segmentNames.length, {
+        seq: u.seq,
+        lineNo: u.lineNo,
+        reason: "unsigned entry",
+        segment: eraCheck.segment
+      });
     }
+  }
+  let ed25519Cutover = null;
+  let attestedSegments = null;
+  if (hasEd25519Verifier) {
+    const binding = verifyEd25519EpochBindings({
+      dir,
+      rootRaw,
+      rootResult,
+      segmentRawByName,
+      segmentResults,
+      key,
+      publicKey: effectivePublicKey,
+      forestSawEd25519,
+      anchorBySegment
+    });
+    if (!binding.ok) {
+      return forestFail(binding.message, totalCount, segmentNames.length, {
+        seq: binding.seq,
+        lineNo: binding.lineNo,
+        reason: binding.reason,
+        segment: binding.segment
+      });
+    }
+    ed25519Cutover = binding.ed25519Cutover;
+    attestedSegments = binding.attestedSegments;
+    const edEra = checkForestEd25519Era({
+      segmentNames,
+      anchorBySegment,
+      rootSawEd25519: rootResult.sawEd25519Entry,
+      rootNonEd25519Count: rootResult.nonEd25519Count,
+      segmentResults,
+      forestSawEd25519,
+      attestedSegments: binding.attestedSegments
+    });
+    if (!edEra.ok) {
+      const u = edEra.firstNonEd25519;
+      const detail = edEra.unattested ? "unattested non-ed25519 segment after ed25519 era" : "non-ed25519 entry after ed25519 era";
+      return forestFail(`manifest.d/${edEra.segment}: chain broken at seq ${u.seq} (line ${u.lineNo}): ${detail}`, totalCount, segmentNames.length, {
+        seq: u.seq,
+        lineNo: u.lineNo,
+        reason: "downgrade after ed25519 entry",
+        segment: edEra.segment
+      });
+    }
+    if (requireSignatures && !hasHmacKey && totalCount > 0 && !forestSawEd25519) {
+      return forestFail("manifest forest has no valid ed25519 signatures", totalCount, segmentNames.length, {
+        seq: null,
+        lineNo: null,
+        reason: "no valid ed25519 signatures",
+        segment: "root"
+      });
+    }
+  }
+  const compactionCheck = verifyCompactionSegments({
+    dir,
+    segmentRawByName,
+    segmentResults,
+    key,
+    publicKey: effectivePublicKey,
+    hasHmacKey,
+    hasEd25519Verifier,
+    forestSawEd25519,
+    attestedSegments
+  });
+  if (!compactionCheck.ok) {
+    return forestFail(compactionCheck.message, totalCount, segmentNames.length, {
+      seq: compactionCheck.seq,
+      lineNo: compactionCheck.lineNo,
+      reason: compactionCheck.reason,
+      segment: compactionCheck.segment
+    });
   }
   const signed = hasHmacKey ? allSigned : hasEd25519Verifier && requireSignatures && forestSawEd25519;
   return {
@@ -2597,8 +4082,185 @@ function verifyManifestForest(dir = ".adlc", { requireSignatures = true, require
     count: totalCount,
     segments: segmentNames.length,
     signed,
-    break: null
+    break: null,
+    ...ed25519Cutover ? { ed25519Cutover } : {}
   };
+}
+
+// packages/tickets/lib/key-contract.mjs
+function validateKeyParam(key) {
+  if (key === null) return null;
+  if (typeof key === "string" && key.length > 0) return key;
+  throw new TypeError(
+    `manifest key parameter must be a non-empty string (a key) or null (explicitly no key); got ${key === "" ? "'' (empty string)" : typeof key}. Resolve the environment in the bin (getKey()) and thread the value down \u2014 library code never reads process.env.`
+  );
+}
+function resolveKeyFromEnv(env = process.env) {
+  if (Object.hasOwn(env, PRIVATE_KEY_ENV)) {
+    const priv = env[PRIVATE_KEY_ENV];
+    return typeof priv === "string" && priv.length > 0 ? priv : null;
+  }
+  const k = env.ADLC_MANIFEST_KEY;
+  return typeof k === "string" && k.length > 0 ? k : null;
+}
+
+// packages/tickets/lib/manifest-ed25519-cutover.mjs
+var CHECKPOINT_LINE1_LIMIT_BYTES = 48 * 1024;
+
+// packages/tickets/lib/manifest-lineage.mjs
+import {
+  existsSync as existsSync6,
+  readFileSync as readFileSync7,
+  writeFileSync as writeFileSync5,
+  openSync as openSync8,
+  readSync as readSync4,
+  closeSync as closeSync8,
+  unlinkSync as unlinkSync4,
+  mkdirSync as mkdirSync5,
+  constants as fsConstants5
+} from "node:fs";
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { dirname as dirname7, isAbsolute, join as join10, relative, resolve as resolve3, sep } from "node:path";
+function currentBranch(cwd = process.cwd()) {
+  try {
+    const out = execFileSync2("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trim();
+    return out === "" || out === "HEAD" ? null : out;
+  } catch {
+    return null;
+  }
+}
+function readLineageToken(dir = ".adlc") {
+  const token = readBoundedJsonNoFollow(lineagePath(dir));
+  if (!token || typeof token !== "object") return null;
+  if (typeof token.segment !== "string" || typeof token.ulid !== "string" || typeof token.branch !== "string") return null;
+  return token;
+}
+function writeLineageToken(dir = ".adlc", token) {
+  mkdirSync5(segmentDirPath(dir), { recursive: true });
+  const p = lineagePath(dir);
+  if (isSymlinkOrOtherNonRegular(p)) unlinkSync4(p);
+  const fd = openSync8(p, fsConstants5.O_WRONLY | fsConstants5.O_CREAT | fsConstants5.O_TRUNC | fsConstants5.O_NOFOLLOW);
+  try {
+    writeFileSync5(fd, JSON.stringify(token));
+  } finally {
+    closeSync8(fd);
+  }
+}
+function normalizeManifestDirAndCwd(dir = ".adlc", opts = {}) {
+  const effectiveDir = dir ?? ".adlc";
+  if (opts?.cwd === void 0 || opts?.cwd === null) {
+    const resolvedDir2 = resolve3(effectiveDir);
+    const defaultCwd = effectiveDir === ".adlc" ? process.cwd() : dirname7(resolvedDir2);
+    return { dir: resolvedDir2, cwd: defaultCwd };
+  }
+  const resolvedCwd = resolve3(opts.cwd);
+  const resolvedDir = isAbsolute(effectiveDir) ? resolve3(effectiveDir) : effectiveDir !== ".adlc" && resolve3(dirname7(effectiveDir)) === resolvedCwd ? resolve3(effectiveDir) : resolve3(resolvedCwd, effectiveDir);
+  return { dir: resolvedDir, cwd: resolvedCwd };
+}
+function peekOpenSegment(dir = ".adlc", opts = {}) {
+  ({ dir, cwd: opts } = normalizeManifestDirAndCwd(dir, opts));
+  const cwd = opts;
+  const branch = currentBranch(cwd);
+  const token = readLineageToken(dir);
+  if (branch !== null && token && token.branch === branch) {
+    const { valid } = discoverSegments(dir);
+    if (valid.includes(token.segment) && ulidOf(token.segment) === token.ulid) {
+      return { name: token.segment, isNew: false };
+    }
+  }
+  return null;
+}
+function firstEntryOf(dir = ".adlc", segmentName) {
+  let fd;
+  try {
+    fd = openSync8(segmentPath(dir, segmentName), fsConstants5.O_RDONLY);
+  } catch {
+    return MALFORMED_FIRST_ENTRY;
+  }
+  try {
+    const buf = Buffer.alloc(MAX_FIRST_LINE_BYTES);
+    const bytesRead = readSync4(fd, buf, 0, MAX_FIRST_LINE_BYTES, 0);
+    const chunk = buf.subarray(0, bytesRead).toString("utf8");
+    const newlineIndex = chunk.indexOf("\n");
+    if (newlineIndex === -1 && bytesRead >= MAX_FIRST_LINE_BYTES) return OVERSIZED_FIRST_ENTRY;
+    const firstLine = newlineIndex === -1 ? chunk : chunk.slice(0, newlineIndex);
+    if (firstLine.trim() === "") return MALFORMED_FIRST_ENTRY;
+    return JSON.parse(firstLine);
+  } catch {
+    return MALFORMED_FIRST_ENTRY;
+  } finally {
+    closeSync8(fd);
+  }
+}
+function recoverOpenSegment(dir = ".adlc", opts = {}) {
+  let cwd;
+  ({ dir, cwd } = normalizeManifestDirAndCwd(dir, opts));
+  const peeked = peekOpenSegment(dir, { cwd });
+  if (peeked) return peeked;
+  const branch = currentBranch(cwd);
+  if (branch === null) return null;
+  const discovered = discoverSegments(dir);
+  if (discovered.invalid.length > 0) {
+    throw new Error(
+      `manifest.d/ contains ${discovered.invalid.length} non-conforming filesystem object(s) (${discovered.invalid.map((i) => i.name).sort().join(", ")}) \u2014 one could be a disguised or tampered segment belonging to this branch, so recovery refuses rather than guess`
+    );
+  }
+  const candidates = [];
+  for (const name of discovered.valid) {
+    const first = firstEntryOf(dir, name);
+    if (first === OVERSIZED_FIRST_ENTRY) {
+      throw new Error(
+        `segment ${name}'s first entry exceeds the ${MAX_FIRST_LINE_BYTES}-byte bounded-read cap \u2014 its branch cannot be determined, so it cannot be safely excluded as a candidate either; refusing to guess`
+      );
+    }
+    if (first === MALFORMED_FIRST_ENTRY) {
+      throw new Error(
+        `segment ${name}'s first entry could not be read or parsed \u2014 its branch cannot be determined, so it cannot be safely excluded as a candidate either; refusing to guess`
+      );
+    }
+    if (first?.branch === branch) candidates.push(name);
+  }
+  if (candidates.length === 0) return null;
+  if (candidates.length > 1) {
+    throw new Error(
+      `ambiguous: ${candidates.length} committed segments declare branch "${branch}" as their own (${candidates.sort().join(", ")}) and no local .lineage token disambiguates them \u2014 refusing to guess; run \`adlc gate-manifest adopt\` to see the candidates and choose which lineage this checkout continues`
+    );
+  }
+  return { name: candidates[0], isNew: false };
+}
+function assertSegmentPathCommittable(dir = ".adlc", name, opts = {}) {
+  let probeCwd;
+  ({ dir, cwd: probeCwd } = normalizeManifestDirAndCwd(dir, opts));
+  const env = { ...process.env };
+  delete env.ADLC_MANIFEST_KEY;
+  delete env.ADLC_MANIFEST_PRIVATE_KEY;
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  const run = (args) => {
+    try {
+      execFileSync2("git", args, { cwd: probeCwd, env, stdio: "ignore" });
+      return 0;
+    } catch (err) {
+      if (err.code === "ENOENT") return "no-git";
+      return err.status ?? "error";
+    }
+  };
+  if (run(["rev-parse", "--is-inside-work-tree"]) !== 0) return;
+  const rel = relative(probeCwd, segmentPath(dir, name)).split(sep).join("/");
+  const status = run(["check-ignore", "-q", "--", rel]);
+  if (status === 0) {
+    throw new Error(
+      `refusing to mint segment ${name}: .gitignore would ignore its file, so evidence recorded there would exist only in this checkout \u2014 never in CI or any other clone; fix the ignore rules (gate-manifest enable names the required negation lines) and retry`
+    );
+  }
+  if (status !== 1) {
+    throw new Error(`git check-ignore failed while probing segment ${name} \u2014 cannot verify the segment is committable, refusing to record evidence blindly`);
+  }
 }
 function isChainIntact(lines, key, publicKey = null) {
   return verifyChain(
@@ -2631,8 +4293,8 @@ function resolveOpenSegment(dir = ".adlc", opts = {}) {
     if (recovered) {
       let lines = [];
       const segFile = segmentPath(dir, recovered.name);
-      if (existsSync5(segFile)) {
-        lines = readFileSync5(segFile, "utf8").split("\n").filter((l) => l.trim() !== "");
+      if (existsSync6(segFile)) {
+        lines = readFileSync7(segFile, "utf8").split("\n").filter((l) => l.trim() !== "");
       }
       let first = null;
       try {
@@ -2661,10 +4323,10 @@ function resolveOpenSegment(dir = ".adlc", opts = {}) {
     }
   }
   const branch = currentBranch(cwd);
-  const rootPath = join7(dir, "manifest.jsonl");
+  const rootPath = join10(dir, "manifest.jsonl");
   let rootLast = null;
-  if (existsSync5(rootPath)) {
-    const rootLines = readFileSync5(rootPath, "utf8").split("\n").filter((l) => l.trim() !== "");
+  if (existsSync6(rootPath)) {
+    const rootLines = readFileSync7(rootPath, "utf8").split("\n").filter((l) => l.trim() !== "");
     rootLast = rootLines.at(-1) ?? null;
   }
   let anchor = null;
@@ -2686,8 +4348,8 @@ function resolveOpenSegment(dir = ".adlc", opts = {}) {
 
 // packages/tickets/lib/manifest-segments.mjs
 function readRawLines2(filePath) {
-  if (!existsSync6(filePath)) return [];
-  return readFileSync6(filePath, "utf8").split("\n").filter((line) => line.trim() !== "");
+  if (!existsSync7(filePath)) return [];
+  return readFileSync8(filePath, "utf8").split("\n").filter((line) => line.trim() !== "");
 }
 function parseLines(lines) {
   return lines.map((line) => {
@@ -2702,62 +4364,12 @@ function forestChainsIntact(dir, { key = null, publicKey = void 0 } = {}) {
   return verifyManifestForest(dir, { key, publicKey, requireSignatures: false }).valid;
 }
 function readForestEntries(dir) {
-  const root = parseLines(readRawLines2(join8(dir, "manifest.jsonl")));
+  const root = parseLines(readRawLines2(join11(dir, "manifest.jsonl")));
   const segments = discoverSegments(dir).valid.flatMap((name) => parseLines(readRawLines2(segmentPath(dir, name))));
   return [...root, ...segments];
 }
 
-// packages/tickets/lib/key-contract.mjs
-function validateKeyParam(key) {
-  if (key === null) return null;
-  if (typeof key === "string" && key.length > 0) return key;
-  throw new TypeError(
-    `manifest key parameter must be a non-empty string (a key) or null (explicitly no key); got ${key === "" ? "'' (empty string)" : typeof key}. Resolve the environment in the bin (getKey()) and thread the value down \u2014 library code never reads process.env.`
-  );
-}
-function resolveKeyFromEnv(env = process.env) {
-  if (Object.hasOwn(env, PRIVATE_KEY_ENV)) {
-    const priv = env[PRIVATE_KEY_ENV];
-    return typeof priv === "string" && priv.length > 0 ? priv : null;
-  }
-  const k = env.ADLC_MANIFEST_KEY;
-  return typeof k === "string" && k.length > 0 ? k : null;
-}
-
 // packages/tickets/lib/evidence.mjs
-var sleep2 = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
-function withManifestLock(path, fn, { retries = 400, delayMs = 5 } = {}) {
-  const lockPath = `${path}.lock`;
-  mkdirSync5(dirname7(path), { recursive: true });
-  const owner = { version: 1, token: randomUUID4(), pid: process.pid, hostname: hostname3(), startedAt: (/* @__PURE__ */ new Date()).toISOString() };
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    let descriptor;
-    try {
-      descriptor = openSync6(lockPath, "wx");
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      if (attempt < retries) sleep2(delayMs);
-      continue;
-    }
-    try {
-      writeFileSync5(descriptor, `${JSON.stringify(owner)}
-`);
-      fsyncSync3(descriptor);
-    } finally {
-      closeSync6(descriptor);
-    }
-    try {
-      return fn();
-    } finally {
-      try {
-        const current = JSON.parse(readFileSync7(lockPath, "utf8"));
-        if (current.token === owner.token) unlinkSync4(lockPath);
-      } catch {
-      }
-    }
-  }
-  throw conflict("MANIFEST_LOCK_TIMEOUT", `could not acquire manifest lock: ${lockPath}`);
-}
 function lastLine(content) {
   return content.split("\n").reverse().find((line) => line.trim()) ?? null;
 }
@@ -2781,10 +4393,10 @@ function auditFieldsMatch(entry, data, acceptLegacyMatch) {
   }
   return true;
 }
-function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, transactionId, key = null, acceptLegacyMatch = false }) {
+function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, transactionId, key = null, publicKey = null, acceptLegacyMatch = false }) {
   for (const entry of entries) {
     if (entry?.data?.transactionId === transactionId && entry?.data?.action === action) {
-      if (key !== null && !entrySigValid(key, entry)) continue;
+      if ((key !== null || publicKey !== null) && !entrySigValid(key, entry, { publicKey })) continue;
       const matches = entry.gate === gate && (entry.ticket ?? null) === ticketId && entry.data.operation === operation && (entry.data.ticketHash ?? null) === ticketHash2 && entry.data.storeHash === storeHash2 && (entry.data.archiveHash ?? null) === archiveHash && entry.data.bindingScope === (ticketId ? "ticket" : "store") && auditFieldsMatch(entry, data, acceptLegacyMatch);
       if (!matches) throw conflict("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
       return entry;
@@ -2792,30 +4404,40 @@ function findMatchingEvidence(entries, { gate, data, operation, action, ticketId
   }
   return null;
 }
-function assertEd25519KeyMatchesAdminPub(dir, key) {
-  if (!isEd25519PrivateKey(key)) return;
-  const derivedPub = derivePublicKeyPem(key);
+function resolveEffectivePublicKey(dir, publicKeyOption) {
+  if (publicKeyOption !== void 0) {
+    return typeof publicKeyOption === "string" && publicKeyOption.length > 0 ? publicKeyOption : null;
+  }
   const adminPub = readAdminPublicKey(dir);
   if (adminPub.status === "error") {
     throw conflict("INVALID_MANIFEST", `${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
   }
-  if (adminPub.status === "ok" && adminPub.publicKey !== derivedPub) {
+  return adminPub.publicKey;
+}
+function assertEd25519KeyMatchesAdminPub(signingKey, effectivePublicKey) {
+  if (!isEd25519PrivateKey(signingKey)) return;
+  const derivedPub = derivePublicKeyPem(signingKey);
+  if (effectivePublicKey !== null && effectivePublicKey !== derivedPub) {
     throw conflict("KEY_MISMATCH", `Ed25519 private key does not match ${ADMIN_PUB_FILENAME}`);
   }
 }
-function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key, acceptLegacyMatch = false }) {
-  assertEd25519KeyMatchesAdminPub(dir, key);
+function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key, publicKey = null, acceptLegacyMatch = false }) {
+  assertEd25519KeyMatchesAdminPub(key, publicKey);
   return withManifestLock(lineagePath(dir), () => {
-    if (!forestChainsIntact(dir, { key })) {
+    if (!forestChainsIntact(dir, { key, publicKey })) {
       throw conflict("INVALID_MANIFEST", "manifest forest is invalid: a segment or root chain is broken, or an entry is unsigned/forged \u2014 refusing to append or trust the idempotency scan");
     }
-    const existing = findMatchingEvidence(readForestEntries(dir), { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key, acceptLegacyMatch });
+    const forestEntries = readForestEntries(dir);
+    const existing = findMatchingEvidence(forestEntries, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key, publicKey, acceptLegacyMatch });
     if (existing) return existing;
-    const resolved = resolveOpenSegment(dir, { cwd: dirname7(dir), key });
+    if (!isEd25519PrivateKey(key) && forestEntries.some((entry) => entry?.sigAlg === SIG_ALG_ED25519)) {
+      throw policy("ED25519_REQUIRED", "manifest has entered the Ed25519 era \u2014 refusing to append non-Ed25519 entry");
+    }
+    const resolved = resolveOpenSegment(dir, { cwd: dirname8(dir), key, publicKey });
     const targetPath = segmentPath(dir, resolved.name);
-    mkdirSync5(dirname7(targetPath), { recursive: true });
+    mkdirSync6(dirname8(targetPath), { recursive: true });
     return withManifestLock(targetPath, () => {
-      const content = existsSync7(targetPath) ? readFileSync7(targetPath, "utf8") : "";
+      const content = existsSync8(targetPath) ? readFileSync9(targetPath, "utf8") : "";
       const rawLines = content.split("\n").filter((line) => line.trim() !== "");
       if (resolved.isNew && rawLines.length > 0) {
         throw conflict("INVALID_MANIFEST", `segment ${resolved.name} was expected to be new but already has content`);
@@ -2855,15 +4477,15 @@ function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operati
           entry.sig = signV2(key, entry);
         }
       }
-      const descriptor = openSync6(targetPath, "a");
+      const descriptor = openSync9(targetPath, "a");
       try {
-        writeFileSync5(descriptor, `${JSON.stringify(entry)}
+        writeFileSync6(descriptor, `${JSON.stringify(entry)}
 `);
-        fsyncSync3(descriptor);
+        fsyncSync4(descriptor);
       } finally {
-        closeSync6(descriptor);
+        closeSync9(descriptor);
       }
-      fsyncDirectory(dirname7(targetPath));
+      fsyncDirectory(dirname8(targetPath));
       return entry;
     });
   });
@@ -2882,10 +4504,13 @@ function recordTicketEvidence(root, {
   bypass = false,
   storeHashBefore = null,
   ticketIds = null,
-  acceptLegacyMatch = false
+  acceptLegacyMatch = false,
+  publicKey = void 0
 } = {}) {
   const signingKey = validateKeyParam(key);
-  const dir = join9(root, ".adlc");
+  const dir = join12(root, ".adlc");
+  const effectivePublicKey = resolveEffectivePublicKey(dir, publicKey);
+  assertEd25519KeyMatchesAdminPub(signingKey, effectivePublicKey);
   const data = {
     operation,
     action,
@@ -2907,21 +4532,22 @@ function recordTicketEvidence(root, {
     } : {}
   };
   if (isSegmentedRepo(dir)) {
-    return recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key: signingKey, acceptLegacyMatch });
+    return recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key: signingKey, publicKey: effectivePublicKey, acceptLegacyMatch });
   }
-  assertEd25519KeyMatchesAdminPub(dir, signingKey);
-  const path = join9(root, ".adlc/manifest.jsonl");
+  const path = join12(root, ".adlc/manifest.jsonl");
   return withManifestLock(path, () => {
-    const content = existsSync7(path) ? readFileSync7(path, "utf8") : "";
+    const content = existsSync8(path) ? readFileSync9(path, "utf8") : "";
     const lines = content.split("\n").filter((line) => line.trim());
     if (isSegmentedRepo(dir)) {
       throw conflict("MANIFEST_FROZEN", "manifest chain is frozen; this repo uses .adlc/manifest.d/ \u2014 upgrade adlc if you are seeing this locally");
     }
+    let rootHasEd25519 = false;
     for (const line of lines) {
       try {
         const entry2 = JSON.parse(line);
+        if (entry2?.sigAlg === SIG_ALG_ED25519) rootHasEd25519 = true;
         if (entry2.data?.transactionId === transactionId && entry2.data?.action === action) {
-          if (signingKey !== null && !entrySigValid(signingKey, entry2)) continue;
+          if ((signingKey !== null || effectivePublicKey !== null) && !entrySigValid(signingKey, entry2, { publicKey: effectivePublicKey })) continue;
           const matches = entry2.gate === gate && (entry2.ticket ?? null) === ticketId && entry2.data.operation === operation && (entry2.data.ticketHash ?? null) === ticketHash2 && entry2.data.storeHash === storeHash2 && (entry2.data.archiveHash ?? null) === archiveHash && entry2.data.bindingScope === (ticketId ? "ticket" : "store") && auditFieldsMatch(entry2, data, acceptLegacyMatch);
           if (!matches) throw conflict("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
           return entry2;
@@ -2930,6 +4556,9 @@ function recordTicketEvidence(root, {
         if (error?.code === "EVIDENCE_IDEMPOTENCY_CONFLICT") throw error;
         throw conflict("INVALID_MANIFEST", "cannot append ticket evidence to a malformed manifest");
       }
+    }
+    if (rootHasEd25519 && !isEd25519PrivateKey(signingKey)) {
+      throw policy("ED25519_REQUIRED", "manifest has entered the Ed25519 era \u2014 refusing to append non-Ed25519 entry");
     }
     if (lines.length === 0) {
       let hasExistingSegments;
@@ -2962,27 +4591,27 @@ function recordTicketEvidence(root, {
         entry.sig = sign(signingKey, entry);
       }
     }
-    const descriptor = openSync6(path, "a");
+    const descriptor = openSync9(path, "a");
     try {
-      writeFileSync5(descriptor, `${JSON.stringify(entry)}
+      writeFileSync6(descriptor, `${JSON.stringify(entry)}
 `);
-      fsyncSync3(descriptor);
+      fsyncSync4(descriptor);
     } finally {
-      closeSync6(descriptor);
+      closeSync9(descriptor);
     }
-    fsyncDirectory(dirname7(path));
+    fsyncDirectory(dirname8(path));
     return entry;
   });
 }
 
 // packages/tickets/lib/trust-root.mjs
-import { existsSync as existsSync8, lstatSync as lstatSync6, readFileSync as readFileSync8, readdirSync as readdirSync3 } from "node:fs";
-import { join as join10 } from "node:path";
+import { existsSync as existsSync9, lstatSync as lstatSync7, readFileSync as readFileSync10, readdirSync as readdirSync3 } from "node:fs";
+import { join as join13 } from "node:path";
 var STORE_MARKER = ".store.json";
 function assertNotSymlink(path) {
   let stat;
   try {
-    stat = lstatSync6(path);
+    stat = lstatSync7(path);
   } catch (error) {
     if (error?.code === "ENOENT") return;
     throw operational("TRUST_ROOT_PATH_UNREADABLE", `cannot determine whether ${path} holds trust-root evidence: ${error.message}`);
@@ -3002,11 +4631,11 @@ function storeDeclaresRails(tickets) {
   });
 }
 function archiveDeclaresRails(root) {
-  const directory = join10(root, ARCHIVE_DIRECTORY);
-  const legacy = join10(root, LEGACY_ARCHIVE_FILE);
+  const directory = join13(root, ARCHIVE_DIRECTORY);
+  const legacy = join13(root, LEGACY_ARCHIVE_FILE);
   assertNotSymlink(directory);
   assertNotSymlink(legacy);
-  if (existsSync8(directory)) {
+  if (existsSync9(directory)) {
     let entries;
     try {
       entries = readdirSync3(directory, { withFileTypes: true });
@@ -3017,7 +4646,7 @@ function archiveDeclaresRails(root) {
     for (const entry of entries) {
       if (entry.name === STORE_MARKER) {
         try {
-          const marker = JSON.parse(readFileSync8(join10(directory, entry.name), "utf8"));
+          const marker = JSON.parse(readFileSync10(join13(directory, entry.name), "utf8"));
           if (!marker || typeof marker !== "object" || typeof marker.format !== "string") return true;
           sawMarker = true;
         } catch {
@@ -3025,11 +4654,11 @@ function archiveDeclaresRails(root) {
         }
         continue;
       }
-      if (entry.isSymbolicLink()) assertNotSymlink(join10(directory, entry.name));
+      if (entry.isSymbolicLink()) assertNotSymlink(join13(directory, entry.name));
       if (!entry.isFile()) return true;
       let parsed;
       try {
-        parsed = JSON.parse(readFileSync8(join10(directory, entry.name), "utf8"));
+        parsed = JSON.parse(readFileSync10(join13(directory, entry.name), "utf8"));
       } catch {
         return true;
       }
@@ -3038,9 +4667,9 @@ function archiveDeclaresRails(root) {
     }
     if (!sawMarker) return true;
   }
-  if (existsSync8(legacy)) {
+  if (existsSync9(legacy)) {
     try {
-      const parsed = JSON.parse(readFileSync8(legacy, "utf8"));
+      const parsed = JSON.parse(readFileSync10(legacy, "utf8"));
       if (storeDeclaresRails(parsed?.tickets)) return true;
     } catch {
       return true;
@@ -3049,26 +4678,26 @@ function archiveDeclaresRails(root) {
   return false;
 }
 function manifestRecordsBypass(root) {
-  const rootManifest = join10(root, ".adlc", "manifest.jsonl");
-  const segments = join10(root, ".adlc", "manifest.d");
+  const rootManifest = join13(root, ".adlc", "manifest.jsonl");
+  const segments = join13(root, ".adlc", "manifest.d");
   assertNotSymlink(rootManifest);
   assertNotSymlink(segments);
   const files = [rootManifest];
-  if (existsSync8(segments)) {
+  if (existsSync9(segments)) {
     try {
       for (const entry of readdirSync3(segments, { withFileTypes: true })) {
-        if (entry.isSymbolicLink()) assertNotSymlink(join10(segments, entry.name));
-        if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(join10(segments, entry.name));
+        if (entry.isSymbolicLink()) assertNotSymlink(join13(segments, entry.name));
+        if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(join13(segments, entry.name));
       }
     } catch {
       return true;
     }
   }
   for (const file of files) {
-    if (!existsSync8(file)) continue;
+    if (!existsSync9(file)) continue;
     let text;
     try {
-      text = readFileSync8(file, "utf8");
+      text = readFileSync10(file, "utf8");
     } catch {
       return true;
     }
@@ -3086,7 +4715,7 @@ function manifestRecordsBypass(root) {
   return false;
 }
 function repoDeclaresRails(root, tickets) {
-  assertNotSymlink(join10(root, ".adlc"));
+  assertNotSymlink(join13(root, ".adlc"));
   return storeDeclaresRails(tickets) || archiveDeclaresRails(root) || manifestRecordsBypass(root);
 }
 function assertWriteIsSignable({ key, allowUnsigned = false } = {}) {
@@ -3104,7 +4733,7 @@ function assertSignableTrustRootWrite(tickets, { key, allowUnsigned = false, roo
 }
 
 // packages/tickets/lib/transaction.mjs
-var fileHash = (path) => sha256(readFileSync9(path));
+var fileHash = (path) => sha256(readFileSync11(path));
 function journalPath(root, path) {
   const absolute = resolve4(path);
   const rel = relative2(resolve4(root), absolute);
@@ -3132,17 +4761,17 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
   validateTickets(tickets);
   const transactionId = randomUUID5();
   const lock = existingLock ?? acquireTicketLock(root, { transactionId, command: `ticket:${operation}` });
-  const transactionRoot = join11(root, TRANSACTION_DIRECTORY, transactionId);
+  const transactionRoot = join14(root, TRANSACTION_DIRECTORY, transactionId);
   try {
     const before = store.load();
     if (expectedSnapshotHash && before.hash !== expectedSnapshotHash) throw conflict("STALE_SNAPSHOT", `expected ${expectedSnapshotHash}, found ${before.hash}`);
     const bypassAudit = transactionChangesAnything(before, tickets, []) ? bypassAuditPlan(before, { operation, evidenceRequired, key, allowUnsigned, root }) : null;
     const target = resolve4(store.path);
     const recordedTarget = journalPath(root, target);
-    const stage = join11(transactionRoot, "stage", basename(store.path));
-    const backup = join11(transactionRoot, "backup", basename(store.path));
-    durableMkdir(dirname8(stage));
-    durableMkdir(dirname8(backup));
+    const stage = join14(transactionRoot, "stage", basename(store.path));
+    const backup = join14(transactionRoot, "backup", basename(store.path));
+    durableMkdir(dirname9(stage));
+    durableMkdir(dirname9(backup));
     durableWrite(stage, prettyCanonicalJson({ tickets }));
     durableCopy(target, backup);
     const afterHash = storeHash(tickets);
@@ -3170,7 +4799,7 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
         afterHash: fileHash(stage)
       }]
     };
-    durableWrite(join11(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
+    durableWrite(join14(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
 `);
     faultInjector?.("journal-prepared", { transactionId, operations: 1 });
     const temporary = `${target}.txn-${transactionId}`;
@@ -3189,12 +4818,12 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
       ...bypassAudit ? { gate: bypassAudit.gate, bypass: true, storeHashBefore: bypassAudit.storeHashBefore } : {}
     });
     journal.state = "complete";
-    durableWrite(join11(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
+    durableWrite(join14(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
 `);
     durableRemove(transactionRoot, { recursive: true, force: true });
     return after;
   } catch (error) {
-    if (!existsSync9(join11(transactionRoot, "journal.json")) && existsSync9(transactionRoot)) durableRemove(transactionRoot, { recursive: true, force: true });
+    if (!existsSync10(join14(transactionRoot, "journal.json")) && existsSync10(transactionRoot)) durableRemove(transactionRoot, { recursive: true, force: true });
     throw error;
   } finally {
     if (!existingLock) releaseTicketLock(lock);
@@ -3204,9 +4833,9 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
 // packages/tickets/lib/stores/legacy.mjs
 function repositoryRootFor(path, explicit) {
   if (explicit !== null && explicit !== void 0) return explicit;
-  const parent = dirname9(path);
-  if (basename2(path) === basename2(LEGACY_FILE) && basename2(parent) === dirname9(LEGACY_FILE)) {
-    return dirname9(parent);
+  const parent = dirname10(path);
+  if (basename2(path) === basename2(LEGACY_FILE) && basename2(parent) === dirname10(LEGACY_FILE)) {
+    return dirname10(parent);
   }
   throw invalid(
     "AMBIGUOUS_STORE_ROOT",
@@ -3218,7 +4847,7 @@ var LegacyTicketStore = class {
     this.path = path;
   }
   exists() {
-    return existsSync10(this.path);
+    return existsSync11(this.path);
   }
   /**
    * `root` is where the trust-root evidence is read from — the archive, the manifest,
@@ -3237,13 +4866,13 @@ var LegacyTicketStore = class {
   }
   load() {
     if (!this.exists()) throw operational("STORE_NOT_FOUND", `tickets file not found: ${this.path}`);
-    const stat = lstatSync7(this.path);
+    const stat = lstatSync8(this.path);
     if (stat.isSymbolicLink() || !stat.isFile()) throw invalid("UNSAFE_STORE_PATH", `${this.path} must be a regular file`);
-    const parentStat = lstatSync7(dirname9(this.path));
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${dirname9(this.path)} must be a real directory`);
+    const parentStat = lstatSync8(dirname10(this.path));
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${dirname10(this.path)} must be a real directory`);
     let parsed;
     try {
-      parsed = JSON.parse(readFileSync10(this.path, "utf8"));
+      parsed = JSON.parse(readFileSync12(this.path, "utf8"));
     } catch (error) {
       throw invalid("INVALID_JSON", `invalid JSON in ${this.path}: ${error.message}`);
     }
@@ -3256,11 +4885,11 @@ var LegacyTicketStore = class {
 };
 
 // packages/tickets/lib/store.mjs
-var rooted = (root, path) => isAbsolute3(path) ? path : join12(root, path);
+var rooted = (root, path) => isAbsolute3(path) ? path : join15(root, path);
 function pendingTransactions(root = ".") {
-  const path = join12(root, TRANSACTION_DIRECTORY);
-  if (!existsSync11(path)) return [];
-  const stat = lstatSync8(path);
+  const path = join15(root, TRANSACTION_DIRECTORY);
+  if (!existsSync12(path)) return [];
+  const stat = lstatSync9(path);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw conflict("RECOVERY_REQUIRED", `${path} is not a safe transaction directory`);
   return readdirSync4(path).filter((entry) => !entry.startsWith(".")).sort();
 }
@@ -3284,8 +4913,8 @@ function detectTicketStore(options = {}) {
     if (path.endsWith(".json")) return new LegacyTicketStore(path);
     return new DirectoryTicketStore(path);
   }
-  const legacy = new LegacyTicketStore(join12(root, LEGACY_FILE));
-  const directory = new DirectoryTicketStore(join12(root, ACTIVE_DIRECTORY));
+  const legacy = new LegacyTicketStore(join15(root, LEGACY_FILE));
+  const directory = new DirectoryTicketStore(join15(root, ACTIVE_DIRECTORY));
   if (legacy.exists() && directory.exists()) throw conflict("AMBIGUOUS_STORE", "both .adlc/tickets.json and .adlc/tickets/ exist; complete or roll back migration");
   if (directory.exists()) return directory;
   if (legacy.exists()) return legacy;
@@ -3303,8 +4932,8 @@ var GIT_MAX_BUFFER2 = 256 * 1024 * 1024;
 
 // packages/tickets/lib/rail-index.mjs
 import { createHmac as createHmac3 } from "node:crypto";
-import { lstatSync as lstatSync9, readFileSync as readFileSync11, readdirSync as readdirSync5 } from "node:fs";
-import { dirname as dirname10, join as join13, resolve as resolve6 } from "node:path";
+import { lstatSync as lstatSync10, readFileSync as readFileSync13, readdirSync as readdirSync5 } from "node:fs";
+import { dirname as dirname11, join as join16, resolve as resolve6 } from "node:path";
 var ACTIVE_RAIL_INDEX_FILE = ".adlc/.active-rail-index.json";
 var MAX_INDEX_BYTES = 1024 * 1024;
 var MAX_MEMORY_CACHE_ENTRIES = 64;
@@ -3332,7 +4961,7 @@ function failResult(error) {
 }
 function computeDirectoryStoreFingerprint(storePath) {
   try {
-    const dirStat = lstatSync9(storePath);
+    const dirStat = lstatSync10(storePath);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
     const entries = readdirSync5(storePath, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     const lowerNames = /* @__PURE__ */ new Set();
@@ -3345,7 +4974,7 @@ function computeDirectoryStoreFingerprint(storePath) {
       lowerNames.add(lower);
       if (entry.name === ".store.json") sawManifest = true;
       else if (!entry.name.endsWith(".json")) return null;
-      const stat = lstatSync9(join13(storePath, entry.name));
+      const stat = lstatSync10(join16(storePath, entry.name));
       if (stat.isSymbolicLink() || !stat.isFile()) return null;
       lines.push(`${entry.name}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
     }
@@ -3356,7 +4985,7 @@ function computeDirectoryStoreFingerprint(storePath) {
   }
 }
 function resolveVerifier(root, key, env) {
-  const adminPub = readAdminPublicKey(join13(root, ".adlc"));
+  const adminPub = readAdminPublicKey(join16(root, ".adlc"));
   const publicKey = adminPub.status === "ok" ? adminPub.publicKey : null;
   const verifyKey = key !== void 0 ? key : resolveKeyFromEnv(env);
   return { verifyKey, publicKey };
@@ -3364,12 +4993,12 @@ function resolveVerifier(root, key, env) {
 function tryReadSignedIndex(root, expectedFingerprint, verifyKey, publicKey) {
   if (!verifyKey && !publicKey) return null;
   try {
-    const indexPath = join13(root, ACTIVE_RAIL_INDEX_FILE);
-    const parentStat = lstatSync9(dirname10(indexPath));
+    const indexPath = join16(root, ACTIVE_RAIL_INDEX_FILE);
+    const parentStat = lstatSync10(dirname11(indexPath));
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
-    const stat = lstatSync9(indexPath);
+    const stat = lstatSync10(indexPath);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_INDEX_BYTES) return null;
-    const doc = JSON.parse(readFileSync11(indexPath, "utf8"));
+    const doc = JSON.parse(readFileSync13(indexPath, "utf8"));
     if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
     if (doc.version !== 1 || doc.sigVersion !== 2 || doc.storeFingerprint !== expectedFingerprint) return null;
     if (!Array.isArray(doc.rails) || !Array.isArray(doc.activeTickets)) return null;
@@ -3383,8 +5012,8 @@ function tryReadSignedIndex(root, expectedFingerprint, verifyKey, publicKey) {
 function tryWriteSignedIndex(root, fingerprint, activeTickets2, rails, key) {
   if (typeof key !== "string" || key.length === 0) return;
   try {
-    const indexPath = join13(root, ACTIVE_RAIL_INDEX_FILE);
-    const parentStat = lstatSync9(dirname10(indexPath));
+    const indexPath = join16(root, ACTIVE_RAIL_INDEX_FILE);
+    const parentStat = lstatSync10(dirname11(indexPath));
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return;
     const doc = isEd25519PrivateKey(key) ? { version: 1, storeFingerprint: fingerprint, activeTickets: activeTickets2, rails, sigVersion: 2, sigAlg: SIG_ALG_ED25519 } : { version: 1, storeFingerprint: fingerprint, activeTickets: activeTickets2, rails, sigVersion: 2 };
     doc.sig = isEd25519PrivateKey(key) ? signEntryEd25519(key, doc) : createHmac3("sha256", key).update(canonicalEntryBytes(doc)).digest("hex");
@@ -3451,6 +5080,9 @@ function readActiveRailIndex(root, { storeOverride = null, env = process.env, wr
 // packages/tickets/lib/prompt.mjs
 import { createInterface } from "node:readline/promises";
 
+// packages/tickets/lib/manifest-compact-plan.mjs
+var LINE1_BUDGET_BYTES = 48 * 1024;
+
 // packages/tickets/lib/stores/git-tree.mjs
 var MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -3500,7 +5132,15 @@ var TICKET_TRUST_ROOT_RAILS = Object.freeze([
   ".adlc/tickets.json",
   ".adlc/tickets/.store.json",
   ".adlc/tickets/**",
-  ".adlc/current-ticket.json"
+  ".adlc/current-ticket.json",
+  ".adlc/manifest.d/**",
+  ".adlc/admin.pub",
+  ".adlc/config.json",
+  ".gitattributes"
+]);
+var MANIFEST_TRUST_ROOT_RAILS = Object.freeze([
+  ".adlc/manifest.jsonl",
+  ".adlc/manifest.d/**"
 ]);
 
 // packages/core/lib/revision.mjs
@@ -3592,6 +5232,622 @@ var LENSES = [
 var VERIFIER = { key: "verifier", agent: "prosecutor-verifier", focus: "reproduce/refute a finding" };
 var ALL_AGENTS = [...LENSES.map((l) => l.agent), VERIFIER.agent];
 
+// packages/core/lib/shell-lexer.mjs
+var EXPANSION_DOLLAR_NEXT = /^[A-Za-z_@*#?$!0-9-]$/;
+function isWordSeparator(ch) {
+  return /\s/.test(ch) || ch === ";" || ch === "&" || ch === "|" || ch === "<" || ch === ">";
+}
+function hasClosingBracket(s, openIdx) {
+  let inner = 0;
+  for (let j = openIdx + 1; j < s.length; j += 1) {
+    const ch = s[j];
+    if (ch === "\n") return false;
+    if (ch === "\\") {
+      j += 1;
+      inner += 1;
+      continue;
+    }
+    if (ch === "]") return inner > 0;
+    inner += 1;
+  }
+  return false;
+}
+function hasBraceExpansion(s, openIdx) {
+  let depth = 1;
+  let sawTopLevelSplit = false;
+  let quote = null;
+  for (let j = openIdx + 1; j < s.length; j += 1) {
+    const ch = s[j];
+    if (ch === "\n") return false;
+    if (quote === null && ch === "\\") {
+      j += 1;
+      continue;
+    }
+    if (quote === null && (ch === "'" || ch === '"')) {
+      quote = ch;
+      continue;
+    }
+    if (quote !== null) {
+      if (quote === '"' && ch === "\\") {
+        j += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+      continue;
+    }
+    if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return sawTopLevelSplit;
+      continue;
+    }
+    if (depth === 1 && (ch === "," || ch === "." && s[j + 1] === ".")) sawTopLevelSplit = true;
+  }
+  return false;
+}
+function readShellWordAt(s, start) {
+  let j = start;
+  let word = "";
+  let quote = null;
+  while (j < s.length) {
+    const ch = s[j];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else word += ch;
+      j += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && j + 1 < s.length) {
+        const next = s[j + 1];
+        if (next === '"' || next === "\\" || next === "$" || next === "`") word += next;
+        else if (next !== "\n") word += "\\" + next;
+        j += 2;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      else word += ch;
+      j += 1;
+      continue;
+    }
+    if (isWordSeparator(ch)) break;
+    if (ch === "\\" && j + 1 < s.length) {
+      if (s[j + 1] !== "\n") word += s[j + 1];
+      j += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      j += 1;
+      continue;
+    }
+    word += ch;
+    j += 1;
+  }
+  return { word, nextIndex: j };
+}
+function scanShellStructure(text) {
+  const s = String(text ?? "");
+  const segments = [];
+  let current = "";
+  let quote = null;
+  let hasFileRedirect = false;
+  let hasProcessSubstitution = false;
+  let hasExpansion = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+      current += c;
+      continue;
+    }
+    if (quote === '"') {
+      if (c === "\\") {
+        current += c + (s[i + 1] ?? "");
+        i += 1;
+        continue;
+      }
+      if (c === '"') {
+        quote = null;
+        current += c;
+        continue;
+      }
+      if (c === "$") {
+        const next = s[i + 1];
+        if (next === "(" || next === "{" || next !== void 0 && EXPANSION_DOLLAR_NEXT.test(next)) {
+          hasExpansion = true;
+        }
+      } else if (c === "`") {
+        hasExpansion = true;
+      }
+      current += c;
+      continue;
+    }
+    if (c === "\\") {
+      current += c + (s[i + 1] ?? "");
+      i += 1;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      current += c;
+      continue;
+    }
+    if ((c === "<" || c === ">") && s[i + 1] === "(") {
+      hasProcessSubstitution = true;
+      hasExpansion = true;
+      current += c + "(";
+      i += 1;
+      continue;
+    }
+    if (c === "&" && s[i + 1] === ">") {
+      const append = s[i + 2] === ">";
+      let j = append ? i + 3 : i + 2;
+      while (s[j] === " " || s[j] === "	") j += 1;
+      if (s[j] !== void 0 && s[j] !== "&") hasFileRedirect = true;
+      current += append ? "&>>" : "&>";
+      i = append ? i + 2 : i + 1;
+      continue;
+    }
+    if (c === ">") {
+      if (s[i + 1] === "&") {
+        const afterAmp = s[i + 2];
+        if (afterAmp !== void 0 && !/[0-9-]/.test(afterAmp)) {
+          let j2 = i + 2;
+          while (s[j2] === " " || s[j2] === "	") j2 += 1;
+          if (s[j2] !== void 0 && !/[0-9-]/.test(s[j2])) hasFileRedirect = true;
+        }
+        current += ">&";
+        i += 1;
+        continue;
+      }
+      const append = s[i + 1] === ">";
+      let j = append ? i + 2 : i + 1;
+      while (s[j] === " " || s[j] === "	") j += 1;
+      if (s[j] !== void 0 && s[j] !== "&") hasFileRedirect = true;
+      current += append ? ">>" : ">";
+      if (append) i += 1;
+      continue;
+    }
+    if (c === "$") {
+      const next = s[i + 1];
+      if (next === "(" || next === "{" || next === "'" || next === '"' || next !== void 0 && EXPANSION_DOLLAR_NEXT.test(next)) {
+        hasExpansion = true;
+      }
+      current += c;
+      continue;
+    }
+    if (c === "`" || c === "*" || c === "?") {
+      hasExpansion = true;
+      current += c;
+      continue;
+    }
+    if (c === "[" && hasClosingBracket(s, i)) {
+      hasExpansion = true;
+      current += c;
+      continue;
+    }
+    if (c === "{" && hasBraceExpansion(s, i)) {
+      hasExpansion = true;
+      current += c;
+      continue;
+    }
+    if (c === "&" && s[i + 1] === "&" || c === "|" && s[i + 1] === "|") {
+      segments.push(current);
+      current = "";
+      i += 1;
+      continue;
+    }
+    if (c === ";" || c === "&" || c === "|" || c === "\n") {
+      segments.push(current);
+      current = "";
+      continue;
+    }
+    current += c;
+  }
+  if (quote !== null) {
+    return { segments: null, unterminated: true, hasFileRedirect, hasProcessSubstitution, hasExpansion };
+  }
+  segments.push(current);
+  return { segments, unterminated: false, hasFileRedirect, hasProcessSubstitution, hasExpansion };
+}
+function tokenizeShellWords(text, { keepEmpty = false } = {}) {
+  const s = String(text ?? "");
+  const words = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && isWordSeparator(s[i])) i += 1;
+    if (i >= s.length) break;
+    const { word, nextIndex } = readShellWordAt(s, i);
+    if (nextIndex === i) {
+      i += 1;
+      continue;
+    }
+    if (keepEmpty || word.length > 0) words.push(word);
+    i = nextIndex;
+  }
+  return words;
+}
+function extractRedirectTargets(text) {
+  const s = String(text ?? "");
+  const targets = [];
+  let quote = null;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (c === "\\") {
+        i += 1;
+        continue;
+      }
+      if (c === '"') quote = null;
+      continue;
+    }
+    if (c === "\\") {
+      i += 1;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      continue;
+    }
+    if ((c === "<" || c === ">") && s[i + 1] === "(") {
+      i += 1;
+      continue;
+    }
+    let j = -1;
+    if (c === "&" && s[i + 1] === ">") {
+      j = s[i + 2] === ">" ? i + 3 : i + 2;
+    } else if (c === ">") {
+      if (s[i + 1] === "&") {
+        let k = i + 2;
+        while (s[k] === " " || s[k] === "	") k += 1;
+        if (s[k] === void 0 || /[0-9-]/.test(s[k])) {
+          i += 1;
+          continue;
+        }
+        j = k;
+      } else {
+        j = s[i + 1] === ">" ? i + 2 : i + 1;
+      }
+    }
+    if (j === -1) continue;
+    while (s[j] === " " || s[j] === "	") j += 1;
+    const { word, nextIndex } = readShellWordAt(s, j);
+    if (word.length > 0) targets.push(word);
+    i = nextIndex - 1;
+  }
+  return targets;
+}
+
+// packages/core/lib/shell-sed.mjs
+var ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+function baseVerb(word) {
+  if (!word) return "";
+  const idx = word.lastIndexOf("/");
+  return idx === -1 ? word : word.slice(idx + 1);
+}
+function unwrapCommandPrefix(words) {
+  const envAssignments = [];
+  let changesCwd = false;
+  let opaque = false;
+  let idx = 0;
+  while (idx < words.length && (words[idx] === "(" || words[idx] === "{" || words[idx] === "!")) {
+    idx += 1;
+  }
+  while (idx < words.length) {
+    const tok = words[idx];
+    if (ENV_ASSIGNMENT_RE.test(tok)) {
+      envAssignments.push(tok.slice(0, tok.indexOf("=")));
+      idx += 1;
+      continue;
+    }
+    const v = baseVerb(tok);
+    if (v === "env") {
+      idx += 1;
+      while (idx < words.length) {
+        const arg = words[idx];
+        if (arg === "--") {
+          idx += 1;
+          break;
+        }
+        if (ENV_ASSIGNMENT_RE.test(arg)) {
+          envAssignments.push(arg.slice(0, arg.indexOf("=")));
+          idx += 1;
+          continue;
+        }
+        if (!arg.startsWith("-") || arg === "-") break;
+        if (arg === "-C" || arg === "--chdir") {
+          changesCwd = true;
+          idx += 2;
+          continue;
+        }
+        if (arg.startsWith("-C") || arg.startsWith("--chdir=")) {
+          changesCwd = true;
+          idx += 1;
+          continue;
+        }
+        if (arg === "-S" || arg === "--split-string") {
+          opaque = true;
+          idx += 2;
+          continue;
+        }
+        if (arg.startsWith("-S") || arg.startsWith("--split-string=")) {
+          opaque = true;
+          idx += 1;
+          continue;
+        }
+        if (arg === "-u" || arg === "--unset") {
+          idx += 2;
+          continue;
+        }
+        if (/^-[a-zA-Z]+$/.test(arg)) {
+          if (arg.includes("C")) {
+            changesCwd = true;
+            idx += arg.endsWith("C") ? 2 : 1;
+            continue;
+          }
+          if (arg.includes("S")) {
+            opaque = true;
+            idx += arg.endsWith("S") ? 2 : 1;
+            continue;
+          }
+          if (arg.endsWith("u")) {
+            idx += 2;
+            continue;
+          }
+        }
+        idx += 1;
+      }
+      continue;
+    }
+    if (v === "command" || v === "builtin" || v === "time" || v === "nohup") {
+      idx += 1;
+      while (idx < words.length && (words[idx] === "-p" || words[idx] === "--")) {
+        const stop = words[idx] === "--";
+        idx += 1;
+        if (stop) break;
+      }
+      continue;
+    }
+    if (v === "nice") {
+      idx += 1;
+      while (idx < words.length && words[idx].startsWith("-")) {
+        idx += words[idx] === "-n" ? 2 : 1;
+      }
+      continue;
+    }
+    if (v === "sudo") {
+      idx += 1;
+      while (idx < words.length && words[idx].startsWith("-")) {
+        const arg = words[idx];
+        if (arg === "--") {
+          idx += 1;
+          break;
+        }
+        if (arg === "-D" || arg === "--chdir") {
+          changesCwd = true;
+          idx += 2;
+          continue;
+        }
+        if (arg.startsWith("--chdir=")) {
+          changesCwd = true;
+          idx += 1;
+          continue;
+        }
+        if (arg === "-u" || arg === "-g" || arg === "-h" || arg === "-p" || arg === "-C" || arg === "-T") {
+          idx += 2;
+          continue;
+        }
+        idx += 1;
+      }
+      continue;
+    }
+    break;
+  }
+  const rawVerb = words[idx] ?? "";
+  return { rawVerb, verb: baseVerb(rawVerb), args: words.slice(idx + 1), envAssignments, changesCwd, opaque };
+}
+function skipDelimited(script, pos, delim) {
+  let i = pos;
+  while (i < script.length) {
+    if (script[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (script[i] === delim) return i + 1;
+    i += 1;
+  }
+  return -1;
+}
+function skipSedAddress(script, pos) {
+  let i = pos;
+  while (i < script.length && (script[i] === " " || script[i] === "	")) i += 1;
+  if (i >= script.length) return i;
+  const ch = script[i];
+  if (ch >= "0" && ch <= "9") {
+    while (i < script.length && script[i] >= "0" && script[i] <= "9") i += 1;
+    if (script[i] === "~") {
+      i += 1;
+      while (i < script.length && script[i] >= "0" && script[i] <= "9") i += 1;
+    }
+    return i;
+  }
+  if (ch === "$") return i + 1;
+  if (ch === "+" || ch === "~") {
+    i += 1;
+    while (i < script.length && script[i] >= "0" && script[i] <= "9") i += 1;
+    return i;
+  }
+  if (ch === "/") {
+    const end = skipDelimited(script, i + 1, "/");
+    return end === -1 ? script.length : end;
+  }
+  if (ch === "\\" && i + 1 < script.length) {
+    const end = skipDelimited(script, i + 2, script[i + 1]);
+    return end === -1 ? script.length : end;
+  }
+  return pos;
+}
+function analyzeSedSegment(args) {
+  let quiet = false;
+  let mutating = false;
+  let opaque = false;
+  let hasExplicitScript = false;
+  const scripts = [];
+  const positionals = [];
+  const writeTargets = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (tok === "--") {
+      positionals.push(...args.slice(i + 1));
+      break;
+    }
+    if (tok === "--in-place" || tok.startsWith("--in-place=")) {
+      mutating = true;
+      continue;
+    }
+    if (tok === "--file" || tok.startsWith("--file=")) {
+      mutating = true;
+      opaque = true;
+      hasExplicitScript = true;
+      if (tok === "--file") i += 1;
+      continue;
+    }
+    if (tok === "--expression") {
+      hasExplicitScript = true;
+      if (i + 1 < args.length) scripts.push(args[++i]);
+      continue;
+    }
+    if (tok.startsWith("--expression=")) {
+      hasExplicitScript = true;
+      scripts.push(tok.slice("--expression=".length));
+      continue;
+    }
+    if (tok === "--quiet" || tok === "--silent") {
+      quiet = true;
+      continue;
+    }
+    if (tok.startsWith("-") && tok.length > 1 && !tok.startsWith("--")) {
+      for (let j = 1; j < tok.length; j += 1) {
+        const fl = tok[j];
+        if (fl === "i") {
+          mutating = true;
+          break;
+        }
+        if (fl === "f") {
+          mutating = true;
+          opaque = true;
+          hasExplicitScript = true;
+          if (j === tok.length - 1) i += 1;
+          break;
+        }
+        if (fl === "e") {
+          hasExplicitScript = true;
+          const inline = tok.slice(j + 1);
+          if (inline.length > 0) scripts.push(inline);
+          else if (i + 1 < args.length) scripts.push(args[++i]);
+          break;
+        }
+        if (fl === "n") quiet = true;
+      }
+      continue;
+    }
+    positionals.push(tok);
+  }
+  if (!hasExplicitScript && positionals.length > 0) scripts.push(positionals.shift());
+  for (const script of scripts) {
+    let pos = 0;
+    while (pos < script.length) {
+      while (pos < script.length && /[\s;{}\n\r]/.test(script[pos])) pos += 1;
+      if (pos >= script.length) break;
+      if (script[pos] === "#") {
+        const nl = script.indexOf("\n", pos);
+        pos = nl === -1 ? script.length : nl + 1;
+        continue;
+      }
+      pos = skipSedAddress(script, pos);
+      while (pos < script.length && (script[pos] === " " || script[pos] === "	")) pos += 1;
+      if (pos < script.length && script[pos] === ",") pos = skipSedAddress(script, pos + 1);
+      while (pos < script.length && (script[pos] === " " || script[pos] === "	" || script[pos] === "!")) pos += 1;
+      if (pos >= script.length) break;
+      const cmd = script[pos++];
+      if (cmd === "{" || cmd === "}" || cmd === ";") continue;
+      if (cmd === "w" || cmd === "W") {
+        mutating = true;
+        const nl = script.indexOf("\n", pos);
+        const rawTarget = (nl === -1 ? script.slice(pos) : script.slice(pos, nl)).trim();
+        if (rawTarget) writeTargets.push(rawTarget);
+        pos = nl === -1 ? script.length : nl + 1;
+        continue;
+      }
+      if (cmd === "e") {
+        mutating = true;
+        opaque = true;
+        const nl = script.indexOf("\n", pos);
+        pos = nl === -1 ? script.length : nl + 1;
+        continue;
+      }
+      if (cmd === "s") {
+        if (pos >= script.length) {
+          mutating = true;
+          opaque = true;
+          break;
+        }
+        const delim = script[pos];
+        const afterPat = skipDelimited(script, pos + 1, delim);
+        if (afterPat === -1) {
+          mutating = true;
+          opaque = true;
+          break;
+        }
+        const afterRep = skipDelimited(script, afterPat, delim);
+        if (afterRep === -1) {
+          mutating = true;
+          opaque = true;
+          break;
+        }
+        pos = afterRep;
+        while (pos < script.length && !/[\s;}\n\r]/.test(script[pos])) {
+          const flag = script[pos++];
+          if (flag === "e") {
+            mutating = true;
+            opaque = true;
+          } else if (flag === "w" || flag === "W") {
+            mutating = true;
+            const nl = script.indexOf("\n", pos);
+            const rawTarget = (nl === -1 ? script.slice(pos) : script.slice(pos, nl)).trim();
+            if (rawTarget) writeTargets.push(rawTarget);
+            pos = nl === -1 ? script.length : nl + 1;
+            break;
+          }
+        }
+        continue;
+      }
+      if (cmd === "y") {
+        if (pos >= script.length) break;
+        const delim = script[pos];
+        const afterSrc = skipDelimited(script, pos + 1, delim);
+        if (afterSrc === -1) break;
+        const afterDst = skipDelimited(script, afterSrc, delim);
+        pos = afterDst === -1 ? script.length : afterDst;
+        continue;
+      }
+      if ("aicrRbtT:".includes(cmd)) {
+        const nl = script.indexOf("\n", pos);
+        pos = nl === -1 ? script.length : nl + 1;
+      }
+    }
+  }
+  return { quiet, mutating, opaque, writeTargets };
+}
+
 // packages/core/lib/shell.mjs
 function collectPatchPaths(text, out) {
   for (const line of String(text ?? "").split(/\r?\n/)) {
@@ -3604,13 +5860,7 @@ function collectPatchPaths(text, out) {
   }
 }
 function shellTokens(text) {
-  const tokens = [];
-  const pattern = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|([^\s;&|<>]+)/g;
-  let match;
-  while ((match = pattern.exec(text)) !== null) {
-    tokens.push(match[1] ?? match[2] ?? match[3]);
-  }
-  return tokens;
+  return tokenizeShellWords(text, { keepEmpty: false });
 }
 function looksPathLike(value) {
   return !value.startsWith("-") && !value.includes("=") && /^[A-Za-z0-9_./@+-]+$/.test(value) && (/[/\\]/.test(value) || /\.[A-Za-z0-9]+$/.test(value));
@@ -3624,110 +5874,61 @@ function keyValuePath(value) {
   const path = match[1].replace(/^["']|["']$/g, "");
   return looksPathLike(path) ? path : null;
 }
-function hasUnquotedFileRedirect(text) {
-  const s = String(text ?? "");
-  let quote = null;
-  for (let i = 0; i < s.length; i += 1) {
-    const c = s[i];
-    if (quote === null && c === "\\") {
-      i += 1;
-      continue;
-    }
-    if (quote === null && (c === "'" || c === '"')) {
-      quote = c;
-      continue;
-    }
-    if (quote !== null) {
-      if (quote === '"' && c === "\\") {
-        i += 1;
-        continue;
-      }
-      if (c === quote) quote = null;
-      continue;
-    }
-    if (c === ">") {
-      let j = s[i + 1] === ">" ? i + 2 : i + 1;
-      while (s[j] === " " || s[j] === "	") j += 1;
-      if (s[j] !== void 0 && s[j] !== "&") return true;
-    }
-  }
-  return false;
-}
-function shellHasMutation(text) {
-  return /(^|[\s;&|])(?:>>?|[0-9]>>?|[0-9]>)\s*\S+/.test(text) || hasUnquotedFileRedirect(text) || /\b(?:tee|touch|rm|mv|cp|install|dd|truncate|rsync|chmod|chown|ln|mkdir|mktemp|shred)\b/.test(text) || /\bcurl\b[^;&|]*(?:\s-[oO]\b|\s--output\b|\s--remote-name\b)/.test(text) || /\bwget\b[^;&|]*(?:\s-O\b|\s--output-document\b)/.test(text) || /\bgit\s+(?:apply|am|checkout|restore|reset|clean|merge|rebase|cherry-pick|stash|commit)\b/.test(text) || /\b(?:patch|tar|unzip)\b/.test(text) || /\bfind\b[^;&|]*(?:-delete|-exec(?:dir)?\b|-ok(?:dir)?\b)/.test(text) || /\b(?:sed|perl)\s+[^;&|]*-(?:i|p?i)\b/.test(text) || // GNU sed's `w` command accepts the filename with no space (verified
-  // against the real binary). `\s*` deliberately over-matches some ordinary
-  // substitution text in exchange — this classifier already errs toward
-  // "mutating" on ambiguity. The boundary before `w` accepts a digit too
-  // (`(?<=[0-9])`, not just `\b`): a line-address write (`1w file`, `1,5w
-  // file` — real sed syntax, verified against the real binary) has a DIGIT
-  // immediately before `w`, and digits are word characters, so plain `\b`
-  // never fires there. Every other address form (`$w`, `/re/w`, `!w`) is
-  // already a non-word character before `w`, where `\b` already matches.
-  /\bsed\b[^;&|]*(?:"[^"\n]*(?:\b|(?<=[0-9]))w\s*\S+[^"\n]*"|'[^'\n]*(?:\b|(?<=[0-9]))w\s*\S+[^'\n]*')/.test(text) || /\bawk\b[^;&|]*(?:\s-i(?:\s|=)|\s--in-place\b)/.test(text) || /\b(?:node|python3?|ruby)\b[^;&|]*(?:writeFile|appendFile|rmSync|renameSync|copyFile|truncateSync|mkdirSync|write_text|write_bytes)/.test(text) || /\bopen\s*\([^)]*,\s*['"][^'"]*[wax+][^'"]*['"]/.test(text) || /\bFile\.(?:write|open)\b/.test(text);
-}
-var SINGLE_LITERAL_INTERPRETER_WRITES = [
-  /^\s*node\s+(?:-[ep]|--eval|--print)\s+"require\('(?:node:)?fs'\)\.(?:writeFileSync|appendFileSync)\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\);?"\s*$/,
-  /^\s*node\s+(?:-[ep]|--eval|--print)\s+'require\("(?:node:)?fs"\)\.(?:writeFileSync|appendFileSync)\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\);?'\s*$/,
-  /^\s*python3?\s+-c\s+"open\('([A-Za-z0-9_./-]+)',\s*'[wa]'\)\.write\('[^'"\\$`\r\n]*'\)"\s*$/,
-  /^\s*python3?\s+-c\s+'open\("([A-Za-z0-9_./-]+)",\s*"[wa]"\)\.write\("[^'"\\$`\r\n]*"\)'\s*$/,
-  /^\s*ruby\s+-e\s+"File\.write\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\)"\s*$/,
-  /^\s*ruby\s+-e\s+'File\.write\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\)'\s*$/
-];
-function singleLiteralInterpreterWriteTarget(text) {
-  for (const re of SINGLE_LITERAL_INTERPRETER_WRITES) {
-    const m = re.exec(text);
-    if (m) return m[1];
-  }
-  return null;
-}
-function shellHasOpaqueMutation(text) {
-  const cmd = String(text ?? "");
-  const hasSingleLiteralWrite = singleLiteralInterpreterWriteTarget(cmd) !== null;
-  return /\bgit\s+(?:apply|am|checkout|restore|reset|clean|merge|rebase|cherry-pick|stash|commit)\b/.test(cmd) || /\b(?:patch|tar|unzip)\b/.test(cmd) || /\b(?:sh|bash|dash|zsh|ksh)\b[^;&|]*\s-[a-zA-Z]*c\b/.test(cmd) || /(?:^|[;&|()\n]\s*)(?:eval|exec|source)\s+\S+/.test(cmd) || /(?:^|[;&|()\n]\s*)\.\s+\S+/.test(cmd) || /\bnode\b[^;&|]*\s(?:-r|--require|--import|--loader)(?:=|\s|$)/.test(cmd) || /\bperl\b[^;&|]*\s-[a-zA-Z]*[ei]\b/.test(cmd) || /\blua\b[^;&|]*\s-e\b/.test(cmd) || /\bphp\b[^;&|]*\s-r\b/.test(cmd) || /\bdeno\s+eval\b/.test(cmd) || /\bbun\b[^;&|]*\s-e\b/.test(cmd) || !hasSingleLiteralWrite && (/\bnode\b[^;&|]*\s(?:-[ep]|--eval|--print)(?:=|\s|$)/.test(cmd) || /\bpython3?\b[^;&|]*\s-c\b/.test(cmd) || /\bruby\b[^;&|]*\s-e\b/.test(cmd));
-}
-function splitOnUnquotedSeparators(text) {
-  const segments = [];
-  let current = "";
-  let quote = null;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i];
-    if (quote === null && c === "\\") {
-      current += c + (text[i + 1] ?? "");
-      i += 1;
-      continue;
-    }
-    if (quote === null && (c === "'" || c === '"')) {
-      quote = c;
-      current += c;
-      continue;
-    }
-    if (quote !== null) {
-      if (quote === '"' && c === "\\") {
-        current += c + (text[i + 1] ?? "");
-        i += 1;
-        continue;
-      }
-      if (c === quote) quote = null;
-      current += c;
-      continue;
-    }
-    if (c === "&" && text[i + 1] === "&" || c === "|" && text[i + 1] === "|") {
-      segments.push(current);
-      current = "";
-      i += 1;
-      continue;
-    }
-    if (c === ";" || c === "&" || c === "|" || c === "\n") {
-      segments.push(current);
-      current = "";
-      continue;
-    }
-    current += c;
-  }
-  if (quote !== null) return null;
-  segments.push(current);
-  return segments;
-}
+var MUTATING_VERBS = /* @__PURE__ */ new Set([
+  "tee",
+  "touch",
+  "rm",
+  "mv",
+  "cp",
+  "install",
+  "dd",
+  "truncate",
+  "rsync",
+  "chmod",
+  "chown",
+  "ln",
+  "mkdir",
+  "mktemp",
+  "shred",
+  "patch",
+  "tar",
+  "unzip",
+  "rmdir",
+  "unlink"
+]);
+var GIT_MUTATING_SUBCOMMANDS = /* @__PURE__ */ new Set([
+  "apply",
+  "am",
+  "checkout",
+  "restore",
+  "reset",
+  "clean",
+  "merge",
+  "rebase",
+  "cherry-pick",
+  "stash",
+  "commit"
+]);
+var GIT_VALUE_GLOBAL_FLAGS = /* @__PURE__ */ new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--config-env",
+  "--exec-path"
+]);
+var FIND_MUTATING_FLAGS = /* @__PURE__ */ new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir"]);
+var SHELL_BIN_VERBS = /* @__PURE__ */ new Set(["sh", "bash", "dash", "zsh", "ksh"]);
+var DANGEROUS_ENV_VARS = /* @__PURE__ */ new Set([
+  "GIT_EXTERNAL_DIFF",
+  "NODE_OPTIONS",
+  "BASH_ENV",
+  "ENV",
+  "LD_PRELOAD",
+  "DYLD_INSERT_LIBRARIES"
+]);
 var MUTATING_BRANCH_FLAGS = /* @__PURE__ */ new Set([
   "-d",
   "-D",
@@ -3765,114 +5966,246 @@ var LISTING_BRANCH_FLAGS = /* @__PURE__ */ new Set([
   "--merged",
   "--no-merged"
 ]);
-function isReadOnlyGitBranch(segment) {
-  const tokens = shellTokens(segment);
-  if (tokens[0] !== "git" || tokens[1] !== "branch") return false;
-  const args = tokens.slice(2);
-  if (args.some((token) => MUTATING_BRANCH_FLAGS.has(token) || token.startsWith("--set-upstream-to="))) {
-    return false;
-  }
-  const everyReadOnly = args.every((token) => READONLY_BRANCH_FLAGS.has(token) || READONLY_BRANCH_FLAGS.has(token.split("=")[0]));
-  const hasListing = args.some((token) => LISTING_BRANCH_FLAGS.has(token) || LISTING_BRANCH_FLAGS.has(token.split("=")[0]));
-  return everyReadOnly || hasListing;
-}
-var NODE_TEST_VALUE_FLAGS = /* @__PURE__ */ new Set([
-  "--test-reporter",
-  "--test-reporter-destination",
+var NODE_TEST_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "--test",
+  "--test-only",
+  "--test-force-exit",
+  "--experimental-test-coverage",
+  "--no-warnings",
+  "--enable-source-maps"
+]);
+var NODE_TEST_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--test-name-pattern",
   "--test-skip-pattern",
   "--test-concurrency",
   "--test-timeout",
   "--test-shard"
 ]);
-var NODE_TEST_FORBIDDEN_FLAGS = /^(?:-[epr]|--(?:eval|print|require|import|loader|experimental-loader))(?:=|$)/;
+var SAFE_TEST_REPORTERS = /* @__PURE__ */ new Set(["spec", "tap", "dot", "junit", "lcov"]);
 var SAFE_TEST_TARGET_RE = /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$/i;
-function isReadOnlyNodeTest(segment) {
-  const tokens = shellTokens(segment);
-  if (tokens[0] !== "node" || tokens[1] !== "--test") return false;
-  const rest = tokens.slice(2);
-  for (let i = 0; i < rest.length; i += 1) {
-    const tok = rest[i];
-    if (NODE_TEST_FORBIDDEN_FLAGS.test(tok)) return false;
-    if (NODE_TEST_VALUE_FLAGS.has(tok)) {
+var READ_ONLY_PREFIX = /^(?:git\s+(?:status|diff|show|log|rev-parse|ls-files)\b|pwd\b|ls\b|rg\b|grep\b|cat\b|sed\s+-n\b|head\b|tail\b|wc\b|nl\b|node\s+--check\b|npm\s+(?:test|run\s+test)\b|adlc\s+(?:hollow-test|rails-guard|flail-detector|preflight|run\s+p[34])\b)/;
+var WRITE_OPTION_WORD_RE = /^--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)(?:=(.+)|$)/;
+function gitSubcommand(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (tok === "--") return "";
+    if (GIT_VALUE_GLOBAL_FLAGS.has(tok)) {
       i += 1;
       continue;
     }
     if (tok.startsWith("-")) continue;
-    if (!SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, "/"))) return false;
+    return tok;
+  }
+  return "";
+}
+function segmentUnwraps(text, scan) {
+  const segs = scan.segments ?? [String(text ?? "")];
+  const out = [];
+  for (const seg of segs) {
+    const words = tokenizeShellWords(seg, { keepEmpty: true });
+    if (words.length > 0) out.push(unwrapCommandPrefix(words));
+  }
+  return out;
+}
+function hasFlagOrPrefix(args, flag) {
+  return args.some((a) => a === flag || a.startsWith(`${flag}=`));
+}
+function shellHasMutation(text) {
+  const s = String(text ?? "");
+  const scan = scanShellStructure(s);
+  if (scan.hasFileRedirect) return true;
+  if (/\b(?:node|python3?|ruby)\b[^;&|]*(?:writeFile|appendFile|rmSync|renameSync|copyFile|truncateSync|mkdirSync|write_text|write_bytes)/.test(s) || /\bopen\s*\([^)]*,\s*['"][^'"]*[wax+][^'"]*['"]/.test(s) || /\bFile\.(?:write|open)\b/.test(s)) {
+    return true;
+  }
+  for (const u of segmentUnwraps(s, scan)) {
+    if (MUTATING_VERBS.has(u.verb)) return true;
+    if (u.verb === "sed" && analyzeSedSegment(u.args).mutating) return true;
+    if (u.verb === "perl" && (u.args.some((a) => /^-[a-zA-Z]*i/.test(a)) || hasFlagOrPrefix(u.args, "--in-place"))) return true;
+    if ((u.verb === "awk" || u.verb === "gawk" || u.verb === "mawk") && (u.args.some((a) => a.startsWith("-i")) || hasFlagOrPrefix(u.args, "--in-place"))) return true;
+    if (u.verb === "curl" && (u.args.some((a) => /^-[a-zA-Z]*[oO]/.test(a)) || hasFlagOrPrefix(u.args, "--output") || hasFlagOrPrefix(u.args, "--remote-name"))) return true;
+    if (u.verb === "wget" && (u.args.some((a) => a.startsWith("-O")) || hasFlagOrPrefix(u.args, "--output-document"))) return true;
+    if (u.verb === "find" && u.args.some((a) => FIND_MUTATING_FLAGS.has(a))) return true;
+    if (u.verb === "git" && GIT_MUTATING_SUBCOMMANDS.has(gitSubcommand(u.args))) return true;
+    if (u.verb === "npm" && u.args[0] === "install") return true;
+  }
+  return false;
+}
+var SINGLE_LITERAL_INTERPRETER_WRITES = [
+  /^\s*node\s+(?:-[ep]|--eval|--print)\s+"require\('(?:node:)?fs'\)\.(?:writeFileSync|appendFileSync)\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\);?"\s*$/,
+  /^\s*node\s+(?:-[ep]|--eval|--print)\s+'require\("(?:node:)?fs"\)\.(?:writeFileSync|appendFileSync)\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\);?'\s*$/,
+  /^\s*python3?\s+-c\s+"open\('([A-Za-z0-9_./-]+)',\s*'[wa]'\)\.write\('[^'"\\$`\r\n]*'\)"\s*$/,
+  /^\s*python3?\s+-c\s+'open\("([A-Za-z0-9_./-]+)",\s*"[wa]"\)\.write\("[^'"\\$`\r\n]*"\)'\s*$/,
+  /^\s*ruby\s+-e\s+"File\.write\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\)"\s*$/,
+  /^\s*ruby\s+-e\s+'File\.write\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\)'\s*$/
+];
+function singleLiteralInterpreterWriteTarget(text) {
+  for (const re of SINGLE_LITERAL_INTERPRETER_WRITES) {
+    const m = re.exec(text);
+    if (m) return m[1];
+  }
+  return null;
+}
+function shellHasOpaqueMutation(text) {
+  const cmd = String(text ?? "");
+  const scan = scanShellStructure(cmd);
+  if (scan.hasProcessSubstitution) return true;
+  const hasSingleLiteralWrite = singleLiteralInterpreterWriteTarget(cmd) !== null;
+  if (/\b(?:sh|bash|dash|zsh|ksh)\b[^;&|]*\s-[a-zA-Z]*c(?:\s|$)/.test(cmd) || /(?:^|[;&|()\n]\s*)(?:eval|exec|source|\.)\s+\S+/.test(cmd) || /\bnode\b[^;&|]*\s(?:-r|--require|--import|--loader|--experimental-loader|--test-global-setup)(?:=|\s|$)/.test(cmd) || !hasSingleLiteralWrite && (/\bnode\b[^;&|]*\s(?:-[a-zA-Z]*[ep]|--eval|--print)(?:=|\s|$)/.test(cmd) || /\bpython3?\b[^;&|]*\s-[a-zA-Z]*c(?:\s|$)/.test(cmd) || /\bruby\b[^;&|]*\s-[a-zA-Z]*e(?:\s|$)/.test(cmd))) {
+    return true;
+  }
+  for (const u of segmentUnwraps(cmd, scan)) {
+    if (u.opaque) return true;
+    if (u.verb === "git" && GIT_MUTATING_SUBCOMMANDS.has(gitSubcommand(u.args))) return true;
+    if (u.verb === "patch" || u.verb === "tar" || u.verb === "unzip") return true;
+    if (u.verb === "sed" && analyzeSedSegment(u.args).opaque) return true;
+    if (u.verb === "rg" && (hasFlagOrPrefix(u.args, "--pre") || hasFlagOrPrefix(u.args, "--pre-glob"))) return true;
+    if (SHELL_BIN_VERBS.has(u.verb) && u.args.some((a) => /^-[a-zA-Z]*c/.test(a))) return true;
+    if ((u.verb === "eval" || u.verb === "exec" || u.verb === "source" || u.verb === ".") && u.args.length > 0) return true;
+    if (u.verb === "node") {
+      if (u.args.some((a) => /^-[a-zA-Z]*r/.test(a) || /^--(?:require|import|loader|experimental-loader|test-global-setup)(?:=|$)/.test(a))) return true;
+      if (!hasSingleLiteralWrite && u.args.some((a) => /^-[a-zA-Z]*[ep]/.test(a) || /^--(?:eval|print)(?:=|$)/.test(a))) return true;
+    }
+    if (u.verb === "perl" && (u.args.some((a) => /^-[a-zA-Z]*[ei]/.test(a)) || hasFlagOrPrefix(u.args, "--in-place"))) return true;
+    if (u.verb === "lua" && u.args.some((a) => /^-[a-zA-Z]*e/.test(a))) return true;
+    if (u.verb === "php" && u.args.some((a) => /^-[a-zA-Z]*r/.test(a))) return true;
+    if (u.verb === "deno" && u.args[0] === "eval") return true;
+    if (u.verb === "bun" && u.args.some((a) => /^-[a-zA-Z]*e/.test(a))) return true;
+    if (!hasSingleLiteralWrite && (u.verb === "python" || u.verb === "python3") && u.args.some((a) => /^-[a-zA-Z]*c/.test(a))) return true;
+    if (!hasSingleLiteralWrite && u.verb === "ruby" && u.args.some((a) => /^-[a-zA-Z]*e/.test(a))) return true;
+  }
+  return false;
+}
+function isReadOnlyGitBranch(segment) {
+  if (!/^git\s+branch(?:\s|$)/.test(segment)) return false;
+  const tokens = tokenizeShellWords(segment, { keepEmpty: true });
+  if (tokens[0] !== "git" || tokens[1] !== "branch") return false;
+  const args = tokens.slice(2);
+  if (args.some((t) => MUTATING_BRANCH_FLAGS.has(t) || t.startsWith("--set-upstream-to="))) return false;
+  const everyReadOnly = args.every((t) => READONLY_BRANCH_FLAGS.has(t) || READONLY_BRANCH_FLAGS.has(t.split("=")[0]));
+  const hasListing = args.some((t) => LISTING_BRANCH_FLAGS.has(t) || LISTING_BRANCH_FLAGS.has(t.split("=")[0]));
+  return everyReadOnly || hasListing;
+}
+function isReadOnlyNodeTest(segment) {
+  if (!/^node\s+--test(?:\s|$)/.test(segment)) return false;
+  const tokens = tokenizeShellWords(segment, { keepEmpty: true });
+  if (tokens[0] !== "node" || tokens[1] !== "--test") return false;
+  const rest = tokens.slice(2);
+  for (let i = 0; i < rest.length; i += 1) {
+    const tok = rest[i];
+    if (tok.startsWith("-")) {
+      const eqIdx = tok.indexOf("=");
+      const flag = eqIdx === -1 ? tok : tok.slice(0, eqIdx);
+      const inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
+      if (NODE_TEST_SAFE_BOOL_FLAGS.has(flag)) {
+        if (inlineVal !== null) return false;
+        continue;
+      }
+      if (flag === "--test-reporter") {
+        const val = inlineVal !== null ? inlineVal : rest[++i];
+        if (!val || !SAFE_TEST_REPORTERS.has(val)) return false;
+        continue;
+      }
+      if (flag === "--test-reporter-destination") {
+        const val = inlineVal !== null ? inlineVal : rest[++i];
+        if (!val) return false;
+        continue;
+      }
+      if (NODE_TEST_SAFE_VALUE_FLAGS.has(flag)) {
+        const val = inlineVal !== null ? inlineVal : rest[++i];
+        if (val === void 0 || val === "") return false;
+        continue;
+      }
+      return false;
+    }
+    const norm = tok.replace(/\\/g, "/");
+    if (norm.split("/").includes("..") || !SAFE_TEST_TARGET_RE.test(norm)) return false;
   }
   return true;
 }
 function shellIsPositivelyReadOnly(text) {
   const normalized = String(text ?? "").trim();
   if (normalized === "") return true;
-  const readOnlyPrefix = /^(?:git\s+(?:status|diff|show|log|rev-parse|ls-files)\b|pwd\b|ls\b|rg\b|grep\b|cat\b|sed\s+-n\b|head\b|tail\b|wc\b|nl\b|node\s+--check\b|npm\s+(?:test|run\s+test)\b|adlc\s+(?:hollow-test|rails-guard|flail-detector|preflight|run\s+p[34])\b)/;
-  const adlcRecordOption = /^adlc\s+.*(?:^|[\s"'])--record(?:$|=[\s\S]*|[\s"'])/;
-  const segments = splitOnUnquotedSeparators(normalized);
-  if (segments === null) return false;
-  return segments.map((s) => s.trim()).filter((s) => s !== "").every((segment) => {
-    if (/(?:^|[;&|()\s])GIT_EXTERNAL_DIFF=/.test(segment)) return false;
-    if (/^git\s+.*(?:^|[\s"'])--(?:ext-diff|textconv)(?:$|[\s"'])/.test(segment)) return false;
-    if (adlcRecordOption.test(segment)) return false;
-    return isReadOnlyGitBranch(segment) || isReadOnlyNodeTest(segment) || readOnlyPrefix.test(segment);
+  const scan = scanShellStructure(normalized);
+  if (scan.unterminated || scan.segments === null || scan.hasProcessSubstitution || scan.hasExpansion || scan.hasFileRedirect) {
+    return false;
+  }
+  if (shellHasMutation(normalized) || shellHasOpaqueMutation(normalized) || shellChangesCwd(normalized)) {
+    return false;
+  }
+  return scan.segments.map((s) => s.trim()).filter((s) => s !== "").every((segment) => {
+    if (/(?:^|[;&|()\s])(?:GIT_EXTERNAL_DIFF|NODE_OPTIONS|BASH_ENV|ENV)=/.test(segment)) return false;
+    const words = tokenizeShellWords(segment, { keepEmpty: true });
+    const u = unwrapCommandPrefix(words);
+    if (u.envAssignments.some((name) => DANGEROUS_ENV_VARS.has(name))) return false;
+    if (words[0] === "git" && words.some((w) => w === "--ext-diff" || w === "--textconv")) return false;
+    if (words[0] === "adlc" && hasFlagOrPrefix(words, "--record")) return false;
+    if (words[0] === "rg" && (hasFlagOrPrefix(words, "--pre") || hasFlagOrPrefix(words, "--pre-glob"))) return false;
+    return isReadOnlyGitBranch(segment) || isReadOnlyNodeTest(segment) || READ_ONLY_PREFIX.test(segment);
   });
 }
 function shellHasWriteOption(text) {
-  return /(?:^|[\s"'])--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)['"]?(?:=|\s+)\S+/.test(text);
+  const s = String(text ?? "");
+  if (/(?:^|[\s"'])--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)['"]?(?:=|\s+)\S+/.test(s)) {
+    return true;
+  }
+  const words = tokenizeShellWords(s, { keepEmpty: false });
+  for (let i = 0; i < words.length; i += 1) {
+    const m = WRITE_OPTION_WORD_RE.exec(words[i]);
+    if (!m) continue;
+    if (m[1] !== void 0 && m[1].length > 0 || m[1] === void 0 && words[i + 1]?.length > 0) {
+      return true;
+    }
+  }
+  return false;
 }
 function shellChangesCwd(text) {
-  return /(^|[\s;&|()])(?:cd|pushd|popd)\b/.test(text);
-}
-function shellHasExpansion(text) {
-  return /(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\(|`|[*?]|\[[^\]\n]+\])/.test(text);
+  const s = String(text ?? "");
+  if (/(^|[\s;&|()])(?:cd|pushd|popd)\b/.test(s)) return true;
+  for (const u of segmentUnwraps(s, scanShellStructure(s))) {
+    if (u.changesCwd || u.verb === "cd" || u.verb === "pushd" || u.verb === "popd") return true;
+  }
+  return false;
 }
 function collectShellPaths(text, out) {
-  const interpTarget = singleLiteralInterpreterWriteTarget(text);
+  const s = String(text ?? "");
+  const interpTarget = singleLiteralInterpreterWriteTarget(s);
   if (interpTarget) out.add(interpTarget);
-  const redirectPattern = /(?:[0-9])?>>?\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>]+))/g;
-  let redirect;
-  while ((redirect = redirectPattern.exec(text)) !== null) {
-    out.add(redirect[1] ?? redirect[2] ?? redirect[3]);
+  for (const target of extractRedirectTargets(s)) out.add(target);
+  for (const u of segmentUnwraps(s, scanShellStructure(s))) {
+    if (u.verb === "sed") {
+      for (const target of analyzeSedSegment(u.args).writeTargets) {
+        if (looksPathLike(target) || looksBarePathLike(target)) out.add(target);
+      }
+    }
   }
   const quotedPathPattern = /["'`]([^"'`\n]*[/\\][^"'`\n]*)["'`]/g;
   let quoted;
-  while ((quoted = quotedPathPattern.exec(text)) !== null) {
-    const value = quoted[1];
-    if (looksPathLike(value)) out.add(value);
+  while ((quoted = quotedPathPattern.exec(s)) !== null) {
+    if (looksPathLike(quoted[1])) out.add(quoted[1]);
   }
-  const sedWritePattern = /\bsed\b[^;&|]*(?:"[^"\n]*(?:\b|(?<=[0-9]))w\s*([A-Za-z0-9_./@+-]+)[^"\n]*"|'[^'\n]*(?:\b|(?<=[0-9]))w\s*([A-Za-z0-9_./@+-]+)[^'\n]*')/g;
-  let sedWrite;
-  while ((sedWrite = sedWritePattern.exec(text)) !== null) {
-    const value = sedWrite[1] ?? sedWrite[2];
-    if (value && looksPathLike(value)) out.add(value);
-  }
-  for (const token of shellTokens(text)) {
+  for (const token of shellTokens(s)) {
     const path = keyValuePath(token);
     if (path) out.add(path);
-    else if (looksPathLike(token)) out.add(token);
-    else if (looksBarePathLike(token)) out.add(token);
+    else if (looksPathLike(token) || looksBarePathLike(token)) out.add(token);
   }
 }
 function classifyShellCommand(text) {
   const command = String(text ?? "");
-  const readOnly = shellIsPositivelyReadOnly(command);
+  const scan = scanShellStructure(command);
   const mutating = shellHasMutation(command);
+  const opaque = shellHasOpaqueMutation(command);
+  const changesCwd = shellChangesCwd(command);
+  const expands = scan.hasExpansion;
+  const writeOption = shellHasWriteOption(command);
+  const readOnly = shellIsPositivelyReadOnly(command) && !mutating && !opaque && !expands && !changesCwd && !writeOption && !scan.hasProcessSubstitution && !scan.unterminated;
   const paths = /* @__PURE__ */ new Set();
   if (mutating) collectShellPaths(command, paths);
-  return {
-    readOnly: readOnly && !mutating,
-    mutating,
-    opaque: shellHasOpaqueMutation(command),
-    changesCwd: shellChangesCwd(command),
-    expands: shellHasExpansion(command),
-    writeOption: shellHasWriteOption(command),
-    paths: [...paths]
-  };
+  return { readOnly, mutating, opaque, changesCwd, expands, writeOption, paths: [...paths] };
 }
 
 // packages/core/lib/railpath.mjs
-import { lstatSync as lstatSync10, readlinkSync, realpathSync } from "node:fs";
-import { isAbsolute as isAbsolute4, join as join14, parse, relative as relative3 } from "node:path";
+import { lstatSync as lstatSync11, readlinkSync, realpathSync } from "node:fs";
+import { isAbsolute as isAbsolute4, join as join17, parse, relative as relative3 } from "node:path";
 var MAX_SYMLINK_HOPS = 40;
 function realpathOr(p) {
   try {
@@ -3886,7 +6219,7 @@ function segmentsOf(p) {
 }
 function lstatOrNull(p) {
   try {
-    return lstatSync10(p);
+    return lstatSync11(p);
   } catch {
     return null;
   }
@@ -3901,17 +6234,16 @@ function readlinkOrNull(p) {
 function walk(start, segments) {
   const queue = [...segments];
   let cur = start;
-  let exists = true;
   let hops = 0;
   while (queue.length > 0) {
     const seg = queue.shift();
     if (seg === ".") continue;
     if (seg === "..") {
-      cur = join14(cur, "..");
+      cur = join17(cur, "..");
       continue;
     }
-    const next = join14(cur, seg);
-    const st = exists ? lstatOrNull(next) : null;
+    const next = join17(cur, seg);
+    const st = lstatOrNull(next);
     if (st?.isSymbolicLink()) {
       const target = ++hops > MAX_SYMLINK_HOPS ? null : readlinkOrNull(next);
       if (target === null) return null;
@@ -3919,7 +6251,6 @@ function walk(start, segments) {
       queue.unshift(...segmentsOf(target));
       continue;
     }
-    if (!st) exists = false;
     cur = next;
   }
   return cur;
@@ -3927,8 +6258,116 @@ function walk(start, segments) {
 function resolveRailPath(filePath, root) {
   const realRoot = realpathOr(root);
   const start = isAbsolute4(filePath) ? parse(filePath).root : realRoot;
-  const final = walk(start, segmentsOf(filePath)) ?? (isAbsolute4(filePath) ? filePath : join14(realRoot, filePath));
+  const final = walk(start, segmentsOf(filePath)) ?? (isAbsolute4(filePath) ? filePath : join17(realRoot, filePath));
   return relative3(realRoot, final).split("\\").join("/");
+}
+
+// packages/core/lib/mutate-tuning.mjs
+function identifierSegments(name) {
+  return String(name).replace(/[_$\d]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").trim().split(/\s+/).filter(Boolean).map((s) => s.toLowerCase());
+}
+var DISCRETE_TAIL = /* @__PURE__ */ new Set([
+  "retries",
+  "retry",
+  "tries",
+  "attempts",
+  "attempt",
+  "count",
+  "counts",
+  "limit",
+  "limits",
+  "size",
+  "sizes",
+  "length",
+  "len",
+  "index",
+  "idx",
+  "offset",
+  "code",
+  "codes",
+  "id",
+  "ids",
+  "version",
+  "port",
+  "level",
+  "priority",
+  "depth",
+  "concurrency",
+  "workers",
+  "slots",
+  "page",
+  "pages",
+  "num",
+  "number",
+  "numbers",
+  "items",
+  "rows",
+  "lines",
+  "chars",
+  "columns"
+]);
+var MAGNITUDE_UNIT_TAIL = /* @__PURE__ */ new Set([
+  "ms",
+  "msec",
+  "msecs",
+  "milli",
+  "millis",
+  "millisecond",
+  "milliseconds",
+  "us",
+  "usec",
+  "usecs",
+  "micro",
+  "micros",
+  "microsecond",
+  "microseconds",
+  "ns",
+  "nsec",
+  "nsecs",
+  "nano",
+  "nanos",
+  "nanosecond",
+  "nanoseconds",
+  "byte",
+  "bytes",
+  "kb",
+  "mb",
+  "gb",
+  "tb",
+  "kib",
+  "mib",
+  "gib",
+  "tib",
+  "kbytes",
+  "mbytes",
+  "gbytes"
+]);
+var TUNING_PHRASES = /* @__PURE__ */ new Set([
+  "timeout",
+  "delay",
+  "interval",
+  "backoff",
+  "ttl",
+  "maxage",
+  "keepalive",
+  "maxbuffer",
+  "highwatermark",
+  "maxbytes"
+]);
+function isTuningIdentifier(name) {
+  const segs = identifierSegments(name);
+  if (segs.length === 0) return false;
+  const tail = segs[segs.length - 1];
+  if (DISCRETE_TAIL.has(tail)) return false;
+  if (MAGNITUDE_UNIT_TAIL.has(tail)) return true;
+  for (let i = 0; i < segs.length; i += 1) {
+    let joined = "";
+    for (let j = i; j < segs.length; j += 1) {
+      joined += segs[j];
+      if (TUNING_PHRASES.has(joined)) return true;
+    }
+  }
+  return false;
 }
 
 // packages/core/lib/structural-mutate.mjs
@@ -3951,10 +6390,10 @@ var NON_CALL_KEYWORDS = /* @__PURE__ */ new Set([
   "case",
   "new"
 ]);
-function dropObjectArgKey(line) {
+function dropObjectArgKey(line, ctx) {
   if (typeof line !== "string") return null;
   if (line.includes("\n") || line.includes("\r")) return null;
-  const masked = maskStringLiterals(line);
+  const masked = ctx?.codeMask ?? scanJsLexemes(line).codeMask;
   if (masked.includes("...")) return null;
   let parenDepth = 0;
   let braceDepth = 0;
@@ -4111,159 +6550,6 @@ var STRUCTURAL_FALLBACK_OPERATORS = Object.freeze([
 ]);
 
 // packages/core/lib/mutate.mjs
-function identifierSegments(name) {
-  return String(name).replace(/[_$\d]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").trim().split(/\s+/).filter(Boolean).map((s) => s.toLowerCase());
-}
-var DISCRETE_TAIL = /* @__PURE__ */ new Set([
-  "retries",
-  "retry",
-  "tries",
-  "attempts",
-  "attempt",
-  "count",
-  "counts",
-  "limit",
-  "limits",
-  "size",
-  "sizes",
-  "length",
-  "len",
-  "index",
-  "idx",
-  "offset",
-  "code",
-  "codes",
-  "id",
-  "ids",
-  "version",
-  "port",
-  "level",
-  "priority",
-  "depth",
-  "concurrency",
-  "workers",
-  "slots",
-  "page",
-  "pages",
-  "num",
-  "number",
-  "numbers",
-  "items",
-  "rows",
-  "lines",
-  "chars",
-  "columns"
-]);
-var MAGNITUDE_UNIT_TAIL = /* @__PURE__ */ new Set([
-  "ms",
-  "msec",
-  "msecs",
-  "milli",
-  "millis",
-  "millisecond",
-  "milliseconds",
-  "us",
-  "usec",
-  "usecs",
-  "micro",
-  "micros",
-  "microsecond",
-  "microseconds",
-  "ns",
-  "nsec",
-  "nsecs",
-  "nano",
-  "nanos",
-  "nanosecond",
-  "nanoseconds",
-  "byte",
-  "bytes",
-  "kb",
-  "mb",
-  "gb",
-  "tb",
-  "kib",
-  "mib",
-  "gib",
-  "tib",
-  "kbytes",
-  "mbytes",
-  "gbytes"
-]);
-var TUNING_PHRASES = /* @__PURE__ */ new Set([
-  "timeout",
-  "delay",
-  "interval",
-  "backoff",
-  "ttl",
-  "maxage",
-  "keepalive",
-  "maxbuffer",
-  "highwatermark",
-  "maxbytes"
-]);
-function isTuningIdentifier(name) {
-  const segs = identifierSegments(name);
-  if (segs.length === 0) return false;
-  const tail = segs[segs.length - 1];
-  if (DISCRETE_TAIL.has(tail)) return false;
-  if (MAGNITUDE_UNIT_TAIL.has(tail)) return true;
-  for (let i = 0; i < segs.length; i++) {
-    let joined = "";
-    for (let j = i; j < segs.length; j++) {
-      joined += segs[j];
-      if (TUNING_PHRASES.has(joined)) return true;
-    }
-  }
-  return false;
-}
-function maskStringLiterals(line) {
-  let out = "";
-  let quote = null;
-  let escaped = false;
-  let exprDepth = 0;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (exprDepth > 0) {
-      if (ch === "{") exprDepth++;
-      else if (ch === "}") exprDepth--;
-      out += ch;
-      continue;
-    }
-    if (quote) {
-      if (escaped) {
-        out += " ";
-        escaped = false;
-        continue;
-      }
-      if (ch === "\\") {
-        out += " ";
-        escaped = true;
-        continue;
-      }
-      if (quote === "`" && ch === "$" && line[i + 1] === "{") {
-        out += "${";
-        i++;
-        exprDepth = 1;
-        continue;
-      }
-      if (ch === quote) {
-        out += ch;
-        quote = null;
-        continue;
-      }
-      out += " ";
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === "`") {
-      quote = ch;
-      out += ch;
-      continue;
-    }
-    out += ch;
-  }
-  return out;
-}
 var ARRAY_LITERAL_ELEMENT = String.raw`(?:'[^']*'|"[^"]*"|\`[^\`]*\`|[\w$.]+)`;
 var ARRAY_LITERAL_RE = new RegExp(
   `\\[\\s*(${ARRAY_LITERAL_ELEMENT}(?:\\s*,\\s*${ARRAY_LITERAL_ELEMENT})+)\\s*\\]`
@@ -4274,28 +6560,20 @@ import { fileURLToPath } from "node:url";
 
 // packages/core/lib/primitives.mjs
 import {
-  closeSync as closeSync7,
-  constants as fsConstants4,
-  fstatSync as fstatSync3,
-  fsyncSync as fsyncSync4,
-  lstatSync as lstatSync11,
-  mkdirSync as mkdirSync6,
-  openSync as openSync7,
-  readFileSync as readFileSync12,
-  readSync as readSync4,
-  renameSync as renameSync3,
-  rmdirSync,
-  rmSync as rmSync4,
-  unlinkSync as unlinkSync5,
-  writeFileSync as writeFileSync6
+  closeSync as closeSync10,
+  constants as fsConstants6,
+  fstatSync as fstatSync4,
+  openSync as openSync10,
+  readFileSync as readFileSync14,
+  readSync as readSync5
 } from "node:fs";
 var SECRET_REDACT_RULES = SECRET_PATTERNS.map(([pattern]) => [
   new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`),
   pattern === INLINE_ASSIGNMENT ? "$1[REDACTED]" : "[REDACTED]"
 ]);
 var VALID_ATTESTATION_MODES = Object.freeze(["self-context", "headless-cli", "api"]);
-function readBoundedRegularFile(path, maxBytes = 8 * 1024 * 1024, { openSync: open = openSync7, fstatSync: fstat = fstatSync3, readSync: read = readSync4, closeSync: close = closeSync7 } = {}) {
-  const fd = open(path, fsConstants4.O_RDONLY | fsConstants4.O_NOFOLLOW | fsConstants4.O_NONBLOCK);
+function readBoundedRegularFile(path, maxBytes = 8 * 1024 * 1024, { openSync: open = openSync10, fstatSync: fstat = fstatSync4, readSync: read = readSync5, closeSync: close = closeSync10 } = {}) {
+  const fd = open(path, fsConstants6.O_RDONLY | fsConstants6.O_NOFOLLOW | fsConstants6.O_NONBLOCK);
   try {
     const st = fstat(fd);
     if (!st.isFile()) throw new Error("not a regular file");
@@ -4451,9 +6729,17 @@ var BASE_STOPWORDS = Object.freeze(/* @__PURE__ */ new Set([
   "before"
 ]));
 
+// packages/core/lib/trusted-binary.mjs
+var HOOK_SECRET_ENV_VARS = Object.freeze([
+  "ADLC_MANIFEST_KEY",
+  "ADLC_MANIFEST_PRIVATE_KEY",
+  "ADLC_ADMIN_KEY",
+  "ADLC_SIGNING_KEY"
+]);
+
 // packages/core/lib/diff-mask.mjs
 var MASKED_SECRET = "[redacted]";
-var NAME = String.raw`(?<![A-Za-z0-9])[A-Za-z0-9_.-]{0,48}?(?:secret|token|passw(?:or)?d|pwd|credentials?|api[-_]?key|access[-_]?key|private[-_]?key|auth[-_]?key)[A-Za-z0-9_.-]{0,48}["']?\s*(?::=|=>|[:=])\s*`;
+var NAME = String.raw`(?<![A-Za-z0-9])[A-Za-z0-9_.-]{0,48}?(?:secret|token|passw(?:or)?d|pwd|credentials?|api[-_]?key|access[-_]?key|private[-_]?key|auth[-_]?key|manifest[-_]?key|signing[-_]?key|admin[-_]?key)[A-Za-z0-9_.-]{0,48}["']?\s*(?::=|=>|[:=])\s*`;
 var ASSIGNMENT_RULES = [
   // `name = "value with anything"` — the quoted value, escapes included, up to
   // its closing quote or the end of the line (a multi-line string, a trailing
@@ -4470,9 +6756,9 @@ var SHAPE_RULES = SECRET_PATTERNS.filter(([pattern]) => pattern !== INLINE_ASSIG
 var MASK_RULES = [...ASSIGNMENT_RULES, ...SHAPE_RULES];
 
 // packages/core/lib/workspace-root.mjs
-import { existsSync as existsSync12, lstatSync as lstatSync12, readFileSync as readFileSync13, readlinkSync as readlinkSync2, realpathSync as realpathSync2, statSync } from "node:fs";
+import { existsSync as existsSync13, lstatSync as lstatSync12, readFileSync as readFileSync15, readlinkSync as readlinkSync2, realpathSync as realpathSync2, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename as basename3, dirname as dirname11, isAbsolute as isAbsolute5, join as join15, relative as relative4, resolve as resolve7 } from "node:path";
+import { basename as basename3, dirname as dirname12, isAbsolute as isAbsolute5, join as join18, relative as relative4, resolve as resolve7 } from "node:path";
 var GITDIR_POINTER_MAX_BYTES = 4096;
 var SHELL_WORKDIR_KEYS = Object.freeze([
   "Cwd",
@@ -4501,7 +6787,7 @@ function readSmallRegularFile(filePath) {
   try {
     const st = lstatSync12(filePath);
     if (!st.isFile() || st.size > GITDIR_POINTER_MAX_BYTES) return null;
-    return readFileSync13(filePath, "utf8");
+    return readFileSync15(filePath, "utf8");
   } catch {
     return null;
   }
@@ -4557,19 +6843,19 @@ function canonicalizePath(targetPath) {
   for (let guard = 0; guard < 64; guard += 1) {
     try {
       const realBase = realpathSync2(cur);
-      return pending.length === 0 ? realBase : join15(realBase, ...pending);
+      return pending.length === 0 ? realBase : join18(realBase, ...pending);
     } catch {
       if (seen.has(cur)) return abs;
       seen.add(cur);
       try {
         if (lstatSync12(cur).isSymbolicLink()) {
-          cur = resolve7(dirname11(cur), readlinkSync2(cur));
+          cur = resolve7(dirname12(cur), readlinkSync2(cur));
           continue;
         }
       } catch {
       }
-      const parent = dirname11(cur);
-      if (parent === cur) return pending.length === 0 ? cur : join15(cur, ...pending);
+      const parent = dirname12(cur);
+      if (parent === cur) return pending.length === 0 ? cur : join18(cur, ...pending);
       pending.unshift(basename3(cur));
       cur = parent;
     }
@@ -4584,7 +6870,7 @@ function isPathInside(childPath, parentPath) {
 }
 function inspectGitCheckout(dir) {
   if (typeof dir !== "string" || !dir.trim()) return null;
-  const gitEntry = join15(dir, ".git");
+  const gitEntry = join18(dir, ".git");
   let stats;
   try {
     stats = lstatSync12(gitEntry);
@@ -4592,14 +6878,14 @@ function inspectGitCheckout(dir) {
     return null;
   }
   if (stats.isDirectory()) {
-    if (!existsSync12(join15(gitEntry, "HEAD"))) return null;
+    if (!existsSync13(join18(gitEntry, "HEAD"))) return null;
     const realGitDir = canonicalizePath(gitEntry);
     return { kind: "repo", gitDir: realGitDir, commonGitDir: realGitDir };
   }
   if (!stats.isFile() || stats.size > GITDIR_POINTER_MAX_BYTES) return null;
   let content;
   try {
-    content = readFileSync13(gitEntry, "utf8");
+    content = readFileSync15(gitEntry, "utf8");
   } catch {
     return null;
   }
@@ -4612,26 +6898,26 @@ function inspectGitCheckout(dir) {
   try {
     const realGitDir = realpathSync2(resolvedGitDir);
     const realDir = realpathSync2(dir);
-    const backRaw = readSmallRegularFile(join15(realGitDir, "gitdir"));
-    const commonRaw = readSmallRegularFile(join15(realGitDir, "commondir"));
+    const backRaw = readSmallRegularFile(join18(realGitDir, "gitdir"));
+    const commonRaw = readSmallRegularFile(join18(realGitDir, "commondir"));
     if (backRaw && commonRaw) {
       const backTrimmed = backRaw.trim();
       const commonTrimmed = commonRaw.trim();
       if (backTrimmed && commonTrimmed) {
-        const realBackDir = realpathSync2(dirname11(resolve7(realGitDir, backTrimmed)));
+        const realBackDir = realpathSync2(dirname12(resolve7(realGitDir, backTrimmed)));
         const realCommon = realpathSync2(resolve7(realGitDir, commonTrimmed));
-        const realWorktrees = realpathSync2(join15(realCommon, "worktrees"));
+        const realWorktrees = realpathSync2(join18(realCommon, "worktrees"));
         const relWt = relative4(realWorktrees, realGitDir);
         const underWorktrees = relWt !== "" && !relWt.startsWith("..") && !isAbsolute5(relWt);
-        if (realBackDir === realDir && underWorktrees && existsSync12(join15(realCommon, "HEAD"))) {
+        if (realBackDir === realDir && underWorktrees && existsSync13(join18(realCommon, "HEAD"))) {
           return { kind: "worktree", gitDir: realGitDir, commonGitDir: realCommon };
         }
       }
-      if (existsSync12(join15(realGitDir, "HEAD")) || existsSync12(join15(realGitDir, "commondir"))) {
+      if (existsSync13(join18(realGitDir, "HEAD")) || existsSync13(join18(realGitDir, "commondir"))) {
         return { kind: "gitfile", gitDir: realGitDir, commonGitDir: null };
       }
     }
-    if (existsSync12(join15(realGitDir, "HEAD")) || existsSync12(join15(realGitDir, "commondir"))) {
+    if (existsSync13(join18(realGitDir, "HEAD")) || existsSync13(join18(realGitDir, "commondir"))) {
       return { kind: "gitfile", gitDir: realGitDir, commonGitDir: null };
     }
   } catch {
@@ -4642,12 +6928,12 @@ function inspectGitCheckout(dir) {
 function hasTicketStoreAt(dir, storeOverride = null) {
   if (typeof dir !== "string" || !dir.trim()) return false;
   if (typeof storeOverride === "string" && storeOverride.trim() && !isAbsolute5(storeOverride)) {
-    return existsSync12(join15(dir, storeOverride.trim()));
+    return existsSync13(join18(dir, storeOverride.trim()));
   }
-  return existsSync12(join15(dir, ".adlc", "tickets", ".store.json")) || existsSync12(join15(dir, ".adlc", "tickets.json"));
+  return existsSync13(join18(dir, ".adlc", "tickets", ".store.json")) || existsSync13(join18(dir, ".adlc", "tickets.json"));
 }
 function hasExternalAbsoluteStore(storeOverride) {
-  return typeof storeOverride === "string" && storeOverride.trim().length > 0 && isAbsolute5(storeOverride.trim()) && existsSync12(storeOverride.trim());
+  return typeof storeOverride === "string" && storeOverride.trim().length > 0 && isAbsolute5(storeOverride.trim()) && existsSync13(storeOverride.trim());
 }
 function findInnermostCheckoutRoot(startPath, options = {}) {
   if (typeof startPath !== "string" || !startPath.trim()) return null;
@@ -4675,7 +6961,7 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
       } catch {
         isSym = false;
       }
-      startLexical = isSym ? dirname11(canonicalizePath(startLexical)) : dirname11(startLexical);
+      startLexical = isSym ? dirname12(canonicalizePath(startLexical)) : dirname12(startLexical);
     }
   }
   if (pluginDir && isPathInside(startLexical, pluginDir)) return null;
@@ -4701,7 +6987,7 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
       info,
       checkout: info?.kind === "repo" || info?.kind === "worktree"
     });
-    const parent = dirname11(rawCur);
+    const parent = dirname12(rawCur);
     if (parent === rawCur || atHome && !rememberedRoots) break;
     rawCur = parent;
   }
@@ -5085,16 +7371,16 @@ function evaluatePreTool({
 
 // packages/hook-engine/lib/flail-transcript.mjs
 import {
-  openSync as openSync8,
-  readSync as readSync5,
-  closeSync as closeSync8,
+  openSync as openSync11,
+  readSync as readSync6,
+  closeSync as closeSync11,
   lstatSync as lstatSync13,
-  fstatSync as fstatSync4,
+  fstatSync as fstatSync5,
   readdirSync as readdirSync6,
   realpathSync as realpathSync3,
-  constants as fsConstants5
+  constants as fsConstants7
 } from "node:fs";
-import { join as join16, relative as relative5, isAbsolute as isAbsolute7, basename as basename4 } from "node:path";
+import { join as join19, relative as relative5, isAbsolute as isAbsolute7, basename as basename4 } from "node:path";
 import { homedir as homedir2 } from "node:os";
 import { createHash as createHash3 } from "node:crypto";
 var DEFAULT_FLAIL_THRESHOLD = 3;
@@ -5177,7 +7463,7 @@ function findNestedTranscript(dir, cid, realAppRoot, depth, state) {
     return null;
   }
   for (const fname of TRANSCRIPT_FILES) {
-    const found = checkRegularTranscriptInside(join16(dir, cid, ".system_generated", "logs", fname), realAppRoot);
+    const found = checkRegularTranscriptInside(join19(dir, cid, ".system_generated", "logs", fname), realAppRoot);
     if (found) return found;
   }
   let entries;
@@ -5188,7 +7474,7 @@ function findNestedTranscript(dir, cid, realAppRoot, depth, state) {
   }
   for (const entry of entries) {
     if (entry.isSymbolicLink() || !entry.isDirectory() || entry.name === cid || entry.name === ".system_generated") continue;
-    const found = findNestedTranscript(join16(dir, entry.name), cid, realAppRoot, depth + 1, state);
+    const found = findNestedTranscript(join19(dir, entry.name), cid, realAppRoot, depth + 1, state);
     if (found) return found;
   }
   return null;
@@ -5199,8 +7485,8 @@ function resolveTranscriptPath({ payload, conversationId, env = process.env } = 
     env?.ANTIGRAVITY_APP_DATA_DIR,
     env?.JETSKI_APP_DATA_DIR,
     env?.GEMINI_CLI_DATA_DIR,
-    join16(effectiveHome, ".gemini", "antigravity-cli"),
-    join16(effectiveHome, ".gemini", "jetski")
+    join19(effectiveHome, ".gemini", "antigravity-cli"),
+    join19(effectiveHome, ".gemini", "jetski")
   ].filter((d) => typeof d === "string" && d.trim()))];
   const direct = payload?.transcriptPath ?? payload?.transcript_path ?? payload?.logPath ?? payload?.log_path;
   const cidFromPayload = payload?.conversationId ?? payload?.conversation_id ?? payload?.conversationID ?? payload?.sessionID ?? payload?.sessionId ?? payload?.params?.conversationId ?? payload?.params?.conversation_id;
@@ -5234,9 +7520,9 @@ function resolveTranscriptPath({ payload, conversationId, env = process.env } = 
     } catch {
       continue;
     }
-    const brainDir = join16(appDir, "brain");
+    const brainDir = join19(appDir, "brain");
     for (const fname of TRANSCRIPT_FILES) {
-      const found = checkRegularTranscriptInside(join16(brainDir, cid, ".system_generated", "logs", fname), realAppRoot);
+      const found = checkRegularTranscriptInside(join19(brainDir, cid, ".system_generated", "logs", fname), realAppRoot);
       if (found) return found;
     }
     const nested = findNestedTranscript(brainDir, cid, realAppRoot, 0, { visited: 0 });
@@ -5261,12 +7547,12 @@ function parseTranscriptRecords(filePath, options = {}) {
   if (!filePath) return [];
   let fd;
   try {
-    fd = openSync8(filePath, fsConstants5.O_RDONLY | fsConstants5.O_NONBLOCK);
+    fd = openSync11(filePath, fsConstants7.O_RDONLY | fsConstants7.O_NONBLOCK);
   } catch {
     return [];
   }
   try {
-    const stat = fstatSync4(fd);
+    const stat = fstatSync5(fd);
     if (!stat.isFile()) return [];
     const records = [];
     if (readFull) {
@@ -5275,7 +7561,7 @@ function parseTranscriptRecords(filePath, options = {}) {
       let pos2 = 0;
       let totalBytes = 0;
       while (pos2 < stat.size) {
-        const bytesRead = readSync5(fd, buf2, 0, Math.min(buf2.length, stat.size - pos2), pos2);
+        const bytesRead = readSync6(fd, buf2, 0, Math.min(buf2.length, stat.size - pos2), pos2);
         if (bytesRead <= 0) break;
         pos2 += bytesRead;
         totalBytes += bytesRead;
@@ -5306,7 +7592,7 @@ function parseTranscriptRecords(filePath, options = {}) {
     let pos = 0;
     const start = stat.size > maxScanBytes ? stat.size - maxScanBytes : 0;
     while (pos < readLen) {
-      const n = readSync5(fd, buf, pos, readLen - pos, start + pos);
+      const n = readSync6(fd, buf, pos, readLen - pos, start + pos);
       if (n <= 0) break;
       pos += n;
     }
@@ -5323,7 +7609,7 @@ function parseTranscriptRecords(filePath, options = {}) {
     return [];
   } finally {
     try {
-      closeSync8(fd);
+      closeSync11(fd);
     } catch {
     }
   }
@@ -5419,9 +7705,9 @@ function flailMessage({ path, count }) {
 }
 
 // packages/hook-engine/lib/command-verify.mjs
-import { existsSync as existsSync13, lstatSync as lstatSync14, realpathSync as realpathSync4 } from "node:fs";
+import { existsSync as existsSync14, lstatSync as lstatSync14, realpathSync as realpathSync4 } from "node:fs";
 import { homedir as homedir3, tmpdir as tmpdir2 } from "node:os";
-import { basename as basename5, dirname as dirname12, isAbsolute as isAbsolute8, join as join17, relative as relative6, resolve as resolve9 } from "node:path";
+import { basename as basename5, dirname as dirname13, isAbsolute as isAbsolute8, join as join20, relative as relative6, resolve as resolve9 } from "node:path";
 var TRUST_ROOT_RAILS = [
   ".adlc",
   ".adlc/**",
@@ -5635,16 +7921,16 @@ function classifyTool(name, args = null) {
 }
 var caseSensitivityCache = /* @__PURE__ */ new Map();
 function isCaseInsensitiveFs(root, fns) {
-  const ex = fns?.existsSync ?? existsSync13;
+  const ex = fns?.existsSync ?? existsSync14;
   const rp = fns?.realpathSync ?? realpathSync4;
   if (!fns && caseSensitivityCache.has(root)) return caseSensitivityCache.get(root);
   let res = false;
   try {
-    const target = ex(join17(root, ".adlc")) ? join17(root, ".adlc") : root;
+    const target = ex(join20(root, ".adlc")) ? join20(root, ".adlc") : root;
     const leaf = basename5(target);
     const flipped = [...leaf].map((c) => c.toLowerCase() === c.toUpperCase() ? c : c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()).join("");
     if (flipped !== leaf) {
-      const cand = join17(dirname12(target), flipped);
+      const cand = join20(dirname13(target), flipped);
       res = ex(cand) && rp(cand) === rp(target);
     }
   } catch {
@@ -5663,7 +7949,7 @@ function tokenizeCommand2(cmd) {
 }
 var realpathOr2 = (p) => {
   try {
-    return existsSync13(p) ? realpathSync4(p) : p;
+    return existsSync14(p) ? realpathSync4(p) : p;
   } catch {
     return p;
   }
@@ -5756,7 +8042,7 @@ function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd = root, 
     const lex = canonicalizePath(abs);
     let real = lex;
     try {
-      if (existsSync13(abs) || lstatSync14(abs).isSymbolicLink()) real = realpathSync4(abs);
+      if (existsSync14(abs) || lstatSync14(abs).isSymbolicLink()) real = realpathSync4(abs);
     } catch {
     }
     if (isSecretStatePath(abs, env) || isSecretStatePath(lex, env) || isSecretStatePath(real, env)) return true;
@@ -5773,7 +8059,7 @@ function hasShellSymlinkOrSecretEscape(cmd, { root = process.cwd(), cwd = root, 
     const abs = isAbsolute8(t) ? t : resolve9(effCwd, t);
     try {
       const isSym = lstatSync14(abs).isSymbolicLink();
-      if (isSym || existsSync13(abs)) {
+      if (isSym || existsSync14(abs)) {
         const can = realpathSync4(abs);
         if (isSecretStatePath(can, env)) return true;
         if ((isOutRedirect || !isCommandToken && !simpleRead) && isTrustRootOrSecretPath(can, env)) return true;
@@ -5824,7 +8110,7 @@ function isReadonlyCommand(cmd, { root = process.cwd(), cwd = root, env = proces
       const rel = relative6(root, res);
       if (rel.startsWith("..") || isAbsolute8(rel) || isTrustRootSecretAccess(res)) return false;
       try {
-        if (existsSync13(res) || lstatSync14(res).isSymbolicLink()) {
+        if (existsSync14(res) || lstatSync14(res).isSymbolicLink()) {
           const real = realpathSync4(res);
           const rr = relative6(root, real);
           if (rr.startsWith("..") || isAbsolute8(rr) || isTrustRootSecretAccess(real)) return false;
@@ -5871,15 +8157,15 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
   }
   const isNodeBin = tokens.length >= 2 && (/^node$/i.test(tokens[0]) || isTrustedNodeExec(tokens[0].replace(/\\/g, "/")));
   if (isNodeBin && tokens[1] === "--test" && (tokens.length === 2 || tokens.length === 3 && /^(test|tests|spec)\/?$/i.test(tokens[2]))) {
-    return !(root && ["node", "node.exe", join17("node_modules", ".bin", "node"), join17("node_modules", ".bin", "node.exe")].some((p) => existsSync13(join17(root, p))));
+    return !(root && ["node", "node.exe", join20("node_modules", ".bin", "node"), join20("node_modules", ".bin", "node.exe")].some((p) => existsSync14(join20(root, p))));
   }
   return false;
 }
 
 // packages/hook-engine/lib/session-tracker.mjs
 import { createHash as createHash4, createHmac as createHmac4, randomBytes as randomBytes2 } from "node:crypto";
-import { existsSync as existsSync14, readFileSync as readFileSync14, writeFileSync as writeFileSync7, renameSync as renameSync4, mkdirSync as mkdirSync7, statSync as statSync2, rmSync as rmSync5, lstatSync as lstatSync15, unlinkSync as unlinkSync6, openSync as openSync9, readSync as readSync6, writeSync, closeSync as closeSync9, fstatSync as fstatSync5, readdirSync as readdirSync7, realpathSync as realpathSync5, constants as fsConstants6 } from "node:fs";
-import { isAbsolute as isAbsolute9, join as join18, relative as relative7 } from "node:path";
+import { existsSync as existsSync15, readFileSync as readFileSync16, writeFileSync as writeFileSync7, renameSync as renameSync3, mkdirSync as mkdirSync7, statSync as statSync2, rmSync as rmSync4, lstatSync as lstatSync15, unlinkSync as unlinkSync5, openSync as openSync12, readSync as readSync7, writeSync, closeSync as closeSync12, fstatSync as fstatSync6, readdirSync as readdirSync7, realpathSync as realpathSync5, constants as fsConstants8 } from "node:fs";
+import { isAbsolute as isAbsolute9, join as join21, relative as relative7 } from "node:path";
 var DEFAULT_DEPTH_THRESHOLD = 50;
 var MAX_TRACKED_SESSIONS = 100;
 var LOCK_TTL_MS = 5e3;
@@ -5895,8 +8181,8 @@ var inMemorySessionSnapshots = /* @__PURE__ */ new Map();
 function ticketStoreExists(root, env = process.env) {
   if (!root || typeof root !== "string") return false;
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
-  if (ov && typeof ov === "string" && ov.trim() && existsSync14(isAbsolute9(ov.trim()) ? ov.trim() : join18(root, ov.trim()))) return true;
-  return existsSync14(join18(root, ".adlc", "tickets.json")) || existsSync14(join18(root, ".adlc", "tickets", ".store.json"));
+  if (ov && typeof ov === "string" && ov.trim() && existsSync15(isAbsolute9(ov.trim()) ? ov.trim() : join21(root, ov.trim()))) return true;
+  return existsSync15(join21(root, ".adlc", "tickets.json")) || existsSync15(join21(root, ".adlc", "tickets", ".store.json"));
 }
 var loadStoreSnapshot = (root, env = process.env) => detectTicketStore({ root, ticketStore: env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || void 0, allowRecovery: true, env }).load();
 function sleepSyncWithJitter(baseMs = 5) {
@@ -5922,11 +8208,11 @@ function computePrefixHash(filePath, targetBytes, maxBytes = MAX_TRANSCRIPT_HASH
   let rem = Math.min(targetBytes, maxBytes);
   let fd;
   try {
-    fd = openSync9(filePath, fsConstants6.O_RDONLY | fsConstants6.O_NONBLOCK);
+    fd = openSync12(filePath, fsConstants8.O_RDONLY | fsConstants8.O_NONBLOCK);
     const hash = createHash4("sha256");
     const buf = Buffer.allocUnsafe(Math.min(64 * 1024, rem));
     while (rem > 0) {
-      const n = readSync6(fd, buf, 0, Math.min(buf.length, rem), null);
+      const n = readSync7(fd, buf, 0, Math.min(buf.length, rem), null);
       if (n <= 0) break;
       hash.update(buf.subarray(0, n));
       rem -= n;
@@ -5936,7 +8222,7 @@ function computePrefixHash(filePath, targetBytes, maxBytes = MAX_TRANSCRIPT_HASH
     return null;
   } finally {
     if (fd !== void 0) try {
-      closeSync9(fd);
+      closeSync12(fd);
     } catch {
     }
   }
@@ -5944,15 +8230,15 @@ function computePrefixHash(filePath, targetBytes, maxBytes = MAX_TRANSCRIPT_HASH
 function readTranscriptPrefixBounded(filePath, maxBytes = 64 * 1024) {
   let fd;
   try {
-    fd = openSync9(filePath, fsConstants6.O_RDONLY | fsConstants6.O_NONBLOCK);
+    fd = openSync12(filePath, fsConstants8.O_RDONLY | fsConstants8.O_NONBLOCK);
     const buf = Buffer.allocUnsafe(maxBytes);
-    const n = readSync6(fd, buf, 0, maxBytes, 0);
+    const n = readSync7(fd, buf, 0, maxBytes, 0);
     return { prefixHash: createHash4("sha256").update(buf.subarray(0, n)).digest("hex"), prefixLength: n };
   } catch {
     return { prefixHash: null, prefixLength: 0 };
   } finally {
     if (fd !== void 0) try {
-      closeSync9(fd);
+      closeSync12(fd);
     } catch {
     }
   }
@@ -5960,14 +8246,14 @@ function readTranscriptPrefixBounded(filePath, maxBytes = 64 * 1024) {
 function readTextFileBounded(filePath, maxBytes = 1024 * 1024) {
   let fd;
   try {
-    fd = openSync9(filePath, fsConstants6.O_RDONLY | fsConstants6.O_NONBLOCK);
+    fd = openSync12(filePath, fsConstants8.O_RDONLY | fsConstants8.O_NONBLOCK);
     const buf = Buffer.allocUnsafe(maxBytes);
-    return buf.toString("utf8", 0, readSync6(fd, buf, 0, maxBytes, 0));
+    return buf.toString("utf8", 0, readSync7(fd, buf, 0, maxBytes, 0));
   } catch {
     return null;
   } finally {
     if (fd !== void 0) try {
-      closeSync9(fd);
+      closeSync12(fd);
     } catch {
     }
   }
@@ -6007,37 +8293,37 @@ function resolveSessionId({ payload, env = process.env } = {}) {
   return typeof c === "string" && c.trim() ? sanitizeSessionId(c) : "default_session";
 }
 function readValidKeyFile(p, uid) {
-  if (!existsSync14(p)) return null;
+  if (!existsSync15(p)) return null;
   const st = lstatSync15(p);
   if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 || uid !== null && st.uid !== uid || (st.mode & 63) !== 0) return null;
-  const raw = readFileSync14(p, "utf8").trim();
+  const raw = readFileSync16(p, "utf8").trim();
   return raw.length >= 32 ? raw : null;
 }
 function getMasterKeyRaw(env = process.env) {
   const h = resolveUserHome(env);
   const uid = typeof process.getuid === "function" ? process.getuid() : null;
   try {
-    return readValidKeyFile(join18(h, ".config", "adlc", "secrets", ".auth-key"), uid) ?? readValidKeyFile(join18(h, ".adlc", ".master-key"), uid);
+    return readValidKeyFile(join21(h, ".config", "adlc", "secrets", ".auth-key"), uid) ?? readValidKeyFile(join21(h, ".adlc", ".master-key"), uid);
   } catch {
     return null;
   }
 }
 function rotateMasterKey(env = process.env) {
   const h = resolveUserHome(env);
-  const dir = join18(h, ".config", "adlc", "secrets");
-  const file = join18(dir, ".auth-key");
+  const dir = join21(h, ".config", "adlc", "secrets");
+  const file = join21(dir, ".auth-key");
   try {
-    const l = join18(h, ".adlc", ".master-key");
-    if (existsSync14(l)) unlinkSync6(l);
+    const l = join21(h, ".adlc", ".master-key");
+    if (existsSync15(l)) unlinkSync5(l);
   } catch {
   }
   loadedSecretCache.clear();
   try {
-    if (!existsSync14(dir)) mkdirSync7(dir, { recursive: true, mode: 448 });
+    if (!existsSync15(dir)) mkdirSync7(dir, { recursive: true, mode: 448 });
     const nk = randomBytes2(32).toString("hex");
     const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
     writeFileSync7(tmp, nk, { mode: 384 });
-    renameSync4(tmp, file);
+    renameSync3(tmp, file);
     return nk;
   } catch {
     return null;
@@ -6049,10 +8335,10 @@ function getOrCreateSessionSecret(root, env = process.env) {
   if (loadedSecretCache.has(key)) return loadedSecretCache.get(key);
   let mk = getMasterKeyRaw(env);
   if (!mk) {
-    const dir = join18(h, ".config", "adlc", "secrets");
-    const file = join18(dir, ".auth-key");
+    const dir = join21(h, ".config", "adlc", "secrets");
+    const file = join21(dir, ".auth-key");
     try {
-      if (!existsSync14(dir)) mkdirSync7(dir, { recursive: true, mode: 448 });
+      if (!existsSync15(dir)) mkdirSync7(dir, { recursive: true, mode: 448 });
       const nk = randomBytes2(32).toString("hex");
       writeFileSync7(file, nk, { mode: 384, flag: "wx" });
       mk = nk;
@@ -6098,7 +8384,7 @@ function getTestFilesMap(root) {
       return;
     }
     for (const e of entries) {
-      const fp = join18(dir, e.name);
+      const fp = join21(dir, e.name);
       try {
         if (lstatSync15(fp).isSymbolicLink()) {
           const r = relative7(realRoot, realpathSync5(fp));
@@ -6109,7 +8395,7 @@ function getTestFilesMap(root) {
           if (!IGNORED.has(e.name)) scan(fp, depth + 1, next);
         } else if (st.isFile()) {
           const rp = relative7(root, fp).replace(/\\/g, "/");
-          if (isNodeTestFile(e.name, rp)) map[rp] = createHash4("sha256").update(readFileSync14(fp)).digest("hex");
+          if (isNodeTestFile(e.name, rp)) map[rp] = createHash4("sha256").update(readFileSync16(fp)).digest("hex");
         }
       } catch {
       }
@@ -6150,7 +8436,7 @@ var lockStat = (d) => {
 };
 var readOwnerRaw = (d) => {
   try {
-    return readFileSync14(join18(d, "owner.json"), "utf8");
+    return readFileSync16(join21(d, "owner.json"), "utf8");
   } catch {
     return null;
   }
@@ -6170,7 +8456,7 @@ function judgeStaleLock(lockDir, now = Date.now()) {
 function reclaimJudgedLock(lockDir, judged) {
   const claimed = `${lockDir}.stale-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   try {
-    renameSync4(lockDir, claimed);
+    renameSync3(lockDir, claimed);
   } catch {
     return false;
   }
@@ -6178,13 +8464,13 @@ function reclaimJudgedLock(lockDir, judged) {
   const now = ownerRaw === null ? lockStat(claimed) : null;
   if (!(ownerRaw === judged.ownerRaw && (ownerRaw !== null || Boolean(now && judged.stat && now.ino === judged.stat.ino && now.mtimeMs === judged.stat.mtimeMs)))) {
     try {
-      renameSync4(claimed, lockDir);
+      renameSync3(claimed, lockDir);
     } catch {
     }
     return false;
   }
   try {
-    rmSync5(claimed, { recursive: true, force: true });
+    rmSync4(claimed, { recursive: true, force: true });
   } catch {
   }
   return true;
@@ -6197,28 +8483,28 @@ function computeBaselineSig(sessionID, s, root, env) {
 function openVerifiedRegular(filePath, maxBytes) {
   const ls = lstatSync15(filePath);
   if (ls.isSymbolicLink() || !ls.isFile() || ls.size > maxBytes) return null;
-  const fd = openSync9(filePath, fsConstants6.O_RDONLY | fsConstants6.O_NONBLOCK | (fsConstants6.O_NOFOLLOW ?? 0));
+  const fd = openSync12(filePath, fsConstants8.O_RDONLY | fsConstants8.O_NONBLOCK | (fsConstants8.O_NOFOLLOW ?? 0));
   try {
-    const st = fstatSync5(fd);
+    const st = fstatSync6(fd);
     if (!st.isFile() || st.ino !== ls.ino || st.dev !== ls.dev || st.size > maxBytes) {
-      closeSync9(fd);
+      closeSync12(fd);
       return null;
     }
     return { fd, size: st.size };
   } catch {
     try {
-      closeSync9(fd);
+      closeSync12(fd);
     } catch {
     }
     return null;
   }
 }
 function createPersistentTracker(root = process.cwd(), env = process.env) {
-  const adlcDir = join18(root, ".adlc");
-  const storePath = join18(adlcDir, "sessions.json");
-  const ledgerPath2 = join18(adlcDir, "session-ledger.jsonl");
-  const lockDir = join18(adlcDir, "sessions.lock");
-  const ownerFile = join18(lockDir, "owner.json");
+  const adlcDir = join21(root, ".adlc");
+  const storePath = join21(adlcDir, "sessions.json");
+  const ledgerPath2 = join21(adlcDir, "session-ledger.jsonl");
+  const lockDir = join21(adlcDir, "sessions.lock");
+  const ownerFile = join21(lockDir, "owner.json");
   const lockFailures = /* @__PURE__ */ new Set();
   const snapKey = (sid) => `${root}:${sid}`;
   const corruptStore = () => Object.assign(/* @__PURE__ */ Object.create(null), { _corrupted: true });
@@ -6236,7 +8522,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
         mkdirSync7(lockDir);
         const tmp = `${lockDir}/owner.json.tmp.${process.pid}.${Date.now()}`;
         writeFileSync7(tmp, JSON.stringify({ pid: process.pid, nonce, time: Date.now() }));
-        renameSync4(tmp, ownerFile);
+        renameSync3(tmp, ownerFile);
         acq = true;
         break;
       } catch (err) {
@@ -6255,24 +8541,24 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       return fn();
     } finally {
       try {
-        if (existsSync14(ownerFile) && JSON.parse(readFileSync14(ownerFile, "utf8")).nonce === nonce) {
+        if (existsSync15(ownerFile) && JSON.parse(readFileSync16(ownerFile, "utf8")).nonce === nonce) {
           const t = `${lockDir}.rel-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          renameSync4(lockDir, t);
-          rmSync5(t, { recursive: true, force: true });
+          renameSync3(lockDir, t);
+          rmSync4(t, { recursive: true, force: true });
         }
       } catch {
       }
     }
   }
   function replayLedger() {
-    if (!existsSync14(ledgerPath2)) return null;
+    if (!existsSync15(ledgerPath2)) return null;
     let op;
     try {
       op = openVerifiedRegular(ledgerPath2, HARD_MAX_LEDGER_BYTES);
       if (!op) return corruptStore();
       if (!op.size) return null;
       const buf = Buffer.alloc(op.size);
-      readSync6(op.fd, buf, 0, op.size, 0);
+      readSync7(op.fd, buf, 0, op.size, 0);
       const store = /* @__PURE__ */ Object.create(null);
       let seq = 1;
       let prev = ZERO_MAC;
@@ -6322,7 +8608,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       return corruptStore();
     } finally {
       if (op) try {
-        closeSync9(op.fd);
+        closeSync12(op.fd);
       } catch {
       }
     }
@@ -6330,15 +8616,15 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
   function appendLedger(entry) {
     if (!ticketStoreExists(root, env)) return null;
     try {
-      if (!existsSync14(adlcDir)) mkdirSync7(adlcDir, { recursive: true });
+      if (!existsSync15(adlcDir)) mkdirSync7(adlcDir, { recursive: true });
       let lastSeq = 0;
       let lastMac = ZERO_MAC;
-      if (existsSync14(ledgerPath2)) {
+      if (existsSync15(ledgerPath2)) {
         const op = openVerifiedRegular(ledgerPath2, HARD_MAX_LEDGER_BYTES);
         if (!op) {
           try {
             const ls = lstatSync15(ledgerPath2);
-            if (!ls.isSymbolicLink() && ls.isFile() && ls.size > HARD_MAX_LEDGER_BYTES) writeFileSync7(join18(adlcDir, ".ledger-quarantine"), JSON.stringify({ quarantinedAt: Date.now(), reason: "oversized_corrupt_ledger" }), { mode: 384 });
+            if (!ls.isSymbolicLink() && ls.isFile() && ls.size > HARD_MAX_LEDGER_BYTES) writeFileSync7(join21(adlcDir, ".ledger-quarantine"), JSON.stringify({ quarantinedAt: Date.now(), reason: "oversized_corrupt_ledger" }), { mode: 384 });
           } catch {
           }
           return null;
@@ -6347,7 +8633,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
           if (op.size > 0) {
             const rs = Math.min(op.size, 64 * 1024);
             const buf = Buffer.alloc(rs);
-            readSync6(op.fd, buf, 0, rs, op.size - rs);
+            readSync7(op.fd, buf, 0, rs, op.size - rs);
             const lines = buf.toString("utf8").split("\n").filter(Boolean);
             const last = lines.length ? JSON.parse(lines[lines.length - 1]) : null;
             if (last && typeof last.seq === "number" && typeof last.mac === "string") {
@@ -6357,7 +8643,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
           }
         } finally {
           try {
-            closeSync9(op.fd);
+            closeSync12(op.fd);
           } catch {
           }
         }
@@ -6367,12 +8653,12 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       const mac = macOf(lastMac, seq, payload);
       const record2 = JSON.stringify({ seq, prevMac: lastMac, mac, payload }) + "\n";
       if (Buffer.byteLength(record2, "utf8") > MAX_LEDGER_RECORD_BYTES) return null;
-      const fd = openSync9(ledgerPath2, fsConstants6.O_WRONLY | fsConstants6.O_APPEND | fsConstants6.O_CREAT | (fsConstants6.O_NOFOLLOW ?? 0), 384);
+      const fd = openSync12(ledgerPath2, fsConstants8.O_WRONLY | fsConstants8.O_APPEND | fsConstants8.O_CREAT | (fsConstants8.O_NOFOLLOW ?? 0), 384);
       try {
         writeSync(fd, record2);
       } finally {
         try {
-          closeSync9(fd);
+          closeSync12(fd);
         } catch {
         }
       }
@@ -6382,7 +8668,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
     }
   }
   function readStore() {
-    if (!existsSync14(storePath)) {
+    if (!existsSync15(storePath)) {
       const f = replayLedger();
       return f && Object.keys(f).length ? f : /* @__PURE__ */ Object.create(null);
     }
@@ -6391,7 +8677,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       op = openVerifiedRegular(storePath, 1024 * 1024);
       if (!op) return corruptStore();
       const buf = Buffer.alloc(op.size);
-      readSync6(op.fd, buf, 0, op.size, 0);
+      readSync7(op.fd, buf, 0, op.size, 0);
       const parsed = JSON.parse(buf.toString("utf8"));
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed._corrupted) return corruptStore();
       const store = /* @__PURE__ */ Object.create(null);
@@ -6405,7 +8691,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       return corruptStore();
     } finally {
       if (op) try {
-        closeSync9(op.fd);
+        closeSync12(op.fd);
       } catch {
       }
     }
@@ -6413,17 +8699,17 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
   function writeStore(data, curSid) {
     if (!ticketStoreExists(root, env)) return;
     try {
-      if (!existsSync14(adlcDir)) mkdirSync7(adlcDir, { recursive: true });
+      if (!existsSync15(adlcDir)) mkdirSync7(adlcDir, { recursive: true });
       const keys = Object.keys(data).filter((k) => k !== "_corrupted");
       for (const k of keys) if (data[k] && typeof data[k] === "object") data[k].baselineSig = computeBaselineSig(k, data[k], root, env);
       if (keys.length > MAX_TRACKED_SESSIONS) {
         const sorted = keys.filter((k) => k !== curSid).sort((a, b) => Boolean(data[a]?.ended) === Boolean(data[b]?.ended) ? (data[a]?.updatedAt ?? 0) - (data[b]?.updatedAt ?? 0) : data[a]?.ended ? -1 : 1);
         for (const k of sorted.slice(0, keys.length - MAX_TRACKED_SESSIONS)) delete data[k];
       }
-      if (existsSync14(storePath) && lstatSync15(storePath).isSymbolicLink()) return;
+      if (existsSync15(storePath) && lstatSync15(storePath).isSymbolicLink()) return;
       const tmp = `${storePath}.tmp.${process.pid}.${Date.now()}`;
       writeFileSync7(tmp, JSON.stringify(data, null, 2));
-      renameSync4(tmp, storePath);
+      renameSync3(tmp, storePath);
     } catch {
     }
   }
@@ -6470,8 +8756,8 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
         s.initialActiveTicket = activeTicketId;
         s.initialStoreHash = storeHash2 ?? null;
         s.initialTestFiles = getTestFilesMap(root);
-        const cf = join18(root, ".adlc", "current-ticket.json");
-        if (existsSync14(cf)) try {
+        const cf = join21(root, ".adlc", "current-ticket.json");
+        if (existsSync15(cf)) try {
           const st = lstatSync15(cf);
           ptr = { exists: true, ino: st.ino, dev: st.dev, size: st.size };
           s.initialPointer = ptr;
@@ -6549,15 +8835,15 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
       return s ? { initial: s.initialTranscript ?? null, lastHash: s.lastTranscriptHash ?? null, lastSize: s.lastTranscriptSize ?? null } : null;
     },
     hasSnapshot: (sid) => Boolean(sid && inMemorySessionSnapshots.has(snapKey(sid))),
-    isCorrupted: () => existsSync14(join18(adlcDir, ".ledger-quarantine")) || Boolean(readStore()._corrupted),
-    isInvalidated: (sid) => Boolean(sid && (existsSync14(join18(adlcDir, ".ledger-quarantine")) || readStore()[sid]?.invalidated || inMemorySessionSnapshots.get(snapKey(sid))?.invalidated || replayLedger()?.[sid]?.invalidated)),
+    isCorrupted: () => existsSync15(join21(adlcDir, ".ledger-quarantine")) || Boolean(readStore()._corrupted),
+    isInvalidated: (sid) => Boolean(sid && (existsSync15(join21(adlcDir, ".ledger-quarantine")) || readStore()[sid]?.invalidated || inMemorySessionSnapshots.get(snapKey(sid))?.invalidated || replayLedger()?.[sid]?.invalidated)),
     validateBaseline(sid) {
       if (!sid) return true;
       const store = readStore();
       if (store._corrupted && env?.ADLC_P4_ENFORCEMENT === "1") return false;
       const sn = inMemorySessionSnapshots.get(snapKey(sid));
       const s = store[sid];
-      if (sn && (!s || !existsSync14(storePath) || s.invalidated || sn.invalidated || (s.depth ?? 0) < (sn.depth ?? 0) || (s.mutatingCalls ?? 0) < (sn.mutatingCalls ?? 0) || (s.totalCalls ?? 0) < (sn.totalCalls ?? 0) || sn.compacted && !s.compacted)) return false;
+      if (sn && (!s || !existsSync15(storePath) || s.invalidated || sn.invalidated || (s.depth ?? 0) < (sn.depth ?? 0) || (s.mutatingCalls ?? 0) < (sn.mutatingCalls ?? 0) || (s.totalCalls ?? 0) < (sn.totalCalls ?? 0) || sn.compacted && !s.compacted)) return false;
       if (!s) {
         const l = replayLedger()?.[sid];
         return !(l && ((l.mutatingCalls ?? 0) > 0 || (l.totalCalls ?? 0) > 0));
@@ -6568,8 +8854,8 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
     },
     validateLedger(sid) {
       if (!ticketStoreExists(root, env)) return true;
-      if (!existsSync14(ledgerPath2)) {
-        if (!existsSync14(storePath)) return true;
+      if (!existsSync15(ledgerPath2)) {
+        if (!existsSync15(storePath)) return true;
         const st = readStore();
         const e = sid ? st[sid] : null;
         return !st._corrupted && !(e && (e.ledgerSeq > 0 || e.depth > 0 || e.totalCalls > 0));
@@ -6617,7 +8903,7 @@ function checkBuildGate({ sessionID, tracker, root = process.cwd(), env = proces
   const { tier } = computeRiskTier(ticket);
   const depth = tracker?.depth?.(sessionID) ?? 0;
   if (sessionID && sessionID !== "default_session" && depth === 0) {
-    const tp = resolveTranscriptPath({ conversationId: sessionID, env }) || (existsSync14(join18(root, "transcript.jsonl")) ? join18(root, "transcript.jsonl") : null);
+    const tp = resolveTranscriptPath({ conversationId: sessionID, env }) || (existsSync15(join21(root, "transcript.jsonl")) ? join21(root, "transcript.jsonl") : null);
     if (tp && parseTranscriptRecords(tp).some((r) => (r?.tool_calls ?? (r?.toolCall ? [r.toolCall] : [])).some((c) => {
       const n = c?.name ?? "";
       const a = c?.args ?? {};
@@ -6633,16 +8919,16 @@ function checkBuildGate({ sessionID, tracker, root = process.cwd(), env = proces
 }
 
 // packages/hook-engine/lib/gemini-stop-verify.mjs
-import { existsSync as existsSync16, lstatSync as lstatSync16 } from "node:fs";
-import { isAbsolute as isAbsolute10, join as join20, relative as relative8, resolve as resolve10 } from "node:path";
+import { existsSync as existsSync17, lstatSync as lstatSync16 } from "node:fs";
+import { isAbsolute as isAbsolute10, join as join23, relative as relative8, resolve as resolve10 } from "node:path";
 import { homedir as homedir4 } from "node:os";
 
 // packages/gate-manifest/lib/session-usage.mjs
-import { closeSync as closeSync11, constants as fsConstants7, fstatSync as fstatSync6, openSync as openSync11, readSync as readSync7 } from "node:fs";
-import { join as join19 } from "node:path";
+import { closeSync as closeSync14, constants as fsConstants9, fstatSync as fstatSync7, openSync as openSync14, readSync as readSync8 } from "node:fs";
+import { join as join22 } from "node:path";
 
 // packages/gate-manifest/lib/record.mjs
-import { dirname as dirname14 } from "node:path";
+import { dirname as dirname15 } from "node:path";
 
 // packages/gate-manifest/lib/sign.mjs
 import { createHmac as createHmac5 } from "node:crypto";
@@ -6671,8 +8957,8 @@ function verify(dir = ADLC_DIR, { requireSignatures = true, requireEntries = fal
 }
 
 // packages/gate-manifest/lib/segment-writer.mjs
-import { existsSync as existsSync15, readFileSync as readFileSync15, mkdirSync as mkdirSync8, openSync as openSync10, writeFileSync as writeFileSync8, fsyncSync as fsyncSync5, closeSync as closeSync10 } from "node:fs";
-import { dirname as dirname13 } from "node:path";
+import { existsSync as existsSync16, readFileSync as readFileSync17, mkdirSync as mkdirSync8, openSync as openSync13, writeFileSync as writeFileSync8, fsyncSync as fsyncSync5, closeSync as closeSync13 } from "node:fs";
+import { dirname as dirname14 } from "node:path";
 function appendToSegment(payload, dir, { signatureVersion, cwd, key }) {
   ({ dir, cwd } = normalizeManifestDirAndCwd(dir, { cwd }));
   if (!isSegmentedRepo(dir)) {
@@ -6692,7 +8978,7 @@ function appendWithinLedgerLock(payload, dir, { signatureVersion, cwd, key }) {
   return withLedgerLock(targetPath, () => appendLockedEntry(payload, resolved, targetPath, signatureVersion, key));
 }
 function appendLockedEntry(payload, resolved, targetPath, signatureVersion, key) {
-  const content = existsSync15(targetPath) ? readFileSync15(targetPath, "utf8") : "";
+  const content = existsSync16(targetPath) ? readFileSync17(targetPath, "utf8") : "";
   const rawLines = content.split("\n").filter((line) => line.trim() !== "");
   if (resolved.isNew && rawLines.length > 0) {
     throw new Error(`segment ${resolved.name} was expected to be new but already has content \u2014 refusing to append`);
@@ -6745,20 +9031,20 @@ function appendLockedEntry(payload, resolved, targetPath, signatureVersion, key)
     }
     chained.sig = signEntry(key, chained);
   }
-  const fd = openSync10(targetPath, "a");
+  const fd = openSync13(targetPath, "a");
   try {
     writeFileSync8(fd, `${JSON.stringify(chained)}
 `);
     fsyncSync5(fd);
   } finally {
-    closeSync10(fd);
+    closeSync13(fd);
   }
   if (process.platform !== "win32") {
-    const dirFd = openSync10(dirname13(targetPath), "r");
+    const dirFd = openSync13(dirname14(targetPath), "r");
     try {
       fsyncSync5(dirFd);
     } finally {
-      closeSync10(dirFd);
+      closeSync13(dirFd);
     }
   }
   return chained;
@@ -6766,7 +9052,7 @@ function appendLockedEntry(payload, resolved, targetPath, signatureVersion, key)
 
 // packages/gate-manifest/lib/record.mjs
 var RESERVED_CHAIN_FIELDS = ["seq", "prev", "sig", "sigVersion", "sigAlg", "segment", "anchor", "branch"];
-function appendManifestEntry(payload, dir = ADLC_DIR, { signatureVersion = 2, cwd = dirname14(dir), key } = {}) {
+function appendManifestEntry(payload, dir = ADLC_DIR, { signatureVersion = 2, cwd = dirname15(dir), key } = {}) {
   const signingKey = validateKeyParam(key);
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new TypeError("manifest payload must be an object");
@@ -6855,28 +9141,28 @@ function record({ gate, ticket, rawData, rawFiles, dir = ADLC_DIR, key }) {
 var MAX_MANIFEST_FILE_BYTES = 4 * 1024 * 1024;
 var MAX_MANIFEST_LINES = 25e4;
 function readBoundedStatus(filePath, maxBytes = MAX_MANIFEST_FILE_BYTES) {
-  const flags = fsConstants7.O_RDONLY | (fsConstants7.O_NOFOLLOW ?? 0) | (fsConstants7.O_NONBLOCK ?? 0);
+  const flags = fsConstants9.O_RDONLY | (fsConstants9.O_NOFOLLOW ?? 0) | (fsConstants9.O_NONBLOCK ?? 0);
   let fd;
   try {
-    fd = openSync11(filePath, flags);
+    fd = openSync14(filePath, flags);
   } catch (err) {
     if (err?.code === "ENOENT") return { status: "absent", content: null };
     return { status: "error", reason: `cannot open ${filePath}: ${err?.message ?? String(err)}` };
   }
   try {
-    const st = fstatSync6(fd);
+    const st = fstatSync7(fd);
     if (!st.isFile()) return { status: "error", reason: `${filePath} is not a regular file` };
     if (st.size > maxBytes) return { status: "error", reason: `${filePath} exceeds ${maxBytes}-byte manifest scan bound` };
     const buf = Buffer.allocUnsafe(st.size);
     let offset = 0;
     while (offset < st.size) {
-      const n = readSync7(fd, buf, offset, st.size - offset, offset);
+      const n = readSync8(fd, buf, offset, st.size - offset, offset);
       if (n <= 0) break;
       offset += n;
     }
     return { status: "ok", content: buf.toString("utf8", 0, offset) };
   } finally {
-    closeSync11(fd);
+    closeSync14(fd);
   }
 }
 function parseStrictJsonl(filePath, { maxBytes = MAX_MANIFEST_FILE_BYTES, remainingLines = MAX_MANIFEST_LINES } = {}) {
@@ -7035,7 +9321,7 @@ function recordSessionUsage({
   if (!harvestedUsage || harvestedUsage.calls <= 0) {
     return { recorded: false, reason: "no-usage", harvestedUsage, delta: null };
   }
-  const rootManifest = join19(dir, "manifest.jsonl");
+  const rootManifest = join22(dir, "manifest.jsonl");
   const { valid: segments, invalid: invalid3 } = discoverSegments(dir);
   if (invalid3.length > 0) {
     return { recorded: false, reason: "scan-failed", harvestedUsage, delta: null };
@@ -7077,7 +9363,7 @@ function recordSessionUsage({
     return { recorded: false, reason: "duplicate-or-zero-delta", harvestedUsage, delta };
   }
   let isKeyedForest = false;
-  const storeRead = readBoundedStatus(join19(dir, "manifest.d", ".store.json"));
+  const storeRead = readBoundedStatus(join22(dir, "manifest.d", ".store.json"));
   if (storeRead.status === "error") {
     return { recorded: false, reason: "scan-failed", harvestedUsage, delta };
   }
@@ -7182,8 +9468,8 @@ function checkTranscriptIntegrity(transcriptPath, tracker, sessionID, cont) {
 }
 function harvestStopUsage(root, tp, sid, ticketId, env) {
   if (!root || typeof tp !== "string" || !tp.trim()) return;
-  const adlcDir = join20(root, ".adlc");
-  if (!existsSync16(join20(adlcDir, "manifest.jsonl")) && !existsSync16(join20(adlcDir, "manifest.d"))) return;
+  const adlcDir = join23(root, ".adlc");
+  if (!existsSync17(join23(adlcDir, "manifest.jsonl")) && !existsSync17(join23(adlcDir, "manifest.d"))) return;
   try {
     recordSessionUsage({ transcriptPath: tp, sessionId: sid, ticket: ticketId ?? void 0, dir: adlcDir, key: resolveKeyFromEnv(env) ?? null });
   } catch {
@@ -7381,7 +9667,7 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
       return { decision: "stop" };
     }
     const trackedInitialPointer = tr.initialPointer?.(sid) ?? null;
-    if (trackedInitialPointer?.exists && !existsSync16(join20(root, ".adlc", "current-ticket.json"))) {
+    if (trackedInitialPointer?.exists && !existsSync17(join23(root, ".adlc", "current-ticket.json"))) {
       return cont("Active ticket pointer (.adlc/current-ticket.json) was removed during session.");
     }
     let ticket = null;
@@ -7412,16 +9698,16 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
     if (trackedDepth === 0 && mutatingCallSeq > 0 && trackedInitialTicket) {
       return cont("Untracked tool execution records detected in transcript during Stop verification.");
     }
-    const sessionsFile = join20(root, ".adlc", "sessions.json");
-    const ledgerFile = join20(root, ".adlc", "session-ledger.jsonl");
-    const hasInfra = existsSync16(sessionsFile) || existsSync16(ledgerFile) || Boolean(tr.hasSnapshot?.(sid)) || Boolean(trackedInitialTicket) || trackedDepth > 0 || trackedTotal > 0;
+    const sessionsFile = join23(root, ".adlc", "sessions.json");
+    const ledgerFile = join23(root, ".adlc", "session-ledger.jsonl");
+    const hasInfra = existsSync17(sessionsFile) || existsSync17(ledgerFile) || Boolean(tr.hasSnapshot?.(sid)) || Boolean(trackedInitialTicket) || trackedDepth > 0 || trackedTotal > 0;
     if (!hasInfra && mutatingCallSeq > 0) {
       return cont("Session tracking store was missing or deleted during verification.");
     }
-    if (hasInfra && !existsSync16(sessionsFile) && (trackedDepth > 0 || trackedTotal > 0 || mutatingCallSeq > 0 || trackedInitialTicket)) {
+    if (hasInfra && !existsSync17(sessionsFile) && (trackedDepth > 0 || trackedTotal > 0 || mutatingCallSeq > 0 || trackedInitialTicket)) {
       return cont("Session tracking store was missing or deleted during verification.");
     }
-    if (hasInfra && existsSync16(sessionsFile)) {
+    if (hasInfra && existsSync17(sessionsFile)) {
       const sStore = tr.rawStore?.();
       if (!sStore || sStore._corrupted) {
         return cont("Session baseline signature mismatch or missing tracking entry.");
@@ -7441,7 +9727,7 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
 }
 
 // packages/hook-engine/lib/gemini-guard.mjs
-var PLUGIN_ROOT = dirname15(dirname15(fileURLToPath3(import.meta.url)));
+var PLUGIN_ROOT = dirname16(dirname16(fileURLToPath3(import.meta.url)));
 var TOOLCALL_KEYS = ["toolCall", "tool_call", "tool"];
 var NAME_KEYS = ["name", "toolName", "tool_name"];
 var ARGS_KEYS = ["args", "arguments", "params", "parameters", "input", "tool_input"];
@@ -7454,7 +9740,7 @@ var forceAsk = (r, env) => env?.ADLC_HEADLESS === "1" ? deny(r) : { decision: "f
 var isToolPayload = (p) => Boolean(p) && typeof p === "object" && !Array.isArray(p);
 var realpathOr3 = (p) => {
   try {
-    return existsSync17(p) ? realpathSync6(p) : p;
+    return existsSync18(p) ? realpathSync6(p) : p;
   } catch {
     return p;
   }
@@ -7470,8 +9756,8 @@ var nonPluginCwd = () => {
 var loadStoreReadOnly2 = (root, env) => detectTicketStore({ root, ticketStore: env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || void 0, allowRecovery: true, env }).load();
 function storeExists(root, env) {
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
-  if (ov && typeof ov === "string" && ov.trim() && existsSync17(isAbsolute11(ov.trim()) ? ov.trim() : join21(root, ov.trim()))) return true;
-  return existsSync17(join21(root, ".adlc", "tickets.json")) || existsSync17(join21(root, ".adlc", "tickets", ".store.json"));
+  if (ov && typeof ov === "string" && ov.trim() && existsSync18(isAbsolute11(ov.trim()) ? ov.trim() : join24(root, ov.trim()))) return true;
+  return existsSync18(join24(root, ".adlc", "tickets.json")) || existsSync18(join24(root, ".adlc", "tickets", ".store.json"));
 }
 var canonicalizeExisting = (p) => !p || typeof p !== "string" ? p : canonicalizePath(p);
 var extractCwdFromArgs = (args) => extractToolWorkdir(args);
@@ -7533,7 +9819,7 @@ function findAdlcRoot(absPath, env = process.env) {
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
   const homeDir = resolveUserHome(env) || homedir5();
   const baseOpts = { storeOverride: ov, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true };
-  if (ov && isAbsolute11(ov) && existsSync17(ov)) {
+  if (ov && isAbsolute11(ov) && existsSync18(ov)) {
     const gitRoot = findInnermostCheckoutRoot(absPath, { ...baseOpts, storeOverride: null, requireStore: false });
     for (const er of [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].filter((r) => typeof r === "string" && r.trim() && isAbsolute11(r.trim()))) {
       if (isPathInside(absPath, er)) return preferInnermostCheckout(er, [absPath], baseOpts);
@@ -7541,17 +9827,17 @@ function findAdlcRoot(absPath, env = process.env) {
     if (gitRoot) return gitRoot;
     let cur = absPath;
     try {
-      if (!lstatSync17(absPath).isDirectory()) cur = dirname15(absPath);
+      if (!lstatSync17(absPath).isDirectory()) cur = dirname16(absPath);
     } catch {
-      cur = dirname15(absPath);
+      cur = dirname16(absPath);
     }
     const { root: fsRoot } = parse2(cur);
     const normHome = homeDir ? realpathOr3(resolve11(homeDir)) : null;
     while (true) {
       if (normHome && realpathOr3(cur) === normHome) break;
-      if (existsSync17(join21(cur, ".adlc"))) return cur;
+      if (existsSync18(join24(cur, ".adlc"))) return cur;
       if (cur === fsRoot) break;
-      cur = dirname15(cur);
+      cur = dirname16(cur);
     }
     return null;
   }
@@ -7571,10 +9857,10 @@ function anchorPath(rawPath, payload, env = null) {
   const ws = WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : []).find((s) => typeof s === "string" && s.trim()) ?? [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].find((s) => typeof s === "string" && s.trim());
   if (ws) {
     const absWs = isAbsolute11(ws) ? ws : resolve11(nonPluginCwd() ?? process.cwd(), ws);
-    if (typeof wd === "string" && wd.trim() && norm !== wd.trim().replace(/\\/g, "/")) return { abs: join21(isAbsolute11(wd.trim()) ? wd.trim() : resolve11(absWs, wd.trim()), norm), anchored: true };
-    return { abs: join21(absWs, norm), anchored: true };
+    if (typeof wd === "string" && wd.trim() && norm !== wd.trim().replace(/\\/g, "/")) return { abs: join24(isAbsolute11(wd.trim()) ? wd.trim() : resolve11(absWs, wd.trim()), norm), anchored: true };
+    return { abs: join24(absWs, norm), anchored: true };
   }
-  if (typeof wd === "string" && wd.trim() && isAbsolute11(wd.trim())) return { abs: norm === wd.trim().replace(/\\/g, "/") ? wd.trim() : join21(wd.trim(), norm), anchored: true };
+  if (typeof wd === "string" && wd.trim() && isAbsolute11(wd.trim())) return { abs: norm === wd.trim().replace(/\\/g, "/") ? wd.trim() : join24(wd.trim(), norm), anchored: true };
   return { abs: null, anchored: false };
 }
 function railPreconditions({ root = process.cwd(), env = process.env } = {}) {
@@ -7605,7 +9891,7 @@ function railPreconditions({ root = process.cwd(), env = process.env } = {}) {
     if (isAbsolute11(raw)) {
       const rel = relative9(root, raw);
       if (!rel.startsWith("..")) custom.push(rel, `${rel}/**`);
-    } else custom.push(join21(root, raw), `${join21(root, raw)}/**`);
+    } else custom.push(join24(root, raw), `${join24(root, raw)}/**`);
   }
   return { state: "active", rails: [...declared, ...TRUST_ROOT_RAILS, ...custom], activeId: active.id };
 }
@@ -7613,7 +9899,7 @@ function checkRail({ filePath, tool, toolArgs = null, root = process.cwd(), env 
   if (classifyTool(tool, toolArgs) === "readonly") return { decision: "allow", reason: `tool "${tool}" is read-only` };
   const pre = railPreconditions({ root, env });
   if (pre.state !== "active") return { decision: pre.state === "deny" ? "deny" : "allow", reason: pre.reason };
-  const abs = isAbsolute11(filePath) ? filePath : join21(root, filePath);
+  const abs = isAbsolute11(filePath) ? filePath : join24(root, filePath);
   const cands = /* @__PURE__ */ new Set([relative9(root, abs).replace(/\\/g, "/"), resolveRailPath(filePath, root), abs.replace(/\\/g, "/"), realpathOr3(filePath).replace(/\\/g, "/")]);
   const insens = isCaseInsensitiveFsFn(root);
   for (const p of cands) {
@@ -7685,7 +9971,7 @@ function resolveWorkspaceRoot(payload, env = process.env) {
   const upg = (c) => preferInnermostCheckout(c, dyn, { storeOverride, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true }) ?? c;
   const cands = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]), env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT, env === process.env ? nonPluginCwd() : null, env?.PWD, env?.INIT_CWD, ...wds.filter(isAbsolute11)].filter((s) => typeof s === "string" && s.trim());
   for (const c of cands) {
-    const f = findAdlcRoot(isAbsolute11(c.trim()) ? c.trim() : join21(baseCwd, c.trim()), env);
+    const f = findAdlcRoot(isAbsolute11(c.trim()) ? c.trim() : join24(baseCwd, c.trim()), env);
     if (f) return upg(f);
   }
   return null;
@@ -7928,7 +10214,7 @@ function onStop(payload, { env = process.env } = {}) {
   });
 }
 function printStatus(root = process.cwd(), env = process.env, payload = {}) {
-  const r = findAdlcRoot(isAbsolute11(root) ? root : join21(process.cwd(), root), env) ?? root;
+  const r = findAdlcRoot(isAbsolute11(root) ? root : join24(process.cwd(), root), env) ?? root;
   const a = resolveActiveTicketId2(r, env);
   const tr = createPersistentTracker(r, env);
   const sid = resolveSessionId({ payload, env });
@@ -7943,13 +10229,13 @@ Session Compacted: ${tr.isCompacted(sid)}
 Flail Status: ${fl.verdict.toUpperCase()}${fl.summary ? ` (${fl.summary})` : ""}`);
 }
 function printDoctor(root = process.cwd(), env = process.env) {
-  const r = findAdlcRoot(isAbsolute11(root) ? root : join21(process.cwd(), root), env) ?? root;
+  const r = findAdlcRoot(isAbsolute11(root) ? root : join24(process.cwd(), root), env) ?? root;
   console.log(`--- ADLC Gemini Doctor ---
 Node Version: ${process.version}
 Root Directory: ${r}
 ADLC Ticket Store Present: ${storeExists(r, env)}
 Active Ticket: ${resolveActiveTicketId2(r, env).id ?? "NONE"}
-CI Rail Guard Workflow: ${existsSync17(join21(r, ".github/workflows/adlc-rails-guard.yml")) ? "PRESENT" : "MISSING"}`);
+CI Rail Guard Workflow: ${existsSync18(join24(r, ".github/workflows/adlc-rails-guard.yml")) ? "PRESENT" : "MISSING"}`);
 }
 
 // packages/hook-engine/lib/protocol-adapters.mjs

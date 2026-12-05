@@ -1,6 +1,6 @@
 // GENERATED-RAILPATH SOURCE. Run `node scripts/ticket-readers/generate.mjs` after edits.
 //
-// railpath.mjs — symlink-aware rail-path canonicalization.
+// railpath.mjs — symlink-aware rail-path canonicalization and canonical rail matching.
 //
 // Maps a tool-supplied path to the forward-slash, root-relative path a write
 // would really land on. A symlink whose real target is a frozen rail must not
@@ -9,6 +9,7 @@
 
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, parse, relative } from 'node:path';
+import { globMatch } from './glob.mjs';
 
 // The kernel's own bound on symlink hops per lookup (Linux MAXSYMLINKS).
 const MAX_SYMLINK_HOPS = 40;
@@ -30,24 +31,22 @@ function readlinkOrNull(p) {
 }
 
 /**
- * Walk `segments` from the real directory `start` the way path lookup does:
- * left to right, expanding each symlink (including a dangling one) before the
- * next segment, so a `..` applies to the resolved prefix it follows. Once a
- * segment does not exist nothing below it can be a link, so the rest is
- * appended lexically. Returns null on a symlink loop (hop budget spent)
- * or a link that vanishes mid-walk.
+ * Walk `segments` from the real directory `start` in kernel order: left to right,
+ * expanding each symlink (including a dangling one) before the next segment, so
+ * a `..` applies to the resolved prefix it follows. Always calls `lstat` on every
+ * segment so `nonexistent/../symlink` still resolves `symlink` once `..` steps
+ * back into an existing directory. Returns null on a symlink loop or vanished link.
  */
 function walk(start, segments) {
   const queue = [...segments];
   let cur = start;
-  let exists = true;
   let hops = 0;
   while (queue.length > 0) {
     const seg = queue.shift();
     if (seg === '.') continue;
     if (seg === '..') { cur = join(cur, '..'); continue; }
     const next = join(cur, seg);
-    const st = exists ? lstatOrNull(next) : null;
+    const st = lstatOrNull(next);
     if (st?.isSymbolicLink()) {
       const target = ++hops > MAX_SYMLINK_HOPS ? null : readlinkOrNull(next);
       if (target === null) return null;
@@ -55,7 +54,6 @@ function walk(start, segments) {
       queue.unshift(...segmentsOf(target));
       continue;
     }
-    if (!st) exists = false;
     cur = next;
   }
   return cur;
@@ -74,4 +72,66 @@ export function resolveRailPath(filePath, root) {
   const final = walk(start, segmentsOf(filePath))
     ?? (isAbsolute(filePath) ? filePath : join(realRoot, filePath));
   return relative(realRoot, final).split('\\').join('/');
+}
+
+function normalizeRailInput(p) {
+  return String(p ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+}
+
+function isOutsideRootPath(rel) {
+  return rel === '..' || rel.startsWith('../') || isAbsolute(rel);
+}
+
+/**
+ * True if deleting or moving directory `targetPath` could destroy files matching `rail`.
+ * Call ONLY for directory-affecting operations (rm, rmdir, mv, unlink, delete/rename/move)
+ * — never for single-file edits/writes.
+ */
+export function isAncestorDirOfRail(targetPath, rail) {
+  const normRail = normalizeRailInput(rail);
+  const normDir = normalizeRailInput(targetPath);
+  if (!normRail) return false;
+  if (normDir === '' || normDir === '.') return true;
+  if (isOutsideRootPath(normDir)) return false;
+  if (normRail === normDir || normRail.startsWith(`${normDir}/`)) return true;
+  if (globMatch(normRail, normDir)) return true;
+
+  const railSegs = normRail.split('/');
+  const dirSegs = normDir.split('/');
+  if (dirSegs.length < railSegs.length) {
+    const prefix = railSegs.slice(0, dirSegs.length).join('/');
+    if (globMatch(prefix, normDir)) return true;
+  }
+
+  const ddIdx = normRail.indexOf('**');
+  if (ddIdx !== -1 && globMatch(normRail.slice(0, ddIdx + 2), normDir)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Canonical rail matcher.
+ * - `checkAncestorDir: false` (default, for file edits/writes/patches): direct
+ *   glob match only, so `**` rails never over-block ordinary sibling files.
+ * - `checkAncestorDir: true` (for directory delete/move/rename): direct match
+ *   or `isAncestorDirOfRail(targetPath, rail)`.
+ */
+export function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {}) {
+  const normRail = normalizeRailInput(rail);
+  const normTarget = normalizeRailInput(targetPath);
+  if (!normRail) return false;
+  if (isOutsideRootPath(normTarget)) return false;
+  if (
+    normTarget !== '' &&
+    normTarget !== '.' &&
+    (normTarget === normRail || globMatch(normRail, normTarget))
+  ) {
+    return true;
+  }
+  if (checkAncestorDir) {
+    return isAncestorDirOfRail(normTarget, normRail);
+  }
+  return false;
 }

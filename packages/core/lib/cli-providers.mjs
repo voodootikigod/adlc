@@ -6,18 +6,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { DEFAULT_ANTHROPIC_MODELS, DEFAULT_OPENAI_MODELS } from './model-defaults.mjs';
 
-export const CLAUDE_CLI_MODELS = Object.freeze({
-  cheap: 'claude-haiku-4-5',
-  mid: 'claude-sonnet-4-6',
-  frontier: 'claude-opus-4-7',
-});
+export const CLAUDE_CLI_MODELS = DEFAULT_ANTHROPIC_MODELS;
 
-export const CODEX_CLI_MODELS = Object.freeze({
-  cheap: 'gpt-5-mini',
-  mid: 'gpt-5.1',
-  frontier: 'gpt-5.1',
-});
+export const CODEX_CLI_MODELS = DEFAULT_OPENAI_MODELS;
 
 export function normalizeCliAnthropicUsage(u) {
   if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
@@ -31,7 +24,14 @@ export function normalizeCliAnthropicUsage(u) {
 export function sanitizeProviderEnv(envSource = process.env) {
   const env = {};
   for (const [k, v] of Object.entries(envSource ?? {})) {
-    if (k === 'ADLC_MANIFEST_KEY' || k === 'ADLC_MANIFEST_PRIVATE_KEY' || k.startsWith('ADLC_ADMIN_')) continue;
+    if (
+      k === 'ADLC_MANIFEST_KEY' ||
+      k === 'ADLC_MANIFEST_PRIVATE_KEY' ||
+      k === 'ADLC_SIGNING_KEY' ||
+      k.startsWith('ADLC_ADMIN_')
+    ) {
+      continue;
+    }
     env[k] = v;
   }
   if (!env.HOME && process.env.HOME) env.HOME = process.env.HOME;

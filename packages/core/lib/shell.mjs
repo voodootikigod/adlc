@@ -1,26 +1,15 @@
 // GENERATED-SHELL SOURCE.
 // shell.mjs — shell-command classification for in-session rail gating.
 //
-// CANONICAL copy of the shell parser first built in
-// plugins/adlc-codex/hooks/adlc-rails-guard.mjs (which keeps a verbatim inline
-// copy because a Codex hook script cannot resolve npm packages at runtime —
-// KEEP IN SYNC). Plugins that CAN import ESM (adlc-opencode, future ports)
-// must import from here instead of forking a third copy; pi's weaker inline
-// parser (plugins/adlc-pi/index.ts) predates this module.
-//
-// This is a REGEX classifier, not a shell grammar: it errs toward classifying
-// a command as mutating/opaque (fail closed) and only treats a command as
-// read-only when it positively matches a known-safe prefix. Callers implement
-// the enforcement ladder; see classifyShellCommand for the one-call summary.
+// Canonical shell classifier consumed by @adlc/hook-engine and bundled into
+// standalone plugin hooks via scripts/build-hooks.mjs. Errs toward classifying
+// commands as mutating/opaque (fail closed) and only treats a command as
+// read-only when every segment positively matches a known-safe prefix with no
+// expansion, cwd change, write option, process substitution, or quote error.
 
-/**
- * Collect target paths from an OpenAI-style apply_patch envelope body
- * ("*** Add File: x", "*** Update File: y", …). Lets a rail gate treat
- * apply_patch as PATH-TRANSPARENT instead of blanket-denying it — critical on
- * hosts where apply_patch is the ONLY file mutator for GPT-5-class models
- * (OpenCode registry gating). Same verbatim-copy contract as the shell
- * classifiers: the codex hook keeps an inline copy.
- */
+import { extractRedirectTargets, scanShellStructure, tokenizeShellWords } from './shell-lexer.mjs';
+import { analyzeSedSegment, unwrapCommandPrefix } from './shell-sed.mjs';
+
 export function collectPatchPaths(text, out) {
   for (const line of String(text ?? '').split(/\r?\n/)) {
     for (const prefix of ['*** Add File: ', '*** Update File: ', '*** Delete File: ', '*** Move to: ']) {
@@ -32,15 +21,8 @@ export function collectPatchPaths(text, out) {
   }
 }
 
-/** Escape-aware tokenization (double-quoted, single-quoted, bare tokens). */
 export function shellTokens(text) {
-  const tokens = [];
-  const pattern = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|([^\s;&|<>]+)/g;
-  let match;
-  while ((match = pattern.exec(text)) !== null) {
-    tokens.push(match[1] ?? match[2] ?? match[3]);
-  }
-  return tokens;
+  return tokenizeShellWords(text, { keepEmpty: false });
 }
 
 export function looksPathLike(value) {
@@ -63,64 +45,105 @@ export function keyValuePath(value) {
   return looksPathLike(path) ? path : null;
 }
 
-/**
- * Does the command contain an UNQUOTED file-writing redirect — `>`/`>>`,
- * optionally fd-prefixed (`2>`) — regardless of whitespace before the operator?
- * Quote- and escape-aware: a `>` inside quotes (`grep '>' f`) or escaped
- * (`cat a\>b`) is not a redirect, and fd-duplication (`2>&1`, `>&2`) is not a
- * file write. This closes the `cat a>b` (no space before `>`) rail-enforcement
- * bypass that shellHasMutation's whitespace-anchored redirect regex missed —
- * such a command was misclassified "positively read-only" and its target never
- * checked against the rails. KEEP IN SYNC across the inline hook copies.
- */
 export function hasUnquotedFileRedirect(text) {
-  const s = String(text ?? '');
-  let quote = null;
-  for (let i = 0; i < s.length; i += 1) {
-    const c = s[i];
-    if (quote === null && c === '\\') { i += 1; continue; }
-    if (quote === null && (c === "'" || c === '"')) { quote = c; continue; }
-    if (quote !== null) {
-      if (quote === '"' && c === '\\') { i += 1; continue; }
-      if (c === quote) quote = null;
-      continue;
-    }
-    if (c === '>') {
-      let j = s[i + 1] === '>' ? i + 2 : i + 1;
-      while (s[j] === ' ' || s[j] === '\t') j += 1;
-      if (s[j] !== undefined && s[j] !== '&') return true;
-    }
-  }
-  return false;
+  return scanShellStructure(text).hasFileRedirect;
 }
 
-/** Does the command contain a recognized file-mutation form? */
+export function shellHasProcessSubstitution(text) {
+  return scanShellStructure(text).hasProcessSubstitution;
+}
+
+const MUTATING_VERBS = new Set([
+  'tee', 'touch', 'rm', 'mv', 'cp', 'install', 'dd', 'truncate', 'rsync',
+  'chmod', 'chown', 'ln', 'mkdir', 'mktemp', 'shred', 'patch', 'tar', 'unzip',
+  'rmdir', 'unlink',
+]);
+const GIT_MUTATING_SUBCOMMANDS = new Set([
+  'apply', 'am', 'checkout', 'restore', 'reset', 'clean', 'merge', 'rebase',
+  'cherry-pick', 'stash', 'commit',
+]);
+const GIT_VALUE_GLOBAL_FLAGS = new Set([
+  '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix',
+  '--config-env', '--exec-path',
+]);
+const FIND_MUTATING_FLAGS = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir']);
+const SHELL_BIN_VERBS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
+const DANGEROUS_ENV_VARS = new Set([
+  'GIT_EXTERNAL_DIFF', 'NODE_OPTIONS', 'BASH_ENV', 'ENV',
+  'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES',
+]);
+const MUTATING_BRANCH_FLAGS = new Set([
+  '-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy',
+  '-f', '--force', '-u', '--set-upstream-to', '--unset-upstream', '--edit-description',
+]);
+const READONLY_BRANCH_FLAGS = new Set([
+  '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose',
+  '--show-current', '--color', '--no-color',
+]);
+const LISTING_BRANCH_FLAGS = new Set([
+  '-l', '--list', '--contains', '--no-contains', '--merged', '--no-merged',
+]);
+const NODE_TEST_SAFE_BOOL_FLAGS = new Set([
+  '--test', '--test-only', '--test-force-exit', '--experimental-test-coverage',
+  '--no-warnings', '--enable-source-maps',
+]);
+const NODE_TEST_SAFE_VALUE_FLAGS = new Set([
+  '--test-name-pattern', '--test-skip-pattern', '--test-concurrency',
+  '--test-timeout', '--test-shard',
+]);
+const SAFE_TEST_REPORTERS = new Set(['spec', 'tap', 'dot', 'junit', 'lcov']);
+const SAFE_TEST_TARGET_RE = /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$/i;
+const READ_ONLY_PREFIX = /^(?:git\s+(?:status|diff|show|log|rev-parse|ls-files)\b|pwd\b|ls\b|rg\b|grep\b|cat\b|sed\s+-n\b|head\b|tail\b|wc\b|nl\b|node\s+--check\b|npm\s+(?:test|run\s+test)\b|adlc\s+(?:hollow-test|rails-guard|flail-detector|preflight|run\s+p[34])\b)/;
+const WRITE_OPTION_WORD_RE = /^--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)(?:=(.+)|$)/;
+
+function gitSubcommand(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (tok === '--') return '';
+    if (GIT_VALUE_GLOBAL_FLAGS.has(tok)) { i += 1; continue; }
+    if (tok.startsWith('-')) continue;
+    return tok;
+  }
+  return '';
+}
+
+function segmentUnwraps(text, scan) {
+  const segs = scan.segments ?? [String(text ?? '')];
+  const out = [];
+  for (const seg of segs) {
+    const words = tokenizeShellWords(seg, { keepEmpty: true });
+    if (words.length > 0) out.push(unwrapCommandPrefix(words));
+  }
+  return out;
+}
+
+function hasFlagOrPrefix(args, flag) {
+  return args.some((a) => a === flag || a.startsWith(`${flag}=`));
+}
+
 export function shellHasMutation(text) {
-  return (
-    /(^|[\s;&|])(?:>>?|[0-9]>>?|[0-9]>)\s*\S+/.test(text) ||
-    hasUnquotedFileRedirect(text) ||
-    /\b(?:tee|touch|rm|mv|cp|install|dd|truncate|rsync|chmod|chown|ln|mkdir|mktemp|shred)\b/.test(text) ||
-    /\bcurl\b[^;&|]*(?:\s-[oO]\b|\s--output\b|\s--remote-name\b)/.test(text) ||
-    /\bwget\b[^;&|]*(?:\s-O\b|\s--output-document\b)/.test(text) ||
-    /\bgit\s+(?:apply|am|checkout|restore|reset|clean|merge|rebase|cherry-pick|stash|commit)\b/.test(text) ||
-    /\b(?:patch|tar|unzip)\b/.test(text) ||
-    /\bfind\b[^;&|]*(?:-delete|-exec(?:dir)?\b|-ok(?:dir)?\b)/.test(text) ||
-    /\b(?:sed|perl)\s+[^;&|]*-(?:i|p?i)\b/.test(text) ||
-    // GNU sed's `w` command accepts the filename with no space (verified
-    // against the real binary). `\s*` deliberately over-matches some ordinary
-    // substitution text in exchange — this classifier already errs toward
-    // "mutating" on ambiguity. The boundary before `w` accepts a digit too
-    // (`(?<=[0-9])`, not just `\b`): a line-address write (`1w file`, `1,5w
-    // file` — real sed syntax, verified against the real binary) has a DIGIT
-    // immediately before `w`, and digits are word characters, so plain `\b`
-    // never fires there. Every other address form (`$w`, `/re/w`, `!w`) is
-    // already a non-word character before `w`, where `\b` already matches.
-    /\bsed\b[^;&|]*(?:"[^"\n]*(?:\b|(?<=[0-9]))w\s*\S+[^"\n]*"|'[^'\n]*(?:\b|(?<=[0-9]))w\s*\S+[^'\n]*')/.test(text) ||
-    /\bawk\b[^;&|]*(?:\s-i(?:\s|=)|\s--in-place\b)/.test(text) ||
-    /\b(?:node|python3?|ruby)\b[^;&|]*(?:writeFile|appendFile|rmSync|renameSync|copyFile|truncateSync|mkdirSync|write_text|write_bytes)/.test(text) ||
-    /\bopen\s*\([^)]*,\s*['"][^'"]*[wax+][^'"]*['"]/.test(text) ||
-    /\bFile\.(?:write|open)\b/.test(text)
-  );
+  const s = String(text ?? '');
+  const scan = scanShellStructure(s);
+  if (scan.hasFileRedirect) return true;
+  if (
+    /\b(?:node|python3?|ruby)\b[^;&|]*(?:writeFile|appendFile|rmSync|renameSync|copyFile|truncateSync|mkdirSync|write_text|write_bytes)/.test(s) ||
+    /\bopen\s*\([^)]*,\s*['"][^'"]*[wax+][^'"]*['"]/.test(s) ||
+    /\bFile\.(?:write|open)\b/.test(s)
+  ) {
+    return true;
+  }
+  for (const u of segmentUnwraps(s, scan)) {
+    if (MUTATING_VERBS.has(u.verb)) return true;
+    if (u.verb === 'sed' && analyzeSedSegment(u.args).mutating) return true;
+    if (u.verb === 'perl' && (u.args.some((a) => /^-[a-zA-Z]*i/.test(a)) || hasFlagOrPrefix(u.args, '--in-place'))) return true;
+    if ((u.verb === 'awk' || u.verb === 'gawk' || u.verb === 'mawk') && (u.args.some((a) => a.startsWith('-i')) || hasFlagOrPrefix(u.args, '--in-place'))) return true;
+    if (u.verb === 'curl' && (u.args.some((a) => /^-[a-zA-Z]*[oO]/.test(a)) || hasFlagOrPrefix(u.args, '--output') || hasFlagOrPrefix(u.args, '--remote-name'))) return true;
+    if (u.verb === 'wget' && (u.args.some((a) => a.startsWith('-O')) || hasFlagOrPrefix(u.args, '--output-document'))) return true;
+    if (u.verb === 'find' && u.args.some((a) => FIND_MUTATING_FLAGS.has(a))) return true;
+    if (u.verb === 'git' && GIT_MUTATING_SUBCOMMANDS.has(gitSubcommand(u.args))) return true;
+    if (u.verb === 'npm' && u.args[0] === 'install') return true;
+  }
+  return false;
 }
 
 const SINGLE_LITERAL_INTERPRETER_WRITES = [
@@ -140,264 +163,194 @@ function singleLiteralInterpreterWriteTarget(text) {
   return null;
 }
 
-/** Mutating via a command whose write targets can't be read off the command line. */
 export function shellHasOpaqueMutation(text) {
   const cmd = String(text ?? '');
+  const scan = scanShellStructure(cmd);
+  if (scan.hasProcessSubstitution) return true;
   const hasSingleLiteralWrite = singleLiteralInterpreterWriteTarget(cmd) !== null;
-  return (
-    /\bgit\s+(?:apply|am|checkout|restore|reset|clean|merge|rebase|cherry-pick|stash|commit)\b/.test(cmd) ||
-    /\b(?:patch|tar|unzip)\b/.test(cmd) ||
-    /\b(?:sh|bash|dash|zsh|ksh)\b[^;&|]*\s-[a-zA-Z]*c\b/.test(cmd) ||
-    /(?:^|[;&|()\n]\s*)(?:eval|exec|source)\s+\S+/.test(cmd) ||
-    /(?:^|[;&|()\n]\s*)\.\s+\S+/.test(cmd) ||
-    /\bnode\b[^;&|]*\s(?:-r|--require|--import|--loader)(?:=|\s|$)/.test(cmd) ||
-    /\bperl\b[^;&|]*\s-[a-zA-Z]*[ei]\b/.test(cmd) ||
-    /\blua\b[^;&|]*\s-e\b/.test(cmd) ||
-    /\bphp\b[^;&|]*\s-r\b/.test(cmd) ||
-    /\bdeno\s+eval\b/.test(cmd) ||
-    /\bbun\b[^;&|]*\s-e\b/.test(cmd) ||
+  if (
+    /\b(?:sh|bash|dash|zsh|ksh)\b[^;&|]*\s-[a-zA-Z]*c(?:\s|$)/.test(cmd) ||
+    /(?:^|[;&|()\n]\s*)(?:eval|exec|source|\.)\s+\S+/.test(cmd) ||
+    /\bnode\b[^;&|]*\s(?:-r|--require|--import|--loader|--experimental-loader|--test-global-setup)(?:=|\s|$)/.test(cmd) ||
     (!hasSingleLiteralWrite && (
-      /\bnode\b[^;&|]*\s(?:-[ep]|--eval|--print)(?:=|\s|$)/.test(cmd) ||
-      /\bpython3?\b[^;&|]*\s-c\b/.test(cmd) ||
-      /\bruby\b[^;&|]*\s-e\b/.test(cmd)
+      /\bnode\b[^;&|]*\s(?:-[a-zA-Z]*[ep]|--eval|--print)(?:=|\s|$)/.test(cmd) ||
+      /\bpython3?\b[^;&|]*\s-[a-zA-Z]*c(?:\s|$)/.test(cmd) ||
+      /\bruby\b[^;&|]*\s-[a-zA-Z]*e(?:\s|$)/.test(cmd)
     ))
-  );
-}
-
-/**
- * Split a shell payload on UNQUOTED separators (`;` `&` `|` `&&` `||` newline).
- *
- * Splitting with a plain regex ignores quoting, so a read-only command carrying
- * a quoted separator was shredded into fragments that could not match the
- * allowlist (issue #216):
- *
- *   rg -n '"(prepack|prepare|postpack)"' package.json
- *     -> ["rg -n '\"(prepack", "prepare", "postpack)\"' package.json"]
- *
- * `rg` IS allowlisted; the parse defeated the allowlist before it was consulted.
- *
- * Returns `null` when the payload cannot be parsed confidently (an unterminated
- * quote), so the caller can FAIL CLOSED. That direction matters: the allowlist
- * only inspects each segment's PREFIX, so a separator we fail to split on is
- * fail-open — `cat x | rm -rf rail` left unsplit still starts with `cat`.
- * Missing a real separator is the dangerous error, never the reverse.
- */
-function splitOnUnquotedSeparators(text) {
-  const segments = [];
-  let current = '';
-  let quote = null;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i];
-    if (quote === null && c === '\\') {
-      current += c + (text[i + 1] ?? '');
-      i += 1;
-      continue;
-    }
-    if (quote === null && (c === "'" || c === '"')) {
-      quote = c;
-      current += c;
-      continue;
-    }
-    if (quote !== null) {
-      // Inside double quotes a backslash still escapes; inside single quotes
-      // everything is literal, so only consume an escape for the former.
-      if (quote === '"' && c === '\\') {
-        current += c + (text[i + 1] ?? '');
-        i += 1;
-        continue;
-      }
-      if (c === quote) quote = null;
-      current += c;
-      continue;
-    }
-    if ((c === '&' && text[i + 1] === '&') || (c === '|' && text[i + 1] === '|')) {
-      segments.push(current);
-      current = '';
-      i += 1;
-      continue;
-    }
-    if (c === ';' || c === '&' || c === '|' || c === '\n') {
-      segments.push(current);
-      current = '';
-      continue;
-    }
-    current += c;
+  ) {
+    return true;
   }
-  if (quote !== null) return null; // unterminated quote — refuse to guess
-  segments.push(current);
-  return segments;
+  for (const u of segmentUnwraps(cmd, scan)) {
+    if (u.opaque) return true;
+    if (u.verb === 'git' && GIT_MUTATING_SUBCOMMANDS.has(gitSubcommand(u.args))) return true;
+    if (u.verb === 'patch' || u.verb === 'tar' || u.verb === 'unzip') return true;
+    if (u.verb === 'sed' && analyzeSedSegment(u.args).opaque) return true;
+    if (u.verb === 'rg' && (hasFlagOrPrefix(u.args, '--pre') || hasFlagOrPrefix(u.args, '--pre-glob'))) return true;
+    if (SHELL_BIN_VERBS.has(u.verb) && u.args.some((a) => /^-[a-zA-Z]*c/.test(a))) return true;
+    if ((u.verb === 'eval' || u.verb === 'exec' || u.verb === 'source' || u.verb === '.') && u.args.length > 0) return true;
+    if (u.verb === 'node') {
+      if (u.args.some((a) => /^-[a-zA-Z]*r/.test(a) || /^--(?:require|import|loader|experimental-loader|test-global-setup)(?:=|$)/.test(a))) return true;
+      if (!hasSingleLiteralWrite && u.args.some((a) => /^-[a-zA-Z]*[ep]/.test(a) || /^--(?:eval|print)(?:=|$)/.test(a))) return true;
+    }
+    if (u.verb === 'perl' && (u.args.some((a) => /^-[a-zA-Z]*[ei]/.test(a)) || hasFlagOrPrefix(u.args, '--in-place'))) return true;
+    if (u.verb === 'lua' && u.args.some((a) => /^-[a-zA-Z]*e/.test(a))) return true;
+    if (u.verb === 'php' && u.args.some((a) => /^-[a-zA-Z]*r/.test(a))) return true;
+    if (u.verb === 'deno' && u.args[0] === 'eval') return true;
+    if (u.verb === 'bun' && u.args.some((a) => /^-[a-zA-Z]*e/.test(a))) return true;
+    if (!hasSingleLiteralWrite && (u.verb === 'python' || u.verb === 'python3') && u.args.some((a) => /^-[a-zA-Z]*c/.test(a))) return true;
+    if (!hasSingleLiteralWrite && u.verb === 'ruby' && u.args.some((a) => /^-[a-zA-Z]*e/.test(a))) return true;
+  }
+  return false;
 }
-
-const MUTATING_BRANCH_FLAGS = new Set([
-  '-d', '-D', '--delete',
-  '-m', '-M', '--move',
-  '-c', '-C', '--copy',
-  '-f', '--force',
-  '-u', '--set-upstream-to', '--unset-upstream',
-  '--edit-description',
-]);
-
-const READONLY_BRANCH_FLAGS = new Set([
-  '-a', '--all',
-  '-r', '--remotes',
-  '-v', '-vv', '--verbose',
-  '--show-current',
-  '--color', '--no-color',
-]);
-
-const LISTING_BRANCH_FLAGS = new Set([
-  '-l', '--list',
-  '--contains', '--no-contains',
-  '--merged', '--no-merged',
-]);
 
 function isReadOnlyGitBranch(segment) {
-  const tokens = shellTokens(segment);
+  if (!/^git\s+branch(?:\s|$)/.test(segment)) return false;
+  const tokens = tokenizeShellWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'git' || tokens[1] !== 'branch') return false;
   const args = tokens.slice(2);
-  if (args.some((token) => MUTATING_BRANCH_FLAGS.has(token) || token.startsWith('--set-upstream-to='))) {
-    return false;
-  }
-  const everyReadOnly = args.every((token) => READONLY_BRANCH_FLAGS.has(token) || READONLY_BRANCH_FLAGS.has(token.split('=')[0]));
-  const hasListing = args.some((token) => LISTING_BRANCH_FLAGS.has(token) || LISTING_BRANCH_FLAGS.has(token.split('=')[0]));
+  if (args.some((t) => MUTATING_BRANCH_FLAGS.has(t) || t.startsWith('--set-upstream-to='))) return false;
+  const everyReadOnly = args.every((t) => READONLY_BRANCH_FLAGS.has(t) || READONLY_BRANCH_FLAGS.has(t.split('=')[0]));
+  const hasListing = args.some((t) => LISTING_BRANCH_FLAGS.has(t) || LISTING_BRANCH_FLAGS.has(t.split('=')[0]));
   return everyReadOnly || hasListing;
 }
 
-const NODE_TEST_VALUE_FLAGS = new Set([
-  '--test-reporter',
-  '--test-reporter-destination',
-  '--test-name-pattern',
-  '--test-skip-pattern',
-  '--test-concurrency',
-  '--test-timeout',
-  '--test-shard',
-]);
-
-const NODE_TEST_FORBIDDEN_FLAGS = /^(?:-[epr]|--(?:eval|print|require|import|loader|experimental-loader))(?:=|$)/;
-const SAFE_TEST_TARGET_RE = /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$/i;
-
 function isReadOnlyNodeTest(segment) {
-  const tokens = shellTokens(segment);
+  if (!/^node\s+--test(?:\s|$)/.test(segment)) return false;
+  const tokens = tokenizeShellWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'node' || tokens[1] !== '--test') return false;
   const rest = tokens.slice(2);
   for (let i = 0; i < rest.length; i += 1) {
     const tok = rest[i];
-    if (NODE_TEST_FORBIDDEN_FLAGS.test(tok)) return false;
-    if (NODE_TEST_VALUE_FLAGS.has(tok)) {
-      i += 1;
-      continue;
+    if (tok.startsWith('-')) {
+      const eqIdx = tok.indexOf('=');
+      const flag = eqIdx === -1 ? tok : tok.slice(0, eqIdx);
+      const inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
+      if (NODE_TEST_SAFE_BOOL_FLAGS.has(flag)) {
+        if (inlineVal !== null) return false;
+        continue;
+      }
+      if (flag === '--test-reporter') {
+        const val = inlineVal !== null ? inlineVal : rest[++i];
+        if (!val || !SAFE_TEST_REPORTERS.has(val)) return false;
+        continue;
+      }
+      // `--test-reporter-destination` is always flagged by `shellHasWriteOption`, so
+      // `classifyShellCommand` returns `readOnly: false, writeOption: true` while callers
+      // checking `shellIsPositivelyReadOnly && shellHasWriteOption` emit the output-option error.
+      if (flag === '--test-reporter-destination') {
+        const val = inlineVal !== null ? inlineVal : rest[++i];
+        if (!val) return false;
+        continue;
+      }
+      if (NODE_TEST_SAFE_VALUE_FLAGS.has(flag)) {
+        const val = inlineVal !== null ? inlineVal : rest[++i];
+        if (val === undefined || val === '') return false;
+        continue;
+      }
+      return false;
     }
-    if (tok.startsWith('-')) continue;
-    if (!SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, '/'))) return false;
+    const norm = tok.replace(/\\/g, '/');
+    if (norm.split('/').includes('..') || !SAFE_TEST_TARGET_RE.test(norm)) return false;
   }
   return true;
 }
 
-/**
- * Positively read-only only if EVERY command segment is individually a known
- * read-only command (empty string counts). Splitting on separators is
- * load-bearing: a read-only prefix must not shadow a later mutator — e.g.
- * `git status && curl -o rail` is NOT read-only. The split is quote-aware, so a
- * separator INSIDE a quoted argument is not mistaken for a command boundary.
- */
 export function shellIsPositivelyReadOnly(text) {
   const normalized = String(text ?? '').trim();
   if (normalized === '') return true;
-  const readOnlyPrefix = /^(?:git\s+(?:status|diff|show|log|rev-parse|ls-files)\b|pwd\b|ls\b|rg\b|grep\b|cat\b|sed\s+-n\b|head\b|tail\b|wc\b|nl\b|node\s+--check\b|npm\s+(?:test|run\s+test)\b|adlc\s+(?:hollow-test|rails-guard|flail-detector|preflight|run\s+p[34])\b)/;
-  // `adlc flail-detector --record` and `adlc rails-guard --record` append a
-  // signed entry to the manifest ledger (#626). Reject any `--record` token
-  // on an `adlc` segment so a ledger write is never classified read-only.
-  const adlcRecordOption = /^adlc\s+.*(?:^|[\s"'])--record(?:$|=[\s\S]*|[\s"'])/;
-  const segments = splitOnUnquotedSeparators(normalized);
-  if (segments === null) return false; // unparseable → not positively read-only
-  return segments
+  const scan = scanShellStructure(normalized);
+  if (scan.unterminated || scan.segments === null || scan.hasProcessSubstitution || scan.hasExpansion || scan.hasFileRedirect) {
+    return false;
+  }
+  if (shellHasMutation(normalized) || shellHasOpaqueMutation(normalized) || shellChangesCwd(normalized)) {
+    return false;
+  }
+  return scan.segments
     .map((s) => s.trim())
     .filter((s) => s !== '')
     .every((segment) => {
-      if (/(?:^|[;&|()\s])GIT_EXTERNAL_DIFF=/.test(segment)) return false;
-      if (/^git\s+.*(?:^|[\s"'])--(?:ext-diff|textconv)(?:$|[\s"'])/.test(segment)) return false;
-      if (adlcRecordOption.test(segment)) return false;
-      return isReadOnlyGitBranch(segment) || isReadOnlyNodeTest(segment) || readOnlyPrefix.test(segment);
+      if (/(?:^|[;&|()\s])(?:GIT_EXTERNAL_DIFF|NODE_OPTIONS|BASH_ENV|ENV)=/.test(segment)) return false;
+      const words = tokenizeShellWords(segment, { keepEmpty: true });
+      const u = unwrapCommandPrefix(words);
+      if (u.envAssignments.some((name) => DANGEROUS_ENV_VARS.has(name))) return false;
+      if (words[0] === 'git' && words.some((w) => w === '--ext-diff' || w === '--textconv')) return false;
+      if (words[0] === 'adlc' && hasFlagOrPrefix(words, '--record')) return false;
+      if (words[0] === 'rg' && (hasFlagOrPrefix(words, '--pre') || hasFlagOrPrefix(words, '--pre-glob'))) return false;
+      return isReadOnlyGitBranch(segment) || isReadOnlyNodeTest(segment) || READ_ONLY_PREFIX.test(segment);
     });
 }
 
-/** A nominally read-only command smuggling a write via an output option. */
 export function shellHasWriteOption(text) {
-  // The boundary before `--` also accepts a quote character, not only
-  // whitespace — a quoted option (`git diff "--output=x"`) was reading as
-  // read-only. An optional quote is also accepted AFTER the option name,
-  // before the `=`/whitespace: a flag quoted alone with its value as a
-  // separate argument (`git diff "--output" file` — identical to unquoted
-  // `git diff --output file` once the shell strips the quotes) closes the
-  // option's own quote right where `=`/whitespace was assumed to be.
-  return /(?:^|[\s"'])--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)['"]?(?:=|\s+)\S+/.test(text);
+  const s = String(text ?? '');
+  if (/(?:^|[\s"'])--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)['"]?(?:=|\s+)\S+/.test(s)) {
+    return true;
+  }
+  const words = tokenizeShellWords(s, { keepEmpty: false });
+  for (let i = 0; i < words.length; i += 1) {
+    const m = WRITE_OPTION_WORD_RE.exec(words[i]);
+    if (!m) continue;
+    if ((m[1] !== undefined && m[1].length > 0) || (m[1] === undefined && words[i + 1]?.length > 0)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function shellChangesCwd(text) {
-  return /(^|[\s;&|()])(?:cd|pushd|popd)\b/.test(text);
+  const s = String(text ?? '');
+  if (/(^|[\s;&|()])(?:cd|pushd|popd)\b/.test(s)) return true;
+  for (const u of segmentUnwraps(s, scanShellStructure(s))) {
+    if (u.changesCwd || u.verb === 'cd' || u.verb === 'pushd' || u.verb === 'popd') return true;
+  }
+  return false;
 }
 
 export function shellHasExpansion(text) {
-  return /(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\(|`|[*?]|\[[^\]\n]+\])/.test(text);
+  return scanShellStructure(text).hasExpansion;
 }
 
-/** Collect literal path candidates (redirect targets, quoted paths, sed w-files, tokens). */
 export function collectShellPaths(text, out) {
-  const interpTarget = singleLiteralInterpreterWriteTarget(text);
+  const s = String(text ?? '');
+  const interpTarget = singleLiteralInterpreterWriteTarget(s);
   if (interpTarget) out.add(interpTarget);
-
-  const redirectPattern = /(?:[0-9])?>>?\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>]+))/g;
-  let redirect;
-  while ((redirect = redirectPattern.exec(text)) !== null) {
-    out.add(redirect[1] ?? redirect[2] ?? redirect[3]);
+  for (const target of extractRedirectTargets(s)) out.add(target);
+  for (const u of segmentUnwraps(s, scanShellStructure(s))) {
+    if (u.verb === 'sed') {
+      for (const target of analyzeSedSegment(u.args).writeTargets) {
+        if (looksPathLike(target) || looksBarePathLike(target)) out.add(target);
+      }
+    }
   }
-
   const quotedPathPattern = /["'`]([^"'`\n]*[/\\][^"'`\n]*)["'`]/g;
   let quoted;
-  while ((quoted = quotedPathPattern.exec(text)) !== null) {
-    const value = quoted[1];
-    if (looksPathLike(value)) out.add(value);
+  while ((quoted = quotedPathPattern.exec(s)) !== null) {
+    if (looksPathLike(quoted[1])) out.add(quoted[1]);
   }
-
-  const sedWritePattern = /\bsed\b[^;&|]*(?:"[^"\n]*(?:\b|(?<=[0-9]))w\s*([A-Za-z0-9_./@+-]+)[^"\n]*"|'[^'\n]*(?:\b|(?<=[0-9]))w\s*([A-Za-z0-9_./@+-]+)[^'\n]*')/g;
-  let sedWrite;
-  while ((sedWrite = sedWritePattern.exec(text)) !== null) {
-    const value = sedWrite[1] ?? sedWrite[2];
-    if (value && looksPathLike(value)) out.add(value);
-  }
-
-  for (const token of shellTokens(text)) {
+  for (const token of shellTokens(s)) {
     const path = keyValuePath(token);
     if (path) out.add(path);
-    else if (looksPathLike(token)) out.add(token);
-    else if (looksBarePathLike(token)) out.add(token);
+    else if (looksPathLike(token) || looksBarePathLike(token)) out.add(token);
   }
 }
 
-/**
- * One-call classification a caller's enforcement ladder consumes.
- * Mirrors the codex driver ladder (adlc-rails-guard.mjs:365-403):
- *   readOnly && writeOption            → deny (output-option smuggle)
- *   readOnly                           → allow
- *   !mutating                          → deny (neither read-only nor transparent mutation)
- *   opaque                             → deny (targets unreadable)
- *   changesCwd || expands              → deny (path resolution unverifiable)
- *   paths.length === 0                 → deny (mutation with no literal targets)
- *   else                               → check paths against rails
- */
 export function classifyShellCommand(text) {
   const command = String(text ?? '');
-  const readOnly = shellIsPositivelyReadOnly(command);
+  const scan = scanShellStructure(command);
   const mutating = shellHasMutation(command);
+  const opaque = shellHasOpaqueMutation(command);
+  const changesCwd = shellChangesCwd(command);
+  const expands = scan.hasExpansion;
+  const writeOption = shellHasWriteOption(command);
+  const readOnly =
+    shellIsPositivelyReadOnly(command) &&
+    !mutating &&
+    !opaque &&
+    !expands &&
+    !changesCwd &&
+    !writeOption &&
+    !scan.hasProcessSubstitution &&
+    !scan.unterminated;
   const paths = new Set();
   if (mutating) collectShellPaths(command, paths);
-  return {
-    readOnly: readOnly && !mutating,
-    mutating,
-    opaque: shellHasOpaqueMutation(command),
-    changesCwd: shellChangesCwd(command),
-    expands: shellHasExpansion(command),
-    writeOption: shellHasWriteOption(command),
-    paths: [...paths],
-  };
+  return { readOnly, mutating, opaque, changesCwd, expands, writeOption, paths: [...paths] };
 }

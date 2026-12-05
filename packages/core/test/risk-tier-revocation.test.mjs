@@ -1,0 +1,160 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { decideAdversarialReviewNotice } from '../lib/risk-tier.mjs';
+
+const GATED = ['src/auth/login.mjs'];
+
+test('revocation after approval revokes satisfaction until a distinct non-empty revision explicitly approves', () => {
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'rev-1' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'rev-1' } },
+      ],
+    }).needed,
+    true,
+  );
+
+  // Unversioned approval after unversioned revocation stays revoked
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve' } },
+      ],
+    }).needed,
+    true,
+  );
+
+  // Same-revision approval after revocation stays revoked
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'rev-1' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'rev-1' } },
+      ],
+    }).needed,
+    true,
+  );
+
+  // Legacy verdict-less entry cannot clear a revocation even with a new revision
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'rev-1' } },
+        { gate: 'adversarial-review', ticket: 'T1', revision: 'rev-2' },
+      ],
+    }).needed,
+    true,
+  );
+
+  // Distinct non-empty revision with explicit approval clears revocation
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'rev-1' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'rev-2' } },
+      ],
+    }).needed,
+    false,
+  );
+});
+
+test('rejects failing flags, own-property verdict: undefined, and non-approving data payloads', () => {
+  for (const entry of [
+    { gate: 'adversarial-review', ticket: 'T1', data: { verdict: undefined } },
+    { gate: 'adversarial-review', ticket: 'T1', verdict: undefined },
+    { gate: 'adversarial-review', ticket: 'T1', data: { pass: false } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { passed: false } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { ok: false } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { revoked: true } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { blocked: true } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { status: 'fail' } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { status: 'rejected' } },
+    { gate: 'adversarial-review', ticket: 'T1', data: {} },
+    { gate: 'adversarial-review', ticket: 'T1', data: { note: 'in progress' } },
+    { gate: 'adversarial-review', ticket: 'T1', pass: false },
+  ]) {
+    assert.equal(
+      decideAdversarialReviewNotice({
+        changedPaths: GATED,
+        ticketId: 'T1',
+        manifestEntries: [entry],
+      }).needed,
+      true,
+      `entry must not satisfy: ${JSON.stringify(entry)}`,
+    );
+  }
+
+  for (const entry of [
+    { gate: 'adversarial-review', ticket: 'T1', data: { pass: true } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { passed: true } },
+    { gate: 'adversarial-review', ticket: 'T1', data: { ok: true } },
+  ]) {
+    assert.equal(
+      decideAdversarialReviewNotice({
+        changedPaths: GATED,
+        ticketId: 'T1',
+        manifestEntries: [entry],
+      }).needed,
+      false,
+    );
+  }
+});
+
+test('rejects array files maps, normalizes ./ and backslashes, and honors requireExplicitVerdict', () => {
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', files: ['src/auth/login.mjs'], data: { verdict: 'approve' } },
+      ],
+    }).needed,
+    true,
+  );
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: ['./src\\auth\\login.mjs'],
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', files: { 'src/auth/login.mjs': 'abc' }, data: { verdict: 'approve' } },
+      ],
+    }).needed,
+    false,
+  );
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      requireExplicitVerdict: true,
+      manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1' }],
+    }).needed,
+    true,
+  );
+
+  // Revocation on an unrelated ticket does not poison T1
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve' } },
+        { gate: 'adversarial-review', ticket: 'T2', data: { verdict: 'needs-attention' } },
+      ],
+    }).needed,
+    false,
+  );
+});

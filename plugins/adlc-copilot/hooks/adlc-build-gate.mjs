@@ -713,6 +713,12 @@ function untrustedBinaryReason(name, pathEnv) {
   const { candidate, rejection } = all[0];
   return `${JSON.stringify(candidate)} was not run because ${rejection}. Install @adlc/cli globally (npm i -g @adlc/cli) as yourself or as root.`;
 }
+var HOOK_SECRET_ENV_VARS = Object.freeze([
+  "ADLC_MANIFEST_KEY",
+  "ADLC_MANIFEST_PRIVATE_KEY",
+  "ADLC_ADMIN_KEY",
+  "ADLC_SIGNING_KEY"
+]);
 
 // packages/core/lib/glob.mjs
 var SLASH = "/".charCodeAt(0);
