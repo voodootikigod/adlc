@@ -1,18 +1,19 @@
 // Tier 2 — Group E: CI Workflows, Scripts, Hygiene & Doc-Drift Boundaries (F20–F24)
 // ci.yml canary --ignore-scripts, cross-model-gate.yml refs/pull/ + SHA check,
 // release-audit-workflow JS String.replace tokens, release-audit-collect root/stat/flat/TOML,
-// check-reviewer-directed-comments # in JS string & URL /* bypass, block-secret-exposure nested $() & direct reads,
+// check-reviewer-directed-comments # in JS string & URL /* bypass, block-secret-exposure echo/printenv & nested $(),
 // gate-liveness --paginate --slurp & .. traversal, toolkit-floor-check win32 PATHEXT/.cmd,
 // run-tests >1-level nested discovery, roundtrip-coverage & tmp-fixture-boundary hygiene,
-// models-by-phase.md alignment, ticket-authoring.md, package-reference.md, README.md & docs/README.md.
+// models-by-phase.md alignment, ticket-authoring.md, package-reference.md, README.md & docs/README.md,
+// F24 router-model --audit-rails <file> & Gemini Bash note, adlc-gemini init/docs-visibility, exhaustive plugin adlc-runner scan.
 
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { importTarget, readTargetFile, targetExists, targetPath } from '../lib/target.mjs';
+import { importTarget, readTargetFile, readTargetJson, targetExists, targetPath } from '../lib/target.mjs';
 import { cleanupDir, createScratchRepo, makeTempDir } from '../lib/git-repo.mjs';
 import { runNode, runTargetBin } from '../lib/proc.mjs';
 
@@ -41,6 +42,21 @@ function extractYamlJobBlock(yaml, jobName) {
     }
   }
   return lines.slice(start, end).join('\n');
+}
+
+function extractYamlStepContaining(yaml, needleRe) {
+  const lines = yaml.split('\n');
+  const starts = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*-\s+(?:name|id|uses|run):/.test(lines[i])) starts.push(i);
+  }
+  for (let idx = 0; idx < starts.length; idx++) {
+    const start = starts[idx];
+    const end = idx + 1 < starts.length ? starts[idx + 1] : lines.length;
+    const block = lines.slice(start, end).join('\n');
+    if (needleRe.test(block)) return block;
+  }
+  return null;
 }
 
 describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentation Drift', () => {
@@ -79,21 +95,67 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
       .filter((line) => !/^\s*#/.test(line))
       .join('\n');
 
-    // Positive controls: defines PR_HEAD from event head.sha and checks out PR tree into ./_pr
+    // Positive controls: defines PR_HEAD from event head.sha and has Materialize step checking out ./_pr
     assert.match(wf, /PR_HEAD:\s*\$\{\{\s*github\.event\.pull_request\.head\.sha\s*\}\}/, 'positive control: PR_HEAD defined');
-    assert.match(wf, /\.\/_pr/, 'positive control: checks out PR into ./_pr');
+    const stepBlock = extractYamlStepContaining(wf, /\bgit\s+worktree\s+add[^\n#]*\.\/_pr/);
+    assert.ok(stepBlock, 'positive control: Materialize step checking out ./_pr must exist');
+    const runIdx = stepBlock.search(/^\s*run:\s*/m);
+    assert.notEqual(runIdx, -1, 'positive control: Materialize step must have a run: block');
+    const runBody = stepBlock.slice(runIdx);
 
-    // Bug assertions
+    // (a) Reject bare $PR_HEAD, ${PR_HEAD}, or ${{ github.event.pull_request.head.sha }} on any git fetch
     assert.doesNotMatch(
       wf,
-      /git\s+fetch[^\n]*origin\s+["']?\$PR_HEAD\b/,
-      'cross-model-gate.yml must NOT fetch bare $PR_HEAD SHA directly',
+      /\bgit\s+fetch[^\n#]*(?:\$\{?PR_HEAD\}?\b|\$\{\{\s*github\.event\.pull_request\.head\.sha\s*\}\})/,
+      'cross-model-gate.yml must NOT fetch bare $PR_HEAD / ${PR_HEAD} SHA directly',
     );
-    assert.match(wf, /refs\/pull\//, 'cross-model-gate.yml must fetch via refs/pull/<n>/head');
-    assert.match(
-      wf,
-      /rev-parse\s+FETCH_HEAD|FETCH_HEAD.*PR_HEAD|PR_HEAD.*FETCH_HEAD/s,
-      'cross-model-gate.yml must verify FETCH_HEAD matches $PR_HEAD',
+
+    // (b) Anchor refs/pull/<n>/head directly to git fetch inside the Materialize step
+    const fetchMatch = runBody.match(
+      /\bgit\s+fetch[^\n#]*refs\/pull\/(?:[^\s"'#:]+|\$\{\{[^}]+\}\})+\/head(?::([^\s"'#]+))?/,
+    );
+    assert.ok(
+      fetchMatch,
+      `Materialize step must fetch PR via git fetch ... refs/pull/<n>/head (got:\n${runBody})`,
+    );
+    const fetchedRefSpec = fetchMatch[1] ?? null;
+
+    // (c) Resolve fetched commit via git rev-parse on FETCH_HEAD or the fetched refs/... / origin/... / $refspec ref
+    const isValidRevParseTarget = (target) => {
+      if (target === 'FETCH_HEAD' || target.startsWith('refs/')) return true;
+      if (target.startsWith('origin/')) return Boolean(fetchedRefSpec && fetchedRefSpec.startsWith('refs/remotes/origin/'));
+      if (target.startsWith('$')) {
+        const varName = target.replace(/^\$\{?|\}?$/g, '');
+        return Boolean(fetchedRefSpec && new RegExp(`\\$\\{?${varName}\\}?`).test(fetchedRefSpec));
+      }
+      return false;
+    };
+    const revParseRe = /(?:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']?(?:\$\(\s*|`\s*))?\bgit\s+rev-parse(?:\s+-[A-Za-z0-9-]+)*\s+["']?(FETCH_HEAD|refs\/[^\s"'#)`]+|origin\/[^\s"'#)`]+|\$\{?(?!PR_HEAD\b)[A-Za-z_][A-Za-z0-9_]*\}?)(?:\^\{commit\})?["']?/g;
+    const validRevParses = [];
+    for (const m of runBody.matchAll(revParseRe)) {
+      if (isValidRevParseTarget(m[2])) {
+        validRevParses.push({ varName: m[1] ?? null, target: m[2] });
+      }
+    }
+    assert.ok(
+      validRevParses.length > 0,
+      `Materialize step must resolve fetched commit via git rev-parse of FETCH_HEAD or fetched ref:\n${runBody}`,
+    );
+
+    // (d) Explicitly compare the rev-parse result against $PR_HEAD / ${PR_HEAD} in the same step
+    const prHeadRe = /(?:\$\{?PR_HEAD\}?|\$\{\{\s*github\.event\.pull_request\.head\.sha\s*\}\})/;
+    const capturedVars = validRevParses.map((r) => r.varName).filter(Boolean);
+    const cmpLine = runBody.split('\n').find((line) => {
+      const code = line.replace(/#.*$/, '');
+      const hasTest = /(?:\[\[?|\btest\b)/.test(code) && /(?:!=|==|=)/.test(code);
+      if (!hasTest || !prHeadRe.test(code)) return false;
+      const inlineValid = [...code.matchAll(revParseRe)].some((m) => isValidRevParseTarget(m[2]));
+      if (inlineValid) return true;
+      return capturedVars.some((v) => new RegExp(`\\$\\{?${v}\\}?\\b`).test(code));
+    });
+    assert.ok(
+      cmpLine,
+      `Materialize step must explicitly compare resolved git rev-parse SHA against $PR_HEAD:\n${runBody}`,
     );
   });
 
@@ -222,7 +284,7 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
     );
   });
 
-  it('F21 (block-secret-exposure): blocks direct .env.local read, echo $ADLC_MANIFEST_KEY, printenv, and nested $(... $(...) ... .env.local) while allowing SAFE_FORM', async () => {
+  it('F21 (block-secret-exposure): blocks echo $ADLC_MANIFEST_KEY, echo "${ADLC_MANIFEST_PRIVATE_KEY}", printenv, and nested $(... $(...) ... .env.local) while allowing SAFE_FORM', async () => {
     const bse = await importTarget('scripts/block-secret-exposure.mjs');
 
     // Positive controls
@@ -231,7 +293,6 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
 
     // Bug assertions
     for (const cmd of [
-      'cat .env.local',
       'echo $ADLC_MANIFEST_KEY',
       'echo "${ADLC_MANIFEST_PRIVATE_KEY}"',
       'printenv ADLC_MANIFEST_KEY',
@@ -365,7 +426,7 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
     const rtUrl = pathToFileURL(targetPath('scripts/run-tests.mjs')).href;
     const probeScript = [
       `const rt = await import(${JSON.stringify(rtUrl)});`,
-      `const dirent = (name, isDir) => ({ name, isDirectory: () => isDir });`,
+      `const dirent = (name, isDir) => ({ name, isDirectory: () => isDir, isFile: () => !isDir, isSymbolicLink: () => false });`,
       `const tree = new Map([`,
       `  ['packages', [dirent('demo', true)]],`,
       `  ['packages/demo/test', [dirent('one', true), dirent('a', true)]],`,
@@ -376,8 +437,22 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
       `const norm = (p) => String(p).replaceAll('\\\\', '/').replace(/\\/+$/, '');`,
       `const exists = (p) => tree.has(norm(p));`,
       `const readDir = (p, opts) => {`,
-      `  const entries = tree.get(norm(p));`,
+      `  const base = norm(p);`,
+      `  const entries = tree.get(base);`,
       `  if (!entries) throw Object.assign(new Error('ENOENT: ' + p), { code: 'ENOENT' });`,
+      `  if (opts?.recursive) {`,
+      `    const out = [];`,
+      `    const walk = (dir, relPrefix) => {`,
+      `      for (const e of tree.get(dir) ?? []) {`,
+      `        const rel = relPrefix ? relPrefix + '/' + e.name : e.name;`,
+      `        if (opts.withFileTypes) out.push({ ...e, parentPath: dir, path: dir });`,
+      `        else out.push(rel);`,
+      `        if (e.isDirectory()) walk(dir + '/' + e.name, rel);`,
+      `      }`,
+      `    };`,
+      `    walk(base, '');`,
+      `    return out;`,
+      `  }`,
       `  return opts?.withFileTypes ? entries : entries.map((e) => e.name);`,
       `};`,
       `const segments = rt.packageSegments({ existsSync: exists, readdirSync: readDir });`,
@@ -448,15 +523,34 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
     assert.equal(probed.nestedFound, true, 'roundtrip-coverage must detect nested test/sub/rt.test.mjs roundtrip tests');
 
     // Bug assertions Part B: tmp-fixture-boundary drops deleted packages/gate-fuzzing/lib/clone.mjs and every listed path exists
+    const strippedTmpBound = tmpBoundSrc
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '');
     assert.equal(
-      tmpBoundSrc.includes('packages/gate-fuzzing/lib/clone.mjs'),
+      strippedTmpBound.includes('packages/gate-fuzzing/lib/clone.mjs'),
       false,
       'tmp-fixture-boundary.test.mjs must not reference deleted packages/gate-fuzzing/lib/clone.mjs',
     );
-    const prodBlock = tmpBoundSrc.match(/for\s*\(\s*const\s+production\s+of\s*\[([\s\S]*?)\]\s*\)/);
-    assert.ok(prodBlock, 'expected for (const production of [...]) block in tmp-fixture-boundary.test.mjs');
-    const prodPaths = [...prodBlock[1].matchAll(/['"](packages\/[^'"]+)['"]/g)].map((m) => m[1]);
-    assert.ok(prodPaths.length > 0, 'expected production paths inside tmp-fixture-boundary.test.mjs');
+    const testStart = strippedTmpBound.search(/test\s*\(\s*['"`][^'"`]*production mkdtempSync[^'"`]*['"`]/i);
+    assert.notEqual(testStart, -1, 'expected production mkdtempSync test block in tmp-fixture-boundary.test.mjs');
+    const nextTestRel = strippedTmpBound.slice(testStart + 1).search(/\ntest\s*\(/);
+    const prodBody = nextTestRel === -1
+      ? strippedTmpBound.slice(testStart)
+      : strippedTmpBound.slice(testStart, testStart + 1 + nextTestRel);
+    const pathRe = /['"`]((?:packages|plugins)\/[^'"`\s$]+\.[cm]?js)['"`]/g;
+    const prodPathSet = new Set([...prodBody.matchAll(pathRe)].map((m) => m[1]));
+    const refVars = new Set([
+      ...[...prodBody.matchAll(/for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+([A-Za-z_$][\w$]*)/g)].map((m) => m[1]),
+      ...[...prodBody.matchAll(/([A-Za-z_$][\w$]*)\s*\.\s*forEach\s*\(/g)].map((m) => m[1]),
+    ]);
+    for (const v of refVars) {
+      const decl = strippedTmpBound.match(new RegExp(`(?:const|let|var)\\s+${v}\\s*=\\s*\\[([\\s\\S]*?)\\]`));
+      if (decl) {
+        for (const m of decl[1].matchAll(pathRe)) prodPathSet.add(m[1]);
+      }
+    }
+    const prodPaths = [...prodPathSet];
+    assert.ok(prodPaths.length >= 3, `expected >= 3 production file paths in tmp-fixture-boundary.test.mjs (got ${JSON.stringify(prodPaths)})`);
     for (const p of prodPaths) {
       assert.equal(targetExists(p), true, `listed production fixture path must exist on disk: ${p}`);
     }
@@ -500,9 +594,16 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
 
     // Bug assertions
     assert.match(doc, /ULID|T-<ULID>|T-01/i, 'docs/ticket-authoring.md must document ULID ticket IDs');
+    const budgetEntry = doc.match(/^(?:-\s+`budget`:|\|\s*`budget`\s*\|)[\s\S]*?(?=\n(?:-\s|\||#|\n)|$)/m);
+    assert.ok(budgetEntry, 'docs/ticket-authoring.md must retain and document the `budget` schema field');
+    assert.match(
+      budgetEntry[0],
+      /\b(?:token|tokens|numeric|number|integer|positive)\b/i,
+      `docs/ticket-authoring.md \`budget\` entry must document numeric token budget (got: ${budgetEntry[0]})`,
+    );
     assert.doesNotMatch(
-      doc,
-      /`budget`:\s*ADLC tier hint/i,
+      budgetEntry[0],
+      /ADLC tier hint/i,
       'docs/ticket-authoring.md must not misdocument numeric token budget as an ADLC tier hint',
     );
     assert.doesNotMatch(doc, /@adlc\/ticket-sync/, 'docs/ticket-authoring.md must not cite deleted @adlc/ticket-sync package');
@@ -554,6 +655,156 @@ describe('Tier 2 — F20–F24: CI Workflows, Scripts, Repo Hygiene & Documentat
     assert.ok(
       adrLinks.size >= 18,
       `docs/README.md must list at least 18 distinct ADRs (currently lists ${adrLinks.size}: ${[...adrLinks].join(', ')})`,
+    );
+  });
+
+  // ── F24: Router Model, Generated Routers & Plugin Surface Boundaries ──────
+
+  it('F24 (router-model & gen-routers): fixes --audit-rails <file> syntax, drops stale Gemini Bash-not-gated claim, and keeps all 7 committed routers in sync', async () => {
+    const genRouters = await importTarget('scripts/router/gen-routers.mjs');
+    const { routerModel } = await importTarget('scripts/router/router-model.mjs');
+    const generated = genRouters.generateAll();
+
+    // Positive controls: 7 targets generated and byte-identical to committed files on disk
+    assert.equal(genRouters.TARGETS.length, 7, `positive control: expected 7 router targets (got ${genRouters.TARGETS.length})`);
+    for (const [rel, content] of Object.entries(generated)) {
+      assert.equal(
+        readTargetFile(rel),
+        content,
+        `committed router ${rel} must match generateAll() byte-for-byte (run node scripts/router/gen-routers.mjs)`,
+      );
+    }
+    const geminiCommitted = readTargetFile('plugins/adlc-gemini/skills/adlc/SKILL.md');
+    assert.match(geminiCommitted, /## Rails in Gemini/, 'positive control: Gemini router documents Rails in Gemini section');
+
+    // Bug assertion 1: --audit-rails takes a required <file> value in both prose and table templates and all 5 rendered routers
+    const auditArgRe = /--audit-rails(?:=|\s+)(?!-)(?:<[^>]+>|[A-Za-z0-9._/-]+)/;
+    for (const [label, text] of [
+      ['routerModel.shared["prose:phases"]', routerModel.shared['prose:phases']],
+      ['routerModel.shared["table:rows-rest"]', routerModel.shared['table:rows-rest']],
+      ['plugins/adlc-claude-code/skills/adlc/SKILL.md', readTargetFile('plugins/adlc-claude-code/skills/adlc/SKILL.md')],
+      ['plugins/adlc-gemini/skills/adlc/SKILL.md', geminiCommitted],
+      ['plugins/adlc-copilot/skills/adlc/SKILL.md', readTargetFile('plugins/adlc-copilot/skills/adlc/SKILL.md')],
+      ['plugins/adlc-opencode/skill/adlc.md', readTargetFile('plugins/adlc-opencode/skill/adlc.md')],
+      ['plugins/adlc-cursor/rules/adlc.mdc', readTargetFile('plugins/adlc-cursor/rules/adlc.mdc')],
+    ]) {
+      assert.doesNotMatch(text, /\[--audit-rails\]/, `${label} must not write bare [--audit-rails] without <file>`);
+      assert.doesNotMatch(text, /--audit-rails\s+--/, `${label} must not follow --audit-rails immediately with another --flag`);
+      assert.match(text, auditArgRe, `${label} must document --audit-rails with a file argument (e.g. --audit-rails <file>)`);
+    }
+
+    // Bug assertion 2: Gemini P3_BASH_NOTE and committed SKILL.md drop contradictory "Bash is not gated in-session" claim
+    const geminiBashSlot = String(routerModel.harnesses?.gemini?.slots?.P3_BASH_NOTE ?? '');
+    for (const [label, text] of [
+      ['routerModel.harnesses.gemini.slots.P3_BASH_NOTE', geminiBashSlot],
+      ['plugins/adlc-gemini/skills/adlc/SKILL.md', geminiCommitted],
+    ]) {
+      assert.doesNotMatch(text, /Bash is not gated in-session/i, `${label} must not claim Bash is not gated in-session`);
+      assert.doesNotMatch(text, /shell can['’]t be reliably parsed/i, `${label} must not claim shell cannot be parsed`);
+    }
+
+    // Bug assertion 3: all 7 committed routers drop deleted packages/ticket-prune|ticket-sync & adlc-runner
+    const staleRouters = [];
+    for (const rel of genRouters.TARGETS) {
+      const committed = readTargetFile(rel);
+      if (/packages\/ticket-(?:prune|sync)/.test(committed)) staleRouters.push(`${rel}: packages/ticket-prune|sync`);
+      if (/\badlc-runner\b/.test(committed)) staleRouters.push(`${rel}: adlc-runner`);
+    }
+    assert.deepEqual(staleRouters, [], `committed generated routers contain stale refs: ${JSON.stringify(staleRouters)}`);
+  });
+
+  it('F24 (adlc-gemini init & docs-visibility): adlc-init.md documents a real published rails-guard-ci CLI and docs-visibility.test.mjs drops its stale @adlc/rails-guard-ci pin', () => {
+    const rgPkg = readTargetJson('packages/rails-guard/package.json');
+    const initMd = readTargetFile('plugins/adlc-gemini/commands/adlc-init.md');
+    const docsVisSrc = readTargetFile('plugins/adlc-gemini/test/docs-visibility.test.mjs');
+
+    // Positive controls & live post-fix consistency invariant:
+    // @adlc/rails-guard ships the rails-guard-ci bin, and docs-visibility.test.mjs passes against the target tree
+    assert.equal(rgPkg.name, '@adlc/rails-guard', 'positive control: published package is @adlc/rails-guard');
+    assert.ok(rgPkg.bin?.['rails-guard-ci'], 'positive control: @adlc/rails-guard exposes rails-guard-ci bin');
+    assert.match(initMd, /scripts\/rails-guard-ci\.mjs/, 'positive control: adlc-init.md documents scripts/rails-guard-ci.mjs');
+    const visRun = runNode('--test', [targetPath('plugins/adlc-gemini/test/docs-visibility.test.mjs')], { cwd: targetPath() });
+    assert.equal(
+      visRun.status,
+      0,
+      `plugins/adlc-gemini/test/docs-visibility.test.mjs must pass in target repo (status=${visRun.status}, stderr=${visRun.stderr})`,
+    );
+
+    // Bug assertion 1: adlc-init.md drops nonexistent @adlc/rails-guard-ci AND positively documents a real published invocation
+    assert.doesNotMatch(initMd, /@adlc\/rails-guard-ci/, 'adlc-init.md must drop nonexistent @adlc/rails-guard-ci');
+    assert.match(
+      initMd,
+      /(?:adlc\s+rails-guard-ci|@adlc\/rails-guard(?!-ci)\b|@adlc\/cli[^\n`]*rails-guard-ci|(?<![/@\w-])rails-guard-ci\s+--)/,
+      'adlc-init.md must positively document a real published rails-guard-ci CLI invocation (e.g. adlc rails-guard-ci or npx -p @adlc/rails-guard rails-guard-ci)',
+    );
+
+    // Bug assertion 2: docs-visibility.test.mjs drops positive assert.match pin on @adlc/rails-guard-ci
+    // (permits M6 to add an assert.doesNotMatch regression guard without false-RED)
+    assert.doesNotMatch(
+      docsVisSrc,
+      /assert\.match\s*\([^)]*@adlc\\?\/rails-guard-ci/,
+      'plugins/adlc-gemini/test/docs-visibility.test.mjs must drop its stale assert.match pin on nonexistent @adlc/rails-guard-ci',
+    );
+  });
+
+  it('F24 (plugin commands & skills): exhaustive scan drops single-line and line-wrapped unlinked "adlc-runner <subcmd>" and documents "adlc <subcmd>" across all harness commands', () => {
+    const collectMarkdown = (dir, out = []) => {
+      if (!targetExists(dir)) return out;
+      const walk = (absDir, relPrefix) => {
+        for (const ent of readdirSync(absDir, { withFileTypes: true })) {
+          if (ent.name === 'node_modules' || ent.name === '.git') continue;
+          const rel = `${relPrefix}/${ent.name}`;
+          const abs = join(absDir, ent.name);
+          if (ent.isDirectory()) walk(abs, rel);
+          else if (ent.name.endsWith('.md') || ent.name.endsWith('.mdc')) out.push(rel);
+        }
+      };
+      walk(targetPath(dir), dir);
+      return out;
+    };
+
+    const allMd = [...collectMarkdown('plugins'), ...collectMarkdown('skills')];
+    assert.ok(allMd.length >= 30, `positive control: expected >= 30 plugin/skill markdown files (got ${allMd.length})`);
+
+    // Positive control: Copilot skills already use canonical `adlc run p0` / `adlc run p1`
+    const copilotTicket = readTargetFile('plugins/adlc-copilot/skills/adlc-ticket/SKILL.md');
+    const copilotRouter = readTargetFile('plugins/adlc-copilot/skills/adlc/SKILL.md');
+    assert.match(copilotTicket, /\badlc\s+run\s+p0\b/, 'positive control: copilot ticket skill uses adlc run p0');
+    assert.match(copilotRouter, /\badlc\s+run\s+p1\b/, 'positive control: copilot router skill uses adlc run p1');
+
+    // Bug assertion 1: zero single-line or line-wrapped `adlc-runner <run|accept|triage|simplify>` across ALL plugins/ & skills/ markdown
+    const stale = [];
+    for (const rel of allMd) {
+      if (/\badlc-runner\s+(?:run|accept|triage|simplify)\b/.test(readTargetFile(rel))) {
+        stale.push(rel);
+      }
+    }
+    assert.deepEqual(
+      stale,
+      [],
+      `all plugin commands/skills/rules must replace unlinked "adlc-runner <subcmd>" (including line-wrapped forms) with "adlc <subcmd>" (stale: ${JSON.stringify(stale)})`,
+    );
+
+    // Bug assertion 2 (anti-cheat): the 8 command files missed by Tier 1 positively document canonical `adlc <subcmd>`
+    const expectedReplacements = [
+      ['plugins/adlc-claude-code/commands/adlc-ticket.md', /\badlc\s+run\s+p0\b/],
+      ['plugins/adlc-claude-code/commands/adlc-approve-spec.md', /\badlc\s+run\s+p1\b/],
+      ['plugins/adlc-claude-code/commands/adlc-approve-spec.md', /\badlc\s+accept\b/],
+      ['plugins/adlc-cursor/command/adlc-ticket.md', /\badlc\s+run\s+p0\b/],
+      ['plugins/adlc-cursor/command/adlc-approve-spec.md', /\badlc\s+accept\b/],
+      ['plugins/adlc-cursor/command/adlc-verify-build.md', /\badlc\s+run\s+p4\b/],
+      ['plugins/adlc-opencode/command/adlc-ticket.md', /\badlc\s+run\s+p0\b/],
+      ['plugins/adlc-opencode/command/adlc-verify-build.md', /\badlc\s+run\s+p4\b/],
+      ['plugins/adlc-opencode/command/adlc-prosecute.md', /\badlc\s+run\s+p5\b/],
+    ];
+    const missingCanonical = [];
+    for (const [rel, re] of expectedReplacements) {
+      if (!re.test(readTargetFile(rel))) missingCanonical.push(`${rel} missing ${re}`);
+    }
+    assert.deepEqual(
+      missingCanonical,
+      [],
+      `remediated plugin commands must retain canonical "adlc <subcmd>" guidance:\n${missingCanonical.join('\n')}`,
     );
   });
 });

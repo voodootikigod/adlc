@@ -504,7 +504,6 @@ describe('Tier 2 — F09–F12: Gates, Rails-Guard, Prosecute & Runner Adversari
         category: 'security',
         claim: 'missing auth guard',
         evidence: 'function check() returns true unconditionally',
-        repro: 'node -e "check()"',
         recommendation: 'enforce authentication check before returning',
         confidence: 0.9,
       };
@@ -517,7 +516,6 @@ describe('Tier 2 — F09–F12: Gates, Rails-Guard, Prosecute & Runner Adversari
                 ...baseFinding,
                 severity: pass1Severity,
                 verified_status: 'verified',
-                verification: { method: 'repro', evidence: 'confirmed' },
               },
             ],
           },
@@ -530,7 +528,6 @@ describe('Tier 2 — F09–F12: Gates, Rails-Guard, Prosecute & Runner Adversari
                 verified_status: 'deferred',
                 follow_up: 'T999',
                 reason: pass2Reason,
-                verification: { method: 'review', evidence: 'deferred' },
               },
             ],
           },

@@ -145,7 +145,13 @@ describe('Tier 2 — F13–F14: @adlc/hook-engine & Harness Plugins Adversarial 
   });
 
   it('F13: stop.mjs hasManifestEvidence & evaluateStop enforce terminal revocation without cross-ticket bleed', async () => {
-    const dir = track(makeTempDir('adlc-e2e-t2-f13-revoke-'));
+    const repo = createScratchRepo({
+      prefix: 'adlc-e2e-t2-f13-revoke-',
+      initialFiles: { 'test/frozen.test.mjs': 'export const frozen = 1;\n' },
+    });
+    const dir = track(repo.dir);
+    writeActiveTicket(dir, { id: 'T1', rails: ['test/frozen.test.mjs'] });
+    writeActiveTicket(dir, { id: 'T2', rails: ['test/frozen.test.mjs'], setCurrentTicket: false });
 
     const key = generateSyntheticHmacKey();
     const adlcDir = join(dir, '.adlc');
@@ -179,11 +185,23 @@ describe('Tier 2 — F13–F14: @adlc/hook-engine & Harness Plugins Adversarial 
 
     const hookEngine = await importTarget('packages/hook-engine/index.mjs');
 
-    // Positive control: T1 revocation must NOT bleed into T2
+    // Positive controls: T1 revocation must NOT bleed into T2, and evaluateStop must resolve repo.dir
     const t2Res = hookEngine.hasManifestEvidence(dir, { gate: 'p5', ticketId: 'T2', key, env: {} });
     assert.equal(t2Res.found, true, `positive control: T2 approve must remain valid (got ${JSON.stringify(t2Res)})`);
 
-    // Bug assertions: T1 terminal needs-attention must revoke earlier T1 approve
+    const t2Stop = hookEngine.evaluateStop({
+      cwd: dir,
+      ticket: { id: 'T2', rails: ['test/frozen.test.mjs'] },
+      requiredGate: 'p5',
+      requireEvidence: true,
+      key,
+      env: {},
+    });
+    assert.equal(t2Stop.root, dir, `positive control: evaluateStop must resolve enclosing ADLC root (got ${JSON.stringify(t2Stop)})`);
+    assert.equal(t2Stop.decision, 'allow', `positive control: evaluateStop must allow valid T2 (got ${JSON.stringify(t2Stop)})`);
+    assert.equal(t2Stop.hasEvidence, true, `positive control: evaluateStop must report hasEvidence:true for T2 (got ${JSON.stringify(t2Stop)})`);
+
+    // Bug assertions (both genuinely RED on origin/main): T1 terminal needs-attention revokes earlier approve
     const t1Res = hookEngine.hasManifestEvidence(dir, { gate: 'p5', ticketId: 'T1', key, env: {} });
     assert.equal(t1Res.found, false, `T1 terminal needs-attention must revoke earlier approve (got ${JSON.stringify(t1Res)})`);
 
@@ -195,6 +213,7 @@ describe('Tier 2 — F13–F14: @adlc/hook-engine & Harness Plugins Adversarial 
       key,
       env: {},
     });
+    assert.equal(stopRes.root, dir, `evaluateStop must resolve enclosing ADLC root before checking revocation (got ${JSON.stringify(stopRes)})`);
     assert.equal(stopRes.decision, 'block', `evaluateStop must block on revoked T1 evidence (got ${JSON.stringify(stopRes)})`);
     assert.equal(stopRes.hasEvidence, false, `evaluateStop must report hasEvidence:false (got ${JSON.stringify(stopRes)})`);
   });
@@ -209,7 +228,7 @@ describe('Tier 2 — F13–F14: @adlc/hook-engine & Harness Plugins Adversarial 
     repo.commit('seed');
 
     const hookEngine = await importTarget('packages/hook-engine/index.mjs');
-    const evalPre = hookEngine.evaluatePreToolUse ?? hookEngine.evaluatePreTool;
+    const evalPre = hookEngine.evaluatePreTool ?? hookEngine.evaluatePreToolUse;
 
     // Positive control: ordinary non-rail write is allowed
     const pos = evalPre({
@@ -245,7 +264,7 @@ describe('Tier 2 — F13–F14: @adlc/hook-engine & Harness Plugins Adversarial 
     repo.commit('seed');
 
     const hookEngine = await importTarget('packages/hook-engine/index.mjs');
-    const evalPre = hookEngine.evaluatePreToolUse ?? hookEngine.evaluatePreTool;
+    const evalPre = hookEngine.evaluatePreTool ?? hookEngine.evaluatePreToolUse;
 
     // Positive controls: benign read-only and non-rail commands allowed
     for (const cleanCmd of ['ls src/', 'rm src/ok.mjs']) {

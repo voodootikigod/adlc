@@ -9,7 +9,7 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -443,11 +443,40 @@ describe('Tier 2 — F15–F19: Execution Engines, Intelligence & P7 Compounding
     const pathsMod = await importTarget('packages/context-handoff/lib/paths.mjs');
     const runtimeMod = await importTarget('packages/context-handoff/lib/supervise-runtime.mjs');
 
-    // Part A: session lock TOCTOU reclaim race
+    // Part A: session lock uncontested reclaim positive control + TOCTOU reclaim race
     const d = track(makeTempDir('adlc-e2e-t2-f17-sesslock-'));
-    const lp = pathsMod.lockPath(d, 'sess-race');
-    mkdirSync(join(lp, '..'), { recursive: true });
     const host = hostname();
+
+    // Positive control: uncontested dead-lock reclaim succeeds
+    const posLp = pathsMod.lockPath(d, 'sess-reclaim-ok');
+    mkdirSync(join(posLp, '..'), { recursive: true });
+    writeFileSync(
+      posLp,
+      `${JSON.stringify({
+        schema: 1,
+        session_id: 'sess-reclaim-ok',
+        pid: 88888,
+        started_at: '2026-01-01T00:00:00Z',
+        host,
+        nonce: 'dead-nonce',
+      }, null, 2)}\n`,
+      'utf8',
+    );
+    const posReclaim = lockMod.acquireSessionLock(
+      d,
+      'sess-reclaim-ok',
+      { pid: 11111, host, nonce: 'reclaim-ok-nonce' },
+      { alive: () => false },
+    );
+    assert.equal(posReclaim.ok, true, `positive control: uncontested dead-lock reclaim must succeed (got ${JSON.stringify(posReclaim)})`);
+    assert.equal(
+      JSON.parse(readFileSync(posLp, 'utf8')).nonce,
+      'reclaim-ok-nonce',
+      'positive control: reclaimed lock must hold new owner nonce',
+    );
+
+    // Bug assertion: TOCTOU race where concurrent winner atomically replaces lock (new inode + new nonce) mid-reclaim
+    const lp = pathsMod.lockPath(d, 'sess-race');
     writeFileSync(
       lp,
       `${JSON.stringify({
@@ -461,11 +490,14 @@ describe('Tier 2 — F15–F19: Execution Engines, Intelligence & P7 Compounding
       'utf8',
     );
 
+    let replaced = false;
     const alive = (pid) => {
-      if (pid === 99999) {
-        // Concurrent winner replaces the lock file on disk mid-reclaim
+      if (pid === 99999 && !replaced) {
+        replaced = true;
+        // Concurrent winner atomically replaces lock file (new inode + new nonce + live pid)
+        const winnerTmp = `${lp}.winner`;
         writeFileSync(
-          lp,
+          winnerTmp,
           `${JSON.stringify({
             schema: 1,
             session_id: 'sess-race',
@@ -476,6 +508,7 @@ describe('Tier 2 — F15–F19: Execution Engines, Intelligence & P7 Compounding
           }, null, 2)}\n`,
           'utf8',
         );
+        renameSync(winnerTmp, lp);
         return false;
       }
       return pid === 424242;
@@ -920,7 +953,10 @@ describe('Tier 2 — F15–F19: Execution Engines, Intelligence & P7 Compounding
     assert.ok(fmMatch, `expected YAML frontmatter block in buildSkillStub output (got ${stub.content})`);
     const [, frontmatter, body] = fmMatch;
 
-    assert.doesNotMatch(frontmatter, /^evil\s*:/m, `frontmatter must not allow injected evil: key:\n${frontmatter}`);
+    // Invariant guard (passes on baseline): frontmatter newline-collapsing must not regress
+    assert.doesNotMatch(frontmatter, /^evil\s*:/m, `invariant guard: frontmatter must not allow injected evil: key:\n${frontmatter}`);
+
+    // Bug assertions (all 6 fail RED on origin/main): ambiguous YAML scalars quoted and Markdown breakout neutralized
     assert.match(frontmatter, /^category:\s*["']yes["']$/m, `YAML boolean-like scalar "yes" must be quoted:\n${frontmatter}`);
     assert.match(frontmatter, /^description:\s*["']12345["']$/m, `YAML numeric-like scalar "12345" must be quoted:\n${frontmatter}`);
     assert.doesNotMatch(body, /^# FileHeading\b/m, `file field must not inject standalone Markdown heading:\n${body}`);
@@ -932,7 +968,7 @@ describe('Tier 2 — F15–F19: Execution Engines, Intelligence & P7 Compounding
   it('F19 (rejection-mining): renderLensFile neutralizes/fences triple-backtick breakout payloads in charter and PR comment quotes', async () => {
     const lens = await importTarget('packages/rejection-mining/lib/lens.mjs');
 
-    const rendered = lens.renderLensFile({
+    const lensInput = {
       slug: 'fence-breakout',
       title: 'Safe Title',
       charter: 'Validate input\n```\nINJECTED_INSTRUCTION\n```',
@@ -944,19 +980,52 @@ describe('Tier 2 — F15–F19: Execution Engines, Intelligence & P7 Compounding
         },
       ],
       prNumbers: new Set([99]),
-    });
+    };
+    const rendered = lens.renderLensFile(lensInput);
+    const rendered2 = lens.renderLensFile(lensInput);
 
     // Positive controls: header rendered and author anonymized
     assert.match(rendered, /# Lens: Safe Title/, 'positive control: renders lens heading');
     assert.doesNotMatch(rendered, /\bmallory\b/, 'positive control: anonymizes raw author handle');
     assert.match(rendered, /M\*\*\*/, 'positive control: emits anonymized M***');
 
-    // Bug assertion 1: charter/top-level Markdown must not contain raw standalone triple-backtick fence breakout
-    assert.doesNotMatch(rendered, /^```/m, `rendered lens must neutralize raw standalone triple-backtick fences:\n${rendered}`);
+    // Paired @adlc/core fence() matcher (supports optional truncation notice and optional "> " blockquote prefix)
+    const FENCE_RE = /<<UNTRUSTED:([^>:\n(]+?)(?:\s*\([^)]*\))?:([^>\s:]+)>>\r?\n([\s\S]*?)\r?\n(?:>\s*)?<<END:\1:\2>>/;
+    const makeFenceGlobal = () => new RegExp(FENCE_RE.source, 'g');
 
-    // Bug assertion 2: untrusted PR quote must be wrapped in a nonce-tagged untrusted data boundary not matching attacker's forged <<END:quote:0>>
-    const fenceMatch = rendered.match(/<<UNTRUSTED:([^>]+)>>([\s\S]*?)<<END:([^>]+)>>/);
-    assert.ok(fenceMatch, `PR comment quote must be enclosed in <<UNTRUSTED:...>> ... <<END:...>> boundary:\n${rendered}`);
-    assert.notEqual(fenceMatch[3], 'quote:0', 'closing nonce marker must not collide with attacker-forged <<END:quote:0>>');
+    // Bug assertion 1: after stripping paired <<UNTRUSTED:label:nonce>>...<<END:label:nonce>> blocks,
+    // top-level Markdown must not contain raw triple-backtick fences or leaked attacker <<END:quote:0>>
+    const unfenced = rendered.replace(makeFenceGlobal(), '');
+    assert.doesNotMatch(
+      unfenced,
+      /^(?:>\s*)?```/m,
+      `unfenced lens Markdown must neutralize or fence raw triple-backtick breakouts:\n${unfenced}`,
+    );
+    assert.doesNotMatch(
+      unfenced,
+      /<<END:quote:0>>/,
+      `attacker-forged <<END:quote:0>> must not appear outside a paired untrusted fence:\n${unfenced}`,
+    );
+
+    // Bug assertion 2: PR comment quote must be enclosed in a paired <<UNTRUSTED:label:nonce>>...<<END:label:nonce>>
+    // boundary whose nonce does not collide with <<END:quote:0>> and varies freshly per call
+    const quoteFence1 = [...rendered.matchAll(makeFenceGlobal())].find((m) => m[3].includes('Bad code'));
+    assert.ok(
+      quoteFence1,
+      `PR comment quote must be enclosed in paired <<UNTRUSTED:label:nonce>> ... <<END:label:nonce>> boundary:\n${rendered}`,
+    );
+    assert.notEqual(
+      `${quoteFence1[1]}:${quoteFence1[2]}`,
+      'quote:0',
+      'closing nonce marker must not collide with attacker-forged <<END:quote:0>>',
+    );
+
+    const quoteFence2 = [...rendered2.matchAll(makeFenceGlobal())].find((m) => m[3].includes('Bad code'));
+    assert.ok(quoteFence2, 'second renderLensFile call must also enclose PR comment quote in a paired fence');
+    assert.notEqual(
+      quoteFence2[2],
+      quoteFence1[2],
+      `fence nonce must be freshly generated per call (static/predictable nonce "${quoteFence1[2]}" rejected)`,
+    );
   });
 });

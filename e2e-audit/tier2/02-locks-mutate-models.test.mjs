@@ -375,7 +375,7 @@ describe('Tier 2 — F05–F08: Locks, Provider Normalization, LLM Defaults, Mut
       'export function check(a, b, c) {',
       '  let s = "a \\" x ? 1 : 2";',
       '  let u = "https://example.com/a"; // trailing: a === b && true',
-      '  let ok = "http://x" === a && b > 0; // trailing: c < 99',
+      '  let ok = "http://x" === a && b > 0; // trailing: c < 99 && true',
       '  return { s, u, ok };',
       '}',
     ].join('\n');
@@ -407,7 +407,7 @@ describe('Tier 2 — F05–F08: Locks, Provider Normalization, LLM Defaults, Mut
       `trailing // comment after URL string on line 3 must emit 0 mutants (got ${JSON.stringify(line3)})`,
     );
     assert.ok(
-      line4.every((m) => m.mutated.endsWith('// trailing: c < 99')),
+      line4.every((m) => m.mutated.endsWith('// trailing: c < 99 && true')),
       `every line 4 mutant must preserve trailing // comment untouched (got ${JSON.stringify(line4)})`,
     );
   });

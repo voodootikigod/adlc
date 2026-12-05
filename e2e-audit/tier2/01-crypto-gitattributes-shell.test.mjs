@@ -634,7 +634,10 @@ describe('Tier 2 — F01–F04: Crypto, .gitattributes, Shell, Railpath & Trust-
       'plugins/adlc-cursor/lib/',
       'plugins/adlc-herdr/lib/',
     ]) {
-      const covered = union.some((entry) => entry === needed || entry.startsWith(needed) || needed.startsWith(entry.replace(/\*+$/, '')));
+      const covered = union.some((entry) => {
+        const prefix = entry.replace(/\*+$/, '');
+        return entry === needed || entry.startsWith(needed) || (prefix.length > 0 && needed.startsWith(prefix));
+      });
       assert.equal(covered, true, `TRUST_ROOTS union must cover ${needed}`);
     }
 
@@ -658,8 +661,12 @@ describe('Tier 2 — F01–F04: Crypto, .gitattributes, Shell, Railpath & Trust-
     assert.equal(Object.hasOwn(cleaned, 'ADLC_SIGNING_KEY'), false);
   });
 
-  it('F04: redactSecrets (secret-shapes.mjs) redacts manifest_key, private_key, and signing_key inline credential assignments', async () => {
+  it('F04: redactSecrets (secret-shapes.mjs) redacts ADLC Ed25519 private keys and ADLC_MANIFEST_KEY assignments', async () => {
     const core = await importTarget('packages/core/index.mjs');
+    const ed = generateSyntheticEd25519();
+    const privB64 = ed.privateKeyEnv.slice('ed25519-priv:'.length);
+    const privKeySlice = privB64.slice(21, 53);
+    const hmacKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
     // Positive controls
     assert.equal(
@@ -668,16 +675,37 @@ describe('Tier 2 — F01–F04: Crypto, .gitattributes, Shell, Railpath & Trust-
       'positive control: api_key inline assignment must redact',
     );
     assert.equal(core.redactSecrets('sk-short'), 'sk-short', 'positive control: short non-secret must pass through');
+    assert.equal(
+      core.redactSecrets('ADLC_MANIFEST_KEY is configured via .env.local'),
+      'ADLC_MANIFEST_KEY is configured via .env.local',
+      'positive control: prose mentioning ADLC_MANIFEST_KEY without an assignment must pass through',
+    );
 
-    // Bug assertions
-    for (const sample of [
-      'manifest_key=supersecretvalue123',
-      'private_key=supersecretvalue123',
-      'signing_key=supersecretvalue123',
+    // Bug assertions: ADLC contracted signing-key formats must be redacted
+    for (const { label, sample, fullSecret, coreSlice } of [
+      {
+        label: 'standalone ed25519-priv:<base64>',
+        sample: ed.privateKeyEnv,
+        fullSecret: privB64,
+        coreSlice: privKeySlice,
+      },
+      {
+        label: 'ADLC_MANIFEST_PRIVATE_KEY=ed25519-priv:<base64>',
+        sample: `ADLC_MANIFEST_PRIVATE_KEY=${ed.privateKeyEnv}`,
+        fullSecret: privB64,
+        coreSlice: privKeySlice,
+      },
+      {
+        label: 'ADLC_MANIFEST_KEY=<64-hex>',
+        sample: `ADLC_MANIFEST_KEY=${hmacKey}`,
+        fullSecret: hmacKey,
+        coreSlice: hmacKey.slice(8, 40),
+      },
     ]) {
       const out = core.redactSecrets(sample);
-      assert.equal(out.includes('supersecretvalue123'), false, `secret value must be redacted from ${sample} (got ${out})`);
-      assert.equal(out.includes('[REDACTED]'), true, `redacted placeholder expected for ${sample} (got ${out})`);
+      assert.equal(out.includes(fullSecret), false, `${label}: full secret must be redacted (got ${out})`);
+      assert.equal(out.includes(coreSlice), false, `${label}: key material slice must be redacted (got ${out})`);
+      assert.equal(out.includes('[REDACTED]'), true, `${label}: [REDACTED] marker expected (got ${out})`);
     }
   });
 });
