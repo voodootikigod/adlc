@@ -51,7 +51,7 @@ const GIT_READONLY_SUBCOMMANDS = new Set([
 ]);
 
 const AWK_DANGEROUS_PROGRAM_RE =
-  /[>|@]|\b(?:system|getline|ARGV|ARGC|ENVIRON|close|fflush|BEGIN|END|BEGINFILE|ENDFILE|inplace)\b|::/i;
+  /[>|@]|::|inplace|\b(?:system|getline|ARGV|ARGC|ENVIRON|SYMTAB|FUNCTAB|PROCINFO|close|fflush|BEGIN|END|BEGINFILE|ENDFILE)\b/i;
 
 export const SAFE_STDOUT_VERBS = new Set([
   'echo', 'printf', 'cat', 'head', 'tail', 'wc', 'nl', 'ls', 'pwd',
@@ -302,6 +302,7 @@ export function analyzeAwkSegment(args) {
     const tok = args[i];
     if (tok === '(' || tok === ')') continue;
     if (tok === '--') { positionals.push(...args.slice(i + 1)); break; }
+    if (tok.startsWith('-') && tok.length > 1 && positionals.length > 0) opaque = true;
     if (tok === '-i') {
       const val = args[++i];
       if (val === 'inplace') { inPlace = true; mutating = true; }
@@ -327,7 +328,7 @@ export function analyzeAwkSegment(args) {
 
   const program = positionals[0] ?? '';
   const files = positionals.slice(1);
-  if (AWK_DANGEROUS_PROGRAM_RE.test(program)) {
+  if (AWK_DANGEROUS_PROGRAM_RE.test(program) || args.some((a) => /inplace_suffix|inplace::/i.test(a))) {
     mutating = true;
     opaque = true;
   }
@@ -338,4 +339,15 @@ export function analyzeAwkSegment(args) {
     opaque = true;
   }
   return { mutating, opaque, inPlace, files };
+}
+
+export function printfHasVarAssign(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') return false;
+    if (!arg || arg === '(' || arg === ')') continue;
+    if (!arg.startsWith('-') || arg === '-') return false;
+    if (arg === '-v' || (!arg.startsWith('--') && arg.includes('v'))) return true;
+  }
+  return false;
 }

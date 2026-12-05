@@ -600,12 +600,12 @@ function decideAdversarialReviewNotice({
     if (kind === "revoked") {
       revoked = true;
       approved = false;
+      for (const seenRev of seenRevisions) revokedRevisions.add(seenRev);
       const rev = entryRevision(entry);
       if (rev !== "") {
         revokedRevisions.add(rev);
       } else {
         revokedUnscoped = true;
-        for (const seenRev of seenRevisions) revokedRevisions.add(seenRev);
       }
     } else if (kind === "explicit-approve") {
       const nextRev = entryRevision(entry);

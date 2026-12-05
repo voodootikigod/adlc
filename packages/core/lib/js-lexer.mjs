@@ -5,7 +5,7 @@
 
 const REGEX_PRECEDING_KEYWORDS = new Set([
   'return', 'case', 'throw', 'typeof', 'void', 'delete',
-  'in', 'of', 'instanceof', 'yield', 'await', 'new',
+  'in', 'instanceof', 'yield', 'await', 'new',
   'else', 'do', 'default',
 ]);
 const CONTROL_FLOW_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
@@ -26,12 +26,18 @@ function advancePos(src, from, to, pos) {
   }
 }
 
+function isWhitespace(ch) {
+  return ch !== '' && (/\s/.test(ch) || ch === '\uFEFF');
+}
+
 function isIdentStart(ch) {
+  if (!ch || isWhitespace(ch)) return false;
   const code = ch.charCodeAt(0);
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36 || code >= 128;
 }
 
 function isIdentPart(ch) {
+  if (!ch || isWhitespace(ch)) return false;
   const code = ch.charCodeAt(0);
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36 || code >= 128;
 }
@@ -40,10 +46,6 @@ function isDigit(ch) {
   if (!ch) return false;
   const code = ch.charCodeAt(0);
   return code >= 48 && code <= 57;
-}
-
-function isWhitespace(ch) {
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v' || ch === '\uFEFF';
 }
 
 function scanRegexEnd(src, start) {
@@ -181,7 +183,7 @@ export function scanJsLexemes(source) {
 
     if (isWhitespace(ch)) {
       markCode(i);
-      if (ch === '\n') sawNewline = true;
+      if (ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029') sawNewline = true;
       i += 1;
       continue;
     }
@@ -288,17 +290,24 @@ export function scanJsLexemes(source) {
       while (j < len && isIdentPart(src[j])) j += 1;
       const word = src.slice(i, j);
       const nextWord = afterDot ? '' : (word === 'await' && lastWord === 'for' ? 'for' : word);
-      setToken(!afterDot && REGEX_PRECEDING_KEYWORDS.has(word), 'id', false, nextWord);
+      const inForHeader = parenStack.length > 0 && parenStack[parenStack.length - 1] === 'for';
+      const isRegexKw = REGEX_PRECEDING_KEYWORDS.has(word) || (word === 'of' && inForHeader);
+      setToken(!afterDot && isRegexKw, 'id', false, nextWord);
       i = j;
       continue;
     }
     if (isDigit(ch) || (ch === '.' && isDigit(next))) {
       markCode(i);
+      const isRadixLiteral =
+        ch === '0' && (next === 'x' || next === 'X' || next === 'b' || next === 'B' || next === 'o' || next === 'O');
       let j = i + 1;
       while (j < len) {
         const c = src[j];
         if (isIdentPart(c) || c === '.') { j += 1; continue; }
-        if ((c === '+' || c === '-') && (src[j - 1] === 'e' || src[j - 1] === 'E')) { j += 1; continue; }
+        if (!isRadixLiteral && (c === '+' || c === '-') && (src[j - 1] === 'e' || src[j - 1] === 'E')) {
+          j += 1;
+          continue;
+        }
         break;
       }
       setToken(false, 'num');
@@ -319,12 +328,18 @@ export function scanJsLexemes(source) {
     if (ch === '.') { setToken(false, '.', true); i += 1; continue; }
     if (ch === '#') { setToken(false, '#', true); i += 1; continue; }
     if (ch === '(') {
-      parenStack.push(CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord));
+      const parenKind = lastWord === 'for' ? 'for' : (CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord) ? 'ctrl' : '');
+      parenStack.push(parenKind);
       setToken(true, '(');
       i += 1;
       continue;
     }
-    if (ch === ')') { setToken(Boolean(parenStack.pop()), ')'); i += 1; continue; }
+    if (ch === ')') {
+      const closedKind = parenStack.pop();
+      setToken(closedKind === 'for' || closedKind === 'ctrl', ')');
+      i += 1;
+      continue;
+    }
     if (ch === ']') { setToken(false, ']'); i += 1; continue; }
     setToken(true, ch);
     i += 1;

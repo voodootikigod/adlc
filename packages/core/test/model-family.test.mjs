@@ -149,3 +149,30 @@ test('concrete model families override multi-model cloud hosts across options.mo
     assert.equal(normalizeProviderFamily(ambiguous, { allowUnknown: true }), '', `allowUnknown: ${ambiguous}`);
   }
 });
+
+test('supports @-versioned model IDs, variation selectors, spaced transport prefixes, and -cli/path-embedded ambiguous routers', () => {
+  assert.equal(normalizeProviderFamily('vertex', { model: 'claude@20240620' }), 'anthropic');
+  assert.equal(normalizeProviderFamily('agy', { model: 'claude@20240620' }), 'anthropic');
+  assert.equal(normalizeProviderFamily('vertex/claude@20240620'), 'anthropic');
+  assert.equal(normalizeProviderFamily('vertex', { model: 'gemini-2.5-pro@001' }), 'google');
+  assert.equal(normalizeProviderFamily('anthro\uFE0Fpic'), 'anthropic');
+  assert.equal(normalizeProviderFamily('agy-cli', { model: 'claude-opus-4-6' }), 'anthropic');
+  assert.equal(normalizeProviderFamily('openrouter/agy/claude-opus-4-6'), 'anthropic');
+
+  for (const ambiguous of [
+    's u b s c r i p t i o n : agy',
+    'a p i : g a t e w a y : a g y',
+    'agy-cli',
+    'agy_cli',
+    'antigravity-cli',
+    'jetski-cli',
+    'openrouter/agy',
+    'gateway/agy',
+    'openrouter/agy/unknown',
+    'agy\uFE0F',
+    'agy\uFE0E',
+  ]) {
+    assert.equal(normalizeProviderFamily(ambiguous), '', `strict: ${ambiguous}`);
+    assert.equal(normalizeProviderFamily(ambiguous, { allowUnknown: true }), '', `allowUnknown: ${ambiguous}`);
+  }
+});

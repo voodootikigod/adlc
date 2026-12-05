@@ -862,7 +862,6 @@ var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
   "void",
   "delete",
   "in",
-  "of",
   "instanceof",
   "yield",
   "await",
@@ -888,11 +887,16 @@ function advancePos(src, from, to, pos) {
     } else pos.col += 1;
   }
 }
+function isWhitespace(ch) {
+  return ch !== "" && (/\s/.test(ch) || ch === "\uFEFF");
+}
 function isIdentStart(ch) {
+  if (!ch || isWhitespace(ch)) return false;
   const code = ch.charCodeAt(0);
   return code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code >= 128;
 }
 function isIdentPart(ch) {
+  if (!ch || isWhitespace(ch)) return false;
   const code = ch.charCodeAt(0);
   return code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code >= 128;
 }
@@ -900,9 +904,6 @@ function isDigit(ch) {
   if (!ch) return false;
   const code = ch.charCodeAt(0);
   return code >= 48 && code <= 57;
-}
-function isWhitespace(ch) {
-  return ch === " " || ch === "	" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v" || ch === "\uFEFF";
 }
 function scanRegexEnd(src, start) {
   let j = start + 1;
@@ -1041,7 +1042,7 @@ function scanJsLexemes(source) {
     const next = src[i + 1] ?? "";
     if (isWhitespace(ch)) {
       markCode(i);
-      if (ch === "\n") sawNewline = true;
+      if (ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") sawNewline = true;
       i += 1;
       continue;
     }
@@ -1158,12 +1159,15 @@ function scanJsLexemes(source) {
       while (j < len && isIdentPart(src[j])) j += 1;
       const word = src.slice(i, j);
       const nextWord = afterDot ? "" : word === "await" && lastWord === "for" ? "for" : word;
-      setToken(!afterDot && REGEX_PRECEDING_KEYWORDS.has(word), "id", false, nextWord);
+      const inForHeader = parenStack.length > 0 && parenStack[parenStack.length - 1] === "for";
+      const isRegexKw = REGEX_PRECEDING_KEYWORDS.has(word) || word === "of" && inForHeader;
+      setToken(!afterDot && isRegexKw, "id", false, nextWord);
       i = j;
       continue;
     }
     if (isDigit(ch) || ch === "." && isDigit(next)) {
       markCode(i);
+      const isRadixLiteral = ch === "0" && (next === "x" || next === "X" || next === "b" || next === "B" || next === "o" || next === "O");
       let j = i + 1;
       while (j < len) {
         const c = src[j];
@@ -1171,7 +1175,7 @@ function scanJsLexemes(source) {
           j += 1;
           continue;
         }
-        if ((c === "+" || c === "-") && (src[j - 1] === "e" || src[j - 1] === "E")) {
+        if (!isRadixLiteral && (c === "+" || c === "-") && (src[j - 1] === "e" || src[j - 1] === "E")) {
           j += 1;
           continue;
         }
@@ -1220,13 +1224,15 @@ function scanJsLexemes(source) {
       continue;
     }
     if (ch === "(") {
-      parenStack.push(CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord));
+      const parenKind = lastWord === "for" ? "for" : CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord) ? "ctrl" : "";
+      parenStack.push(parenKind);
       setToken(true, "(");
       i += 1;
       continue;
     }
     if (ch === ")") {
-      setToken(Boolean(parenStack.pop()), ")");
+      const closedKind = parenStack.pop();
+      setToken(closedKind === "for" || closedKind === "ctrl", ")");
       i += 1;
       continue;
     }
@@ -5052,7 +5058,9 @@ var NON_CALL_KEYWORDS = /* @__PURE__ */ new Set([
 function dropObjectArgKey(line, ctx) {
   if (typeof line !== "string") return null;
   if (line.includes("\n") || line.includes("\r")) return null;
-  const masked = ctx?.codeMask ?? scanJsLexemes(line).codeMask;
+  const scan = !ctx?.codeMask || !ctx?.commentFreeMask ? scanJsLexemes(line) : null;
+  const masked = ctx?.codeMask ?? scan.codeMask;
+  const commentFree = ctx?.commentFreeMask ?? scan.commentFreeMask;
   if (masked.includes("...")) return null;
   let parenDepth = 0;
   let braceDepth = 0;
@@ -5172,7 +5180,7 @@ function dropObjectArgKey(line, ctx) {
               break;
             }
           }
-          const rawKey = (colonIdx !== -1 ? line.slice(pStart, colonIdx) : line.slice(pStart, pEnd)).trim();
+          const rawKey = (colonIdx !== -1 ? commentFree.slice(pStart, colonIdx) : commentFree.slice(pStart, pEnd)).trim();
           const key = rawKey.replace(/^['"`](.*)['"`]$/, "$1").trim();
           props.push({ start: pStart, end: pEnd, key });
         }

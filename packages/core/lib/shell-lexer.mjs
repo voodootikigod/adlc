@@ -1,13 +1,26 @@
-// Pure POSIX shell lexical scanner, word normalizer, and redirect target extractor.
+// Pure POSIX shell lexical scanner and redirect target extractor.
 // Zero dependencies, single-pass linear-time scanners.
 
+import {
+  isWordSeparator,
+  readLogicalCommandLine,
+  readShellWordAt,
+  stripShellLineContinuations,
+  stripUnquotedLineContinuations,
+  tokenizeCommandWords,
+  tokenizeCommandWordsDetailed,
+  tokenizeShellWords,
+} from './shell-words.mjs';
+
+export {
+  stripShellLineContinuations,
+  tokenizeCommandWords,
+  tokenizeCommandWordsDetailed,
+  tokenizeShellWords,
+};
+
 const EXPANSION_DOLLAR_NEXT = /^[A-Za-z_@*#?$!0-9-]$/;
-
 const FD_DUP_WORD_RE = /^(?:[0-9]+-?|-)$/;
-
-function isWordSeparator(ch) {
-  return /\s/.test(ch) || ch === ';' || ch === '&' || ch === '|' || ch === '<' || ch === '>' || ch === '(' || ch === ')';
-}
 
 function hasClosingBracket(s, openIdx) {
   let inner = 0;
@@ -46,53 +59,13 @@ function hasBraceExpansion(s, openIdx) {
   return false;
 }
 
-/** Read one POSIX shell word starting at index `start`, returning `{ word, nextIndex }`. */
-function readShellWordAt(s, start) {
-  if (start < s.length && s[start] === '#') return { word: '', nextIndex: start };
-  let j = start;
-  let word = '';
-  let quote = null;
-  while (j < s.length) {
-    const ch = s[j];
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      else word += ch;
-      j += 1;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '\\' && j + 1 < s.length) {
-        const next = s[j + 1];
-        if (next === '"' || next === '\\' || next === '$' || next === '`') word += next;
-        else if (next !== '\n') word += '\\' + next;
-        j += 2;
-        continue;
-      }
-      if (ch === '"') quote = null;
-      else word += ch;
-      j += 1;
-      continue;
-    }
-    if (isWordSeparator(ch)) break;
-    if (ch === '\\' && j + 1 < s.length) {
-      if (s[j + 1] !== '\n') word += s[j + 1];
-      j += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"') { quote = ch; j += 1; continue; }
-    word += ch;
-    j += 1;
-  }
-  return { word, nextIndex: j };
-}
-
-function hasUnquotedHeredocExpansion(line) {
-  for (let k = 0; k < line.length; k += 1) {
-    const ch = line[k];
+function hasUnquotedHeredocExpansion(body) {
+  for (let k = 0; k < body.length; k += 1) {
+    const ch = body[k];
     if (ch === '\\') { k += 1; continue; }
     if (ch === '`') return true;
     if (ch === '$') {
-      const next = line[k + 1];
+      const next = body[k + 1];
       if (next === '(' || next === '{' || next === '[' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
         return true;
       }
@@ -101,16 +74,7 @@ function hasUnquotedHeredocExpansion(line) {
   return false;
 }
 
-/**
- * Single-pass POSIX quote/escape scanner.
- * Splits unquoted command segments, skips POSIX `#` comments at word starts,
- * and detects unquoted file redirects, process substitutions (`<(` / `>(`),
- * shell expansions, heredocs, and unterminated quotes.
- */
-export function scanShellStructure(text) {
-  const s = String(text ?? '');
-  const segments = [];
-  const pendingHeredocs = [];
+function scanCommandLine(line, segments, pendingHeredocs) {
   let current = '';
   let quote = null;
   let atWordStart = true;
@@ -118,18 +82,18 @@ export function scanShellStructure(text) {
   let hasProcessSubstitution = false;
   let hasExpansion = false;
 
-  for (let i = 0; i < s.length; i += 1) {
-    const c = s[i];
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
     if (quote === "'") {
       if (c === "'") quote = null;
       current += c;
       continue;
     }
     if (quote === '"') {
-      if (c === '\\') { current += c + (s[i + 1] ?? ''); i += 1; continue; }
+      if (c === '\\') { current += c + (line[i + 1] ?? ''); i += 1; continue; }
       if (c === '"') { quote = null; current += c; continue; }
       if (c === '$') {
-        const next = s[i + 1];
+        const next = line[i + 1];
         if (next === '(' || next === '{' || next === '[' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
           hasExpansion = true;
         }
@@ -139,14 +103,9 @@ export function scanShellStructure(text) {
       current += c;
       continue;
     }
-    if (c === '#' && atWordStart) {
-      const nl = s.indexOf('\n', i + 1);
-      i = nl === -1 ? s.length - 1 : nl - 1;
-      continue;
-    }
-    if (c === '\\') { atWordStart = false; current += c + (s[i + 1] ?? ''); i += 1; continue; }
+    if (c === '\\') { atWordStart = false; current += c + (line[i + 1] ?? ''); i += 1; continue; }
     if (c === "'" || c === '"') { atWordStart = false; quote = c; current += c; continue; }
-    if ((c === '<' || c === '>') && s[i + 1] === '(') {
+    if ((c === '<' || c === '>') && line[i + 1] === '(') {
       hasProcessSubstitution = true;
       hasExpansion = true;
       atWordStart = true;
@@ -154,38 +113,38 @@ export function scanShellStructure(text) {
       i += 1;
       continue;
     }
-    if (c === '&' && s[i + 1] === '>') {
-      const append = s[i + 2] === '>';
+    if (c === '&' && line[i + 1] === '>') {
+      const append = line[i + 2] === '>';
       let j = append ? i + 3 : i + 2;
-      while (s[j] === ' ' || s[j] === '\t') j += 1;
-      if (s[j] !== undefined && s[j] !== '&' && s[j] !== '#') hasFileRedirect = true;
+      while (line[j] === ' ' || line[j] === '\t') j += 1;
+      if (line[j] !== undefined && line[j] !== '&' && line[j] !== '#') hasFileRedirect = true;
       atWordStart = true;
       current += append ? '&>>' : '&>';
       i = append ? i + 2 : i + 1;
       continue;
     }
     if (c === '>') {
-      if (s[i + 1] === '&') {
+      if (line[i + 1] === '&') {
         let j = i + 2;
-        while (s[j] === ' ' || s[j] === '\t') j += 1;
-        const { word } = readShellWordAt(s, j);
+        while (line[j] === ' ' || line[j] === '\t') j += 1;
+        const { word } = readShellWordAt(line, j);
         if (word.length > 0 && !FD_DUP_WORD_RE.test(word)) hasFileRedirect = true;
         atWordStart = true;
         current += '>&';
         i += 1;
         continue;
       }
-      const twoChar = s[i + 1] === '>' || s[i + 1] === '|';
+      const twoChar = line[i + 1] === '>' || line[i + 1] === '|';
       let j = twoChar ? i + 2 : i + 1;
-      while (s[j] === ' ' || s[j] === '\t') j += 1;
-      if (s[j] !== undefined && s[j] !== '&' && s[j] !== '#') hasFileRedirect = true;
+      while (line[j] === ' ' || line[j] === '\t') j += 1;
+      if (line[j] !== undefined && line[j] !== '&' && line[j] !== '#') hasFileRedirect = true;
       atWordStart = true;
-      current += twoChar ? s.slice(i, i + 2) : '>';
+      current += twoChar ? line.slice(i, i + 2) : '>';
       if (twoChar) i += 1;
       continue;
     }
     if (c === '$') {
-      const next = s[i + 1];
+      const next = line[i + 1];
       if (next === '(' || next === '{' || next === '[' || next === "'" || next === '"' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
         hasExpansion = true;
       }
@@ -193,23 +152,29 @@ export function scanShellStructure(text) {
       current += c;
       continue;
     }
-    if (c === '~' && (i === 0 || isWordSeparator(s[i - 1]) || s[i - 1] === '=' || s[i - 1] === ':')) {
+    if (c === '~' && (i === 0 || isWordSeparator(line[i - 1]) || line[i - 1] === '=' || line[i - 1] === ':')) {
       hasExpansion = true;
       atWordStart = false;
       current += c;
       continue;
     }
     if (c === '`' || c === '*' || c === '?') { hasExpansion = true; atWordStart = false; current += c; continue; }
-    if (c === '[' && hasClosingBracket(s, i)) { hasExpansion = true; atWordStart = false; current += c; continue; }
-    if (c === '{' && hasBraceExpansion(s, i)) { hasExpansion = true; atWordStart = false; current += c; continue; }
-    if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') {
+    if (c === '[' && hasClosingBracket(line, i)) { hasExpansion = true; atWordStart = false; current += c; continue; }
+    if (c === '{' && hasBraceExpansion(line, i)) { hasExpansion = true; atWordStart = false; current += c; continue; }
+    if (c === '<' && line[i + 1] === '<' && line[i + 2] === '<') {
+      atWordStart = true;
+      current += '<<<';
+      i += 2;
+      continue;
+    }
+    if (c === '<' && line[i + 1] === '<') {
       let k = i + 2;
-      const stripTabs = s[k] === '-';
+      const stripTabs = line[k] === '-';
       if (stripTabs) k += 1;
-      while (s[k] === ' ' || s[k] === '\t') k += 1;
-      const { word, nextIndex } = readShellWordAt(s, k);
+      while (line[k] === ' ' || line[k] === '\t') k += 1;
+      const { word, nextIndex } = readShellWordAt(line, k);
       if (word.length > 0) {
-        const quoted = /['"\\]/.test(s.slice(k, nextIndex));
+        const quoted = /['"\\]/.test(line.slice(k, nextIndex));
         pendingHeredocs.push({ delim: word, stripTabs, quoted });
       }
       atWordStart = true;
@@ -217,115 +182,104 @@ export function scanShellStructure(text) {
       i += 1;
       continue;
     }
-    if ((c === '&' && s[i + 1] === '&') || (c === '|' && s[i + 1] === '|')) {
+    if ((c === '&' && line[i + 1] === '&') || (c === '|' && line[i + 1] === '|')) {
       segments.push(current);
       current = '';
       atWordStart = true;
       i += 1;
       continue;
     }
-    if (c === ';' || c === '&' || c === '|' || c === '\n') {
+    if (c === ';' || c === '&' || c === '|') {
       segments.push(current);
       current = '';
       atWordStart = true;
-      if (c === '\n' && pendingHeredocs.length > 0) {
-        while (pendingHeredocs.length > 0 && i + 1 < s.length) {
-          const { delim, stripTabs, quoted } = pendingHeredocs.shift();
-          while (i + 1 < s.length) {
-            const lineStart = i + 1;
-            const nlIdx = s.indexOf('\n', lineStart);
-            const lineEnd = nlIdx === -1 ? s.length : nlIdx;
-            const rawLine = s.slice(lineStart, lineEnd).replace(/\r$/, '');
-            const checkLine = stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
-            i = nlIdx === -1 ? s.length - 1 : nlIdx;
-            if (checkLine === delim) break;
-            if (!quoted && hasUnquotedHeredocExpansion(rawLine)) hasExpansion = true;
-          }
-        }
-      }
       continue;
     }
     atWordStart = isWordSeparator(c);
     current += c;
   }
 
-  if (quote !== null) {
-    return { segments: null, unterminated: true, hasFileRedirect, hasProcessSubstitution, hasExpansion };
-  }
   segments.push(current);
-  return { segments, unterminated: false, hasFileRedirect, hasProcessSubstitution, hasExpansion };
+  return { unterminated: quote !== null, hasFileRedirect, hasProcessSubstitution, hasExpansion };
 }
 
 /**
- * POSIX word-joining tokenizer: fuses adjacent quoted/unquoted parts, skips
- * POSIX `#` comments at word boundaries, and strips escapes (`--out""put=x` ->
- * `--output=x`, `r\m` -> `rm`, `fro\zen.mjs` -> `frozen.mjs`).
+ * Single-pass POSIX quote/escape/heredoc scanner.
+ * Normalizes `\<LF>` line continuations outside single quotes and `#` comments,
+ * handles here-strings (`<<<`) before heredocs (`<<`), strips heredoc bodies
+ * from `stripped`, splits command segments, and detects redirects, process
+ * substitutions (`<(` / `>(`), shell expansions, and unterminated quotes.
  */
-function commentEnd(s, hashIdx) {
-  const nl = s.indexOf('\n', hashIdx + 1);
-  return nl === -1 ? s.length : nl;
-}
-
-export function tokenizeShellWords(text, { keepEmpty = false } = {}) {
+export function scanShellStructure(text) {
   const s = String(text ?? '');
-  const words = [];
-  for (let i = 0; i < s.length;) {
-    while (i < s.length && isWordSeparator(s[i]) && s[i] !== '(' && s[i] !== ')') i += 1;
-    if (i >= s.length) break;
-    if (s[i] === '#') { i = commentEnd(s, i) + 1; continue; }
-    if (s[i] === '(' || s[i] === ')') { words.push(s[i]); i += 1; continue; }
-    const { word, nextIndex } = readShellWordAt(s, i);
-    if (nextIndex === i) { i += 1; continue; }
-    if (keepEmpty || word.length > 0) words.push(word);
-    i = nextIndex;
-  }
-  return words;
-}
+  const segments = [];
+  const strippedLines = [];
+  let hasFileRedirect = false;
+  let hasProcessSubstitution = false;
+  let hasExpansion = false;
+  let hadLineContinuation = false;
+  let idx = 0;
 
-function redirectOpLength(s, pos) {
-  const c = s[pos];
-  const n1 = s[pos + 1];
-  if (c === '&' && n1 === '>') return s[pos + 2] === '>' ? 3 : 2;
-  if (c === '>' && n1 !== '(') return (n1 === '>' || n1 === '|' || n1 === '&') ? 2 : 1;
-  if (c === '<' && n1 !== '(') {
-    if (n1 === '<' && (s[pos + 2] === '<' || s[pos + 2] === '-')) return 3;
-    return (n1 === '<' || n1 === '&' || n1 === '>') ? 2 : 1;
-  }
-  return 0;
-}
+  while (idx < s.length) {
+    const logical = readLogicalCommandLine(s, idx);
+    idx = logical.nextIndex;
+    if (logical.hadLineContinuation) hadLineContinuation = true;
+    strippedLines.push(logical.line);
 
-/** Tokenize a command segment into argv words, skipping unquoted redirection operators and their targets. */
-export function tokenizeCommandWords(text, { keepEmpty = false } = {}) {
-  const s = String(text ?? '');
-  const words = [];
-  for (let i = 0; i < s.length;) {
-    while (i < s.length && (/\s/.test(s[i]) || s[i] === ';' || s[i] === '|')) i += 1;
-    if (i >= s.length) break;
-    if (s[i] === '#') { i = commentEnd(s, i) + 1; continue; }
-    if (s[i] === '(' || s[i] === ')') { words.push(s[i]); i += 1; continue; }
-    let r = i;
-    while (r < s.length && s[r] >= '0' && s[r] <= '9') r += 1;
-    const opPos = r === i && s[i] === '&' && s[i + 1] === '>' ? i : r;
-    const opLen = (opPos === i && s[i] === '&') || s[r] === '>' || s[r] === '<' ? redirectOpLength(s, opPos) : 0;
-    if (opLen > 0) {
-      let targetPos = opPos + opLen;
-      while (s[targetPos] === ' ' || s[targetPos] === '\t') targetPos += 1;
-      const { nextIndex } = readShellWordAt(s, targetPos);
-      i = nextIndex > targetPos ? nextIndex : targetPos;
-      continue;
+    const pendingHeredocs = [];
+    const scanned = scanCommandLine(logical.line, segments, pendingHeredocs);
+    if (scanned.hasFileRedirect) hasFileRedirect = true;
+    if (scanned.hasProcessSubstitution) hasProcessSubstitution = true;
+    if (scanned.hasExpansion) hasExpansion = true;
+
+    if (logical.unterminatedQuote || scanned.unterminated) {
+      return {
+        segments: null,
+        stripped: strippedLines.join('\n'),
+        unterminated: true,
+        hasFileRedirect,
+        hasProcessSubstitution,
+        hasExpansion,
+        hadLineContinuation,
+      };
     }
-    if (s[i] === '&' || s[i] === '<' || s[i] === '>') { i += 1; continue; }
-    const { word, nextIndex } = readShellWordAt(s, i);
-    if (nextIndex === i) { i += 1; continue; }
-    if (keepEmpty || word.length > 0) words.push(word);
-    i = nextIndex;
+
+    if (logical.endedWithNewline && pendingHeredocs.length > 0) {
+      while (pendingHeredocs.length > 0 && idx < s.length) {
+        const { delim, stripTabs, quoted } = pendingHeredocs.shift();
+        const bodyLines = [];
+        while (idx < s.length) {
+          const nlIdx = s.indexOf('\n', idx);
+          const lineEnd = nlIdx === -1 ? s.length : nlIdx;
+          const rawLine = s.slice(idx, lineEnd).replace(/\r$/, '');
+          const checkLine = stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
+          idx = nlIdx === -1 ? s.length : nlIdx + 1;
+          if (checkLine === delim) break;
+          if (!quoted) bodyLines.push(rawLine);
+        }
+        if (!quoted && bodyLines.length > 0) {
+          const normalizedBody = stripUnquotedLineContinuations(bodyLines.join('\n'));
+          if (hasUnquotedHeredocExpansion(normalizedBody)) hasExpansion = true;
+        }
+      }
+    }
   }
-  return words;
+
+  if (segments.length === 0) segments.push('');
+  return {
+    segments,
+    stripped: strippedLines.join('\n'),
+    unterminated: false,
+    hasFileRedirect,
+    hasProcessSubstitution,
+    hasExpansion,
+    hadLineContinuation,
+  };
 }
 
 /** Extract normalized target words immediately following unquoted output redirects. */
-export function extractRedirectTargets(text) {
-  const s = String(text ?? '');
+export function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
+  const s = alreadyStripped ? String(text ?? '') : scanShellStructure(text).stripped;
   const targets = [];
   let quote = null;
   let atWordStart = true;

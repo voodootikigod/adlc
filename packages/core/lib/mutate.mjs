@@ -213,8 +213,8 @@ const FALLBACK_OPERATORS = [
       const masked = getCodeMask(line, ctx);
       const m = masked.match(VALUE_ASSIGNMENT_RE);
       if (!m) return null;
-      const rhs = line.slice(m[1].length, m[1].length + m[2].length).trim();
-      if (rhs === 'undefined' || rhs === 'null') return null;
+      const rhs = m[2].trim();
+      if (!rhs || rhs === 'undefined' || rhs === 'null') return null;
       return `${line.slice(0, m[1].length)}undefined;${line.slice(m[1].length + m[2].length + 1)}`;
     },
   },

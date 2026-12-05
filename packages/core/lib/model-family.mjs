@@ -3,8 +3,8 @@
 // so multi-family routers and provider aliases map identically everywhere.
 
 const AMBIGUOUS_ROUTERS = new Set(['agy', 'antigravity', 'jetski']);
-const INVISIBLE_CHARS_RE = /[\p{Cf}\u034F\u180E]/gu;
-const TRANSPORT_PREFIX_RE = /^(?:subscription|api|gateway)\s*:\s*/;
+const TRANSPORT_NAMES = new Set(['subscription', 'api', 'gateway']);
+const INVISIBLE_CHARS_RE = /[\p{Cf}\u034F\u180E\uFE00-\uFE0F]/gu;
 
 function cleanModelText(raw) {
   return raw.normalize('NFKC').replace(INVISIBLE_CHARS_RE, '').trim().toLowerCase();
@@ -12,29 +12,41 @@ function cleanModelText(raw) {
 
 function stripTransportPrefixes(cleaned) {
   let cur = cleaned;
-  while (TRANSPORT_PREFIX_RE.test(cur)) {
-    cur = cur.replace(TRANSPORT_PREFIX_RE, '').trim();
+  while (true) {
+    const colonIdx = cur.indexOf(':');
+    if (colonIdx === -1) break;
+    const head = cur.slice(0, colonIdx).replace(/\s+/g, '');
+    if (!TRANSPORT_NAMES.has(head)) break;
+    cur = cur.slice(colonIdx + 1).trim();
   }
   return cur;
 }
 
+function isAmbiguousRouterToken(folded) {
+  if (AMBIGUOUS_ROUTERS.has(folded)) return true;
+  for (const r of AMBIGUOUS_ROUTERS) {
+    if (folded === `${r}-cli` || folded === `${r}_cli`) return true;
+  }
+  return false;
+}
+
 function matchConcreteFamilySegment(spaced, folded) {
   if (
-    /^(?:claude|anthropic)(?:$|[\s._/:0-9-])/.test(spaced) ||
-    /^(?:claude(?:opus|sonnet|haiku)|claude|anthropic)(?:$|[-._/:0-9])/.test(folded) ||
-    /^(?:opus|sonnet|haiku)(?:$|[\s._/:0-9-])/.test(spaced)
+    /^(?:claude|anthropic)(?:$|[\s._/:@0-9-])/.test(spaced) ||
+    /^(?:claude(?:opus|sonnet|haiku)|claude|anthropic)(?:$|[-._/:@0-9])/.test(folded) ||
+    /^(?:opus|sonnet|haiku)(?:$|[\s._/:@0-9-])/.test(spaced)
   ) {
     return 'anthropic';
   }
   if (
-    /^(?:openai|chatgpt|codex|gpt|o1|o3|o4)(?:$|[\s._/:0-9-])/.test(spaced) ||
-    /^(?:openai|chatgpt|codex|gpt|o1|o3|o4)(?:$|[-._/:0-9])/.test(folded)
+    /^(?:openai|chatgpt|codex|gpt|o1|o3|o4)(?:$|[\s._/:@0-9-])/.test(spaced) ||
+    /^(?:openai|chatgpt|codex|gpt|o1|o3|o4)(?:$|[-._/:@0-9])/.test(folded)
   ) {
     return 'openai';
   }
   if (
-    /^(?:gemini|gemma)(?:$|[\s._/:0-9-])/.test(spaced) ||
-    /^(?:gemini(?:pro|flash|ultra|nano)|gemini|gemma)(?:$|[-._/:0-9])/.test(folded)
+    /^(?:gemini|gemma)(?:$|[\s._/:@0-9-])/.test(spaced) ||
+    /^(?:gemini(?:pro|flash|ultra|nano)|gemini|gemma)(?:$|[-._/:@0-9])/.test(folded)
   ) {
     return 'google';
   }
@@ -43,8 +55,8 @@ function matchConcreteFamilySegment(spaced, folded) {
 
 function matchHostVendorSegment(spaced, folded) {
   if (
-    /^(?:google|vertex(?:ai)?)(?:$|[\s._/:0-9-])/.test(spaced) ||
-    /^(?:google|vertex(?:ai)?)(?:$|[-._/:0-9])/.test(folded)
+    /^(?:google|vertex(?:ai)?)(?:$|[\s._/:@0-9-])/.test(spaced) ||
+    /^(?:google|vertex(?:ai)?)(?:$|[-._/:@0-9])/.test(folded)
   ) {
     return 'google';
   }
@@ -53,19 +65,25 @@ function matchHostVendorSegment(spaced, folded) {
 
 function matchAmbiguousRouter(stripped) {
   const folded = stripped.replace(/\s+/g, '');
-  if (AMBIGUOUS_ROUTERS.has(folded)) return { matched: true, embeddedModel: '' };
+  if (isAmbiguousRouterToken(folded)) return { matched: true, embeddedModel: '' };
   const delimIdx = stripped.search(/[:/]/);
   if (delimIdx !== -1) {
     const headFolded = stripped.slice(0, delimIdx).replace(/\s+/g, '');
-    if (AMBIGUOUS_ROUTERS.has(headFolded)) {
+    if (isAmbiguousRouterToken(headFolded)) {
       return { matched: true, embeddedModel: stripped.slice(delimIdx + 1).trim() };
+    }
+    const parts = stripped.split(/[:/]/).map((p) => p.trim()).filter(Boolean);
+    for (let i = 0; i < parts.length; i += 1) {
+      if (isAmbiguousRouterToken(parts[i].replace(/\s+/g, ''))) {
+        return { matched: true, embeddedModel: parts.slice(i + 1).join('/') };
+      }
     }
   }
   const tokens = stripped.split(/\s+/).filter(Boolean);
   let acc = '';
   for (let i = 0; i < tokens.length; i += 1) {
     acc += tokens[i];
-    if (AMBIGUOUS_ROUTERS.has(acc)) {
+    if (isAmbiguousRouterToken(acc)) {
       return { matched: true, embeddedModel: tokens.slice(i + 1).join(' ') };
     }
   }

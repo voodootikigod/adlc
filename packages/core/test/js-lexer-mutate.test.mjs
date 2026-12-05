@@ -285,3 +285,54 @@ test('negate-guard-subclause preserves inline comments, private #ident and for a
   assert.equal(dropObjectArgKey('fn({ a: 1, /* trailing */ });'), null);
   assert.equal(dropObjectArgKey('fn({ a: 1, b: 2, /* trailing */ });'), 'fn({ a: 1 });');
 });
+
+test('value-substitute skips commented undefined/null, dropObjectArgKey ignores inline key comments, and js-lexer handles of division, radix literals, and Unicode whitespace', () => {
+  // value-substitute checks masked RHS rather than raw text containing trailing comments
+  assert.deepEqual(generateMutants('const x = undefined /* keep */;'), []);
+  assert.deepEqual(generateMutants('const x = null /* keep */;'), []);
+  assert.deepEqual(generateMutants('export const x = undefined /* keep */;'), []);
+  assert.ok(generateMutants("const x = 'undefined';").some((m) => m.operator === 'value-substitute'));
+
+  // dropObjectArgKey extracts keys from commentFreeMask
+  for (const exempt of [
+    "fn({ /* comment */ encoding: 'utf8', recursive: true });",
+    "fn({ encoding /* comment */: 'utf8', recursive: true });",
+    "fn({ maxWaitMs /* comment */: 5000, encoding: 'utf8' });",
+    'fn({ /* c */ encoding, recursive });',
+  ]) {
+    assert.equal(dropObjectArgKey(exempt), null, exempt);
+  }
+  assert.equal(dropObjectArgKey('fn({ a: 1, /* timeout */ b: 2 });'), 'fn({ a: 1 });');
+
+  // Contextual `of` divides outside `for (...)` headers and starts regex inside `for (... of /re/)`
+  const ofDiv = 'const ratio = of / total; // a < b';
+  assert.equal(scanJsLexemes(ofDiv).spans.some((s) => s.kind === 'regex'), false);
+  assert.ok(generateMutants(ofDiv).every((m) => !m.mutated.includes('// a >= b')));
+
+  for (const forOfRe of [
+    'for (const x of /a < b/.exec(s)) {}',
+    'for await (const x of /a < b/.exec(s)) {}',
+  ]) {
+    assert.equal(scanJsLexemes(forOfRe).spans.some((s) => s.kind === 'regex'), true, forOfRe);
+    assert.ok(generateMutants(forOfRe).every((m) => !m.mutated.includes('/a >= b/')), forOfRe);
+  }
+
+  // Hex/binary/octal literals do not consume +/- after e/E as scientific exponents
+  for (const hexRe of [
+    'const n = 0x1e-/a < b/.source.length;',
+    'const n = 0X1E+/a < b/.source.length;',
+  ]) {
+    assert.equal(scanJsLexemes(hexRe).spans.some((s) => s.kind === 'regex'), true, hexRe);
+    assert.ok(generateMutants(hexRe).every((m) => !m.mutated.includes('/a >= b/')), hexRe);
+  }
+  const sciDiv = 'const n = 1e-5 / total; // a < b';
+  assert.equal(scanJsLexemes(sciDiv).spans.some((s) => s.kind === 'regex'), false);
+  assert.ok(generateMutants(sciDiv).every((m) => !m.mutated.includes('// a >= b')));
+
+  // ES2022 Unicode whitespace separates keywords from regex literals
+  for (const ws of ['\u00A0', '\u3000', '\u2028']) {
+    const src = `return${ws}/a < b/.test(x);`;
+    assert.equal(scanJsLexemes(src).spans.some((s) => s.kind === 'regex'), true, JSON.stringify(src));
+    assert.ok(generateMutants(src).every((m) => !m.mutated.includes('/a >= b/')), JSON.stringify(src));
+  }
+});

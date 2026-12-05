@@ -14,7 +14,9 @@ export function dropObjectArgKey(line, ctx) {
   if (typeof line !== 'string') return null;
   if (line.includes('\n') || line.includes('\r')) return null;
 
-  const masked = ctx?.codeMask ?? scanJsLexemes(line).codeMask;
+  const scan = (!ctx?.codeMask || !ctx?.commentFreeMask) ? scanJsLexemes(line) : null;
+  const masked = ctx?.codeMask ?? scan.codeMask;
+  const commentFree = ctx?.commentFreeMask ?? scan.commentFreeMask;
   if (masked.includes('...')) return null;
 
   let parenDepth = 0;
@@ -132,7 +134,7 @@ export function dropObjectArgKey(line, ctx) {
               break;
             }
           }
-          const rawKey = (colonIdx !== -1 ? line.slice(pStart, colonIdx) : line.slice(pStart, pEnd)).trim();
+          const rawKey = (colonIdx !== -1 ? commentFree.slice(pStart, colonIdx) : commentFree.slice(pStart, pEnd)).trim();
           const key = rawKey.replace(/^['"`](.*)['"`]$/, '$1').trim();
           props.push({ start: pStart, end: pEnd, key });
         }

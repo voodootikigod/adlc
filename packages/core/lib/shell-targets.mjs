@@ -1,5 +1,5 @@
-// Target path extraction and copy/find helpers for shell.mjs.
-// Internal helper module: imported by shell.mjs and bundled automatically.
+// Target path extraction and strict safe-flag allowlist checkers for copy/move,
+// chmod/chown, and find helpers used by shell.mjs.
 
 import {
   analyzeCurlArgs,
@@ -9,16 +9,43 @@ import {
   analyzeXxdArgs,
 } from './shell-filters.mjs';
 
-const COPY_MOVE_VERBS = new Set(['cp', 'mv', 'install', 'ln', 'rsync']);
-const INSTALL_VALUE_SHORT_FLAGS = new Set(['S', 'm', 'o', 'g', 'Z']);
-const COPY_MOVE_VALUE_LONG_FLAGS = new Set(['--suffix', '--mode', '--owner', '--group', '--context']);
-const RSYNC_OPAQUE_LONG_FLAGS = [
-  '--recursive', '--archive', '--dirs', '--relative', '--delete',
-  '--files-from', '--exclude-from', '--include-from', '--filter',
-  '--backup-dir', '--link-dest', '--copy-dest', '--compare-dest',
-  '--rsh', '--rsync-path', '--remote-option', '--config', '--temp-dir', '--log-file',
-];
-const RSYNC_OPAQUE_SHORT_FLAGS = new Set(['r', 'a', 'd', 'R', 'e', 'f', 'b']);
+export const COPY_MOVE_VERBS = new Set(['cp', 'mv', 'install', 'ln', 'rsync']);
+
+const COPY_MOVE_SPECS = {
+  cp: {
+    longBool: new Set(['--force', '--interactive', '--no-clobber', '--verbose', '--update']),
+    longValue: new Set(),
+    shortBool: 'finpvu',
+    shortValue: '',
+  },
+  mv: {
+    longBool: new Set(['--force', '--interactive', '--no-clobber', '--verbose', '--update']),
+    longValue: new Set(),
+    shortBool: 'finvu',
+    shortValue: '',
+  },
+  install: {
+    longBool: new Set(['--verbose', '--preserve-timestamps', '--compare']),
+    longValue: new Set(['--mode']),
+    shortBool: 'vpC',
+    shortValue: 'm',
+  },
+  ln: {
+    longBool: new Set(['--symbolic', '--force', '--interactive', '--no-dereference', '--verbose']),
+    longValue: new Set(),
+    shortBool: 'sfinv',
+    shortValue: '',
+  },
+  rsync: {
+    longBool: new Set(['--quiet', '--verbose', '--dry-run', '--checksum', '--times', '--update', '--compress']),
+    longValue: new Set(),
+    shortBool: 'qvnctuz',
+    shortValue: '',
+  },
+};
+
+const CHMOD_CHOWN_SAFE_LONG = new Set(['--silent', '--quiet', '--verbose', '--changes']);
+const CHMOD_CHOWN_SAFE_SHORT = 'fvc';
 
 function posixBasename(p) {
   const clean = String(p ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
@@ -33,53 +60,124 @@ function joinPosix(dir, base) {
   return `${cleanDir}/${base}`;
 }
 
-export function isRecursiveCopyArgs(args) {
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === '--') break;
-    if (
-      arg.length >= 4 &&
-      ('--recursive'.startsWith(arg) || '--archive'.startsWith(arg) || '--parents'.startsWith(arg))
-    ) {
-      return true;
-    }
-    if (arg.startsWith('-') && !arg.startsWith('--') && arg.length > 1) {
-      for (let j = 1; j < arg.length; j += 1) {
-        const ch = arg[j];
-        if (ch === 'r' || ch === 'R' || ch === 'a') return true;
-        if (ch === 't' || ch === 'S') {
-          if (j === arg.length - 1) i += 1;
-          break;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-export function isOpaqueRsyncArgs(args) {
-  let afterDoubleDash = false;
+export function analyzeCopyMoveArgs(verb, args) {
+  const spec = COPY_MOVE_SPECS[verb];
+  if (!spec) return { opaque: true, targets: [] };
+  const targetDirs = [];
   const positionals = [];
+  let afterDoubleDash = false;
+  let opaque = false;
+
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (!arg || arg === '(' || arg === ')') continue;
     if (!afterDoubleDash && arg === '--') { afterDoubleDash = true; continue; }
     if (!afterDoubleDash && arg.startsWith('-') && arg.length > 1) {
+      if (positionals.length > 0) opaque = true;
       if (arg.startsWith('--')) {
-        if (RSYNC_OPAQUE_LONG_FLAGS.some((f) => arg === f || arg.startsWith(`${f}=`) || (f === '--delete' && arg.startsWith('--delete-')))) {
-          return true;
+        const eqIdx = arg.indexOf('=');
+        const opt = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
+        const inlineVal = eqIdx === -1 ? null : arg.slice(eqIdx + 1);
+        if (verb !== 'rsync' && opt.length >= 3 && '--target-directory'.startsWith(opt)) {
+          opaque = true;
+          const val = inlineVal !== null ? inlineVal : args[++i];
+          if (val) targetDirs.push(val);
+          continue;
         }
+        if (inlineVal === null && spec.longBool.has(opt)) continue;
+        if (spec.longValue.has(opt)) {
+          const val = inlineVal !== null ? inlineVal : args[++i];
+          if (!val) opaque = true;
+          continue;
+        }
+        opaque = true;
         continue;
       }
       for (let j = 1; j < arg.length; j += 1) {
-        if (RSYNC_OPAQUE_SHORT_FLAGS.has(arg[j])) return true;
+        const ch = arg[j];
+        if (spec.shortBool.includes(ch)) continue;
+        if (spec.shortValue.includes(ch)) {
+          if (j === arg.length - 1) {
+            if (i + 1 < args.length) i += 1;
+            else opaque = true;
+          }
+          break;
+        }
+        if (verb !== 'rsync' && ch === 't') {
+          opaque = true;
+          const attached = arg.slice(j + 1);
+          const val = attached || args[++i];
+          if (val) targetDirs.push(val);
+          break;
+        }
+        opaque = true;
+        break;
       }
       continue;
     }
     positionals.push(arg);
   }
-  if (positionals.some((p) => p.includes(':'))) return true;
-  if (positionals.slice(0, -1).some((p) => p.endsWith('/'))) return true;
+
+  if (verb === 'rsync') {
+    if (positionals.length !== 2 || positionals.some((p) => p.endsWith('/') || p.includes(':'))) {
+      opaque = true;
+    }
+  }
+
+  const targets = new Set();
+  for (const dir of targetDirs) targets.add(dir);
+  for (const pos of positionals) targets.add(pos);
+
+  if (targetDirs.length > 0) {
+    for (const dir of targetDirs) {
+      for (const src of positionals) {
+        const base = posixBasename(src);
+        if (base && base !== '.' && base !== '..') targets.add(joinPosix(dir, base));
+      }
+    }
+  } else if (positionals.length >= 2) {
+    const dest = positionals[positionals.length - 1];
+    for (const src of positionals.slice(0, -1)) {
+      const base = posixBasename(src);
+      if (base && base !== '.' && base !== '..') targets.add(joinPosix(dest, base));
+    }
+  }
+
+  return { opaque, targets: [...targets] };
+}
+
+export function isOpaqueCopyMoveArgs(verb, args) {
+  return analyzeCopyMoveArgs(verb, args).opaque;
+}
+
+export function isRecursiveCopyArgs(args) {
+  return isOpaqueCopyMoveArgs('cp', args);
+}
+
+export function isOpaqueRsyncArgs(args) {
+  return isOpaqueCopyMoveArgs('rsync', args);
+}
+
+export function isOpaqueChmodChownArgs(args) {
+  let afterDoubleDash = false;
+  let sawPositional = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg || arg === '(' || arg === ')') continue;
+    if (!afterDoubleDash && arg === '--') { afterDoubleDash = true; continue; }
+    if (!afterDoubleDash && arg.startsWith('-') && arg.length > 1) {
+      if (sawPositional) return true;
+      if (arg.startsWith('--')) {
+        if (!CHMOD_CHOWN_SAFE_LONG.has(arg)) return true;
+        continue;
+      }
+      for (let j = 1; j < arg.length; j += 1) {
+        if (!CHMOD_CHOWN_SAFE_SHORT.includes(arg[j])) return true;
+      }
+      continue;
+    }
+    sawPositional = true;
+  }
   return false;
 }
 
@@ -102,69 +200,6 @@ function extractFindDeleteTargets(args, out) {
     i += 1;
   }
   if (found === 0) out.add('.');
-}
-
-function extractCopyMoveTargets(verb, args, out) {
-  const targetDirs = [];
-  const positionals = [];
-  let afterDoubleDash = false;
-  const valueShort = verb === 'install' ? INSTALL_VALUE_SHORT_FLAGS : new Set(['S']);
-
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (!arg || arg === '(' || arg === ')') continue;
-    if (!afterDoubleDash && arg === '--') { afterDoubleDash = true; continue; }
-    if (!afterDoubleDash && arg.startsWith('-') && arg.length > 1) {
-      if (arg.startsWith('--')) {
-        const eqIdx = arg.indexOf('=');
-        const opt = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
-        if (opt.length >= 4 && '--target-directory'.startsWith(opt)) {
-          const val = eqIdx === -1 ? args[++i] : arg.slice(eqIdx + 1);
-          if (val) targetDirs.push(val);
-          continue;
-        }
-        if (eqIdx === -1 && COPY_MOVE_VALUE_LONG_FLAGS.has(opt)) {
-          i += 1;
-        }
-        continue;
-      }
-      if (!arg.startsWith('--')) {
-        for (let j = 1; j < arg.length; j += 1) {
-          const ch = arg[j];
-          if (ch === 't') {
-            const attached = arg.slice(j + 1);
-            const val = attached || args[++i];
-            if (val) targetDirs.push(val);
-            break;
-          }
-          if (valueShort.has(ch)) {
-            if (j === arg.length - 1) i += 1;
-            break;
-          }
-        }
-      }
-      continue;
-    }
-    positionals.push(arg);
-  }
-
-  for (const dir of targetDirs) out.add(dir);
-  for (const pos of positionals) out.add(pos);
-
-  if (targetDirs.length > 0) {
-    for (const dir of targetDirs) {
-      for (const src of positionals) {
-        const base = posixBasename(src);
-        if (base && base !== '.' && base !== '..') out.add(joinPosix(dir, base));
-      }
-    }
-  } else if (positionals.length >= 2) {
-    const dest = positionals[positionals.length - 1];
-    for (const src of positionals.slice(0, -1)) {
-      const base = posixBasename(src);
-      if (base && base !== '.' && base !== '..') out.add(joinPosix(dest, base));
-    }
-  }
 }
 
 /** Extract verb-specific output targets and literal positional path arguments. */
@@ -204,7 +239,7 @@ export function extractVerbTargetPaths(u, out, mutatingVerbs) {
     return;
   }
   if (COPY_MOVE_VERBS.has(verb)) {
-    extractCopyMoveTargets(verb, args, out);
+    for (const target of analyzeCopyMoveArgs(verb, args).targets) out.add(target);
     return;
   }
   if (!mutatingVerbs.has(verb)) return;
@@ -224,4 +259,59 @@ export function extractVerbTargetPaths(u, out, mutatingVerbs) {
     }
     out.add(arg);
   }
+}
+
+export const FIND_MUTATING_FLAGS = new Set([
+  '-delete', '-exec', '-execdir', '-ok', '-okdir',
+  '-fls', '-fprint', '-fprint0', '-fprintf',
+]);
+const FIND_OPAQUE_FLAGS = new Set([
+  '-exec', '-execdir', '-ok', '-okdir',
+  '-fls', '-fprint', '-fprint0', '-fprintf',
+]);
+const FIND_PATTERN_VALUE_FLAGS = new Set([
+  '-name', '-iname', '-path', '-ipath', '-wholename', '-iwholename',
+  '-regex', '-iregex', '-lname', '-ilname',
+]);
+export const FIND_CWD_FLAGS = new Set(['-execdir', '-okdir']);
+
+export function isOpaqueFindArgs(args) {
+  if (args.some((a) => FIND_OPAQUE_FLAGS.has(a))) return true;
+  if (!args.includes('-delete')) return false;
+  return args.some((a) => (
+    a === '-L' || a === '-H' || a === '-follow' ||
+    a === '-files0-from' || a.startsWith('-files0-from=') || /[\n;|&]/.test(a)
+  ));
+}
+
+export function hasObfuscatedOption(u) {
+  if (!u.argObfuscated || u.argObfuscated.length === 0) return false;
+  for (let i = 0; i < u.args.length; i += 1) {
+    const arg = u.args[i];
+    if (arg === '--') break;
+    if (u.verb === 'find' && FIND_PATTERN_VALUE_FLAGS.has(arg)) {
+      if (u.argObfuscated[i]) return true;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('-') && arg.length > 1 && u.argObfuscated[i]) return true;
+  }
+  return false;
+}
+
+const SINGLE_LITERAL_INTERPRETER_WRITES = [
+  /^\s*node\s+(?:-[ep]|--eval|--print)\s+"require\('(?:node:)?fs'\)\.(?:writeFileSync|appendFileSync)\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\);?"\s*$/,
+  /^\s*node\s+(?:-[ep]|--eval|--print)\s+'require\("(?:node:)?fs"\)\.(?:writeFileSync|appendFileSync)\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\);?'\s*$/,
+  /^\s*python3?\s+-c\s+"open\('([A-Za-z0-9_./-]+)',\s*'[wa]'\)\.write\('[^'"\\$`\r\n]*'\)"\s*$/,
+  /^\s*python3?\s+-c\s+'open\("([A-Za-z0-9_./-]+)",\s*"[wa]"\)\.write\("[^'"\\$`\r\n]*"\)'\s*$/,
+  /^\s*ruby\s+-e\s+"File\.write\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\)"\s*$/,
+  /^\s*ruby\s+-e\s+'File\.write\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\)'\s*$/,
+];
+
+export function singleLiteralInterpreterWriteTarget(text) {
+  for (const re of SINGLE_LITERAL_INTERPRETER_WRITES) {
+    const m = re.exec(text);
+    if (m) return m[1];
+  }
+  return null;
 }

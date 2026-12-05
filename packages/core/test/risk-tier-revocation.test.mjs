@@ -255,3 +255,31 @@ test('matchRiskTier collapses internal .. segments and unscoped revocation block
     false,
   );
 });
+
+test('scoped revocation invalidates earlier approved revisions so pre-revocation approvals cannot be replayed', () => {
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r1' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'r2' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r1' } },
+      ],
+    }).needed,
+    true,
+  );
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r1' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'r2' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r3' } },
+      ],
+    }).needed,
+    false,
+  );
+});

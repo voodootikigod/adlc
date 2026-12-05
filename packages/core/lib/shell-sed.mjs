@@ -74,16 +74,113 @@ const SED_SAFE_LONG_BOOL_FLAGS = new Set([
 ]);
 const SED_SAFE_SHORT_BOOL_FLAGS = new Set(['n', 'r', 'E', 'u', 's', 'z']);
 const SED_SAFE_SUB_FLAGS = new Set(['g', 'p', 'i', 'I', 'm', 'M', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9']);
+const SED_SUBST_SCRIPT_RE = /^[0-9$,/\\!\s]*[sy]([^\w\s\\]).*\1/;
+
+function scanSedScript(script) {
+  let mutating = false;
+  let opaque = false;
+  let hasExec = false;
+  const writeTargets = [];
+  let pos = 0;
+
+  while (pos < script.length) {
+    while (pos < script.length && /[\s;{}\n\r]/.test(script[pos])) pos += 1;
+    if (pos >= script.length) break;
+    if (script[pos] === '#') {
+      const nl = script.indexOf('\n', pos);
+      pos = nl === -1 ? script.length : nl + 1;
+      continue;
+    }
+    pos = skipSedAddress(script, pos);
+    if (pos === -1) { mutating = true; opaque = true; break; }
+    while (pos < script.length && (script[pos] === ' ' || script[pos] === '\t')) pos += 1;
+    if (pos < script.length && script[pos] === ',') {
+      pos = skipSedAddress(script, pos + 1);
+      if (pos === -1) { mutating = true; opaque = true; break; }
+    }
+    while (pos < script.length && (script[pos] === ' ' || script[pos] === '\t' || script[pos] === '!')) pos += 1;
+    if (pos >= script.length) break;
+
+    const cmd = script[pos++];
+    if (cmd === '{' || cmd === '}' || cmd === ';') continue;
+    if (cmd === 'w' || cmd === 'W') {
+      mutating = true;
+      const nl = script.indexOf('\n', pos);
+      const rawTarget = (nl === -1 ? script.slice(pos) : script.slice(pos, nl)).trim();
+      if (rawTarget) writeTargets.push(rawTarget);
+      pos = nl === -1 ? script.length : nl + 1;
+      continue;
+    }
+    if (cmd === 'e') {
+      mutating = true; opaque = true; hasExec = true;
+      const nl = script.indexOf('\n', pos);
+      pos = nl === -1 ? script.length : nl + 1;
+      continue;
+    }
+    if (cmd === 's') {
+      if (pos >= script.length) { mutating = true; opaque = true; break; }
+      const delim = script[pos];
+      const afterPat = skipDelimited(script, pos + 1, delim, true);
+      if (afterPat === -1) { mutating = true; opaque = true; break; }
+      const afterRep = skipDelimited(script, afterPat, delim, false);
+      if (afterRep === -1) { mutating = true; opaque = true; break; }
+      pos = afterRep;
+      while (pos < script.length && script[pos] !== ';' && script[pos] !== '}' && script[pos] !== '\n' && script[pos] !== '\r') {
+        const flag = script[pos++];
+        if (flag === ' ' || flag === '\t') continue;
+        if (flag === 'e') { mutating = true; opaque = true; hasExec = true; }
+        else if (flag === 'w' || flag === 'W') {
+          mutating = true;
+          const nl = script.indexOf('\n', pos);
+          const rawTarget = (nl === -1 ? script.slice(pos) : script.slice(pos, nl)).trim();
+          if (rawTarget) writeTargets.push(rawTarget);
+          pos = nl === -1 ? script.length : nl + 1;
+          break;
+        } else if (!SED_SAFE_SUB_FLAGS.has(flag)) {
+          mutating = true; opaque = true;
+        }
+      }
+      continue;
+    }
+    if (cmd === 'y') {
+      if (pos >= script.length) { mutating = true; opaque = true; break; }
+      const delim = script[pos];
+      const afterSrc = skipDelimited(script, pos + 1, delim, false);
+      if (afterSrc === -1) { mutating = true; opaque = true; break; }
+      const afterDst = skipDelimited(script, afterSrc, delim, false);
+      if (afterDst === -1) { mutating = true; opaque = true; break; }
+      pos = afterDst;
+      continue;
+    }
+    if ('aicrR'.includes(cmd)) {
+      const nl = script.indexOf('\n', pos);
+      pos = nl === -1 ? script.length : nl + 1;
+      continue;
+    }
+    if (':btTqQlv'.includes(cmd)) {
+      while (pos < script.length && script[pos] !== ';' && script[pos] !== '}' && script[pos] !== '\n' && script[pos] !== '\r') {
+        pos += 1;
+      }
+      continue;
+    }
+    if ('pPdDnNhHgGx=zF'.includes(cmd)) continue;
+    mutating = true; opaque = true;
+    break;
+  }
+
+  return { mutating, opaque, hasExec, writeTargets };
+}
 
 /**
  * Character-level linear-time analyzer for a single `sed` command segment's args.
- * Enforces an explicit safe-flag allowlist and detects in-place flags, script
- * files, write commands (`w`/`W`, `s/.../w`), exec (`e`, `s/.../e`), and
- * bracket-aware regex addresses/patterns.
+ * Enforces an explicit safe-flag allowlist and detects in-place backup suffixes,
+ * BSD `-i <ext>` script shifts, script files, write commands (`w`/`W`, `s/.../w`),
+ * exec (`e`, `s/.../e`), and bracket-aware regex addresses/patterns.
  */
 export function analyzeSedSegment(args) {
   let quiet = false;
   let inPlace = false;
+  let bareInPlace = false;
   let mutating = false;
   let opaque = false;
   let hasExplicitScript = false;
@@ -94,7 +191,19 @@ export function analyzeSedSegment(args) {
   for (let i = 0; i < args.length; i += 1) {
     const tok = args[i];
     if (tok === '--') { positionals.push(...args.slice(i + 1)); break; }
-    if (tok === '--in-place' || tok.startsWith('--in-place=')) { inPlace = true; mutating = true; continue; }
+    if (tok.startsWith('-') && tok.length > 1 && positionals.length > 0) {
+      mutating = true;
+      opaque = true;
+    }
+    if (tok === '--in-place') {
+      inPlace = true; bareInPlace = true; mutating = true;
+      if (args[i + 1] === '') opaque = true;
+      continue;
+    }
+    if (tok.startsWith('--in-place=')) {
+      inPlace = true; mutating = true; opaque = true;
+      continue;
+    }
     if (tok === '--file' || tok.startsWith('--file=')) {
       mutating = true; opaque = true; hasExplicitScript = true;
       if (tok === '--file') i += 1;
@@ -128,7 +237,16 @@ export function analyzeSedSegment(args) {
     if (tok.startsWith('-') && tok.length > 1) {
       for (let j = 1; j < tok.length; j += 1) {
         const fl = tok[j];
-        if (fl === 'i') { inPlace = true; mutating = true; break; }
+        if (fl === 'i') {
+          inPlace = true; mutating = true;
+          if (j < tok.length - 1) {
+            opaque = true;
+          } else {
+            bareInPlace = true;
+            if (args[i + 1] === '') opaque = true;
+          }
+          break;
+        }
         if (fl === 'f') {
           mutating = true; opaque = true; hasExplicitScript = true;
           if (j === tok.length - 1) i += 1;
@@ -161,94 +279,38 @@ export function analyzeSedSegment(args) {
     positionals.push(tok);
   }
 
-  if (!hasExplicitScript && positionals.length > 0) scripts.push(positionals.shift());
+  if (bareInPlace && !hasExplicitScript) {
+    if (positionals.length === 0) {
+      opaque = true;
+    } else if (positionals[0] === '') {
+      opaque = true;
+      positionals.shift();
+      if (positionals.length > 0) scripts.push(positionals.shift());
+    } else if (positionals.length >= 3) {
+      const first = positionals.shift();
+      scripts.push(first);
+      if (/^\./.test(first) || first.includes('*') || !SED_SUBST_SCRIPT_RE.test(first)) {
+        opaque = true;
+      }
+      const bsdCandidate = scanSedScript(positionals[0]);
+      if (bsdCandidate.hasExec || bsdCandidate.writeTargets.length > 0) {
+        opaque = true;
+        for (const t of bsdCandidate.writeTargets) writeTargets.push(t);
+      }
+    } else {
+      scripts.push(positionals.shift());
+    }
+  } else if (!hasExplicitScript && positionals.length > 0) {
+    scripts.push(positionals.shift());
+  } else if (bareInPlace && positionals[0] === '') {
+    opaque = true;
+  }
 
   for (const script of scripts) {
-    let pos = 0;
-    while (pos < script.length) {
-      while (pos < script.length && /[\s;{}\n\r]/.test(script[pos])) pos += 1;
-      if (pos >= script.length) break;
-      if (script[pos] === '#') {
-        const nl = script.indexOf('\n', pos);
-        pos = nl === -1 ? script.length : nl + 1;
-        continue;
-      }
-      pos = skipSedAddress(script, pos);
-      if (pos === -1) { mutating = true; opaque = true; break; }
-      while (pos < script.length && (script[pos] === ' ' || script[pos] === '\t')) pos += 1;
-      if (pos < script.length && script[pos] === ',') {
-        pos = skipSedAddress(script, pos + 1);
-        if (pos === -1) { mutating = true; opaque = true; break; }
-      }
-      while (pos < script.length && (script[pos] === ' ' || script[pos] === '\t' || script[pos] === '!')) pos += 1;
-      if (pos >= script.length) break;
-
-      const cmd = script[pos++];
-      if (cmd === '{' || cmd === '}' || cmd === ';') continue;
-      if (cmd === 'w' || cmd === 'W') {
-        mutating = true;
-        const nl = script.indexOf('\n', pos);
-        const rawTarget = (nl === -1 ? script.slice(pos) : script.slice(pos, nl)).trim();
-        if (rawTarget) writeTargets.push(rawTarget);
-        pos = nl === -1 ? script.length : nl + 1;
-        continue;
-      }
-      if (cmd === 'e') {
-        mutating = true; opaque = true;
-        const nl = script.indexOf('\n', pos);
-        pos = nl === -1 ? script.length : nl + 1;
-        continue;
-      }
-      if (cmd === 's') {
-        if (pos >= script.length) { mutating = true; opaque = true; break; }
-        const delim = script[pos];
-        const afterPat = skipDelimited(script, pos + 1, delim, true);
-        if (afterPat === -1) { mutating = true; opaque = true; break; }
-        const afterRep = skipDelimited(script, afterPat, delim, false);
-        if (afterRep === -1) { mutating = true; opaque = true; break; }
-        pos = afterRep;
-        while (pos < script.length && script[pos] !== ';' && script[pos] !== '}' && script[pos] !== '\n' && script[pos] !== '\r') {
-          const flag = script[pos++];
-          if (flag === ' ' || flag === '\t') continue;
-          if (flag === 'e') { mutating = true; opaque = true; }
-          else if (flag === 'w' || flag === 'W') {
-            mutating = true;
-            const nl = script.indexOf('\n', pos);
-            const rawTarget = (nl === -1 ? script.slice(pos) : script.slice(pos, nl)).trim();
-            if (rawTarget) writeTargets.push(rawTarget);
-            pos = nl === -1 ? script.length : nl + 1;
-            break;
-          } else if (!SED_SAFE_SUB_FLAGS.has(flag)) {
-            mutating = true; opaque = true;
-          }
-        }
-        continue;
-      }
-      if (cmd === 'y') {
-        if (pos >= script.length) { mutating = true; opaque = true; break; }
-        const delim = script[pos];
-        const afterSrc = skipDelimited(script, pos + 1, delim, false);
-        if (afterSrc === -1) { mutating = true; opaque = true; break; }
-        const afterDst = skipDelimited(script, afterSrc, delim, false);
-        if (afterDst === -1) { mutating = true; opaque = true; break; }
-        pos = afterDst;
-        continue;
-      }
-      if ('aicrR'.includes(cmd)) {
-        const nl = script.indexOf('\n', pos);
-        pos = nl === -1 ? script.length : nl + 1;
-        continue;
-      }
-      if (':btTqQlv'.includes(cmd)) {
-        while (pos < script.length && script[pos] !== ';' && script[pos] !== '}' && script[pos] !== '\n' && script[pos] !== '\r') {
-          pos += 1;
-        }
-        continue;
-      }
-      if ('pPdDnNhHgGx=zF'.includes(cmd)) continue;
-      mutating = true; opaque = true;
-      break;
-    }
+    const res = scanSedScript(script);
+    if (res.mutating) mutating = true;
+    if (res.opaque) opaque = true;
+    for (const t of res.writeTargets) writeTargets.push(t);
   }
 
   return { quiet, inPlace, mutating, opaque, writeTargets, files: [...positionals] };

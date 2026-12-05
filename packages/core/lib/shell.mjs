@@ -7,7 +7,12 @@
 // read-only when every segment positively matches a known-safe prefix with no
 // expansion, cwd change, write option, process substitution, or quote error.
 
-import { extractRedirectTargets, scanShellStructure, tokenizeCommandWords, tokenizeShellWords } from './shell-lexer.mjs';
+import {
+  extractRedirectTargets,
+  scanShellStructure,
+  tokenizeCommandWordsDetailed,
+  tokenizeShellWords,
+} from './shell-lexer.mjs';
 import { isCwdEnvVar, isDangerousEnvVar, isTrustedVerbPath, unwrapCommandPrefix } from './shell-prefix.mjs';
 import { analyzeSedSegment } from './shell-sed.mjs';
 import {
@@ -21,6 +26,7 @@ import {
   isReadOnlyNodeTest,
   isReadOnlyNpmTest,
   isVersionOrHelpOnly,
+  printfHasVarAssign,
   SAFE_STDOUT_VERBS,
 } from './shell-commands.mjs';
 import {
@@ -30,7 +36,17 @@ import {
   analyzeWgetArgs,
   analyzeXxdArgs,
 } from './shell-filters.mjs';
-import { extractVerbTargetPaths, isOpaqueRsyncArgs, isRecursiveCopyArgs } from './shell-targets.mjs';
+import {
+  COPY_MOVE_VERBS,
+  extractVerbTargetPaths,
+  FIND_CWD_FLAGS,
+  FIND_MUTATING_FLAGS,
+  hasObfuscatedOption,
+  isOpaqueChmodChownArgs,
+  isOpaqueCopyMoveArgs,
+  isOpaqueFindArgs,
+  singleLiteralInterpreterWriteTarget,
+} from './shell-targets.mjs';
 
 export function collectPatchPaths(text, out) {
   for (const line of String(text ?? '').split(/\r?\n/)) {
@@ -44,7 +60,7 @@ export function collectPatchPaths(text, out) {
 }
 
 export function shellTokens(text) {
-  return tokenizeShellWords(text, { keepEmpty: false });
+  return tokenizeShellWords(scanShellStructure(text).stripped, { keepEmpty: false });
 }
 
 export function looksPathLike(value) {
@@ -85,15 +101,6 @@ const GIT_MUTATING_SUBCOMMANDS = new Set([
   'merge', 'rebase', 'cherry-pick', 'stash', 'commit', 'rm', 'mv',
   'switch', 'pull', 'archive', 'bundle', 'config', 'worktree', 'submodule',
 ]);
-const FIND_MUTATING_FLAGS = new Set([
-  '-delete', '-exec', '-execdir', '-ok', '-okdir',
-  '-fls', '-fprint', '-fprint0', '-fprintf',
-]);
-const FIND_OPAQUE_FLAGS = new Set([
-  '-exec', '-execdir', '-ok', '-okdir',
-  '-fls', '-fprint', '-fprint0', '-fprintf',
-]);
-const FIND_CWD_FLAGS = new Set(['-execdir', '-okdir']);
 const SHELL_BIN_VERBS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh', 'fish']);
 const INTERPRETER_VERBS = new Set(['python', 'python3', 'perl', 'ruby', 'php', 'lua', 'deno', 'bun']);
 const AWK_VERBS = new Set(['awk', 'gawk', 'mawk', 'nawk']);
@@ -104,14 +111,22 @@ const NPM_INSTALL_OPAQUE_FLAGS = [
 const READ_ONLY_PREFIX = /^(?:git\s+(?:status|diff|show|log|rev-parse|ls-files)\b|pwd\b|ls\b|rg\b|grep\b|cat\b|sed\s+-n\b|head\b|tail\b|wc\b|nl\b|adlc\s+(?:hollow-test|rails-guard|flail-detector|preflight|run\s+p[34])\b)/;
 const WRITE_OPTION_WORD_RE = /^--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)(?:=(.+)|$)/;
 
-function segmentEntries(text, scan) {
-  const segs = scan.segments ?? [String(text ?? '')];
+function unwrapDetailed(seg) {
+  const detailed = tokenizeCommandWordsDetailed(seg, { keepEmpty: true });
+  return {
+    words: detailed.map((d) => d.word),
+    unwrap: unwrapCommandPrefix(detailed.map((d) => d.word), detailed),
+  };
+}
+
+function segmentEntries(scan) {
+  const segs = scan.segments ?? [scan.stripped];
   const out = [];
   for (const rawSeg of segs) {
     const seg = rawSeg.trim();
     if (!seg) continue;
-    const words = tokenizeCommandWords(seg, { keepEmpty: true });
-    if (words.length > 0) out.push({ seg, unwrap: unwrapCommandPrefix(words) });
+    const { words, unwrap } = unwrapDetailed(seg);
+    if (words.length > 0) out.push({ seg, unwrap });
   }
   return out;
 }
@@ -122,6 +137,7 @@ function hasFlagOrPrefix(args, flag) {
 
 function segmentHasMutation(u) {
   if (MUTATING_VERBS.has(u.verb)) return true;
+  if (u.verb === 'printf' && printfHasVarAssign(u.args)) return true;
   if (u.verb === 'sed' && analyzeSedSegment(u.args).mutating) return true;
   if (u.verb === 'perl' && (u.args.some((a) => /^-[a-zA-Z]*i/.test(a)) || hasFlagOrPrefix(u.args, '--in-place'))) return true;
   if (AWK_VERBS.has(u.verb) && analyzeAwkSegment(u.args).mutating) return true;
@@ -138,9 +154,8 @@ function segmentHasMutation(u) {
 
 function isReadOnlySegment(segment) {
   if (/(?:^|[;&|()\s])(?:GIT_EXTERNAL_DIFF|NODE_OPTIONS|BASH_ENV|ENV)=/.test(segment)) return false;
-  const words = tokenizeCommandWords(segment, { keepEmpty: true });
-  const u = unwrapCommandPrefix(words);
-  if (!isTrustedVerbPath(u.rawVerb)) return false;
+  const { words, unwrap: u } = unwrapDetailed(segment);
+  if (u.opaque || u.verbObfuscated || !isTrustedVerbPath(u.rawVerb)) return false;
   if (u.envAssignments.some((name) => isDangerousEnvVar(name) || isCwdEnvVar(name))) return false;
   if (words[0] === 'git' && (gitHasDangerousGlobalFlag(u.args) || words.some((w) => w === '--ext-diff' || w === '--textconv'))) return false;
   if (words[0] === 'adlc' && hasFlagOrPrefix(words, '--record')) return false;
@@ -155,8 +170,8 @@ function isReadOnlySegment(segment) {
 }
 
 export function shellHasMutation(text) {
-  const s = String(text ?? '');
-  const scan = scanShellStructure(s);
+  const scan = scanShellStructure(text);
+  const s = scan.stripped;
   if (scan.hasFileRedirect) return true;
   if (
     /\b(?:node|python3?|ruby)\b[^;&|]*(?:writeFile|appendFile|rmSync|renameSync|copyFile|truncateSync|mkdirSync|write_text|write_bytes)/.test(s) ||
@@ -165,32 +180,15 @@ export function shellHasMutation(text) {
   ) {
     return true;
   }
-  for (const { unwrap: u } of segmentEntries(s, scan)) {
+  for (const { unwrap: u } of segmentEntries(scan)) {
     if (segmentHasMutation(u)) return true;
   }
   return false;
 }
 
-const SINGLE_LITERAL_INTERPRETER_WRITES = [
-  /^\s*node\s+(?:-[ep]|--eval|--print)\s+"require\('(?:node:)?fs'\)\.(?:writeFileSync|appendFileSync)\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\);?"\s*$/,
-  /^\s*node\s+(?:-[ep]|--eval|--print)\s+'require\("(?:node:)?fs"\)\.(?:writeFileSync|appendFileSync)\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\);?'\s*$/,
-  /^\s*python3?\s+-c\s+"open\('([A-Za-z0-9_./-]+)',\s*'[wa]'\)\.write\('[^'"\\$`\r\n]*'\)"\s*$/,
-  /^\s*python3?\s+-c\s+'open\("([A-Za-z0-9_./-]+)",\s*"[wa]"\)\.write\("[^'"\\$`\r\n]*"\)'\s*$/,
-  /^\s*ruby\s+-e\s+"File\.write\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\)"\s*$/,
-  /^\s*ruby\s+-e\s+'File\.write\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\)'\s*$/,
-];
-
-function singleLiteralInterpreterWriteTarget(text) {
-  for (const re of SINGLE_LITERAL_INTERPRETER_WRITES) {
-    const m = re.exec(text);
-    if (m) return m[1];
-  }
-  return null;
-}
-
 export function shellHasOpaqueMutation(text) {
-  const cmd = String(text ?? '');
-  const scan = scanShellStructure(cmd);
+  const scan = scanShellStructure(text);
+  const cmd = scan.stripped;
   if (scan.hasProcessSubstitution) return true;
   const hasSingleLiteralWrite = singleLiteralInterpreterWriteTarget(cmd) !== null;
   if (
@@ -206,32 +204,29 @@ export function shellHasOpaqueMutation(text) {
     return true;
   }
 
-  const entries = segmentEntries(cmd, scan);
+  const entries = segmentEntries(scan);
   const isCompoundOrRedirected = scan.hasFileRedirect || entries.length > 1;
   for (const { seg, unwrap: u } of entries) {
-    if (u.opaque) return true;
+    if (u.opaque || u.verbObfuscated) return true;
     if (u.envAssignments.some(isDangerousEnvVar)) return true;
-    if (u.rawVerb && !isTrustedVerbPath(u.rawVerb) && (isCompoundOrRedirected || segmentHasMutation(u))) {
-      return true;
-    }
+    const isMut = segmentHasMutation(u);
+    if (isMut && (scan.hadLineContinuation || hasObfuscatedOption(u))) return true;
+    if (u.rawVerb && !isTrustedVerbPath(u.rawVerb) && (isCompoundOrRedirected || isMut)) return true;
     if (u.verb === 'git' && (gitHasDangerousGlobalFlag(u.args) || GIT_MUTATING_SUBCOMMANDS.has(gitSubcommand(u.args)))) {
       return true;
     }
     if (u.verb === 'patch' || u.verb === 'tar' || u.verb === 'unzip' || u.verb === 'xargs') return true;
-    if (u.verb === 'cp' && isRecursiveCopyArgs(u.args)) return true;
-    if (u.verb === 'rsync' && isOpaqueRsyncArgs(u.args)) return true;
+    if (u.verb === 'printf' && printfHasVarAssign(u.args)) return true;
+    if (u.verb === 'ln' && isCompoundOrRedirected) return true;
+    if (COPY_MOVE_VERBS.has(u.verb) && isOpaqueCopyMoveArgs(u.verb, u.args)) return true;
+    if ((u.verb === 'chmod' || u.verb === 'chown') && isOpaqueChmodChownArgs(u.args)) return true;
     if (u.verb === 'sed' && analyzeSedSegment(u.args).opaque) return true;
     if (u.verb === 'curl' && analyzeCurlArgs(u.args).opaque) return true;
     if (u.verb === 'wget' && analyzeWgetArgs(u.args).opaque) return true;
     if (u.verb === 'sort' && analyzeSortArgs(u.args).opaque) return true;
     if (u.verb === 'uniq' && analyzeUniqArgs(u.args).opaque) return true;
     if (u.verb === 'xxd' && analyzeXxdArgs(u.args).opaque) return true;
-    if (u.verb === 'find' && (
-      u.args.some((a) => FIND_OPAQUE_FLAGS.has(a)) ||
-      (u.args.includes('-delete') && u.args.some((a) => a === '-L' || a === '-H'))
-    )) {
-      return true;
-    }
+    if (u.verb === 'find' && isOpaqueFindArgs(u.args)) return true;
     if (AWK_VERBS.has(u.verb) && analyzeAwkSegment(u.args).opaque) return true;
     if (u.verb === 'rg' && (hasFlagOrPrefix(u.args, '--pre') || hasFlagOrPrefix(u.args, '--pre-glob'))) return true;
     if (u.verb === 'npm' && u.args[0] === 'install' && NPM_INSTALL_OPAQUE_FLAGS.some((f) => hasFlagOrPrefix(u.args, f))) {
@@ -240,7 +235,8 @@ export function shellHasOpaqueMutation(text) {
     if (SHELL_BIN_VERBS.has(u.verb) && !isVersionOrHelpOnly(u.args)) return true;
     if ((u.verb === 'eval' || u.verb === 'exec' || u.verb === 'source' || u.verb === '.') && u.args.length > 0) return true;
     if (u.verb === 'node') {
-      if (isReadOnlyNodeTest(seg) || isReadOnlyNodeCheck(seg) || isVersionOrHelpOnly(u.args)) continue;
+      if (isReadOnlyNodeTest(seg) && !(isCompoundOrRedirected && hasFlagOrPrefix(u.args, '--test-reporter-destination'))) continue;
+      if (isReadOnlyNodeCheck(seg) || isVersionOrHelpOnly(u.args)) continue;
       if (hasSingleLiteralWrite && entries.length === 1) continue;
       return true;
     }
@@ -254,17 +250,10 @@ export function shellHasOpaqueMutation(text) {
         (u.verb === 'git' ? isReadOnlyGitSegment(seg, u) : isReadOnlySegment(seg)) ||
         SAFE_STDOUT_VERBS.has(u.verb) ||
         MUTATING_VERBS.has(u.verb) ||
-        u.verb === 'sed' ||
-        AWK_VERBS.has(u.verb) ||
-        u.verb === 'curl' ||
-        u.verb === 'wget' ||
-        u.verb === 'sort' ||
-        u.verb === 'uniq' ||
-        u.verb === 'xxd' ||
-        u.verb === 'find' ||
-        u.verb === 'cd' ||
-        u.verb === 'pushd' ||
-        u.verb === 'popd' ||
+        u.verb === 'sed' || AWK_VERBS.has(u.verb) ||
+        u.verb === 'curl' || u.verb === 'wget' || u.verb === 'sort' ||
+        u.verb === 'uniq' || u.verb === 'xxd' || u.verb === 'find' ||
+        u.verb === 'cd' || u.verb === 'pushd' || u.verb === 'popd' ||
         (u.verb === 'npm' && u.args[0] === 'install') ||
         u.verb === '';
       if (!knownTransparent) return true;
@@ -290,7 +279,7 @@ export function shellIsPositivelyReadOnly(text) {
 }
 
 export function shellHasWriteOption(text) {
-  const s = String(text ?? '');
+  const s = scanShellStructure(text).stripped;
   if (/(?:^|[\s"'])--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob)['"]?(?:=|\s+)\S+/.test(s)) {
     return true;
   }
@@ -306,9 +295,10 @@ export function shellHasWriteOption(text) {
 }
 
 export function shellChangesCwd(text) {
-  const s = String(text ?? '');
+  const scan = scanShellStructure(text);
+  const s = scan.stripped;
   if (/(^|[\s;&|()])(?:cd|pushd|popd)\b/.test(s)) return true;
-  for (const { unwrap: u } of segmentEntries(s, scanShellStructure(s))) {
+  for (const { unwrap: u } of segmentEntries(scan)) {
     if (u.changesCwd || u.verb === 'cd' || u.verb === 'pushd' || u.verb === 'popd') return true;
     if (u.envAssignments.some(isCwdEnvVar)) return true;
     if (u.verb === 'find' && u.args.some((a) => FIND_CWD_FLAGS.has(a))) return true;
@@ -322,12 +312,12 @@ export function shellHasExpansion(text) {
 }
 
 export function collectShellPaths(text, out) {
-  const s = String(text ?? '');
+  const scan = scanShellStructure(text);
+  const s = scan.stripped;
   const interpTarget = singleLiteralInterpreterWriteTarget(s);
   if (interpTarget) out.add(interpTarget);
-  for (const target of extractRedirectTargets(s)) out.add(target);
-  const scan = scanShellStructure(s);
-  for (const { unwrap: u } of segmentEntries(s, scan)) {
+  for (const target of extractRedirectTargets(s, { alreadyStripped: true })) out.add(target);
+  for (const { unwrap: u } of segmentEntries(scan)) {
     if (u.verb === 'sed') {
       const sedInfo = analyzeSedSegment(u.args);
       for (const target of sedInfo.writeTargets) {
@@ -354,7 +344,7 @@ export function collectShellPaths(text, out) {
   while ((quoted = quotedPathPattern.exec(s)) !== null) {
     if (looksPathLike(quoted[1])) out.add(quoted[1]);
   }
-  for (const token of shellTokens(s)) {
+  for (const token of tokenizeShellWords(s, { keepEmpty: false })) {
     const path = keyValuePath(token);
     if (path) out.add(path);
     else if (looksPathLike(token) || looksBarePathLike(token)) out.add(token);

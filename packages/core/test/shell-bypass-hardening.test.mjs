@@ -608,3 +608,165 @@ test('npm test passthrough enforces strict safe allowlist, downloaders/filters g
     assert.equal(c.opaque, false, cmd);
   }
 });
+
+test('POSIX line continuations, here-strings, and heredoc bodies never hide expansions, comments, redirects, or write options', () => {
+  // Line continuations before expansions, process substitutions, comments, and heredoc delimiters
+  for (const cmd of [
+    'ls $\\\n(rm src/frozen.mjs)',
+    'ls <\\\n(rm src/frozen.mjs)',
+    'ls "$\\\n(rm src/frozen.mjs)"',
+    'ls $\\\n{PATH}',
+    'cat <<E\\\nOF\n$(rm src/frozen.mjs)\nEOF',
+    'cat <<E\\\nOF\n`rm src/frozen.mjs`\nEOF',
+    'cat <<\\\nEOF\n$(rm src/frozen.mjs)\nEOF',
+    'cat <<EOF\n$\\\n(rm src/frozen.mjs)\nEOF',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.expands, true, cmd);
+  }
+
+  for (const [cmd, expectedPath] of [
+    ["ls \\\n# <<'EOF'\nrm src/frozen.mjs\nEOF", 'src/frozen.mjs'],
+    ["ls \\\n# '\nrm src/frozen.mjs\n# '", 'src/frozen.mjs'],
+    ['ls \\\n# "\nrm src/frozen.mjs\n# "', 'src/frozen.mjs'],
+    ['echo ok # comment \\\nrm src/frozen.mjs', 'src/frozen.mjs'],
+    ["cat <<'EOF'\nx\\\nEOF\nrm src/frozen.mjs", 'src/frozen.mjs'],
+    ["cat <<< 'EOF'\nrm src/frozen.mjs\nEOF", 'src/frozen.mjs'],
+    ['cat <<<EOF\nrm src/frozen.mjs\nEOF', 'src/frozen.mjs'],
+    ["ls <<<'EOF'\nrm src/frozen.mjs\nEOF", 'src/frozen.mjs'],
+    ["cat <<'EOF' > safe.txt\n'\nEOF\necho PWNED > src/frozen.mjs", 'src/frozen.mjs'],
+    ["cat <<'EOF'\n'\nEOF\necho PWNED > src/frozen.mjs", 'src/frozen.mjs'],
+    ["cat <<'EOF' > safe.txt\n\"\nEOF\necho PWNED > src/frozen.mjs", 'src/frozen.mjs'],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.ok(c.paths.includes(expectedPath), `expected ${expectedPath} in ${JSON.stringify(c.paths)} for ${cmd}`);
+  }
+
+  const heredocWriteOpt = classifyShellCommand("cat <<'EOF'\n'\nEOF\nnode --test --test-re\"\"porter-destination=src/frozen.mjs");
+  assert.equal(heredocWriteOpt.readOnly, false);
+  assert.equal(heredocWriteOpt.writeOption, true);
+  assert.equal(heredocWriteOpt.opaque, true);
+
+  // Literal backslash-newline inside single quotes stays preserved
+  assert.deepEqual(shellTokens("echo 'a\\\nb'"), ['echo', 'a\\\nb']);
+});
+
+test('obfuscated mutating verbs/flags, strict allowlists, backup suffixes, printf -v, sudo -i/-s, find -follow, compound node destination, and config env vars fail closed', () => {
+  for (const cmd of [
+    // Obfuscated verbs and flags
+    '\\rm -rf src',
+    'r""m -rf src',
+    'r\\\nm -rf src',
+    '\\mv src moved_src',
+    'm""v src moved_src',
+    'find src "-de""lete"',
+    'find src -de\\lete',
+    "find src ! -name 'x;y' -delete",
+    'find safe -follow -name frozen.mjs -delete',
+    'find -files0-from=list.txt -delete',
+    // Strict allowlist rejections for curl, wget, sort
+    "curl -s -w '%output{src/frozen.mjs}PWNED' file:///tmp/safe.txt > safe2.txt",
+    "curl -s --write-out '%output{src/frozen.mjs}PWNED' file:///tmp/safe.txt > safe2.txt",
+    "curl -sw'%output{src/frozen.mjs}PWNED' file:///tmp/safe.txt > safe2.txt",
+    'curl -s --libcurl "src/my frozen.mjs" file:///tmp/safe.txt > safe2.txt',
+    'curl -v --stderr "src/my frozen.mjs" file:///tmp/safe.txt > safe2.txt',
+    'curl -s --hsts "src/my frozen.mjs" file:///tmp/safe.txt > safe2.txt',
+    'curl -s --alt-svc "src/my frozen.mjs" file:///tmp/safe.txt > safe2.txt',
+    'curl -s --ssl-sessions "src/my frozen.mjs" file:///tmp/safe.txt > safe2.txt',
+    'wget -O - -e "logfile=src/my frozen.mjs" http://127.0.0.1:1/x > safe2.txt',
+    'wget -O - --execute "output_document = src/frozen.mjs" https://example.com > safe.txt',
+    'wget --dir=src -O frozen.mjs http://127.0.0.1:1/x',
+    'sort --com=./evil.sh -S 1K big.txt > safe2.txt',
+    'sort --co=./evil.sh safe.txt > safe2.txt',
+    'sort --ou="src/my frozen.mjs" safe.txt > safe2.txt',
+    'sort --o="src/my frozen.mjs" safe.txt > safe2.txt',
+    'sort --out "src/my frozen.mjs" safe.txt > safe2.txt',
+    'sort --files0-from=list.txt > safe2.txt',
+    // Strict allowlist rejections for cp, mv, install, ln, rsync, chmod, chown
+    'cp --t=src frozen.mjs',
+    'cp --t src frozen.mjs',
+    'mv --t=src frozen.mjs',
+    'install --t=src frozen.mjs',
+    'ln --t=src -sf ../frozen.mjs',
+    'cp -b --suffix=.mjs safe.txt src/frozen',
+    'cp -b -S .mjs safe.txt src/frozen',
+    'mv -b --suffix=.mjs safe.txt src/frozen',
+    'install -b --suffix=.mjs safe.txt src/frozen',
+    'ln -b --suffix=.mjs -sf safe.txt src/frozen',
+    'cp frozen.mjs src --sparse always',
+    'cp frozen.mjs src --no-preserve mode',
+    'install -s --strip-program=./evil.sh frozen.mjs safe2.txt',
+    'install -s --strip-p=./evil.sh frozen.mjs safe2.txt',
+    'install frozen.mjs src --strip-program ./evil.sh',
+    'rsync frozen.mjs src --timeout 10',
+    'rsync --write-batch="src/my frozen.mjs" safe.txt safe2.txt',
+    'rsync --only-write-batch="src/my frozen.mjs" safe.txt safe2.txt',
+    'rsync --backup safe.txt safe2.txt',
+    'ln -s src safe_link && echo x > safe_link/frozen.mjs',
+    'chmod -R 755 src',
+    'chmod --rec 755 src',
+    'chmod -fR 000 src',
+    'chmod --reference=ref src',
+    'chown -R 0:0 src',
+    // sed backup suffixes, BSD -i extension shifts, and gawk INPLACE_SUFFIX
+    "sed -i.mjs 's/x/x/' src/frozen",
+    "sed -i'src/*' 's/x/x/' frozen.mjs",
+    "sed --in-place=.mjs 's/x/x/' src/frozen",
+    "sed --in-place='src/*' 's/x/x/' frozen.mjs",
+    "sed -i '' 's/a/b/w src/frozen.mjs' safe.txt",
+    "sed -i '' '1e rm src/frozen.mjs' safe.txt",
+    "sed -i bak '1e rm src/frozen.mjs' safe.txt",
+    "sed -i 's/a/b/' '1e rm src/frozen.mjs' safe.txt",
+    "sed -i 's/a/b/' 's/x/y/w src/frozen.mjs' safe.txt",
+    'gawk -i inplace \'{ INPLACE_SUFFIX = ".mjs"; print }\' src/frozen',
+    'gawk -i inplace \'{ inplace::suffix = ".mjs"; print }\' src/frozen',
+    // printf -v, sudo -i/-s, compound node --test destination, and config env vars
+    'printf -v PATH . && touch safe2.txt',
+    'printf -vPATH . && touch safe2.txt',
+    'sudo -i rm src/frozen.mjs',
+    'sudo --login ls',
+    'sudo -s "rm src/frozen.mjs"',
+    'sudo --shell ls',
+    'node --test --test-reporter=spec --test-reporter-destination="src/my frozen.mjs" test/ok.test.mjs > safe2.txt',
+    'node --test --test-reporter=spec --test-reporter-destination="src/a=b.mjs" test/ok.test.mjs > safe2.txt',
+    'HOME=. git diff > safe2.txt',
+    'XDG_CONFIG_HOME=. git diff > safe2.txt',
+    'CURL_HOME=. curl -s file:///tmp/safe.txt > safe2.txt',
+    'WGETRC=.wgetrc wget -O - http://127.0.0.1:1/x > safe2.txt',
+    'RIPGREP_CONFIG_PATH=./rg.cfg rg ORIGINAL safe.txt > safe2.txt',
+    'SIMPLE_BACKUP_SUFFIX=.mjs cp -f safe.txt src/frozen',
+    'VERSION_CONTROL=simple cp -f safe.txt src/frozen',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+  }
+
+  assert.equal(shellChangesCwd('sudo -i ls'), true);
+  assert.equal(shellChangesCwd('sudo --login ls'), true);
+  assert.equal(classifyShellCommand('printf -v PATH .').mutating, true);
+
+  // Positive transparent controls stay non-opaque and extract expected targets
+  for (const [cmd, expectedPath] of [
+    ["sed -i 's/a/b/' safe.txt", 'safe.txt'],
+    ["sed -i 's/a/b/' file1.txt file2.txt", 'file2.txt'],
+    ['curl -s -L -o safe.txt https://example.com', 'safe.txt'],
+    ['wget -q -O safe.txt https://example.com', 'safe.txt'],
+    ['sort -rn -k1,1 safe.txt > out.txt', 'out.txt'],
+    ['cp -f frozen.mjs src', 'src/frozen.mjs'],
+    ['mv -f frozen.mjs src', 'src/frozen.mjs'],
+    ['install -m 0644 frozen.mjs src', 'src/frozen.mjs'],
+    ['ln -sf safe.txt dest.txt', 'dest.txt'],
+    ['rsync -v src/a.mjs test/a.test.mjs', 'test/a.test.mjs'],
+    ['chmod -f 755 safe.txt', 'safe.txt'],
+    ['rm src/fro""zen.mjs', 'src/frozen.mjs'],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.equal(c.opaque, false, `expected opaque=false for: ${cmd}`);
+    assert.ok(c.paths.includes(expectedPath), `expected ${expectedPath} in ${JSON.stringify(c.paths)} for ${cmd}`);
+  }
+});
