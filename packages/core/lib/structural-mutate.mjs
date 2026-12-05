@@ -109,8 +109,9 @@ export function dropObjectArgKey(line, ctx) {
     for (let j = openBrace + 1; j <= closeBrace; j++) {
       if (j === closeBrace || (curParen === 0 && curBrace === 0 && curBracket === 0 && masked[j] === ',')) {
         const segText = line.slice(segStart, j);
+        const maskedSegText = masked.slice(segStart, j);
         const trimmed = segText.trim();
-        if (trimmed.length > 0) {
+        if (trimmed.length > 0 && maskedSegText.trim().length > 0) {
           const leadMatch = segText.match(/^\s*/)[0].length;
           const trailMatch = segText.match(/\s*$/)[0].length;
           const pStart = segStart + leadMatch;

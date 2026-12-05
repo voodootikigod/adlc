@@ -3,10 +3,19 @@
 // so multi-family routers and provider aliases map identically everywhere.
 
 const AMBIGUOUS_ROUTERS = new Set(['agy', 'antigravity', 'jetski']);
-const INVISIBLE_CHARS_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
+const INVISIBLE_CHARS_RE = /[\p{Cf}\u034F\u180E]/gu;
+const TRANSPORT_PREFIX_RE = /^(?:subscription|api|gateway)\s*:\s*/;
 
 function cleanModelText(raw) {
   return raw.normalize('NFKC').replace(INVISIBLE_CHARS_RE, '').trim().toLowerCase();
+}
+
+function stripTransportPrefixes(cleaned) {
+  let cur = cleaned;
+  while (TRANSPORT_PREFIX_RE.test(cur)) {
+    cur = cur.replace(TRANSPORT_PREFIX_RE, '').trim();
+  }
+  return cur;
 }
 
 function matchConcreteFamilySegment(spaced, folded) {
@@ -42,37 +51,90 @@ function matchHostVendorSegment(spaced, folded) {
   return '';
 }
 
+function matchAmbiguousRouter(stripped) {
+  const folded = stripped.replace(/\s+/g, '');
+  if (AMBIGUOUS_ROUTERS.has(folded)) return { matched: true, embeddedModel: '' };
+  const delimIdx = stripped.search(/[:/]/);
+  if (delimIdx !== -1) {
+    const headFolded = stripped.slice(0, delimIdx).replace(/\s+/g, '');
+    if (AMBIGUOUS_ROUTERS.has(headFolded)) {
+      return { matched: true, embeddedModel: stripped.slice(delimIdx + 1).trim() };
+    }
+  }
+  const tokens = stripped.split(/\s+/).filter(Boolean);
+  let acc = '';
+  for (let i = 0; i < tokens.length; i += 1) {
+    acc += tokens[i];
+    if (AMBIGUOUS_ROUTERS.has(acc)) {
+      return { matched: true, embeddedModel: tokens.slice(i + 1).join(' ') };
+    }
+  }
+  return { matched: false, embeddedModel: '' };
+}
+
+function scanSegments(text, matcher) {
+  const spaced = text.replace(/\s+/g, ' ');
+  const folded = text.replace(/\s+/g, '');
+  if (/[:/]/.test(spaced)) {
+    const parts = spaced.split(/[:/]/).map((p) => p.trim()).filter(Boolean);
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const seg = parts[i];
+      const direct = matcher(seg, seg.replace(/\s+/g, ''));
+      if (direct) return direct;
+      if (seg.includes('.')) {
+        const dotParts = seg.split('.').map((p) => p.trim()).filter(Boolean);
+        for (let j = dotParts.length - 1; j >= 0; j -= 1) {
+          const sub = dotParts[j];
+          const hit = matcher(sub, sub.replace(/\s+/g, ''));
+          if (hit) return hit;
+        }
+      }
+    }
+  } else if (spaced.includes('.')) {
+    const dotParts = spaced.split('.').map((p) => p.trim()).filter(Boolean);
+    for (let j = dotParts.length - 1; j >= 0; j -= 1) {
+      const sub = dotParts[j];
+      const hit = matcher(sub, sub.replace(/\s+/g, ''));
+      if (hit) return hit;
+    }
+  }
+  return matcher(spaced, folded);
+}
+
+function inferConcreteProviderFamily(modelId) {
+  if (typeof modelId !== 'string') return '';
+  const cleaned = stripTransportPrefixes(cleanModelText(modelId));
+  if (!cleaned) return '';
+  const router = matchAmbiguousRouter(cleaned);
+  if (router.matched) {
+    return router.embeddedModel ? scanSegments(router.embeddedModel, matchConcreteFamilySegment) : '';
+  }
+  return scanSegments(cleaned, matchConcreteFamilySegment);
+}
+
+function inferHostVendorFamily(modelId) {
+  if (typeof modelId !== 'string') return '';
+  const cleaned = stripTransportPrefixes(cleanModelText(modelId));
+  if (!cleaned) return '';
+  const router = matchAmbiguousRouter(cleaned);
+  if (router.matched) {
+    return router.embeddedModel ? scanSegments(router.embeddedModel, matchHostVendorSegment) : '';
+  }
+  return scanSegments(cleaned, matchHostVendorSegment);
+}
+
 /**
  * Infer the canonical vendor provider family from a model or provider slug.
- * Normalizes via NFKC, strips zero-width format characters, and inspects
- * slash-delimited segments right-to-left so concrete model families override
- * multi-model cloud hosting prefixes such as `vertex/` or `google-vertex/`.
+ * Normalizes via NFKC, strips Unicode format characters, and inspects
+ * `:`, `/`, and `.`-delimited segments right-to-left so concrete model
+ * families override multi-model cloud hosting prefixes (`vertex`, `bedrock`,
+ * `openrouter`, `google-vertex`).
  *
  * @param {unknown} modelId
  * @returns {'anthropic' | 'google' | 'openai' | ''}
  */
 export function inferModelProviderFamily(modelId) {
-  if (typeof modelId !== 'string') return '';
-  const cleaned = cleanModelText(modelId);
-  if (!cleaned) return '';
-  const spaced = cleaned.replace(/\s+/g, ' ');
-  const folded = cleaned.replace(/\s+/g, '');
-
-  if (spaced.includes('/')) {
-    const parts = spaced.split('/').map((p) => p.trim()).filter(Boolean);
-    for (let i = parts.length - 1; i >= 0; i -= 1) {
-      const seg = parts[i];
-      const fam = matchConcreteFamilySegment(seg, seg.replace(/\s+/g, ''));
-      if (fam) return fam;
-    }
-    for (let i = parts.length - 1; i >= 0; i -= 1) {
-      const seg = parts[i];
-      const fam = matchHostVendorSegment(seg, seg.replace(/\s+/g, ''));
-      if (fam) return fam;
-    }
-  }
-
-  return matchConcreteFamilySegment(spaced, folded) || matchHostVendorSegment(spaced, folded);
+  return inferConcreteProviderFamily(modelId) || inferHostVendorFamily(modelId);
 }
 
 /**
@@ -80,10 +142,12 @@ export function inferModelProviderFamily(modelId) {
  * family ('anthropic' | 'openai' | 'google'), or '' when unknown/ambiguous.
  *
  * - Bare or unknown-model multi-family routers (`agy`, `antigravity`, `jetski`)
- *   across `:`, `/`, and whitespace-separated forms ALWAYS fail closed to ''
- *   even when `allowUnknown: true`.
+ *   across transport prefixes, `:`, `/`, and whitespace-separated spellings ALWAYS
+ *   fail closed to '' even when `allowUnknown: true`.
+ * - Concrete model families (from either `provider` or `options.model`) take
+ *   precedence over cloud-host fallbacks such as `vertex` or `google-vertex`.
  * - When `allowUnknown: true`, non-ambiguous unknown concrete providers return
- *   their NFKC-folded, invisible-stripped, whitespace-stripped lowercase string.
+ *   their NFKC-folded, format-stripped, whitespace-stripped lowercase string.
  *
  * @param {unknown} provider
  * @param {{ model?: unknown; allowUnknown?: boolean }} [options]
@@ -93,33 +157,36 @@ export function normalizeProviderFamily(provider, { model, allowUnknown = false 
   if (typeof provider !== 'string') return '';
   const cleaned = cleanModelText(provider);
   if (!cleaned) return '';
-
-  const delimIdx = cleaned.search(/[:/]/);
-  if (delimIdx !== -1) {
-    const prefixFolded = cleaned.slice(0, delimIdx).replace(/\s+/g, '');
-    if (AMBIGUOUS_ROUTERS.has(prefixFolded)) {
-      const embeddedModel = cleaned.slice(delimIdx + 1).trim();
-      return inferModelProviderFamily(embeddedModel || model);
-    }
-  }
-
   const folded = cleaned.replace(/\s+/g, '');
-  if (AMBIGUOUS_ROUTERS.has(folded)) {
+  const stripped = stripTransportPrefixes(cleaned);
+  if (!stripped) return '';
+
+  const router = matchAmbiguousRouter(stripped);
+  if (router.matched) {
+    if (router.embeddedModel) {
+      return (
+        inferConcreteProviderFamily(router.embeddedModel) ||
+        (typeof model === 'string' && model.trim() !== '' ? inferConcreteProviderFamily(model) : '') ||
+        inferHostVendorFamily(router.embeddedModel)
+      );
+    }
     return inferModelProviderFamily(model);
   }
 
-  const spaceRouterMatch = /^(agy|antigravity|jetski)\s+(.+)$/.exec(cleaned);
-  if (spaceRouterMatch) {
-    const embeddedModel = spaceRouterMatch[2].trim();
-    return inferModelProviderFamily(embeddedModel || model);
-  }
-
-  const fromProvider = inferModelProviderFamily(cleaned);
-  if (fromProvider) return fromProvider;
+  const concreteFromProvider = inferConcreteProviderFamily(stripped);
+  if (concreteFromProvider) return concreteFromProvider;
 
   if (typeof model === 'string' && model.trim() !== '') {
-    const fromModel = inferModelProviderFamily(model);
-    if (fromModel) return fromModel;
+    const concreteFromModel = inferConcreteProviderFamily(model);
+    if (concreteFromModel) return concreteFromModel;
+  }
+
+  const hostFromProvider = inferHostVendorFamily(stripped);
+  if (hostFromProvider) return hostFromProvider;
+
+  if (typeof model === 'string' && model.trim() !== '') {
+    const hostFromModel = inferHostVendorFamily(model);
+    if (hostFromModel) return hostFromModel;
   }
 
   return allowUnknown ? folded : '';

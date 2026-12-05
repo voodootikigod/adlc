@@ -82,6 +82,7 @@ const FORCE_TEXTUAL_DIFF_CONFIG = [
   '-c', 'core.quotepath=false',
   '-c', 'diff.noprefix=false',
   '-c', 'diff.mnemonicPrefix=false',
+  '-c', 'diff.relative=false',
 ];
 
 export function gitDiff(base = 'HEAD', cwd = process.cwd()) {
@@ -156,8 +157,8 @@ export function changedFiles(base = 'HEAD', cwd = process.cwd()) {
   // unstaged one; a Set de-duplicates the overlap. Both invocations go through the
   // same buffer-safe split, so the #249 fidelity guarantee applies to each half.
   const raw = (args) => git(args, { cwd, encoding: 'buffer' });
-  const worktree = splitNulPaths(raw(['diff', '--name-only', '--no-renames', '-z', base, '--']));
-  const staged = splitNulPaths(raw(['diff', '--cached', '--name-only', '--no-renames', '-z', base, '--']));
+  const worktree = splitNulPaths(raw(['-c', 'diff.relative=false', 'diff', '--name-only', '--no-renames', '-z', base, '--']));
+  const staged = splitNulPaths(raw(['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '--no-renames', '-z', base, '--']));
   return [...new Set([...worktree, ...staged])];
 }
 export function isDirty(cwd = process.cwd()) {

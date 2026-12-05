@@ -101,4 +101,20 @@ test('secret-shapes detects ADLC manifest/private/signing/admin assignments and 
   assert.doesNotThrow(
     () => assertPublishableFinding({ file: 'a.mjs', desc: 'short value note', token: 'short' }),
   );
+
+  for (const note of [
+    'ADLC_MANIFEST_KEY="12345678"',
+    'password = "supersecret123"',
+    'api_key="sk_test_12345678"',
+    '"ADLC_MANIFEST_KEY": "12345678"',
+    'ADLC_MANIFEST_PRIVATE_KEY="abcdefghij"',
+    'ADLC_ADMIN_KEY="myadminkey99"',
+    'ADLC_SIGNING_KEY="mysignkey999"',
+  ]) {
+    assert.throws(
+      () => assertPublishableFinding({ file: 'a.mjs', desc: 'leaked', note }),
+      /inline credential/i,
+      `expected escaped-quote inline credential rejection for: ${note}`,
+    );
+  }
 });

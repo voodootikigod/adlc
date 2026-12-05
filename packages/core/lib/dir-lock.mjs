@@ -17,7 +17,7 @@ import { writeFileAtomic as ticketsWriteFileAtomic } from '@adlc/tickets/lib/dur
 import { pidAlive, procStartTimeOf, thisHost } from './proc.mjs';
 
 function sleepSync(ms) {
-  if (ms > 0) {
+  if (Number.isFinite(ms) && ms > 0) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   }
 }
@@ -113,7 +113,9 @@ export function acquireDirLock(lockDir, options = {}) {
   const procStartTime = options.procStartTime ?? procStartTimeOf;
   const currentHost = options.host ?? thisHost();
   const retries = Number.isInteger(options.retries) && options.retries > 0 ? options.retries : 0;
-  const delayMs = typeof options.delayMs === 'number' && options.delayMs >= 0 ? options.delayMs : 10;
+  const delayMs = typeof options.delayMs === 'number' && Number.isFinite(options.delayMs) && options.delayMs >= 0
+    ? options.delayMs
+    : 10;
 
   const tryAcquire = () => {
     const owner = {

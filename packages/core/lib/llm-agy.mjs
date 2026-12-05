@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { sanitizeProviderEnv } from './cli-providers.mjs';
 
 export const DEFAULT_HTTP_TIMEOUT_MS = 300_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 // agy's timeout marker is its entire output on failure. Require it to be the
 // only meaningful content (last non-empty line, output short) so quoting the
@@ -19,10 +20,12 @@ export function parseAgyTimeoutMs(spec = '300s') {
   const m = String(spec).trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s|m)?$/i);
   if (!m) return DEFAULT_HTTP_TIMEOUT_MS;
   const val = Number(m[1]);
+  if (!Number.isFinite(val)) return MAX_TIMEOUT_MS;
   const unit = (m[2] ?? 's').toLowerCase();
-  if (unit === 'ms') return Math.max(1, Math.round(val));
-  if (unit === 'm') return Math.max(1, Math.round(val * 60_000));
-  return Math.max(1, Math.round(val * 1_000));
+  const mult = unit === 'ms' ? 1 : unit === 'm' ? 60_000 : 1_000;
+  const ms = Math.round(val * mult);
+  if (!Number.isFinite(ms)) return MAX_TIMEOUT_MS;
+  return Math.min(Math.max(1, ms), MAX_TIMEOUT_MS);
 }
 
 export function agySend({ apiKey, model, system, prompt, timeoutMs }, env = process.env) {
@@ -35,7 +38,7 @@ export function agySend({ apiKey, model, system, prompt, timeoutMs }, env = proc
   const rawHostTimeoutMs = (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0)
     ? timeoutMs
     : parseAgyTimeoutMs(timeoutSpec) + 5_000;
-  const hostTimeoutMs = Math.min(rawHostTimeoutMs, 2_147_483_647);
+  const hostTimeoutMs = Math.min(Math.max(1, Math.round(rawHostTimeoutMs)), MAX_TIMEOUT_MS);
   const effectiveNodeEnv = (env && Object.prototype.hasOwnProperty.call(env, 'NODE_ENV'))
     ? env.NODE_ENV
     : process.env.NODE_ENV;
@@ -65,30 +68,39 @@ export function agySend({ apiKey, model, system, prompt, timeoutMs }, env = proc
     }, hostTimeoutMs);
     const outDecoder = new StringDecoder('utf8');
     const errDecoder = new StringDecoder('utf8');
-    p.stdout.on('data', (d) => (out += outDecoder.write(d)));
-    p.stderr.on('data', (d) => (err += errDecoder.write(d)));
-    p.on('error', (e) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(new Error(`agy spawn failed: ${e.message}`));
-    });
-    let stdinError = null;
-    p.stdin.on('error', (e) => { stdinError = e; });
-    p.stdin.end(input);
-    p.on('close', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      out += outDecoder.end();
-      err += errDecoder.end();
-      if (code !== 0) return reject(new Error(`agy exit ${code}: ${(err || out).slice(-400)}`));
-      if (stdinError) return reject(new Error(`agy did not read the full prompt: ${stdinError.message}`));
-      if (isAgyTimeout(out)) {
-        return reject(new Error('agy: timed out waiting for response'));
+    try {
+      p.stdout.on('data', (d) => (out += outDecoder.write(d)));
+      p.stderr.on('data', (d) => (err += errDecoder.write(d)));
+      p.on('error', (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`agy spawn failed: ${e.message}`));
+      });
+      let stdinError = null;
+      p.stdin.on('error', (e) => { stdinError = e; });
+      p.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        out += outDecoder.end();
+        err += errDecoder.end();
+        if (code !== 0) return reject(new Error(`agy exit ${code}: ${(err || out).slice(-400)}`));
+        if (stdinError) return reject(new Error(`agy did not read the full prompt: ${stdinError.message}`));
+        if (isAgyTimeout(out)) {
+          return reject(new Error('agy: timed out waiting for response'));
+        }
+        resolve({ text: out.replace(/\s+$/, ''), usage: null });
+      });
+      p.stdin.end(input);
+    } catch (e) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        try { p.kill('SIGKILL'); } catch {}
+        reject(e);
       }
-      resolve({ text: out.replace(/\s+$/, ''), usage: null });
-    });
+    }
   });
 }
 

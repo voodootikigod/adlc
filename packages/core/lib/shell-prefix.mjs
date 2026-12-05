@@ -2,6 +2,38 @@
 // Internal helper module: imported by shell-sed.mjs / shell.mjs and bundled automatically.
 
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SYSTEM_BIN_PATH_RE = /^\/(?:usr\/(?:local\/)?)?s?bin\/[A-Za-z0-9._+-]+$/;
+
+const DANGEROUS_ENV_VARS = new Set([
+  'PATH', 'AWKPATH', 'AWKLIBPATH',
+  'GIT_EXTERNAL_DIFF', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_EXEC_PATH',
+  'GIT_CONFIG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PAGER',
+  'NODE_OPTIONS', 'NODE_PATH',
+  'PYTHONPATH', 'PYTHONSTARTUP', 'RUBYOPT', 'RUBYLIB', 'PERL5OPT', 'PERL5LIB',
+  'BASH_ENV', 'ENV', 'IFS', 'SHELL', 'EDITOR', 'VISUAL', 'PAGER',
+]);
+const CWD_ENV_VARS = new Set(['CDPATH', 'GIT_DIR', 'GIT_WORK_TREE']);
+
+export function isDangerousEnvVar(name) {
+  return (
+    DANGEROUS_ENV_VARS.has(name) ||
+    name.startsWith('LD_') ||
+    name.startsWith('DYLD_') ||
+    /^npm_config_/i.test(name) ||
+    /^GIT_CONFIG_/i.test(name)
+  );
+}
+
+export function isCwdEnvVar(name) {
+  return CWD_ENV_VARS.has(name);
+}
+
+export function isTrustedVerbPath(rawVerb) {
+  if (!rawVerb || !rawVerb.includes('/')) return true;
+  if (rawVerb.endsWith('/.') || rawVerb.endsWith('/..')) return false;
+  return SYSTEM_BIN_PATH_RE.test(rawVerb);
+}
 
 function baseVerb(word) {
   if (!word) return '';
@@ -32,6 +64,7 @@ export function unwrapCommandPrefix(words) {
     }
     const v = baseVerb(tok);
     if (v === 'env') {
+      if (!isTrustedVerbPath(tok)) opaque = true;
       idx += 1;
       while (idx < words.length) {
         const arg = words[idx];
@@ -95,6 +128,7 @@ export function unwrapCommandPrefix(words) {
       continue;
     }
     if (v === 'command' || v === 'builtin' || v === 'time' || v === 'nohup') {
+      if (!isTrustedVerbPath(tok)) opaque = true;
       idx += 1;
       while (idx < words.length && (words[idx] === '-p' || words[idx] === '--')) {
         const stop = words[idx] === '--';
@@ -104,6 +138,7 @@ export function unwrapCommandPrefix(words) {
       continue;
     }
     if (v === 'nice') {
+      if (!isTrustedVerbPath(tok)) opaque = true;
       idx += 1;
       while (idx < words.length && words[idx].startsWith('-')) {
         idx += words[idx] === '-n' ? 2 : 1;
@@ -111,6 +146,7 @@ export function unwrapCommandPrefix(words) {
       continue;
     }
     if (v === 'sudo') {
+      if (!isTrustedVerbPath(tok)) opaque = true;
       idx += 1;
       while (idx < words.length && words[idx].startsWith('-')) {
         const arg = words[idx];

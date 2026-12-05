@@ -13,7 +13,7 @@
 // Bounded prefix matches env-var spellings such as ADLC_MANIFEST_KEY=... and
 // ADLC_MANIFEST_PRIVATE_KEY=... in linear time without backtracking.
 export const INLINE_ASSIGNMENT =
-  /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b["']?\s*[:=]\s*["']?)[^\s"']{8,}/i;
+  /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^\s"'\\]{8,}/i;
 
 export const SECRET_PATTERNS = [
   [/\bAKIA[0-9A-Z]{16}\b/, 'an AWS access key id'],

@@ -430,3 +430,181 @@ test('opaque interpreters, compound/redirect smuggling, find -exec/-execdir, awk
   assert.equal(quotedHeredoc.expands, false);
   assert.equal(quotedHeredoc.readOnly, true);
 });
+
+test('POSIX # comments at word boundaries never hijack heredoc or quote state while preserving harmless comments', () => {
+  for (const [cmd, expectedPath] of [
+    ["ls # <<'EOF'\nrm src/frozen.mjs\nEOF", 'src/frozen.mjs'],
+    ['ls # <<EOF\necho PWNED > src/frozen.mjs\nEOF', 'src/frozen.mjs'],
+    ["ls # '\nrm src/frozen.mjs\n# '", 'src/frozen.mjs'],
+    ['ls # "\nrm src/frozen.mjs\n# "', 'src/frozen.mjs'],
+    ["echo hi # '\necho hi > src/frozen.mjs # '", 'src/frozen.mjs'],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.ok(c.paths.includes(expectedPath), `expected ${expectedPath} in ${JSON.stringify(c.paths)} for ${cmd}`);
+  }
+
+  const harmless = classifyShellCommand('ls # trailing comment');
+  assert.equal(harmless.readOnly, true);
+  assert.equal(harmless.mutating, false);
+
+  const realHeredocWithComment = classifyShellCommand("cat <<'EOF' # comment with '\nhello\nEOF");
+  assert.equal(realHeredocWithComment.readOnly, true);
+  assert.equal(realHeredocWithComment.expands, false);
+});
+
+test('sed s/// flag scanner skips spaces/tabs, and sed -i / gawk -i inplace / find -delete extract quoted paths with spaces and =', () => {
+  for (const [cmd, expectedPath] of [
+    ["sed -n 's/a/b/ i w src/frozen.mjs' safe.txt", 'src/frozen.mjs'],
+    ["sed -n 's/a/b/g i w src/frozen.mjs' safe.txt", 'src/frozen.mjs'],
+    ['sed -i "s/ORIG/NEW/" "src/my frozen.mjs"', 'src/my frozen.mjs'],
+    ['sed -i "s/ORIG/NEW/" "src/a=b.mjs"', 'src/a=b.mjs'],
+    ['gawk -i inplace \'{ sub(/ORIG/, "NEW"); print }\' "src/my frozen.mjs"', 'src/my frozen.mjs'],
+    ['find "src/my frozen.mjs" -delete', 'src/my frozen.mjs'],
+    ['find -delete', '.'],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.ok(c.paths.includes(expectedPath), `expected ${expectedPath} in ${JSON.stringify(c.paths)} for ${cmd}`);
+  }
+
+  const sedExec = classifyShellCommand("sed -n 's/echo/echo/ i e' cmd.txt");
+  assert.equal(sedExec.readOnly, false);
+  assert.equal(sedExec.mutating, true);
+  assert.equal(sedExec.opaque, true);
+});
+
+test('untrusted verb paths, dangerous env assignments, and non-read-only git commands are opaque everywhere', () => {
+  for (const cmd of [
+    './rm safe2.txt',
+    './touch safe2.txt',
+    './git status > safe2.txt',
+    './sed && touch safe.txt',
+    'env -- ./rm safe2.txt',
+    './env rm safe2.txt',
+    '/bin/../tmp/rm safe2.txt',
+    'PATH=. touch safe2.txt',
+    'env PATH=. touch safe2.txt',
+    "AWKPATH=. gawk -i inplace '{print}' safe2.txt",
+    'GIT_EXTERNAL_DIFF=./evil.sh git diff > safe2.txt',
+    'env GIT_EXTERNAL_DIFF=./evil.sh git diff > safe2.txt',
+    'NODE_OPTIONS=--import=./preload.mjs npm install --dry-run',
+    'npm_config_script_shell=./evil.sh npm install --dry-run',
+    'LD_PRELOAD=./evil.so touch safe.txt',
+    'DYLD_INSERT_LIBRARIES=./evil.dylib touch safe.txt',
+    "git -c alias.x='!rm -f src/frozen.mjs' x > safe.txt",
+    'git -c diff.external=./evil.sh diff > safe.txt',
+    'git -c diff.external=./evil.sh diff && touch safe.txt',
+    'git -c core.pager=./evil.sh log -1 && touch safe.txt',
+    'git archive -osrc/frozen.mjs HEAD > safe2.txt',
+    'git archive -o"src/my frozen.mjs" HEAD && touch safe.txt',
+    'git bundle create "src/my frozen.mjs" HEAD > safe2.txt',
+    'git config core.pager ./evil.sh > safe2.txt',
+    'git switch -f other && touch safe.txt',
+    'git pull && touch safe.txt',
+    'git diff --output=src/frozen.mjs && touch safe.txt',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+  }
+
+  assert.equal(shellChangesCwd('CDPATH=. ls'), true);
+  assert.equal(shellChangesCwd('GIT_DIR=.git git status'), true);
+  assert.equal(shellChangesCwd('GIT_WORK_TREE=src git status'), true);
+
+  const benignEnv = classifyShellCommand('NODE_ENV=test echo ok > safe.txt');
+  assert.equal(benignEnv.mutating, true);
+  assert.equal(benignEnv.opaque, false);
+  assert.ok(benignEnv.paths.includes('safe.txt'));
+});
+
+test('npm test passthrough enforces strict safe allowlist, downloaders/filters guard write flags, and cp/install synthesize target directory paths', () => {
+  for (const ok of [
+    'npm test -- packages/core/test/shell.test.mjs',
+    'npm test -- --test-reporter=spec packages/core/test/shell.test.mjs',
+    'npm test -- --test-name-pattern=foo --test-timeout=5000',
+    'npm test -- --watch=false',
+    'npm test -- -t "unit case"',
+  ]) {
+    assert.equal(classifyShellCommand(ok).readOnly, true, ok);
+  }
+
+  for (const blocked of [
+    'npm test -- --test-reporter=./evil.mjs ok.test.mjs',
+    'npm test -- --test-reporter ./evil.mjs ok.test.mjs',
+    'npm test -- ./evil_node.mjs',
+    'npm test -- --prof --logfile=src/frozen.mjs',
+    'npm test -- --inspect-brk',
+    'npm test -- --report-on-fatalerror',
+    'npm test -- -pe "1+1"',
+    'npm test -- -r./evil.mjs',
+    'npm test -- --unknown-flag',
+  ]) {
+    assert.equal(classifyShellCommand(blocked).readOnly, false, blocked);
+  }
+
+  for (const opq of [
+    'curl -sO file:///tmp/CODEOWNERS',
+    'curl -s --remote-name file:///tmp/CODEOWNERS',
+    'curl -s --output-dir src -o frozen.mjs file:///tmp/payload.txt',
+    'curl -s --output-dir src -O file:///tmp/frozen.mjs',
+    'curl -s -K evil.cfg -o safe.txt file:///tmp/payload.txt',
+    'curl -s -o "src/#1.mjs" "file:///tmp/{frozen}"',
+    'wget https://example.com/CODEOWNERS',
+    'wget -P src -O frozen.mjs https://example.com/x',
+    'wget -i urls.txt -O safe.txt',
+    'sort -osrc/frozen.mjs safe.txt && touch safe.txt',
+    'sort -osrc/frozen.mjs safe.txt > safe2.txt',
+    'sort -o "src/my frozen.mjs" safe.txt && touch safe.txt',
+    'sort --compress-program=./evil.sh safe.txt > safe2.txt',
+    'uniq safe.txt "src/my frozen.mjs" && touch safe.txt',
+    'uniq in.txt "src/my frozen.mjs" > safe2.txt',
+    'xxd -r in.hex > safe.txt',
+    'xxd in.bin src/frozen.mjs',
+    'cp -r alt/src .',
+    'cp -R alt/src .',
+    'cp -a alt/src .',
+    'cp --rec alt/src .',
+    'rsync -a alt/src/ src/',
+    'rsync -r alt/src .',
+    'rsync -e ./evil.sh src/a.mjs safe.txt',
+    'rsync alt/src/ .',
+  ]) {
+    const c = classifyShellCommand(opq);
+    assert.equal(c.readOnly, false, opq);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${opq}`);
+  }
+
+  for (const [cmd, expectedPath] of [
+    ['cp frozen.mjs src', 'src/frozen.mjs'],
+    ['cp frozen.mjs src/', 'src/frozen.mjs'],
+    ['cp frozen.mjs src > safe.txt', 'src/frozen.mjs'],
+    ['> safe.txt cp frozen.mjs src', 'src/frozen.mjs'],
+    ['cp --target-directory=src frozen.mjs', 'src/frozen.mjs'],
+    ['cp --target=src frozen.mjs', 'src/frozen.mjs'],
+    ['cp -ftsrc frozen.mjs', 'src/frozen.mjs'],
+    ['install frozen.mjs src', 'src/frozen.mjs'],
+    ['install -m 0644 frozen.mjs src', 'src/frozen.mjs'],
+    ['mv frozen.mjs src', 'src/frozen.mjs'],
+    ['rsync frozen.mjs src', 'src/frozen.mjs'],
+    ['rsync src/a.mjs test/a.test.mjs', 'test/a.test.mjs'],
+    ['sort -osrc/frozen.mjs safe.txt', 'src/frozen.mjs'],
+    ['uniq in.txt "src/my frozen.mjs"', 'src/my frozen.mjs'],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.ok(c.paths.includes(expectedPath), `expected ${expectedPath} in ${JSON.stringify(c.paths)} for ${cmd}`);
+  }
+
+  assert.equal(classifyShellCommand('rsync src/a.mjs test/a.test.mjs').opaque, false);
+
+  // Stdout-only sort/uniq/xxd redirected to a literal path stay transparent
+  for (const cmd of ['sort safe.txt > out.txt', 'uniq safe.txt > out.txt', 'xxd in.bin > out.hex']) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.equal(c.opaque, false, cmd);
+  }
+});

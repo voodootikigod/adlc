@@ -165,14 +165,13 @@ export const OPERATORS = [
       if (negArr !== null) return negArr;
       const negatedIf = masked.match(/\bif\s*\(\s*!([A-Za-z_$][\w$.]*)\s*\)/);
       if (negatedIf) {
-        const inner = line.slice(negatedIf.index, negatedIf.index + negatedIf[0].length);
-        const stripped = inner.replace(/!\s*/, '');
-        return line.slice(0, negatedIf.index) + stripped + line.slice(negatedIf.index + negatedIf[0].length);
+        const bangIdx = masked.indexOf('!', negatedIf.index);
+        return line.slice(0, bangIdx) + line.slice(bangIdx + 1);
       }
-      const bareIf = masked.match(/\bif\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/);
+      const bareIf = masked.match(/(\bif\s*\(\s*)([A-Za-z_$][\w$]*)(\s*\))/);
       if (bareIf) {
-        const ident = line.slice(bareIf.index, bareIf.index + bareIf[0].length).match(/\(\s*([A-Za-z_$][\w$]*)\s*\)/)[1];
-        return line.slice(0, bareIf.index) + `if (!${ident})` + line.slice(bareIf.index + bareIf[0].length);
+        const identStart = bareIf.index + bareIf[1].length;
+        return line.slice(0, identStart) + '!' + line.slice(identStart);
       }
       return spliceFirstMatch(line, masked, LOOSE_EQ_NULL_RE, '!= null')
         ?? spliceFirstMatch(line, masked, LOOSE_NEQ_NULL_RE, '== null');

@@ -68,13 +68,24 @@ function isPlainRecord(val) {
 }
 
 function normalizeRelPath(p) {
-  return String(p ?? '')
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/\/{2,}/g, '/')
-    .replace(/^(?:\.\/)+/, '')
-    .replace(/\/\.(?=\/|$)/g, '')
-    .replace(/\/+$/, '');
+  const raw = String(p ?? '').trim().replace(/\\/g, '/');
+  if (!raw) return '';
+  const absolute = raw.startsWith('/');
+  const stack = [];
+  for (const seg of raw.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      } else if (!absolute) {
+        stack.push('..');
+      }
+      continue;
+    }
+    stack.push(seg);
+  }
+  const joined = stack.join('/');
+  return absolute ? `/${joined}` : joined;
 }
 
 function extractDataFileList(filesVal) {
@@ -189,6 +200,7 @@ export function decideAdversarialReviewNotice({
   let revoked = false;
   let revokedUnscoped = false;
   const revokedRevisions = new Set();
+  const seenRevisions = new Set();
 
   for (const entry of manifestEntries ?? []) {
     if (!entryMatchesScope(entry, ticketId, matches)) continue;
@@ -197,17 +209,23 @@ export function decideAdversarialReviewNotice({
       revoked = true;
       approved = false;
       const rev = entryRevision(entry);
-      if (rev !== '') revokedRevisions.add(rev);
-      else revokedUnscoped = true;
+      if (rev !== '') {
+        revokedRevisions.add(rev);
+      } else {
+        revokedUnscoped = true;
+        for (const seenRev of seenRevisions) revokedRevisions.add(seenRev);
+      }
     } else if (kind === 'explicit-approve') {
       const nextRev = entryRevision(entry);
       if (nextRev !== '' && revokedRevisions.has(nextRev)) continue;
       if (!revoked) {
         approved = true;
+        if (nextRev !== '') seenRevisions.add(nextRev);
       } else if (nextRev !== '' && !revokedRevisions.has(nextRev)) {
         revoked = false;
         revokedUnscoped = false;
         approved = true;
+        seenRevisions.add(nextRev);
       }
     } else if (kind === 'legacy-approve') {
       if (!revoked && !revokedUnscoped) approved = true;

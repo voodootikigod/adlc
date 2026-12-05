@@ -95,36 +95,45 @@ function runCliCommand(bin, args, input, opts = {}) {
     const outDecoder = new StringDecoder('utf8');
     const errDecoder = new StringDecoder('utf8');
 
-    child.stdout.on('data', (d) => {
-      stdout += outDecoder.write(d);
-    });
-    child.stderr.on('data', (d) => {
-      stderr += errDecoder.write(d);
-    });
-
-    child.stdin.on('error', () => {});
-    child.stdin.end(input);
-
-    child.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanupCwd();
-      reject(err);
-    });
-
-    child.on('close', (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanupCwd();
-      stdout += outDecoder.end();
-      stderr += errDecoder.end();
-      if (code !== 0) {
-        return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
+    try {
+      child.stdout.on('data', (d) => {
+        stdout += outDecoder.write(d);
+      });
+      child.stderr.on('data', (d) => {
+        stderr += errDecoder.write(d);
+      });
+      child.stdin.on('error', () => {});
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanupCwd();
+        reject(err);
+      });
+      child.on('close', (code, signal) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanupCwd();
+        stdout += outDecoder.end();
+        stderr += errDecoder.end();
+        if (code !== 0) {
+          return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
+        }
+        resolve(stdout);
+      });
+      child.stdin.end(input);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        cleanupCwd();
+        reject(err);
       }
-      resolve(stdout);
-    });
+    }
   });
 }
 

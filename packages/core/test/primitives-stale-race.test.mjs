@@ -163,3 +163,21 @@ test('withDirLock supports Promises/A+ custom thenables without .finally on both
   await assert.rejects(failing, /thenable-boom/);
   assert.equal(existsSync(lockDir), false, 'lock must be released after custom thenable rejects');
 });
+
+test('acquireDirLock rejects non-finite delayMs values without deadlocking on retry', (t) => {
+  const dir = tmp(t, 'lock-delay-finite-');
+  const lockDir = join(dir, 'held.lock');
+  const release = acquireDirLock(lockDir);
+  try {
+    for (const delayMs of [Infinity, -Infinity, NaN, -5]) {
+      const started = Date.now();
+      assert.throws(
+        () => acquireDirLock(lockDir, { retries: 1, delayMs }),
+        (err) => err?.code === 'EEXIST',
+      );
+      assert.ok(Date.now() - started < 1000, `delayMs=${String(delayMs)} must not hang`);
+    }
+  } finally {
+    release();
+  }
+});

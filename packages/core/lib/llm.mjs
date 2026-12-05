@@ -35,10 +35,16 @@ function envEnabled(v) {
   return v !== undefined && v !== '' && !['0', 'false', 'no', 'off', 'disabled'].includes(v.toLowerCase());
 }
 
+const MAX_HTTP_TIMEOUT_MS = 2_147_483_647;
+
 function resolveHttpTimeoutMs(timeoutMs, env = process.env) {
-  if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) return timeoutMs;
+  if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    return Math.min(Math.max(1, Math.round(timeoutMs)), MAX_HTTP_TIMEOUT_MS);
+  }
   const fromEnv = Number(env?.ADLC_HTTP_TIMEOUT_MS);
-  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
+  if (Number.isFinite(fromEnv) && fromEnv > 0) {
+    return Math.min(Math.max(1, Math.round(fromEnv)), MAX_HTTP_TIMEOUT_MS);
+  }
   return DEFAULT_HTTP_TIMEOUT_MS;
 }
 

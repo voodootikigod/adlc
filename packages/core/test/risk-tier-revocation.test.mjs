@@ -223,3 +223,35 @@ test('multi-revision revocations prevent replaying an earlier revoked revision',
     false,
   );
 });
+
+test('matchRiskTier collapses internal .. segments and unscoped revocation blocks replaying prior approved revisions', () => {
+  assert.equal(matchRiskTier('foo/../.github/workflows/ci.yml')?.tier, 'ci-cd-supply-chain');
+  assert.equal(matchRiskTier('./foo/../.gitlab-ci.yml')?.tier, 'ci-cd-supply-chain');
+  assert.equal(matchRiskTier('a/b/../../.circleci/config.yml')?.tier, 'ci-cd-supply-chain');
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r1' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r1' } },
+      ],
+    }).needed,
+    true,
+  );
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r1' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention' } },
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r2' } },
+      ],
+    }).needed,
+    false,
+  );
+});

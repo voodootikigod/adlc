@@ -1,7 +1,7 @@
 // Command-specific analyzers and safe-flag allowlists for shell.mjs.
 // Internal helper module: imported by shell.mjs and bundled automatically.
 
-import { tokenizeShellWords } from './shell-lexer.mjs';
+import { tokenizeCommandWords } from './shell-lexer.mjs';
 
 const GIT_VALUE_GLOBAL_FLAGS = new Set([
   '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix',
@@ -37,16 +37,17 @@ const NODE_CHECK_SAFE_INPUT_TYPES = new Set(['module', 'commonjs']);
 const NPM_TEST_SAFE_BOOL_FLAGS = new Set([
   '--silent', '-s', '--if-present', '--workspaces', '-ws', '--no-audit', '--no-fund',
 ]);
-const NPM_TEST_FORBIDDEN_PASSTHROUGH_FLAGS = new Set([
-  '--script-shell', '--prefix', '-C', '--userconfig', '--globalconfig',
-  '--shell', '--before', '--onload-script', '--eval', '-e', '-p', '-r',
-  '--require', '--import', '--loader', '--experimental-loader',
-  '--test-global-setup', '--trace-event-file-pattern', '--trace-events-enabled',
-  '--cpu-prof', '--cpu-prof-dir', '--cpu-prof-name', '--heap-prof',
-  '--heap-prof-dir', '--heap-prof-name', '--diagnostic-dir',
-  '--report-filename', '--redirect-warnings', '--env-file',
-  '--output', '--output-file', '--out-file',
-  '--test-reporter-destination', '--reporter-destination',
+const NPM_TEST_PASSTHROUGH_BOOL_FLAGS = new Set([
+  '--test', '--test-only', '--test-force-exit', '--experimental-test-coverage',
+  '--no-warnings', '--enable-source-maps', '--bail', '--silent', '--verbose',
+  '--color', '--no-color', '--no-watch',
+]);
+const NPM_TEST_PASSTHROUGH_VALUE_FLAGS = new Set([
+  '--test-name-pattern', '--test-skip-pattern', '--test-concurrency',
+  '--test-timeout', '--test-shard', '--grep', '-g', '-t', '--testNamePattern',
+]);
+const GIT_READONLY_SUBCOMMANDS = new Set([
+  'status', 'diff', 'show', 'log', 'rev-parse', 'ls-files',
 ]);
 
 const AWK_DANGEROUS_PROGRAM_RE =
@@ -54,10 +55,10 @@ const AWK_DANGEROUS_PROGRAM_RE =
 
 export const SAFE_STDOUT_VERBS = new Set([
   'echo', 'printf', 'cat', 'head', 'tail', 'wc', 'nl', 'ls', 'pwd',
-  'rg', 'grep', 'egrep', 'fgrep', 'base64', 'sort', 'uniq', 'tr', 'cut',
+  'rg', 'grep', 'egrep', 'fgrep', 'base64', 'tr', 'cut',
   'jq', 'rev', 'true', 'false', 'test', '[', 'date', 'uname', 'whoami', 'id',
   'basename', 'dirname', 'realpath', 'readlink', 'stat', 'file', 'diff',
-  'cmp', 'comm', 'paste', 'fold', 'fmt', 'od', 'xxd', 'hexdump',
+  'cmp', 'comm', 'paste', 'fold', 'fmt', 'od', 'hexdump',
   'sha256sum', 'md5sum', 'shasum', 'cksum', 'seq', 'yes', 'sleep', 'which',
 ]);
 
@@ -85,6 +86,29 @@ export function gitHasCwdFlag(args) {
   return false;
 }
 
+export function gitHasDangerousGlobalFlag(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (tok === '--') return false;
+    if (!tok.startsWith('-')) return false;
+    if (
+      tok === '-c' || tok.startsWith('-c') ||
+      tok === '-C' || tok.startsWith('-C') ||
+      tok === '-p' || tok === '--paginate' ||
+      tok === '--config-env' || tok.startsWith('--config-env=') ||
+      tok === '--exec-path' || tok.startsWith('--exec-path=') ||
+      tok === '--git-dir' || tok.startsWith('--git-dir=') ||
+      tok === '--work-tree' || tok.startsWith('--work-tree=') ||
+      tok === '--namespace' || tok.startsWith('--namespace=') ||
+      tok === '--super-prefix' || tok.startsWith('--super-prefix=')
+    ) {
+      return true;
+    }
+    if (GIT_VALUE_GLOBAL_FLAGS.has(tok)) { i += 1; continue; }
+  }
+  return false;
+}
+
 export function isVersionOrHelpOnly(args) {
   const clean = args.filter((a) => a !== '(' && a !== ')');
   if (clean.length === 0) return false;
@@ -93,7 +117,7 @@ export function isVersionOrHelpOnly(args) {
 
 export function isReadOnlyGitBranch(segment) {
   if (!/^git\s+branch(?:\s|$)/.test(segment)) return false;
-  const tokens = tokenizeShellWords(segment, { keepEmpty: true });
+  const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'git' || tokens[1] !== 'branch') return false;
   const args = tokens.slice(2);
   let hasListing = false;
@@ -119,9 +143,25 @@ export function isReadOnlyGitBranch(segment) {
   return hasPositional ? hasListing : true;
 }
 
+export function isReadOnlyGitSegment(segment, unwrap) {
+  if (unwrap.verb !== 'git') return false;
+  if (gitHasDangerousGlobalFlag(unwrap.args) || gitHasCwdFlag(unwrap.args)) return false;
+  if (unwrap.args.some((w) => (
+    w === '--ext-diff' ||
+    w === '--textconv' ||
+    w === '--output' ||
+    w.startsWith('--output=')
+  ))) {
+    return false;
+  }
+  const sub = gitSubcommand(unwrap.args);
+  if (sub === 'branch') return isReadOnlyGitBranch(segment);
+  return GIT_READONLY_SUBCOMMANDS.has(sub);
+}
+
 export function isReadOnlyNodeTest(segment) {
   if (!/^node\s+--test(?:\s|$)/.test(segment)) return false;
-  const tokens = tokenizeShellWords(segment, { keepEmpty: true });
+  const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'node' || tokens[1] !== '--test') return false;
   const rest = tokens.slice(2);
   for (let i = 0; i < rest.length; i += 1) {
@@ -162,7 +202,7 @@ export function isReadOnlyNodeTest(segment) {
 
 export function isReadOnlyNodeCheck(segment) {
   if (!/^node\s+/.test(segment)) return false;
-  const tokens = tokenizeShellWords(segment, { keepEmpty: true });
+  const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'node') return false;
   const rest = tokens.slice(1);
   let sawCheck = false;
@@ -194,7 +234,7 @@ export function isReadOnlyNodeCheck(segment) {
 
 export function isReadOnlyNpmTest(segment) {
   if (!/^npm\s+(?:test|run\s+test)(?:\s|$)/.test(segment)) return false;
-  const tokens = tokenizeShellWords(segment, { keepEmpty: true });
+  const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
   if (tokens[0] !== 'npm') return false;
   let startIdx = -1;
   if (tokens[1] === 'test') startIdx = 2;
@@ -219,9 +259,29 @@ export function isReadOnlyNpmTest(segment) {
       }
       return false;
     }
-    const flag = tok.includes('=') ? tok.slice(0, tok.indexOf('=')) : tok;
-    if (NPM_TEST_FORBIDDEN_PASSTHROUGH_FLAGS.has(flag)) return false;
-    if (tok.replace(/\\/g, '/').split('/').includes('..')) return false;
+    if (tok === '--watch=false') continue;
+    if (tok.startsWith('-')) {
+      const eqIdx = tok.indexOf('=');
+      const flag = eqIdx === -1 ? tok : tok.slice(0, eqIdx);
+      const inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
+      if (NPM_TEST_PASSTHROUGH_BOOL_FLAGS.has(flag)) {
+        if (inlineVal !== null) return false;
+        continue;
+      }
+      if (flag === '--test-reporter') {
+        const val = inlineVal !== null ? inlineVal : tokens[++i];
+        if (!val || !SAFE_TEST_REPORTERS.has(val)) return false;
+        continue;
+      }
+      if (NPM_TEST_PASSTHROUGH_VALUE_FLAGS.has(flag)) {
+        const val = inlineVal !== null ? inlineVal : tokens[++i];
+        if (val === undefined || val === '') return false;
+        continue;
+      }
+      return false;
+    }
+    const norm = tok.replace(/\\/g, '/');
+    if (!norm || norm.split('/').includes('..') || !SAFE_TEST_TARGET_RE.test(norm)) return false;
   }
   return true;
 }
@@ -277,85 +337,5 @@ export function analyzeAwkSegment(args) {
   if (!inPlace) {
     opaque = true;
   }
-  return { mutating, opaque };
-}
-
-/** Extract verb-specific output targets and literal positional path arguments. */
-export function extractVerbTargetPaths(u, out, mutatingVerbs) {
-  const { verb, args } = u;
-  if (verb === 'curl') {
-    for (let i = 0; i < args.length; i += 1) {
-      const arg = args[i];
-      if (arg === '-o' || arg === '--output') {
-        if (args[i + 1]) out.add(args[++i]);
-        continue;
-      }
-      if (arg.startsWith('--output=')) {
-        const val = arg.slice('--output='.length);
-        if (val) out.add(val);
-        continue;
-      }
-      if (arg.startsWith('-') && !arg.startsWith('--')) {
-        const oIdx = arg.indexOf('o', 1);
-        if (oIdx !== -1) {
-          const attached = arg.slice(oIdx + 1);
-          if (attached) out.add(attached);
-          else if (args[i + 1]) out.add(args[++i]);
-        }
-      }
-    }
-    return;
-  }
-  if (verb === 'wget') {
-    for (let i = 0; i < args.length; i += 1) {
-      const arg = args[i];
-      if (arg === '-O' || arg === '--output-document') {
-        if (args[i + 1]) out.add(args[++i]);
-        continue;
-      }
-      if (arg.startsWith('--output-document=')) {
-        const val = arg.slice('--output-document='.length);
-        if (val) out.add(val);
-        continue;
-      }
-      if (arg.startsWith('-') && !arg.startsWith('--')) {
-        const oIdx = arg.indexOf('O', 1);
-        if (oIdx !== -1) {
-          const attached = arg.slice(oIdx + 1);
-          if (attached) out.add(attached);
-          else if (args[i + 1]) out.add(args[++i]);
-        }
-      }
-    }
-    return;
-  }
-  if (verb === 'dd') {
-    for (const arg of args) {
-      if (arg.startsWith('of=')) {
-        const val = arg.slice(3);
-        if (val) out.add(val);
-      }
-    }
-    return;
-  }
-  if (!mutatingVerbs.has(verb)) return;
-
-  let afterDoubleDash = false;
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (!arg || arg === '(' || arg === ')') continue;
-    if (!afterDoubleDash && arg === '--') { afterDoubleDash = true; continue; }
-    if (!afterDoubleDash && arg.startsWith('-')) {
-      for (const prefix of ['--output=', '--output-file=', '--target-directory=']) {
-        if (arg.startsWith(prefix) && arg.length > prefix.length) {
-          out.add(arg.slice(prefix.length));
-        }
-      }
-      if ((verb === 'cp' || verb === 'mv' || verb === 'install' || verb === 'ln') && arg.startsWith('-t') && arg.length > 2) {
-        out.add(arg.slice(2));
-      }
-      continue;
-    }
-    out.add(arg);
-  }
+  return { mutating, opaque, inPlace, files };
 }

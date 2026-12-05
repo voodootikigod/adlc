@@ -274,12 +274,21 @@ export function scanJsLexemes(source) {
       i += 1;
       continue;
     }
+    if (ch === '#' && isIdentStart(next)) {
+      markCode(i);
+      let j = i + 2;
+      while (j < len && isIdentPart(src[j])) j += 1;
+      setToken(false, 'id');
+      i = j;
+      continue;
+    }
     if (isIdentStart(ch)) {
       markCode(i);
       let j = i + 1;
       while (j < len && isIdentPart(src[j])) j += 1;
       const word = src.slice(i, j);
-      setToken(!afterDot && REGEX_PRECEDING_KEYWORDS.has(word), 'id', false, afterDot ? '' : word);
+      const nextWord = afterDot ? '' : (word === 'await' && lastWord === 'for' ? 'for' : word);
+      setToken(!afterDot && REGEX_PRECEDING_KEYWORDS.has(word), 'id', false, nextWord);
       i = j;
       continue;
     }
@@ -308,6 +317,7 @@ export function scanJsLexemes(source) {
     if (ch === '.' && next === '.' && src[i + 2] === '.') { setToken(true, '...'); i += 3; continue; }
     if (ch === '?' && next === '.' && !isDigit(src[i + 2] ?? '')) { setToken(false, '.', true); i += 2; continue; }
     if (ch === '.') { setToken(false, '.', true); i += 1; continue; }
+    if (ch === '#') { setToken(false, '#', true); i += 1; continue; }
     if (ch === '(') {
       parenStack.push(CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord));
       setToken(true, '(');

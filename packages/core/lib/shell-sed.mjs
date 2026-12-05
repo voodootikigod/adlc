@@ -83,6 +83,7 @@ const SED_SAFE_SUB_FLAGS = new Set(['g', 'p', 'i', 'I', 'm', 'M', '0', '1', '2',
  */
 export function analyzeSedSegment(args) {
   let quiet = false;
+  let inPlace = false;
   let mutating = false;
   let opaque = false;
   let hasExplicitScript = false;
@@ -93,7 +94,7 @@ export function analyzeSedSegment(args) {
   for (let i = 0; i < args.length; i += 1) {
     const tok = args[i];
     if (tok === '--') { positionals.push(...args.slice(i + 1)); break; }
-    if (tok === '--in-place' || tok.startsWith('--in-place=')) { mutating = true; continue; }
+    if (tok === '--in-place' || tok.startsWith('--in-place=')) { inPlace = true; mutating = true; continue; }
     if (tok === '--file' || tok.startsWith('--file=')) {
       mutating = true; opaque = true; hasExplicitScript = true;
       if (tok === '--file') i += 1;
@@ -127,7 +128,7 @@ export function analyzeSedSegment(args) {
     if (tok.startsWith('-') && tok.length > 1) {
       for (let j = 1; j < tok.length; j += 1) {
         const fl = tok[j];
-        if (fl === 'i') { mutating = true; break; }
+        if (fl === 'i') { inPlace = true; mutating = true; break; }
         if (fl === 'f') {
           mutating = true; opaque = true; hasExplicitScript = true;
           if (j === tok.length - 1) i += 1;
@@ -206,8 +207,9 @@ export function analyzeSedSegment(args) {
         const afterRep = skipDelimited(script, afterPat, delim, false);
         if (afterRep === -1) { mutating = true; opaque = true; break; }
         pos = afterRep;
-        while (pos < script.length && !/[\s;}\n\r]/.test(script[pos])) {
+        while (pos < script.length && script[pos] !== ';' && script[pos] !== '}' && script[pos] !== '\n' && script[pos] !== '\r') {
           const flag = script[pos++];
+          if (flag === ' ' || flag === '\t') continue;
           if (flag === 'e') { mutating = true; opaque = true; }
           else if (flag === 'w' || flag === 'W') {
             mutating = true;
@@ -249,5 +251,5 @@ export function analyzeSedSegment(args) {
     }
   }
 
-  return { quiet, mutating, opaque, writeTargets };
+  return { quiet, inPlace, mutating, opaque, writeTargets, files: [...positionals] };
 }

@@ -6,6 +6,8 @@ import {
   generateMutants,
   scanJsLexemes as fromMutate,
 } from '../lib/mutate.mjs';
+import { maskTuningAssignments } from '../lib/mutate-tuning.mjs';
+import { dropObjectArgKey } from '../lib/structural-mutate.mjs';
 
 test('scanJsLexemes is re-exported identically from mutate.mjs and satisfies lossless partition and length invariants', () => {
   assert.equal(fromMutate, scanJsLexemes);
@@ -251,4 +253,35 @@ test('contextual identifiers divide cleanly without false regexes, unterminated 
   assert.equal(offOp.apply('const limit = 3;', { codeMask: fullScan.codeMask }), 'const limit = 4;');
   assert.equal(offOp.apply('const limit = 3;', { commentFreeMask: fullScan.commentFreeMask }), 'const limit = 4;');
   assert.equal(offOp.apply('const limit = 3;', {}), 'const limit = 4;');
+});
+
+test('negate-guard-subclause preserves inline comments, private #ident and for await lex cleanly, astral identifiers preserve UTF-16 mask indices, and dropObjectArgKey skips comment-only trailing segments', () => {
+  const negOp = OPERATORS.find((o) => o.name === 'negate-guard-subclause');
+  assert.equal(negOp.apply('if (/* not! */ !ok) doThing();'), 'if (/* not! */ ok) doThing();');
+  assert.equal(negOp.apply('if (ok /* comment */) doThing();'), 'if (!ok /* comment */) doThing();');
+  assert.equal(negOp.apply('if (/* comment */ ok) doThing();'), 'if (/* comment */ !ok) doThing();');
+  assert.ok(generateMutants('if (ok /* comment */) doThing();').some((m) => m.mutated === 'if (!ok /* comment */) doThing();'));
+
+  for (const field of ['#return', '#default', '#in', '#delete', '#new', '#of']) {
+    const src = `this.${field} / total; // a < b`;
+    const scan = scanJsLexemes(src);
+    assert.equal(scan.spans.some((s) => s.kind === 'regex'), false, `unexpected regex for ${field}`);
+    assert.equal(generateMutants(src).length, 0, `must not mutate trailing comment for ${field}`);
+  }
+
+  const forAwaitSrc = 'for await (const x of items) /a < b/.test(x);';
+  assert.equal(scanJsLexemes(forAwaitSrc).spans.some((s) => s.kind === 'regex'), true);
+  assert.equal(generateMutants(forAwaitSrc).length, 0);
+
+  const astralLine = 'const 𠮷𠮷𠮷𠮷𠮷 = fn(); const timeoutMs = 5000; const retries = 3;';
+  const maskedAstral = maskTuningAssignments(astralLine);
+  assert.equal(maskedAstral.length, astralLine.length);
+  const offOp = OPERATORS.find((o) => o.name === 'off-by-one');
+  assert.equal(
+    offOp.apply(astralLine),
+    'const 𠮷𠮷𠮷𠮷𠮷 = fn(); const timeoutMs = 5000; const retries = 4;',
+  );
+
+  assert.equal(dropObjectArgKey('fn({ a: 1, /* trailing */ });'), null);
+  assert.equal(dropObjectArgKey('fn({ a: 1, b: 2, /* trailing */ });'), 'fn({ a: 1 });');
 });

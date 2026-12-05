@@ -117,3 +117,35 @@ test('strips zero-width characters, prioritizes concrete model families over clo
   assert.equal(normalizeProviderFamily('claudeopusx'), '');
   assert.equal(normalizeProviderFamily('geminiprox'), '');
 });
+
+test('concrete model families override multi-model cloud hosts across options.model, colons, Bedrock IDs, Unicode format chars, and transport prefixes', () => {
+  assert.equal(normalizeProviderFamily('vertex', { model: 'claude-3-5-sonnet' }), 'anthropic');
+  assert.equal(normalizeProviderFamily('vertexai', { model: 'claude-opus-4-6' }), 'anthropic');
+  assert.equal(normalizeProviderFamily('google-vertex', { model: 'claude-3-5-sonnet' }), 'anthropic');
+  assert.equal(normalizeProviderFamily('vertex:claude-3-5-sonnet'), 'anthropic');
+  assert.equal(normalizeProviderFamily('vertexai:claude-opus-4-6'), 'anthropic');
+  assert.equal(normalizeProviderFamily('google-vertex:claude-3-5-sonnet'), 'anthropic');
+  assert.equal(normalizeProviderFamily('agy', { model: 'vertex:claude-3-5-sonnet' }), 'anthropic');
+  assert.equal(normalizeProviderFamily('openrouter:claude-3-5-sonnet'), 'anthropic');
+  assert.equal(normalizeProviderFamily('agy', { model: 'agy:claude-opus-4-6' }), 'anthropic');
+  assert.equal(normalizeProviderFamily('bedrock:anthropic.claude-3-5-sonnet'), 'anthropic');
+  assert.equal(normalizeProviderFamily('us.anthropic.claude-3-7-sonnet-20250219-v1:0'), 'anthropic');
+  assert.equal(normalizeProviderFamily('api:anthropic:claude-opus-4-6'), 'anthropic');
+  assert.equal(normalizeProviderFamily('a g y claude-opus-4-6'), 'anthropic');
+  assert.equal(normalizeProviderFamily('anthro\u200Epic'), 'anthropic');
+  assert.equal(normalizeProviderFamily('vertex', { model: 'gemini-2.5-pro' }), 'google');
+  assert.equal(normalizeProviderFamily('vertex'), 'google');
+
+  for (const ambiguous of [
+    'agy\u200E',
+    'a\u200Fgy',
+    'a\u034Fgy',
+    'a g y unknown',
+    'subscription:agy',
+    'gateway:agy/unknown',
+    'subscription:a g y unknown',
+  ]) {
+    assert.equal(normalizeProviderFamily(ambiguous), '', `strict: ${ambiguous}`);
+    assert.equal(normalizeProviderFamily(ambiguous, { allowUnknown: true }), '', `allowUnknown: ${ambiguous}`);
+  }
+});

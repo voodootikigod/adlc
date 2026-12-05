@@ -110,34 +110,47 @@ function runCliCommand(bin, args, input, opts = {}) {
     }, timeoutMs);
     const outDecoder = new StringDecoder("utf8");
     const errDecoder = new StringDecoder("utf8");
-    child.stdout.on("data", (d) => {
-      stdout += outDecoder.write(d);
-    });
-    child.stderr.on("data", (d) => {
-      stderr += errDecoder.write(d);
-    });
-    child.stdin.on("error", () => {
-    });
-    child.stdin.end(input);
-    child.on("error", (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanupCwd();
-      reject(err);
-    });
-    child.on("close", (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanupCwd();
-      stdout += outDecoder.end();
-      stderr += errDecoder.end();
-      if (code !== 0) {
-        return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
+    try {
+      child.stdout.on("data", (d) => {
+        stdout += outDecoder.write(d);
+      });
+      child.stderr.on("data", (d) => {
+        stderr += errDecoder.write(d);
+      });
+      child.stdin.on("error", () => {
+      });
+      child.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanupCwd();
+        reject(err);
+      });
+      child.on("close", (code, signal) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanupCwd();
+        stdout += outDecoder.end();
+        stderr += errDecoder.end();
+        if (code !== 0) {
+          return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
+        }
+        resolve8(stdout);
+      });
+      child.stdin.end(input);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        try {
+          child.kill("SIGKILL");
+        } catch {
+        }
+        cleanupCwd();
+        reject(err);
       }
-      resolve8(stdout);
-    });
+    }
   });
 }
 async function claudeCliSend(apiKey, model, system, prompt, opts = {}) {
@@ -177,6 +190,7 @@ ${prompt}` : prompt;
 import { spawn as spawn2 } from "node:child_process";
 import { StringDecoder as StringDecoder2 } from "node:string_decoder";
 var DEFAULT_HTTP_TIMEOUT_MS = 3e5;
+var MAX_TIMEOUT_MS = 2147483647;
 function isAgyTimeout(out) {
   const lines = out.split("\n").map((l) => l.trim()).filter(Boolean);
   const last = lines.at(-1) ?? "";
@@ -186,10 +200,12 @@ function parseAgyTimeoutMs(spec = "300s") {
   const m = String(spec).trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s|m)?$/i);
   if (!m) return DEFAULT_HTTP_TIMEOUT_MS;
   const val = Number(m[1]);
+  if (!Number.isFinite(val)) return MAX_TIMEOUT_MS;
   const unit = (m[2] ?? "s").toLowerCase();
-  if (unit === "ms") return Math.max(1, Math.round(val));
-  if (unit === "m") return Math.max(1, Math.round(val * 6e4));
-  return Math.max(1, Math.round(val * 1e3));
+  const mult = unit === "ms" ? 1 : unit === "m" ? 6e4 : 1e3;
+  const ms = Math.round(val * mult);
+  if (!Number.isFinite(ms)) return MAX_TIMEOUT_MS;
+  return Math.min(Math.max(1, ms), MAX_TIMEOUT_MS);
 }
 function agySend({ apiKey, model, system, prompt, timeoutMs }, env = process.env) {
   const bin = apiKey === "1" || apiKey === "true" ? "agy" : apiKey;
@@ -202,7 +218,7 @@ function agySend({ apiKey, model, system, prompt, timeoutMs }, env = process.env
 
 ${prompt}` : prompt;
   const rawHostTimeoutMs = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : parseAgyTimeoutMs(timeoutSpec) + 5e3;
-  const hostTimeoutMs = Math.min(rawHostTimeoutMs, 2147483647);
+  const hostTimeoutMs = Math.min(Math.max(1, Math.round(rawHostTimeoutMs)), MAX_TIMEOUT_MS);
   const effectiveNodeEnv = env && Object.prototype.hasOwnProperty.call(env, "NODE_ENV") ? env.NODE_ENV : process.env.NODE_ENV;
   const isTest = effectiveNodeEnv === "test";
   const spawnFn = isTest && typeof env?.__adlcCliSpawn === "function" ? env.__adlcCliSpawn : spawn2;
@@ -227,40 +243,57 @@ ${prompt}` : prompt;
     }, hostTimeoutMs);
     const outDecoder = new StringDecoder2("utf8");
     const errDecoder = new StringDecoder2("utf8");
-    p.stdout.on("data", (d) => out += outDecoder.write(d));
-    p.stderr.on("data", (d) => err += errDecoder.write(d));
-    p.on("error", (e) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(new Error(`agy spawn failed: ${e.message}`));
-    });
-    let stdinError = null;
-    p.stdin.on("error", (e) => {
-      stdinError = e;
-    });
-    p.stdin.end(input);
-    p.on("close", (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      out += outDecoder.end();
-      err += errDecoder.end();
-      if (code !== 0) return reject(new Error(`agy exit ${code}: ${(err || out).slice(-400)}`));
-      if (stdinError) return reject(new Error(`agy did not read the full prompt: ${stdinError.message}`));
-      if (isAgyTimeout(out)) {
-        return reject(new Error("agy: timed out waiting for response"));
+    try {
+      p.stdout.on("data", (d) => out += outDecoder.write(d));
+      p.stderr.on("data", (d) => err += errDecoder.write(d));
+      p.on("error", (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`agy spawn failed: ${e.message}`));
+      });
+      let stdinError = null;
+      p.stdin.on("error", (e) => {
+        stdinError = e;
+      });
+      p.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        out += outDecoder.end();
+        err += errDecoder.end();
+        if (code !== 0) return reject(new Error(`agy exit ${code}: ${(err || out).slice(-400)}`));
+        if (stdinError) return reject(new Error(`agy did not read the full prompt: ${stdinError.message}`));
+        if (isAgyTimeout(out)) {
+          return reject(new Error("agy: timed out waiting for response"));
+        }
+        resolve8({ text: out.replace(/\s+$/, ""), usage: null });
+      });
+      p.stdin.end(input);
+    } catch (e) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        try {
+          p.kill("SIGKILL");
+        } catch {
+        }
+        reject(e);
       }
-      resolve8({ text: out.replace(/\s+$/, ""), usage: null });
-    });
+    }
   });
 }
 
 // packages/core/lib/llm.mjs
+var MAX_HTTP_TIMEOUT_MS = 2147483647;
 function resolveHttpTimeoutMs(timeoutMs, env = process.env) {
-  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) return timeoutMs;
+  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    return Math.min(Math.max(1, Math.round(timeoutMs)), MAX_HTTP_TIMEOUT_MS);
+  }
   const fromEnv = Number(env?.ADLC_HTTP_TIMEOUT_MS);
-  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
+  if (Number.isFinite(fromEnv) && fromEnv > 0) {
+    return Math.min(Math.max(1, Math.round(fromEnv)), MAX_HTTP_TIMEOUT_MS);
+  }
   return DEFAULT_HTTP_TIMEOUT_MS;
 }
 function usageFromAnthropic(raw) {
@@ -803,7 +836,7 @@ function storeHash(tickets) {
 }
 
 // packages/core/lib/secret-shapes.mjs
-var INLINE_ASSIGNMENT = /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b["']?\s*[:=]\s*["']?)[^\s"']{8,}/i;
+var INLINE_ASSIGNMENT = /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^\s"'\\]{8,}/i;
 var SECRET_PATTERNS = [
   [/\bAKIA[0-9A-Z]{16}\b/, "an AWS access key id"],
   [/\bASIA[0-9A-Z]{16}\b/, "an AWS temporary access key id"],
@@ -1111,12 +1144,21 @@ function scanJsLexemes(source) {
       i += 1;
       continue;
     }
+    if (ch === "#" && isIdentStart(next)) {
+      markCode(i);
+      let j = i + 2;
+      while (j < len && isIdentPart(src[j])) j += 1;
+      setToken(false, "id");
+      i = j;
+      continue;
+    }
     if (isIdentStart(ch)) {
       markCode(i);
       let j = i + 1;
       while (j < len && isIdentPart(src[j])) j += 1;
       const word = src.slice(i, j);
-      setToken(!afterDot && REGEX_PRECEDING_KEYWORDS.has(word), "id", false, afterDot ? "" : word);
+      const nextWord = afterDot ? "" : word === "await" && lastWord === "for" ? "for" : word;
+      setToken(!afterDot && REGEX_PRECEDING_KEYWORDS.has(word), "id", false, nextWord);
       i = j;
       continue;
     }
@@ -1169,6 +1211,11 @@ function scanJsLexemes(source) {
     }
     if (ch === ".") {
       setToken(false, ".", true);
+      i += 1;
+      continue;
+    }
+    if (ch === "#") {
+      setToken(false, "#", true);
       i += 1;
       continue;
     }
@@ -4878,7 +4925,24 @@ function isPlainRecord(val) {
   return Boolean(val && typeof val === "object" && !Array.isArray(val));
 }
 function normalizeRelPath(p) {
-  return String(p ?? "").trim().replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/\.(?=\/|$)/g, "").replace(/\/+$/, "");
+  const raw = String(p ?? "").trim().replace(/\\/g, "/");
+  if (!raw) return "";
+  const absolute = raw.startsWith("/");
+  const stack = [];
+  for (const seg of raw.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") {
+        stack.pop();
+      } else if (!absolute) {
+        stack.push("..");
+      }
+      continue;
+    }
+    stack.push(seg);
+  }
+  const joined = stack.join("/");
+  return absolute ? `/${joined}` : joined;
 }
 function extractDataFileList(filesVal) {
   if (Array.isArray(filesVal)) {
@@ -4973,6 +5037,7 @@ function decideAdversarialReviewNotice({
   let revoked = false;
   let revokedUnscoped = false;
   const revokedRevisions = /* @__PURE__ */ new Set();
+  const seenRevisions = /* @__PURE__ */ new Set();
   for (const entry of manifestEntries ?? []) {
     if (!entryMatchesScope(entry, ticketId, matches)) continue;
     const kind = classifyEntryVerdict(entry, { requireExplicitVerdict });
@@ -4980,17 +5045,23 @@ function decideAdversarialReviewNotice({
       revoked = true;
       approved = false;
       const rev = entryRevision(entry);
-      if (rev !== "") revokedRevisions.add(rev);
-      else revokedUnscoped = true;
+      if (rev !== "") {
+        revokedRevisions.add(rev);
+      } else {
+        revokedUnscoped = true;
+        for (const seenRev of seenRevisions) revokedRevisions.add(seenRev);
+      }
     } else if (kind === "explicit-approve") {
       const nextRev = entryRevision(entry);
       if (nextRev !== "" && revokedRevisions.has(nextRev)) continue;
       if (!revoked) {
         approved = true;
+        if (nextRev !== "") seenRevisions.add(nextRev);
       } else if (nextRev !== "" && !revokedRevisions.has(nextRev)) {
         revoked = false;
         revokedUnscoped = false;
         approved = true;
+        seenRevisions.add(nextRev);
       }
     } else if (kind === "legacy-approve") {
       if (!revoked && !revokedUnscoped) approved = true;
@@ -5298,8 +5369,9 @@ function dropObjectArgKey(line, ctx) {
     for (let j = openBrace + 1; j <= closeBrace; j++) {
       if (j === closeBrace || curParen === 0 && curBrace === 0 && curBracket === 0 && masked[j] === ",") {
         const segText = line.slice(segStart, j);
+        const maskedSegText = masked.slice(segStart, j);
         const trimmed2 = segText.trim();
-        if (trimmed2.length > 0) {
+        if (trimmed2.length > 0 && maskedSegText.trim().length > 0) {
           const leadMatch = segText.match(/^\s*/)[0].length;
           const trailMatch = segText.match(/\s*$/)[0].length;
           const pStart = segStart + leadMatch;

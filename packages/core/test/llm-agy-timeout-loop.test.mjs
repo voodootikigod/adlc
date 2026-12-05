@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PROVIDER_MODELS } from '../lib/model-defaults.mjs';
 import { CLAUDE_CLI_MODELS, CODEX_CLI_MODELS, sanitizeProviderEnv } from '../lib/cli-providers.mjs';
-import { detectProvider, DEFAULT_PROVIDER_MODELS as fromLlm } from '../lib/llm.mjs';
+import { complete, detectProvider, parseAgyTimeoutMs, DEFAULT_PROVIDER_MODELS as fromLlm } from '../lib/llm.mjs';
 
 test('DEFAULT_PROVIDER_MODELS aligns API and CLI provider defaults while preserving agy display labels', () => {
   assert.equal(fromLlm, DEFAULT_PROVIDER_MODELS);
@@ -150,4 +150,66 @@ test('sanitizeProviderEnv drops __adlcCliSpawn and non-string entries, agySend h
     cwd: fileURLToPath(new URL('..', import.meta.url)),
   });
   assert.equal(prodRes.status, 0, `explicit NODE_ENV=production failed: ${prodRes.stderr}`);
+});
+
+test('HTTP timeouts and parseAgyTimeoutMs clamp to 32-bit signed max, and sync stdin.end errors clear timers without hanging bare Node', async () => {
+  const huge = parseAgyTimeoutMs(`${'9'.repeat(400)}s`);
+  assert.equal(Number.isFinite(huge), true);
+  assert.equal(huge, 2_147_483_647);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(init.signal.aborted, false);
+    return new Response(JSON.stringify({ content: [{ text: 'ok' }], usage: {} }), { status: 200 });
+  };
+  try {
+    assert.equal(
+      await complete({ provider: 'anthropic', tier: 'cheap', prompt: 'hi', timeoutMs: 1e12 }, { ANTHROPIC_API_KEY: 'k' }),
+      'ok',
+    );
+    assert.equal(
+      await complete({ provider: 'anthropic', tier: 'cheap', prompt: 'hi', timeoutMs: 3_000_000_000 }, { ANTHROPIC_API_KEY: 'k' }),
+      'ok',
+    );
+    assert.equal(
+      await complete({ provider: 'anthropic', tier: 'cheap', prompt: 'hi' }, { ANTHROPIC_API_KEY: 'k', ADLC_HTTP_TIMEOUT_MS: '1e12' }),
+      'ok',
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  const probe = `
+    import { EventEmitter } from 'node:events';
+    import { complete } from './lib/llm.mjs';
+    let kills = 0;
+    const spawnMock = () => {
+      const p = new EventEmitter();
+      p.stdout = new EventEmitter();
+      p.stderr = new EventEmitter();
+      p.stdin = new EventEmitter();
+      p.stdin.end = (v) => { if (typeof v !== 'string') throw new TypeError('ERR_INVALID_ARG_TYPE'); };
+      p.kill = () => { kills += 1; };
+      return p;
+    };
+    for (const [provider, envKey] of [['agy', 'ADLC_AGY'], ['claude-cli', 'ADLC_CLAUDE_CLI'], ['codex-cli', 'ADLC_CODEX_CLI']]) {
+      let failed = false;
+      try {
+        await complete({ provider, tier: 'cheap', prompt: 123, timeoutMs: 30_000 }, { NODE_ENV: 'test', [envKey]: '1', __adlcCliSpawn: spawnMock });
+      } catch {
+        failed = true;
+      }
+      if (!failed) process.exit(2);
+    }
+    if (kills !== 3) process.exit(3);
+  `;
+  const started = Date.now();
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+    encoding: 'utf8',
+    timeout: 5000,
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+  });
+  assert.equal(res.status, 0, `bare-loop stdin.end cleanup failed: ${res.stderr}`);
+  assert.ok(Date.now() - started < 4000, 'bare-loop process must exit promptly after sync stdin.end failure');
 });

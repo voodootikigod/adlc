@@ -71,7 +71,7 @@ export function maskTuningAssignments(line, ctx) {
   const scan = hasCodeMask && hasCommentFreeMask ? null : scanJsLexemes(line);
   const codeMask = hasCodeMask ? ctx.codeMask : scan.codeMask;
   const commentFreeMask = hasCommentFreeMask ? ctx.commentFreeMask : scan.commentFreeMask;
-  const chars = [...codeMask];
+  const chars = codeMask.split('');
 
   for (const m of commentFreeMask.matchAll(ASSIGNMENT_RE)) {
     const [full, quote, key, value] = m;

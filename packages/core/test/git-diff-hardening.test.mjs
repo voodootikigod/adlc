@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitRepo } from '@adlc/core/test-kit';
-import { gitDiff } from '../lib/git.mjs';
+import { changedFiles, gitDiff } from '../lib/git.mjs';
 
 function setupRepo(t, prefix, files) {
   const { dir, git } = gitRepo(t, prefix);
@@ -90,4 +90,23 @@ test('gitDiff disables ANSI color codes and enforces a/ and b/ prefixes even und
   assert.match(diff, /^--- a\/src\/app\.mjs$/m);
   assert.match(diff, /^\+\+\+ b\/src\/app\.mjs$/m);
   assert.match(diff, /^\+export const token = "new";$/m);
+});
+
+test('gitDiff and changedFiles override diff.relative=true when invoked from a subdirectory', (t) => {
+  const { dir, git, base } = setupRepo(t, 'git-diff-relative-', {
+    'sub/a.mjs': 'export const a = 1;\n',
+    'b.mjs': 'export const b = 1;\n',
+  });
+  git('config', 'diff.relative', 'true');
+  writeFileSync(join(dir, 'sub/a.mjs'), 'export const a = 2;\n');
+  writeFileSync(join(dir, 'b.mjs'), 'export const b = 2;\n');
+
+  const subDir = join(dir, 'sub');
+  const diff = gitDiff(base, subDir);
+  assert.match(diff, /^\+\+\+ b\/sub\/a\.mjs$/m);
+  assert.match(diff, /^\+\+\+ b\/b\.mjs$/m);
+
+  const files = changedFiles(base, subDir);
+  assert.ok(files.includes('sub/a.mjs'), `expected sub/a.mjs in ${JSON.stringify(files)}`);
+  assert.ok(files.includes('b.mjs'), `expected b.mjs in ${JSON.stringify(files)}`);
 });
