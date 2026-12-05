@@ -11,10 +11,12 @@ import {
 } from 'node:fs';
 import {
   createHash,
+  createHmac,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
   sign as cryptoSign,
+  timingSafeEqual,
   verify as cryptoVerify,
 } from 'node:crypto';
 import { join } from 'node:path';
@@ -177,3 +179,30 @@ export function readAdminPublicKey(dir = '.adlc') {
     closeSync(fd);
   }
 }
+
+export function entrySigValid(key, entry, { publicKey = null } = {}) {
+  if (typeof entry?.sig !== 'string' || entry.sig.length === 0) return false;
+  if (entry.sigAlg === SIG_ALG_ED25519) {
+    let verifierKey = publicKey;
+    if (verifierKey === null && isEd25519PrivateKey(key)) {
+      try {
+        verifierKey = derivePublicKeyPem(key);
+      } catch {
+        return false;
+      }
+    }
+    if (typeof verifierKey !== 'string' || verifierKey.length === 0) return false;
+    return verifyEntryEd25519(verifierKey, entry);
+  }
+  if (entry.sigAlg !== undefined) return false;
+  if (key === null || typeof key !== 'string' || key.length === 0 || isEd25519PrivateKey(key)) {
+    return false;
+  }
+  const expected = createHmac('sha256', key).update(canonicalEntryBytes(entry)).digest('hex');
+  const a = Buffer.from(entry.sig, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+export const verifyEntrySig = entrySigValid;

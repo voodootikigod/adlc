@@ -132,10 +132,18 @@ export function archiveDirectoryStore(root?: string): DirectoryTicketStore;
 export type TicketLockMetadata = {
   version: number;
   pid: number;
+  pidStartTime?: string | null;
   hostname: string;
   startedAt: string;
   command: string;
   transactionId: string | null;
+  token?: string;
+};
+export type TicketLockHandle = {
+  path: string;
+  metadata: TicketLockMetadata;
+  token: string;
+  ino: number;
 };
 /** The current lock holder's metadata, or null when unlocked or unreadable. */
 export function readTicketLock(root?: string): TicketLockMetadata | null;
@@ -214,16 +222,17 @@ export function detectTicketStore(options?: Record<string, unknown>): LegacyTick
 export function loadTicketSnapshot(options?: Record<string, unknown>): TicketSnapshot;
 export function pendingTransactions(root?: string): string[];
 export function resolveStoreOverride(options?: Record<string, unknown>): string | null;
-export function acquireTicketLock(root?: string, options?: Record<string, unknown>): { path: string; metadata: Record<string, unknown> };
+export function acquireTicketLock(root?: string, options?: Record<string, unknown>): TicketLockHandle;
 /** The outcome of a release. NEVER throws: release runs from `finally` blocks,
  *  where a throw would replace the real result of an operation that may already
  *  have committed. `released: false` with code LOCK_STRANDED means the lock
  *  directory is still on disk and a human has to remove it. */
 export type LockReleaseOutcome =
   | { released: true }
-  | { released: false; reason: 'no-lock' | 'not-ours' }
+  | { released: false; reason: 'no-lock' | 'not-ours'; path?: string }
   | { released: false; reason: 'unverifiable' | 'remove-failed'; code: 'LOCK_STRANDED'; path: string; cause?: unknown };
-export function releaseTicketLock(lock: unknown, options?: { removeLock?: (path: string, options?: unknown) => void }): LockReleaseOutcome;
+export function releaseTicketLock(lock: unknown, options?: { removeLock?: (path: string, options?: unknown) => void; renameLock?: (from: string, to: string) => void }): LockReleaseOutcome;
+export function withTicketLock<T>(root: string | undefined, fn: (lock: TicketLockHandle) => T, options?: Record<string, unknown>): T;
 export function applyDirectoryTransaction(store: DirectoryTicketStore, tickets: Ticket[], options?: Record<string, unknown>): TicketSnapshot;
 export function applyLegacyTransaction(store: LegacyTicketStore, tickets: Ticket[], options?: Record<string, unknown>): TicketSnapshot;
 export function recoverDirectoryTransaction(store: LegacyTicketStore | DirectoryTicketStore, transactionId: string, options: { root?: string; direction: 'complete' | 'rollback'; key?: string | null; allowUnsigned?: boolean }): TicketSnapshot;
@@ -274,27 +283,51 @@ export function classifyLineageToken(
 export function recordTicketEvidence(root: string, options: Record<string, unknown>): Record<string, unknown>;
 export function withManifestLock<T>(path: string, fn: () => T, options?: { retries?: number; delayMs?: number }): T;
 export function isSegmentedRepo(dir: string): boolean;
-export function resolveOpenSegment(dir: string, options?: { cwd?: string; key?: string | null }): { name: string; isNew: boolean; anchor?: Record<string, unknown> | null; branch?: string };
+export function resolveOpenSegment(dir: string, options?: { cwd?: string; key?: string | null; publicKey?: string | null }): { name: string; isNew: boolean; anchor?: Record<string, unknown> | null; branch?: string };
 export function peekOpenSegment(dir: string, options?: { cwd?: string }): { name: string; isNew: boolean } | null;
 export function recoverOpenSegment(dir: string, options?: { cwd?: string }): { name: string; isNew: false } | null;
 export function discoverSegments(dir: string): { valid: string[]; invalid: { name: string; reason: string }[] };
 export function readLineageToken(dir: string): { segment: string; ulid: string; branch: string } | null;
 export function ulidOf(segmentName: string): string;
 export function readForestEntries(dir: string): Record<string, unknown>[];
-export function readOwnChains(dir: string, options?: { cwd?: string; allowRecovery?: boolean; key?: string | null }): Record<string, unknown>[][];
-export function forestChainsIntact(dir: string, options?: { key?: string | null }): boolean;
+export function readOwnChains(dir: string, options?: { cwd?: string; allowRecovery?: boolean; key?: string | null; publicKey?: string | null }): Record<string, unknown>[][];
+export function forestChainsIntact(dir: string, options?: { key?: string | null; publicKey?: string | null }): boolean;
 export const ADMIN_PUB_FILENAME: 'admin.pub';
-export function readAdminPublicKey(dir: string):
-  | { status: 'absent'; path: string }
-  | { status: 'ok'; path: string; publicKey: string }
-  | { status: 'error'; path: string; reason: string };
+export const ED25519_EPOCH_CHECKPOINT_GATE: 'ed25519-epoch-checkpoint';
+export const ED25519_EPOCH_CHECKPOINT_VERSION: 1;
+export type Ed25519EpochCheckpointData = {
+  version: 1;
+  reason: string;
+  rootSha256: string | null;
+  rootLines: number;
+  segments: Record<string, { sha256: string; lines: number }>;
+  batchCount?: number;
+  segmentCount?: number;
+  segmentsDigest?: string;
+};
+export function validateEd25519EpochCheckpointData(data: unknown): { ok: true } | { ok: false; reason: string };
+export function buildEd25519EpochCheckpointData(dir?: string, opts?: { reason?: string }): Ed25519EpochCheckpointData;
+export function writeEd25519EpochCheckpoint(
+  dir?: string,
+  opts?: { key: string | null; reason?: string; branch?: string; ulid?: string; now?: () => number },
+): {
+  segment: string;
+  entry: Record<string, unknown>;
+  entries: Record<string, unknown>[];
+  data: Ed25519EpochCheckpointData;
+  verified: ManifestForestVerification;
+};
+export function readAdminPublicKey(dir?: string):
+  | { status: 'absent'; publicKey: null }
+  | { status: 'ok'; publicKey: string }
+  | { status: 'error'; reason: string };
 export function entrySigValid(key: string | null, entry: Record<string, unknown>, opts?: { publicKey?: string | null }): boolean;
 export function canonicalEntryBytes(entry: Record<string, unknown>): string;
 export function segmentPath(dir: string, name: string): string;
 export function lineagePath(dir: string): string;
 export function verifyChain(
   nonEmpty: ReadonlyArray<{ line: string; lineNo: number }>,
-  opts: { key: string | null; publicKey?: string | null; requireSignatures: boolean; anchorOnFirst: boolean }
+  opts: { key: string | null; publicKey?: string | null; requireSignatures: boolean; anchorOnFirst: boolean; allowPreEd25519Only?: boolean }
 ): {
   valid: boolean;
   message: string;
@@ -305,18 +338,86 @@ export function verifyChain(
   firstAnchor: Record<string, unknown> | null | undefined;
   sawSignedEntry: boolean;
   firstUnsigned: { seq: number; lineNo: number } | null;
+  sawEd25519Entry: boolean;
+  firstNonEd25519: { seq: number; lineNo: number } | null;
+  sawSigField: boolean;
+  nonEd25519Count: number;
 };
-export function verifyManifestForest(
-  dir?: string,
-  opts?: { requireSignatures?: boolean; requireEntries?: boolean; key?: string | null; publicKey?: string | null }
-): {
+export type Ed25519CutoverInfo = {
+  segment: string;
+  seq: number;
+  rootSha256: string | null;
+  rootLines: number;
+  attestedSegments: number;
+};
+export type ManifestForestVerification = {
   valid: boolean;
   message: string;
   count: number;
   segments: number;
   signed: boolean;
   break: { seq: number | null; lineNo: number | null; reason: string; segment: string } | null;
+  ed25519Cutover?: Ed25519CutoverInfo;
 };
+export function verifyManifestForest(
+  dir?: string,
+  opts?: { requireSignatures?: boolean; requireEntries?: boolean; key?: string | null; publicKey?: string | null }
+): ManifestForestVerification;
+
+// ---- manifest compaction (ADR-0015) ----
+export const COMPACTION_GATE: 'manifest-compaction';
+export const COMPACTION_BATCH_GATE: 'manifest-compaction-batch';
+export const COMPACTION_RETAINED_BATCH_GATE: 'manifest-compaction-retained-batch';
+export const COMPACTION_SCHEMA_VERSION: 1;
+export type CompactedSegmentRecord = {
+  segment: string;
+  entries: number;
+  bytes: number;
+  sha256: string;
+  firstSeq: number;
+  lastSeq: number;
+  firstLineHash: string;
+  lastLineHash: string;
+  anchor: Record<string, unknown> | null;
+  preEd25519Lines?: number;
+  preEd25519Sha256?: string;
+};
+export type CompactManifestOptions = {
+  dryRun?: boolean;
+  key?: string | null;
+  publicKey?: string | null;
+  cwd?: string;
+  keepRecent?: number;
+  segments?: readonly string[] | null;
+  minSegments?: number;
+  reason?: string;
+  now?: () => number;
+  ulid?: string;
+  faultInjector?: ((step: string, context: Record<string, unknown>) => void) | null;
+};
+export type CompactManifestResult = {
+  dryRun: boolean;
+  applied: boolean;
+  reason: string;
+  targetSegment: string | null;
+  compactedSegments: string[];
+  retainedSegments: string[];
+  skippedSegments: Array<{ segment: string; reason: string }>;
+  compactedSegmentCount: number;
+  retainedSegmentCount: number;
+  compactedEntryCount: number;
+  newSegmentEntryCount: number;
+  compactedBytes: number;
+  newSegmentBytes: number;
+  bytesReclaimed: number;
+  preservedRevocations: number;
+  preservedBypassMarker: boolean;
+  checkpoint: Record<string, unknown> | null;
+  verified?: ManifestForestVerification;
+};
+export function planManifestCompaction(dir?: string, opts?: CompactManifestOptions): CompactManifestResult;
+export function compactManifestSegments(dir?: string, opts?: CompactManifestOptions): CompactManifestResult;
+export function readCompactedSegments(entries: readonly Record<string, unknown>[]): CompactedSegmentRecord[];
 export function normalizeManifestDirAndCwd(dir?: string, opts?: { cwd?: string | null; [key: string]: unknown }): { dir: string; cwd: string };
 export function deriveSlug(branchName: string): string;
 export function generateSegmentUlid(now?: number, entropy?: NodeBuffer): string;

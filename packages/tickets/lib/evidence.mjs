@@ -105,10 +105,10 @@ function auditFieldsMatch(entry, data, acceptLegacyMatch) {
   return true;
 }
 
-function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash, storeHash, archiveHash, transactionId, key = null, acceptLegacyMatch = false }) {
+function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash, storeHash, archiveHash, transactionId, key = null, publicKey = null, acceptLegacyMatch = false }) {
   for (const entry of entries) {
     if (entry?.data?.transactionId === transactionId && entry?.data?.action === action) {
-      if (key !== null && !entrySigValid(key, entry)) continue;
+      if ((key !== null || publicKey !== null) && !entrySigValid(key, entry, { publicKey })) continue;
       const matches = entry.gate === gate
         && (entry.ticket ?? null) === ticketId
         && entry.data.operation === operation
@@ -135,20 +135,27 @@ function findMatchingEvidence(entries, { gate, data, operation, action, ticketId
  * itself (protects the segment's bytes against anything else that might
  * ever write to it directly).
  */
-function assertEd25519KeyMatchesAdminPub(dir, key) {
-  if (!isEd25519PrivateKey(key)) return;
-  const derivedPub = derivePublicKeyPem(key);
+function resolveEffectivePublicKey(dir, publicKeyOption) {
+  if (publicKeyOption !== undefined) {
+    return typeof publicKeyOption === 'string' && publicKeyOption.length > 0 ? publicKeyOption : null;
+  }
   const adminPub = readAdminPublicKey(dir);
   if (adminPub.status === 'error') {
     throw conflict('INVALID_MANIFEST', `${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
   }
-  if (adminPub.status === 'ok' && adminPub.publicKey !== derivedPub) {
+  return adminPub.publicKey;
+}
+
+function assertEd25519KeyMatchesAdminPub(signingKey, effectivePublicKey) {
+  if (!isEd25519PrivateKey(signingKey)) return;
+  const derivedPub = derivePublicKeyPem(signingKey);
+  if (effectivePublicKey !== null && effectivePublicKey !== derivedPub) {
     throw conflict('KEY_MISMATCH', `Ed25519 private key does not match ${ADMIN_PUB_FILENAME}`);
   }
 }
 
-function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash, storeHash, archiveHash, key, acceptLegacyMatch = false }) {
-  assertEd25519KeyMatchesAdminPub(dir, key);
+function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash, storeHash, archiveHash, key, publicKey = null, acceptLegacyMatch = false }) {
+  assertEd25519KeyMatchesAdminPub(key, publicKey);
   return withManifestLock(lineagePath(dir), () => {
     // Adversarial-review finding: a corrupted OTHER segment (crash, manual
     // edit, or a malicious branch) must not let a ticket transaction finalize
@@ -159,13 +166,13 @@ function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operati
     // hash-chained but UNSIGNED entry naming a real transactionId/action
     // would pass this check and get trusted as genuine by the idempotency
     // scan below, even with signing active (adversarial-review finding).
-    if (!forestChainsIntact(dir, { key })) {
+    if (!forestChainsIntact(dir, { key, publicKey })) {
       throw conflict('INVALID_MANIFEST', 'manifest forest is invalid: a segment or root chain is broken, or an entry is unsigned/forged — refusing to append or trust the idempotency scan');
     }
-    const existing = findMatchingEvidence(readForestEntries(dir), { gate, data, transactionId, operation, action, ticketId, ticketHash, storeHash, archiveHash, key, acceptLegacyMatch });
+    const existing = findMatchingEvidence(readForestEntries(dir), { gate, data, transactionId, operation, action, ticketId, ticketHash, storeHash, archiveHash, key, publicKey, acceptLegacyMatch });
     if (existing) return existing;
 
-    const resolved = resolveOpenSegment(dir, { cwd: dirname(dir), key });
+    const resolved = resolveOpenSegment(dir, { cwd: dirname(dir), key, publicKey });
     const targetPath = segmentPath(dir, resolved.name);
     mkdirSync(dirname(targetPath), { recursive: true });
     return withManifestLock(targetPath, () => {
@@ -246,11 +253,14 @@ export function recordTicketEvidence(root, {
   storeHashBefore = null,
   ticketIds = null,
   acceptLegacyMatch = false,
+  publicKey = undefined,
 } = {}) {
   // Validate FIRST: the idempotent-retry early return must not bypass the key
   // contract — an invalid key is a caller bug on every path, retries included.
   const signingKey = validateKeyParam(key);
   const dir = join(root, '.adlc');
+  const effectivePublicKey = resolveEffectivePublicKey(dir, publicKey);
+  assertEd25519KeyMatchesAdminPub(signingKey, effectivePublicKey);
   // Built ONCE, here, so the root and segmented writers cannot drift in what they
   // sign. Key order is the insertion order both paths already produced.
   const data = {
@@ -281,9 +291,8 @@ export function recordTicketEvidence(root, {
   // segmented repo — retroactively invalidating every existing anchor:null
   // segment, spec §4.4).
   if (isSegmentedRepo(dir)) {
-    return recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash, storeHash, archiveHash, key: signingKey, acceptLegacyMatch });
+    return recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash, storeHash, archiveHash, key: signingKey, publicKey: effectivePublicKey, acceptLegacyMatch });
   }
-  assertEd25519KeyMatchesAdminPub(dir, signingKey);
   const path = join(root, '.adlc/manifest.jsonl');
   return withManifestLock(path, () => {
     const content = existsSync(path) ? readFileSync(path, 'utf8') : '';
@@ -306,7 +315,7 @@ export function recordTicketEvidence(root, {
           // it silently accepted as "already recorded", even with signing
           // active. An unsigned/invalid candidate here is treated as absent,
           // not a match — the real write proceeds below instead.
-          if (signingKey !== null && !entrySigValid(signingKey, entry)) continue;
+          if ((signingKey !== null || effectivePublicKey !== null) && !entrySigValid(signingKey, entry, { publicKey: effectivePublicKey })) continue;
           const matches = entry.gate === gate
             && (entry.ticket ?? null) === ticketId
             && entry.data.operation === operation

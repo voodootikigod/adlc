@@ -1,4 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -45,39 +56,100 @@ function isStaleTicketLock(owner, { staleMs, now, isPidAlive, procStartTime, hos
   return true;
 }
 
+function ownerMatchesLock(owner, lock) {
+  const expectedToken = lock.token ?? lock.metadata?.token;
+  if (owner.token !== undefined || expectedToken !== undefined) {
+    if (owner.token !== expectedToken) return false;
+  }
+  if (owner.pid !== lock.metadata?.pid || owner.startedAt !== lock.metadata?.startedAt) return false;
+  if (lock.metadata?.hostname !== undefined && owner.hostname !== lock.metadata.hostname) return false;
+  return true;
+}
+
+function sameStaleOwner(movedOwner, judgedOwner) {
+  return movedOwner !== null
+    && movedOwner.token === judgedOwner.token
+    && movedOwner.pid === judgedOwner.pid
+    && movedOwner.pidStartTime === judgedOwner.pidStartTime
+    && movedOwner.startedAt === judgedOwner.startedAt
+    && movedOwner.hostname === judgedOwner.hostname;
+}
+
+function tryReclaimStaleLock(path, { staleMs, now, isPidAlive, procStartTime, host, removeLock, renameLock }) {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (err) {
+    return err?.code === 'ENOENT';
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  const judgedIno = st.ino;
+  const ownerPath = join(path, 'owner.json');
+  let judgedOwner = null;
+  let ownerStat = null;
+  try {
+    ownerStat = lstatSync(ownerPath);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return false;
+  }
+  if (ownerStat === null) {
+    if (now() - st.mtimeMs <= staleMs) return false;
+  } else {
+    judgedOwner = readLockMetadata(ownerPath);
+    if (!judgedOwner) return false;
+    try {
+      if (lstatSync(path).ino !== judgedIno) return false;
+    } catch {
+      return false;
+    }
+    if (!isStaleTicketLock(judgedOwner, { staleMs, now, isPidAlive, procStartTime, host })) return false;
+  }
+
+  const staleDir = `${path}.stale-${process.pid}-${randomUUID()}`;
+  try {
+    renameLock(path, staleDir);
+  } catch {
+    return false;
+  }
+
+  let sameLock = false;
+  try {
+    const movedStat = lstatSync(staleDir);
+    if (judgedOwner === null) {
+      sameLock = movedStat.ino === judgedIno && !existsSync(join(staleDir, 'owner.json'));
+    } else {
+      const movedOwner = readLockMetadata(join(staleDir, 'owner.json'));
+      sameLock = movedStat.ino === judgedIno && sameStaleOwner(movedOwner, judgedOwner);
+    }
+  } catch {
+    sameLock = false;
+  }
+
+  if (!sameLock) {
+    try { renameSync(staleDir, path); } catch {}
+    return false;
+  }
+  try {
+    removeLock(staleDir, { recursive: true, force: true });
+  } catch {}
+  return true;
+}
+
 /**
- * `writeOwner` and `removeLock` are fault-injection seams defaulting to
- * writeFileSync and rmSync. Both failure paths they reach — a broken owner write,
- * and a cleanup that fails too — are only reachable through a real disk fault,
- * which no portable filesystem trick reproduces; and this package runs on the
- * Windows leg of the platform matrix, so a chmod-based test would not work there
- * either. Same pattern as planEditSession's runEditor.
- *
- * `makeLockDirectory` is the third, and it exists to make the RETRY BOUND
- * observable. `retries` is what makes a concurrent writer wait instead of failing
- * instantly, so it is behavior, not decoration — but the contended path throws
- * EEXIST from mkdir and reaches neither of the other two seams, so nothing could
- * count how many times it actually tried. The count could have drifted in either
- * direction and every test still passed.
- *
- * SCOPE, for all three: they are fault-injection points on specific operations,
- * NOT a filesystem abstraction. `makeLockDirectory` covers the lock-directory
- * creation INSIDE the retry loop and nothing else — the parent directory is
- * still created by mkdirSync directly, because it happens once, before the loop,
- * and is not part of the contention this seam exists to observe. Substituting a
- * virtual filesystem through these options will not intercept every call, and
- * they are not offered for that.
+ * `writeOwner`, `removeLock`, `makeLockDirectory`, and `renameLock` are
+ * fault-injection / race-testing seams defaulting to node:fs primitives.
+ * Acquisition builds `owner.json` inside a unique staging directory and
+ * publishes it atomically via `renameSync` (guarded by an explicit `lstatSync`
+ * check so POSIX `rename(2)` never overwrites an empty existing lock directory).
  */
 export function acquireTicketLock(root = '.', {
   retries = 50, delayMs = 20, command = process.argv.join(' '), transactionId = null,
   staleMs, now = Date.now, isPidAlive = defaultPidAlive, procStartTime = defaultProcStartTimeOf, host = hostname(),
-  writeOwner = writeFileSync, removeLock = rmSync, makeLockDirectory = mkdirSync,
+  writeOwner = writeFileSync, removeLock = rmSync,
+  makeLockDirectory = (dir) => mkdirSync(dir, { mode: 0o700 }),
+  renameLock = renameSync,
 } = {}) {
   const path = join(root, LOCK_DIRECTORY);
-  // Reject bad options BEFORE creating anything. Release requires a well-formed
-  // owner file, so writing one that fails the shared check produced a lock this
-  // module could acquire and then refuse to release — stranding the directory
-  // and timing out every later writer. Throwing here leaves nothing behind.
   if (!isLockMetadata({ version: 1, pid: process.pid, hostname: '', startedAt: '', command, transactionId })) {
     throw invalid(
       'INVALID_LOCK_OPTIONS',
@@ -86,72 +158,95 @@ export function acquireTicketLock(root = '.', {
     );
   }
   mkdirSync(dirname(path), { recursive: true });
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    // Tracks whether THIS attempt created the directory, so cleanup below can
-    // never remove a lock that belongs to somebody else.
-    let created = false;
+
+  const tryAcquireOnce = () => {
+    const pidStartTime = procStartTime(process.pid);
+    const token = randomUUID();
+    const metadata = {
+      version: 1,
+      pid: process.pid,
+      ...(pidStartTime != null ? { pidStartTime } : {}),
+      hostname: host,
+      startedAt: new Date(now()).toISOString(),
+      command,
+      transactionId,
+      token,
+    };
+    const serialized = `${JSON.stringify(metadata, null, 2)}\n`;
+    const stageDir = `${path}.stage-${process.pid}-${randomUUID()}`;
+    let stageCreated = false;
     try {
-      // Build and serialize the owner BEFORE mkdir: a hostname() or JSON failure
-      // must not leave a directory behind, and there is nothing to undo yet.
-      const pidStartTime = procStartTime(process.pid);
-      const metadata = {
-        version: 1,
-        pid: process.pid,
-        ...(pidStartTime != null ? { pidStartTime } : {}),
-        hostname: host,
-        startedAt: new Date(now()).toISOString(),
-        command,
-        transactionId,
-      };
-      const serialized = `${JSON.stringify(metadata, null, 2)}\n`;
-      makeLockDirectory(path);
-      created = true;
-      writeOwner(join(path, 'owner.json'), serialized, { flag: 'wx' });
-      return { path, metadata };
+      makeLockDirectory(stageDir);
+      stageCreated = true;
+      writeOwner(join(stageDir, 'owner.json'), serialized, { flag: 'wx', mode: 0o600 });
+      let existing = null;
+      try {
+        existing = lstatSync(path);
+      } catch (statErr) {
+        if (statErr?.code !== 'ENOENT') throw statErr;
+      }
+      if (existing !== null) {
+        const existsErr = new Error(`EEXIST: lock directory already exists at ${path}`);
+        existsErr.code = 'EEXIST';
+        throw existsErr;
+      }
+      try {
+        renameLock(stageDir, path);
+      } catch (renameErr) {
+        if (
+          renameErr?.code === 'ENOTEMPTY'
+          || renameErr?.code === 'EPERM'
+          || renameErr?.code === 'EEXIST'
+          || (process.platform === 'win32' && renameErr?.code === 'EACCES' && existsSync(path))
+        ) {
+          const existsErr = new Error(renameErr.message);
+          existsErr.code = 'EEXIST';
+          throw existsErr;
+        }
+        throw renameErr;
+      }
+      stageCreated = false;
+      const { ino } = lstatSync(path);
+      return { path, metadata, token, ino };
     } catch (error) {
-      // Acquisition is two filesystem steps, and the gap between them was not
-      // atomic: ENOSPC or a quota on the owner write left `.adlc/tickets.lock`
-      // present with NO owner file, and no lock object was returned for anyone
-      // to release. Every later writer then saw EEXIST and timed out. Undo only
-      // our own half-made lock, best-effort, without masking the real error.
-      if (created) {
+      if (stageCreated) {
         try {
-          removeLock(path, { recursive: true, force: true });
+          removeLock(stageDir, { recursive: true, force: true });
         } catch (cleanupError) {
-          // Cleanup runs under exactly the conditions that broke the owner write
-          // — I/O errors, quota, a transient Windows file lock — so it can fail
-          // too. Swallowing that told the caller only that acquisition failed,
-          // while a directory nobody holds a releasable handle to blocked every
-          // later writer until someone found it by hand. Report BOTH causes and
-          // the path, because this is the one failure a human must act on.
-          throw operational(
-            'LOCK_STRANDED',
-            `could not acquire the ticket lock (${error.message}), and could not remove the partial lock at ${path} `
-            + `(${cleanupError.message}). Remove that directory to unblock later ticket writers.`,
-          );
+          if (error?.code !== 'EEXIST') {
+            throw operational(
+              'LOCK_STRANDED',
+              `could not acquire the ticket lock (${error.message}), and could not remove the partial lock at ${stageDir} `
+              + `(${cleanupError.message}). Remove that directory to unblock later ticket writers.`,
+            );
+          }
         }
       }
-      if (error.code !== 'EEXIST') throw operational('LOCK_FAILED', `cannot acquire ticket lock: ${error.message}`);
+      throw error;
+    }
+  };
+
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return tryAcquireOnce();
+    } catch (error) {
+      if (error?.code === 'LOCK_STRANDED') throw error;
+      if (error?.code !== 'EEXIST') {
+        throw operational('LOCK_FAILED', `cannot acquire ticket lock: ${error.message}`);
+      }
       if (staleMs !== undefined) {
-        const currentOwner = readLockMetadata(join(path, 'owner.json'));
-        if (isStaleTicketLock(currentOwner, { staleMs, now, isPidAlive, procStartTime, host })) {
-          const staleDir = `${path}.stale-${process.pid}-${randomUUID()}`;
+        const reclaimed = tryReclaimStaleLock(path, {
+          staleMs, now, isPidAlive, procStartTime, host, removeLock, renameLock,
+        });
+        if (reclaimed) {
           try {
-            renameSync(path, staleDir);
-            const movedOwner = readLockMetadata(join(staleDir, 'owner.json'));
-            const sameOwner = currentOwner === null
-              ? movedOwner === null
-              : (movedOwner !== null
-                && movedOwner.pid === currentOwner.pid
-                && movedOwner.startedAt === currentOwner.startedAt
-                && movedOwner.hostname === currentOwner.hostname);
-            if (!sameOwner) {
-              try { renameSync(staleDir, path); } catch {}
-            } else {
-              removeLock(staleDir, { recursive: true, force: true });
+            return tryAcquireOnce();
+          } catch (retryErr) {
+            if (retryErr?.code === 'LOCK_STRANDED') throw retryErr;
+            if (retryErr?.code !== 'EEXIST') {
+              throw operational('LOCK_FAILED', `cannot acquire ticket lock: ${retryErr.message}`);
             }
-          } catch {}
-          continue;
+          }
         }
       }
       if (attempt < retries) sleep(delayMs);
@@ -162,23 +257,8 @@ export function acquireTicketLock(root = '.', {
 
 /**
  * The single definition of a well-formed lock owner.
- *
- * `owner.json` is attacker-controlled in an untrusted workspace, and index.d.ts
- * publishes TicketLockMetadata with a numeric pid and version — so every path
- * that touches the file has to agree on what a valid one looks like. Three
- * successive rounds of review found a different pair disagreeing:
- *
- *   1. readTicketLock only JSON-parsed, so the valid JSON string "stale"
- *      satisfied the compiler and crashed the caller on `.pid`.
- *   2. Hardening that left releaseTicketLock parsing the same file and
- *      dereferencing it unvalidated — `null` made `.pid` throw, from inside the
- *      `finally` blocks that masks the real error and strands the lock.
- *   3. Hardening THAT left acquisition writing owner files its own release path
- *      would then reject, so a lock could be taken and never released.
- *
- * Hence one predicate, asserted by acquisition before any mkdir and applied by
- * both readers afterwards. A lock this module creates is always releasable by
- * this module, which separate checks could not guarantee.
+ * `token` and `pidStartTime` remain optional on read for legacy v1 fixtures,
+ * while newly acquired locks always write a unique UUID `token`.
  */
 function isLockMetadata(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -187,15 +267,35 @@ function isLockMetadata(value) {
   if (typeof value.hostname !== 'string' || typeof value.startedAt !== 'string') return false;
   if (typeof value.command !== 'string') return false;
   if (value.transactionId !== null && typeof value.transactionId !== 'string') return false;
+  if (value.token !== undefined && (typeof value.token !== 'string' || value.token.length === 0)) return false;
+  if (value.pidStartTime !== undefined && value.pidStartTime !== null && typeof value.pidStartTime !== 'string') return false;
   return true;
 }
 
-/** Parse and validate an owner file. Never throws: one caller runs inside
- *  `finally` blocks where a throw would mask the real error. */
+/** Parse and validate an owner file without following symlinks. Never throws. */
 function readLockMetadata(path) {
+  try {
+    const parentStat = lstatSync(dirname(path));
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
+    const fileStat = lstatSync(path);
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) return null;
+  } catch {
+    return null;
+  }
+  let fd;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch {
+    return null;
+  }
   let parsed;
-  try { parsed = JSON.parse(readFileSync(path, 'utf8')); }
-  catch { return null; }
+  try {
+    parsed = JSON.parse(readFileSync(fd, 'utf8'));
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
   return isLockMetadata(parsed) ? parsed : null;
 }
 
@@ -205,45 +305,85 @@ export function readTicketLock(root = '.') {
 }
 
 /**
- * Release the lock, but only if we still own it.
- *
- * Shares ONE validator with readTicketLock. Hardening the read alone left this
- * path parsing the same attacker-controlled file and dereferencing the result
- * unvalidated: `owner.json` becoming the valid JSON `null` after acquisition
- * made `.pid` throw. Release is called from `finally` blocks all over the
- * transaction, migration, archive, fleet and sync paths, so that TypeError
- * would replace the operation's real result or error AND leave the lock
- * directory behind, timing out every later writer.
- *
- * An unreadable or unrecognized owner file therefore means "not demonstrably
- * ours", and the directory is left alone — the same fail-closed answer
- * readTicketLock gives.
+ * Release the lock, but only if we still own it (verified by inode, UUID token,
+ * pid, startedAt, and hostname). Never throws.
  */
-export function releaseTicketLock(lock, { removeLock = rmSync } = {}) {
+export function releaseTicketLock(lock, { removeLock = rmSync, renameLock = renameSync } = {}) {
   if (!lock?.path) return { released: false, reason: 'no-lock' };
-  // Nothing on disk is NOT a stranded lock. readLockMetadata collapses every
-  // read failure to null, ENOENT included, so an already-removed directory came
-  // back as LOCK_STRANDED — which index.d.ts defines as "still on disk, a human
-  // has to remove it". That is a false alarm pointed at an operator, and the
-  // ordinary cleanup path (a test, another process, a prior release) hits it.
-  if (!existsSync(lock.path)) return { released: false, reason: 'no-lock' };
-  const owner = readLockMetadata(join(lock.path, 'owner.json'));
-  if (!owner) return { released: false, reason: 'unverifiable', code: 'LOCK_STRANDED', path: lock.path };
-  if (owner.pid !== lock.metadata?.pid || owner.startedAt !== lock.metadata?.startedAt) {
+  let st;
+  try {
+    st = lstatSync(lock.path);
+  } catch (cause) {
+    if (cause?.code === 'ENOENT') return { released: false, reason: 'no-lock' };
+    return { released: false, reason: 'unverifiable', code: 'LOCK_STRANDED', path: lock.path, cause };
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
     return { released: false, reason: 'not-ours', path: lock.path };
   }
+  if (lock.ino !== undefined && st.ino !== lock.ino) {
+    return { released: false, reason: 'not-ours', path: lock.path };
+  }
+  const owner = readLockMetadata(join(lock.path, 'owner.json'));
+  if (!owner) return { released: false, reason: 'unverifiable', code: 'LOCK_STRANDED', path: lock.path };
+  if (!ownerMatchesLock(owner, lock)) {
+    return { released: false, reason: 'not-ours', path: lock.path };
+  }
+
+  if (removeLock !== rmSync) {
+    try {
+      removeLock(lock.path, { recursive: true, force: true });
+      return { released: true };
+    } catch (cause) {
+      return { released: false, reason: 'remove-failed', code: 'LOCK_STRANDED', path: lock.path, cause };
+    }
+  }
+
+  const releaseDir = `${lock.path}.release-${process.pid}-${randomUUID()}`;
   try {
-    removeLock(lock.path, { recursive: true, force: true });
+    renameLock(lock.path, releaseDir);
   } catch (cause) {
-    // NEVER throw from here. Release runs in `finally` blocks across the
-    // transaction, migration, archive, fleet and sync paths, so throwing
-    // replaces the operation's real outcome — and after a COMMITTED transaction
-    // that is the worst possible answer: the caller reports failure for work
-    // that durably applied, and a retry cannot tell whether it landed.
-    //
-    // Returning the failure keeps the primary result intact while still making
-    // the stranded lock observable, which silence did not.
+    if (cause?.code === 'ENOENT') return { released: false, reason: 'no-lock' };
     return { released: false, reason: 'remove-failed', code: 'LOCK_STRANDED', path: lock.path, cause };
   }
-  return { released: true };
+
+  let stillOurs = false;
+  try {
+    const movedStat = lstatSync(releaseDir);
+    const movedOwner = readLockMetadata(join(releaseDir, 'owner.json'));
+    stillOurs = !movedStat.isSymbolicLink()
+      && movedStat.isDirectory()
+      && (lock.ino === undefined || movedStat.ino === lock.ino)
+      && movedOwner !== null
+      && ownerMatchesLock(movedOwner, lock);
+  } catch {
+    stillOurs = false;
+  }
+
+  if (!stillOurs) {
+    try { renameSync(releaseDir, lock.path); } catch {}
+    return { released: false, reason: 'not-ours', path: lock.path };
+  }
+
+  try {
+    rmSync(releaseDir, { recursive: true, force: true });
+    return { released: true };
+  } catch (cause) {
+    return { released: false, reason: 'remove-failed', code: 'LOCK_STRANDED', path: releaseDir, cause };
+  }
+}
+
+/** Acquire the ticket lock, run `fn(lock)` (sync or async), and always release. */
+export function withTicketLock(root, fn, options = {}) {
+  const lock = acquireTicketLock(root, options);
+  let settledAsync = false;
+  try {
+    const result = fn(lock);
+    if (result && typeof result.then === 'function') {
+      settledAsync = true;
+      return result.finally(() => { releaseTicketLock(lock); });
+    }
+    return result;
+  } finally {
+    if (!settledAsync) releaseTicketLock(lock);
+  }
 }
