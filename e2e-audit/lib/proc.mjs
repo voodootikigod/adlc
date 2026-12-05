@@ -2,7 +2,7 @@
 // Strictly avoids timer.unref() anywhere (Node 18/20/22 compatible).
 
 import { spawnSync } from 'node:child_process';
-import { targetPath } from './target.mjs';
+import { getTargetRoot, targetPath } from './target.mjs';
 
 export const SCRUBBED_ENV_KEYS = Object.freeze([
   'ADLC_MANIFEST_KEY',
@@ -31,11 +31,17 @@ export const SCRUBBED_ENV_KEYS = Object.freeze([
   'OPENAI_API_KEY',
   'GEMINI_API_KEY',
   'OPENROUTER_API_KEY',
+  'TYPESAFE_API_KEY',
+  'JEV_API_KEY',
+  'AI_GATEWAY_API_KEY',
   'RAILS_BASE',
   'BASE_REF',
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
   'GEMINI_CONVERSATION_ID',
   'JETSKI_CONVERSATION_ID',
   'ANTIGRAVITY_CONVERSATION_ID',
@@ -50,6 +56,11 @@ export const SCRUBBED_ENV_KEYS = Object.freeze([
 
 export function scrubEnv(baseEnv = process.env, overrides = {}) {
   const clean = { ...baseEnv };
+  for (const key of Object.keys(clean)) {
+    if (key.startsWith('ADLC_') && !key.startsWith('ADLC_E2E_')) {
+      delete clean[key];
+    }
+  }
   for (const key of SCRUBBED_ENV_KEYS) {
     delete clean[key];
   }
@@ -90,12 +101,12 @@ export function runNode(absScript, args = [], {
 }
 
 export function runTargetBin(relPath, args = [], opts = {}) {
-  return runNode(targetPath(relPath), args, opts);
+  return runNode(targetPath(relPath), args, { cwd: getTargetRoot(), ...opts });
 }
 
 export function runTargetHook(relPath, payload, {
   args = [],
-  cwd = process.cwd(),
+  cwd = getTargetRoot(),
   env = {},
   timeout = 15_000,
 } = {}) {

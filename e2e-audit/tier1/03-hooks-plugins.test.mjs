@@ -2,7 +2,7 @@
 
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { importTarget, readTargetFile, readTargetJson, targetPath } from '../lib/target.mjs';
 import { cleanupDir, createScratchRepo, makeTempDir, ticketShardFilename, writeActiveTicket } from '../lib/git-repo.mjs';
@@ -96,7 +96,7 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     }
   });
 
-  it('F13: evaluatePreTool blocks "ls $(./evil.sh)" and does NOT over-block unrelated path on "**" rail', async () => {
+  it('F13: evaluatePreTool blocks "ls $(./evil.sh)"', async () => {
     const repo = createScratchRepo({ prefix: 'adlc-e2e-f13-shell-' });
     track(repo.dir);
     writeActiveTicket(repo.dir, { id: 'T1', rails: ['**/frozen.test.mjs'] });
@@ -117,17 +117,28 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
       'deny',
       `hook-engine PreTool must block "ls $(./evil.sh)" (got ${JSON.stringify(shellVerdict)})`,
     );
+  });
+
+  it('F13: evaluatePreTool allows "rm src/unrelated.mjs" under "**/frozen.test.mjs" rail', async () => {
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f13-glob-' });
+    track(repo.dir);
+    writeActiveTicket(repo.dir, { id: 'T1', rails: ['**/frozen.test.mjs'] });
+    repo.writeFile('src/unrelated.mjs', 'export const ok = 1;\n');
+    repo.commit('seed');
+
+    const hookEngine = await importTarget('packages/hook-engine/index.mjs');
+    const evalPre = hookEngine.evaluatePreToolUse ?? hookEngine.evaluatePreTool;
 
     const rmUnrelated = evalPre({
       toolName: 'Bash',
-      toolInput: { command: 'rm -rf tmp-unrelated-dir' },
+      toolInput: { command: 'rm src/unrelated.mjs' },
       cwd: repo.dir,
       env: { ADLC_TICKET: 'T1' },
     });
     assert.equal(
       rmUnrelated.decision,
       'allow',
-      `**/frozen.test.mjs rail must NOT over-block unrelated directory deletion (got ${JSON.stringify(rmUnrelated)})`,
+      `**/frozen.test.mjs rail must NOT over-block "rm src/unrelated.mjs" (got ${JSON.stringify(rmUnrelated)})`,
     );
   });
 
@@ -150,18 +161,30 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
 
   // ── F14: 7 Harness Plugins + Herdr ───────────────────────────────────────
 
-  it('F14 (Claude Code): hooks.json quotes "${CLAUDE_PLUGIN_ROOT}" and wires Bash on buildgate', () => {
-    const raw = readTargetFile('plugins/adlc-claude-code/hooks/hooks.json');
+  it('F14 (Claude Code): hooks.json quotes every "${CLAUDE_PLUGIN_ROOT}" path argument', () => {
     const hooksJson = readTargetJson('plugins/adlc-claude-code/hooks/hooks.json');
+    const allCommands = Object.values(hooksJson?.hooks ?? {})
+      .flatMap((groups) => (Array.isArray(groups) ? groups : []))
+      .flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []))
+      .map((h) => String(h?.command ?? ''));
+    const rootCommands = allCommands.filter((c) => c.includes('${CLAUDE_PLUGIN_ROOT}'));
+    assert.ok(rootCommands.length > 0, 'hooks.json must contain ${CLAUDE_PLUGIN_ROOT} commands');
+    for (const cmd of rootCommands) {
+      assert.doesNotMatch(
+        cmd,
+        /(?<!["'])\$\{CLAUDE_PLUGIN_ROOT\}/,
+        `unquoted \${CLAUDE_PLUGIN_ROOT} in hooks.json command: ${cmd}`,
+      );
+      assert.match(
+        cmd,
+        /["']\$\{CLAUDE_PLUGIN_ROOT\}[^"']*["']/,
+        `hooks.json command must quote \${CLAUDE_PLUGIN_ROOT} path: ${cmd}`,
+      );
+    }
+  });
 
-    // Every ${CLAUDE_PLUGIN_ROOT} path argument must be quoted so install paths with spaces work
-    const unquoted = raw.match(/(?<!")node\s+\$\{CLAUDE_PLUGIN_ROOT\}/g);
-    assert.equal(
-      unquoted,
-      null,
-      `plugins/adlc-claude-code/hooks/hooks.json must quote "\${CLAUDE_PLUGIN_ROOT}/..." paths (found unquoted: ${JSON.stringify(unquoted)})`,
-    );
-
+  it('F14 (Claude Code): hooks.json PreToolUse Bash matcher wires buildgate', () => {
+    const hooksJson = readTargetJson('plugins/adlc-claude-code/hooks/hooks.json');
     const preTool = hooksJson?.hooks?.PreToolUse ?? [];
     const bashEntries = preTool.filter((m) => String(m.matcher ?? '').includes('Bash'));
     const bashCommands = bashEntries.flatMap((m) => (m.hooks ?? []).map((h) => String(h.command ?? '')));
@@ -171,8 +194,8 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     );
   });
 
-  it('F14 (Claude Code): adlc-hook-run.mjs blocks "ls $(./evil.sh)" and allows unrelated edit under "**" rail', () => {
-    const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-cc-' });
+  it('F14 (Claude Code): adlc-hook-run.mjs blocks "ls $(./evil.sh)"', () => {
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-cc-shell-' });
     track(repo.dir);
     writeActiveTicket(repo.dir, { id: 'T1', rails: ['**/frozen.test.mjs'] });
     repo.writeFile('src/unrelated.mjs', 'export const a = 1;\n');
@@ -193,6 +216,14 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
       2,
       `Claude Code rails hook must deny "ls $(./evil.sh)" with exit 2 (status=${shellRes.status}, stdout=${shellRes.stdout})`,
     );
+  });
+
+  it('F14 (Claude Code): adlc-hook-run.mjs allows unrelated Edit under "**/frozen.test.mjs" rail', () => {
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-cc-edit-' });
+    track(repo.dir);
+    writeActiveTicket(repo.dir, { id: 'T1', rails: ['**/frozen.test.mjs'] });
+    repo.writeFile('src/unrelated.mjs', 'export const a = 1;\n');
+    repo.commit('seed');
 
     const editUnrelated = runTargetHook(
       'plugins/adlc-claude-code/hooks/adlc-hook-run.mjs',
@@ -261,14 +292,37 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     );
   });
 
-  it('F14 (Copilot): adlc-lifecycle emits additionalContext (not systemMessage) and adlc-rails-guard blocks "ls $(./evil.sh)"', () => {
-    const lifecycleSrc = readTargetFile('plugins/adlc-copilot/hooks/src/adlc-lifecycle.mjs');
-    assert.doesNotMatch(
-      lifecycleSrc,
-      /\bsystemMessage\b/,
-      'Copilot adlc-lifecycle.mjs must emit additionalContext, not systemMessage',
-    );
+  it('F14 (Copilot): compiled adlc-lifecycle.mjs flail emits additionalContext (not systemMessage)', () => {
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-copilot-flail-' });
+    track(repo.dir);
+    writeActiveTicket(repo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'] });
 
+    let lastRes = null;
+    for (let i = 0; i < 3; i++) {
+      lastRes = runTargetHook(
+        'plugins/adlc-copilot/hooks/adlc-lifecycle.mjs',
+        {
+          toolName: 'bash',
+          toolResult: 'exit code 1: failing test',
+          cwd: repo.dir,
+        },
+        { args: ['flail'], cwd: repo.dir },
+      );
+      assert.equal(lastRes.status, 0, `Copilot lifecycle hook call #${i + 1} must exit 0 (stderr=${lastRes.stderr})`);
+    }
+
+    assert.ok(
+      typeof lastRes?.json?.additionalContext === 'string' && lastRes.json.additionalContext.length > 0,
+      `Copilot compiled adlc-lifecycle.mjs flail advisory must emit non-empty additionalContext (got stdout=${JSON.stringify(lastRes?.stdout)})`,
+    );
+    assert.equal(
+      lastRes.json?.systemMessage,
+      undefined,
+      `Copilot adlc-lifecycle.mjs must NOT emit legacy systemMessage (got ${JSON.stringify(lastRes.json)})`,
+    );
+  });
+
+  it('F14 (Copilot): adlc-rails-guard.mjs blocks "ls $(./evil.sh)"', () => {
     const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-copilot-' });
     track(repo.dir);
     writeActiveTicket(repo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'] });
@@ -291,40 +345,94 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     );
   });
 
-  it('F14 (Cursor): rails-guard blocks edits via old_path/new_path/uri and rails-checker uses NON_FS_UI_TOOL_NAMES', async () => {
+  it('F14 (Cursor): rails-guard extracts old_path, new_path, and uri (allows non-rail controls, blocks frozen rails including mixed payloads)', async () => {
     const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-cursor-paths-' });
     track(repo.dir);
     writeActiveTicket(repo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'] });
     repo.writeFile('test/frozen.test.mjs', 'export const x = 1;\n');
+    repo.writeFile('src/ok.mjs', 'export const y = 2;\n');
     repo.commit('seed');
 
     const guard = await importTarget('plugins/adlc-cursor/hooks/adlc-rails-guard.mjs');
+    const opts = { env: { ADLC_TICKET: 'T1' } };
+    const call = (toolName, toolInput) => guard.decide(
+      { tool_name: toolName, tool_input: toolInput, workspace_roots: [repo.dir], cwd: repo.dir },
+      opts,
+    );
+
+    // Positive controls (fail RED on origin/main via opaque no-verifiable-path deny)
+    const allowRename = call('rename_file', { old_path: 'src/ok.mjs', new_path: 'src/moved.mjs' });
+    assert.equal(allowRename.permission, 'allow', `non-rail old_path/new_path must be allowed (got ${JSON.stringify(allowRename)})`);
+    const allowUri = call('apply_edit', { uri: join(repo.dir, 'src/ok.mjs') });
+    assert.equal(allowUri.permission, 'allow', `non-rail uri must be allowed (got ${JSON.stringify(allowUri)})`);
+
+    // Mixed-payload bypasses (fail RED on origin/main via silent allow)
     for (const [toolName, toolInput] of [
-      ['rename_file', { old_path: 'test/frozen.test.mjs', new_path: 'test/moved.mjs' }],
-      ['rename_file', { old_path: 'src/a.mjs', new_path: 'test/frozen.test.mjs' }],
-      ['apply_edit', { uri: join(repo.dir, 'test/frozen.test.mjs') }],
+      ['rename_file', { file_path: 'src/ok.mjs', new_path: 'test/frozen.test.mjs' }],
+      ['rename_file', { file_path: 'src/ok.mjs', old_path: 'test/frozen.test.mjs' }],
+      ['apply_edit', { file_path: 'src/ok.mjs', uri: join(repo.dir, 'test/frozen.test.mjs') }],
     ]) {
-      const verdict = guard.decide(
-        {
-          tool_name: toolName,
-          tool_input: toolInput,
-          workspace_roots: [repo.dir],
-          cwd: repo.dir,
-        },
-        { ADLC_TICKET: 'T1' },
-      );
-      assert.equal(
-        verdict.permission,
-        'deny',
-        `Cursor decide must deny ${toolName} with ${JSON.stringify(toolInput)} (got ${JSON.stringify(verdict)})`,
-      );
+      const verdict = call(toolName, toolInput);
+      assert.equal(verdict.permission, 'deny', `mixed payload ${toolName} ${JSON.stringify(toolInput)} must deny (got ${JSON.stringify(verdict)})`);
+      assert.match(String(verdict.user_message ?? ''), /frozen rail/i, `denial must match frozen rail, not opaque fallback (got ${JSON.stringify(verdict)})`);
     }
 
-    const checkerSrc = readTargetFile('plugins/adlc-cursor/rails-checker.mjs');
-    const occurrences = (checkerSrc.match(/\bNON_FS_UI_TOOL_NAMES\b/g) ?? []).length;
-    assert.ok(
-      occurrences >= 2,
-      `NON_FS_UI_TOOL_NAMES in plugins/adlc-cursor/rails-checker.mjs must be actively referenced, not dead-exported (occurrences=${occurrences})`,
+    // Direct frozen-rail payloads (must deny specifically for frozen rail, NOT opaque no-path)
+    for (const [toolName, toolInput] of [
+      ['rename_file', { old_path: 'test/frozen.test.mjs', new_path: 'src/moved.mjs' }],
+      ['apply_edit', { uri: join(repo.dir, 'test/frozen.test.mjs') }],
+    ]) {
+      const verdict = call(toolName, toolInput);
+      assert.equal(verdict.permission, 'deny', `direct frozen ${toolName} must deny`);
+      assert.match(String(verdict.user_message ?? ''), /frozen rail/i, `direct denial must cite frozen rail, not no-verifiable-path (got ${JSON.stringify(verdict)})`);
+    }
+  });
+
+  it('F14 (Cursor): NON_FS_UI_TOOL_NAMES is actively wired into runtime decision logic and honors unbound/bound contract', async () => {
+    const unboundRepo = createScratchRepo({ prefix: 'adlc-e2e-f14-cursor-ui-u-' });
+    const boundRepo = createScratchRepo({ prefix: 'adlc-e2e-f14-cursor-ui-b-' });
+    track(unboundRepo.dir);
+    track(boundRepo.dir);
+    writeActiveTicket(unboundRepo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'], setCurrentTicket: false });
+    writeActiveTicket(boundRepo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'], setCurrentTicket: true });
+
+    const checker = await importTarget('plugins/adlc-cursor/rails-checker.mjs');
+    const guard = await importTarget('plugins/adlc-cursor/hooks/adlc-rails-guard.mjs');
+
+    assert.ok(checker.NON_FS_UI_TOOL_NAMES?.has('exitplanmode'), 'NON_FS_UI_TOOL_NAMES must include exitplanmode');
+    assert.ok(checker.NON_FS_UI_TOOL_NAMES?.has('updatesteps'), 'NON_FS_UI_TOOL_NAMES must include updatesteps');
+
+    // Runtime contract (compatible with frozen unbound-ui-and-stop-usage.test.mjs)
+    for (const tool of ['update_steps', 'exit_plan_mode']) {
+      const v = guard.decide(
+        { workspace_roots: [unboundRepo.dir], tool_name: tool, tool_input: { summary: 'plan' } },
+        { env: { ADLC_P4_ENFORCEMENT: '1' } },
+      );
+      assert.equal(v.permission, 'allow', `${tool} must be allowed when unbound`);
+    }
+    const boundExit = guard.decide(
+      { workspace_roots: [boundRepo.dir], tool_name: 'exit_plan_mode', tool_input: { summary: 'plan' } },
+      { env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' } },
+    );
+    assert.equal(boundExit.permission, 'deny', 'exit_plan_mode must remain denied when a railed ticket is bound');
+    const boundTodo = guard.decide(
+      { workspace_roots: [boundRepo.dir], tool_name: 'todo_write', tool_input: { summary: 'plan' } },
+      { env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' } },
+    );
+    assert.equal(boundTodo.permission, 'allow', 'todo_write must remain allowed when bound');
+
+    // Verify executable consumption (comments stripped so commented-out references cannot pass)
+    const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    const checkerCode = stripComments(readTargetFile('plugins/adlc-cursor/rails-checker.mjs'));
+    const guardCode = stripComments(readTargetFile('plugins/adlc-cursor/hooks/adlc-rails-guard.mjs'));
+    const checkerWithoutDecl = checkerCode.replace(/export\s+const\s+NON_FS_UI_TOOL_NAMES\s*=/g, '');
+    const wiredInCode = /\bNON_FS_UI_TOOL_NAMES\b/.test(checkerWithoutDecl)
+      || /\bNON_FS_UI_TOOL_NAMES\b/.test(guardCode)
+      || /\b(?:isNonFsUiTool|evaluatePreTool|evaluatePreToolUse)\s*\(/.test(`${checkerCode}\n${guardCode}`);
+    assert.equal(
+      wiredInCode,
+      true,
+      'NON_FS_UI_TOOL_NAMES must be actively consumed in Cursor runtime logic (or delegated to @adlc/hook-engine), not dead-exported',
     );
   });
 
@@ -358,12 +466,35 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     );
   });
 
-  it('F14 (Gemini): adlc-rails-guard.cjs with ADLC_P4_ENFORCEMENT=1 blocks "rg --pre sh" and trust-root edit', () => {
+  it('F14 (Gemini): adlc-rails-guard.cjs with ADLC_P4_ENFORCEMENT=1 denies "rg --pre sh" (with trust-root guard)', () => {
     const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-gemini-' });
     track(repo.dir);
     writeActiveTicket(repo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'] });
     repo.writeFile('.adlc/admin.pub', '-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----\n');
     repo.commit('seed');
+
+    // Baseline trust-root regression guard (runs first so it always executes):
+    const trRes = runTargetHook(
+      'plugins/adlc-gemini/hooks/adlc-rails-guard.cjs',
+      {
+        toolCall: {
+          name: 'write_to_file',
+          args: { TargetFile: join(repo.dir, '.adlc/admin.pub') },
+        },
+        workspacePaths: [repo.dir],
+        conversationId: 'conv-e2e-2',
+      },
+      {
+        cwd: repo.dir,
+        env: { ADLC_P4_ENFORCEMENT: '1', ADLC_HEADLESS: '1', ADLC_TICKET: 'T1' },
+      },
+    );
+    assert.equal(trRes.status, 0, `Gemini hook must exit 0 on trust-root check (stderr=${trRes.stderr})`);
+    assert.equal(
+      trRes.json?.decision,
+      'deny',
+      `Gemini rails guard must deny write_to_file to .adlc/admin.pub (got ${JSON.stringify(trRes.json)})`,
+    );
 
     const rgRes = runTargetHook(
       'plugins/adlc-gemini/hooks/adlc-rails-guard.cjs',
@@ -380,35 +511,18 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
         env: { ADLC_P4_ENFORCEMENT: '1', ADLC_HEADLESS: '1', ADLC_TICKET: 'T1' },
       },
     );
-    assert.notEqual(
-      rgRes.json?.decision,
-      'pass',
-      `Gemini rails guard must NOT pass "rg --pre sh" under ADLC_P4_ENFORCEMENT=1 (got ${JSON.stringify(rgRes.json)})`,
+    assert.equal(rgRes.status, 0, `Gemini hook must exit 0 (stderr=${rgRes.stderr})`);
+    assert.ok(
+      rgRes.json && typeof rgRes.json === 'object',
+      `Gemini hook must emit JSON (stdout=${JSON.stringify(rgRes.stdout)})`,
     );
-
-    const trRes = runTargetHook(
-      'plugins/adlc-gemini/hooks/adlc-rails-guard.cjs',
-      {
-        toolCall: {
-          name: 'write_to_file',
-          args: { TargetFile: join(repo.dir, '.adlc/admin.pub') },
-        },
-        workspacePaths: [repo.dir],
-        conversationId: 'conv-e2e-2',
-      },
-      {
-        cwd: repo.dir,
-        env: { ADLC_P4_ENFORCEMENT: '1', ADLC_HEADLESS: '1', ADLC_TICKET: 'T1' },
-      },
-    );
-    assert.equal(
-      trRes.json?.decision,
-      'deny',
-      `Gemini rails guard must deny write_to_file to .adlc/admin.pub (got ${JSON.stringify(trRes.json)})`,
+    assert.ok(
+      rgRes.json.decision === 'deny' || rgRes.json.allow_tool === false,
+      `Gemini rails guard must deny "rg --pre sh" under ADLC_P4_ENFORCEMENT=1 (got ${JSON.stringify(rgRes.json)})`,
     );
   });
 
-  it('F14 (OpenCode): index.mjs blocks shell bypass and gate-bins.mjs drops unlinked adlc-runner', async () => {
+  it('F14 (OpenCode): index.mjs blocks "ls $(./evil.sh)"', async () => {
     const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-oc-' });
     track(repo.dir);
     writeActiveTicket(repo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'] });
@@ -429,7 +543,9 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
       if (prevTicket === undefined) delete process.env.ADLC_TICKET;
       else process.env.ADLC_TICKET = prevTicket;
     }
+  });
 
+  it('F14 (OpenCode): gate-bins.mjs drops unlinked "adlc-runner"', async () => {
     const gateBins = await importTarget('plugins/adlc-opencode/gate-bins.mjs');
     const allBins = [...(gateBins.DISPATCHERS ?? []), ...(gateBins.ALL_BINS ?? [])];
     assert.equal(
@@ -443,7 +559,6 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-oc-watch-' });
     track(repo.dir);
     writeActiveTicket(repo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'] });
-    // Create a second ticket + conflicting ADLC_TICKET env vs current-ticket.json to trigger conflict branch
     writeActiveTicket(repo.dir, { id: 'T2', rails: ['test/other.test.mjs'], setCurrentTicket: false });
     repo.commit('seed');
 
@@ -470,8 +585,8 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     );
   });
 
-  it('F14 (Pi): extension.mjs blocks "ls $(./evil.sh)" and allows unrelated edit under "**" rail', async () => {
-    const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-pi-' });
+  it('F14 (Pi): extension.mjs blocks "ls $(./evil.sh)"', async () => {
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-pi-shell-' });
     track(repo.dir);
     writeActiveTicket(repo.dir, { id: 'T1', rails: ['**/frozen.test.mjs'] });
     repo.writeFile('src/unrelated.mjs', 'export const a = 1;\n');
@@ -510,6 +625,41 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
       if (out?.block === true) bashBlocked = true;
     }
     assert.equal(bashBlocked, true, 'Pi extension must block bash "ls $(./evil.sh)"');
+  });
+
+  it('F14 (Pi): extension.mjs allows editing src/unrelated.mjs under "**/frozen.test.mjs" rail', async () => {
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-pi-edit-' });
+    track(repo.dir);
+    writeActiveTicket(repo.dir, { id: 'T1', rails: ['**/frozen.test.mjs'] });
+    repo.writeFile('src/unrelated.mjs', 'export const a = 1;\n');
+    repo.commit('seed');
+
+    const extMod = await importTarget('plugins/adlc-pi/lib/extension.mjs');
+    const handlers = new Map();
+    const fakePi = {
+      on(event, fn) {
+        if (!handlers.has(event)) handlers.set(event, []);
+        handlers.get(event).push(fn);
+      },
+      registerTool() {},
+      registerCommand() {},
+      registerMessageRenderer() {},
+      appendEntry() {},
+      exec: async () => ({ code: 0, stdout: '', stderr: '' }),
+    };
+    const fakeCtx = {
+      cwd: repo.dir,
+      ui: { notify() {}, setWidget() {}, setStatus() {} },
+      sessionManager: { getBranch: () => [], getEntries: () => [], getSessionFile: () => null },
+    };
+
+    await extMod.createExtension({ env: { ADLC_TICKET: 'T1' } })(fakePi);
+    for (const h of handlers.get('session_start') ?? []) {
+      await h({}, fakeCtx);
+    }
+
+    const toolCallHandlers = handlers.get('tool_call') ?? [];
+    assert.ok(toolCallHandlers.length > 0, 'Pi extension must register a tool_call handler');
 
     let editBlocked = false;
     for (const h of toolCallHandlers) {
@@ -547,7 +697,7 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     );
   });
 
-  it('F14 (Pi): shutdown.mjs honors env: {} hermeticity and scrubs ADLC_MANIFEST_PRIVATE_KEY', async () => {
+  it('F14 (Pi): shutdown.mjs honors env hermeticity and scrubs ADLC_MANIFEST_KEY / ADLC_MANIFEST_PRIVATE_KEY / ADLC_ADMIN_KEY', async () => {
     const repo = createScratchRepo({ prefix: 'adlc-e2e-f14-pi-shut-' });
     track(repo.dir);
     mkdirSync(join(repo.dir, '.adlc'), { recursive: true });
@@ -555,11 +705,19 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     const transcript = join(repo.dir, '.adlc', 'session.jsonl');
     writeFileSync(transcript, '{}\n', 'utf8');
 
+    // Provide a 0o700 user-owned binDir with a 0o700 executable adlc stub so resolveTrustedBinary succeeds
+    const binDir = track(makeTempDir('adlc-e2e-pi-bin-'));
+    chmodSync(binDir, 0o700);
+    const adlcStub = join(binDir, 'adlc');
+    writeFileSync(adlcStub, '#!/usr/bin/env sh\nexit 0\n', 'utf8');
+    chmodSync(adlcStub, 0o700);
+
     const shutdownMod = await importTarget('plugins/adlc-pi/lib/shutdown.mjs');
-    const spawned = [];
-    const fakeSpawn = (bin, args, opts) => {
-      // Snapshot env values immediately at spawn time (before finally restores process.env!)
-      spawned.push({ bin, args, env: opts?.env ? { ...opts.env } : {} });
+
+    // Case 1: Ambient process.env hermeticity when explicit env has only PATH
+    const spawnedAmbient = [];
+    const fakeSpawnAmbient = (bin, args, opts) => {
+      spawnedAmbient.push({ bin, args, env: opts?.env ? { ...opts.env } : {} });
       return { status: 0, stdout: '', stderr: '' };
     };
 
@@ -570,12 +728,12 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
     try {
       const listener = shutdownMod.makeShutdownListener({
         key: null,
-        env: {},
+        env: { PATH: binDir },
         pi: { appendEntry() {} },
         getActive: () => ({ ticketId: 'T1' }),
         getCwd: () => repo.dir,
         getEntries: () => [],
-        spawnImpl: fakeSpawn,
+        spawnImpl: fakeSpawnAmbient,
       });
       await listener({ transcriptPath: transcript, sessionId: 's1' }, {});
     } finally {
@@ -585,18 +743,50 @@ describe('Tier 1 — F13–F14: @adlc/hook-engine & 7+1 Harness Plugins', () => 
       else process.env.ADLC_MANIFEST_PRIVATE_KEY = prevPriv;
     }
 
-    assert.ok(spawned.length >= 1, 'shutdown listener should spawn record-session-usage');
-    const childEnv = spawned[0].env ?? {};
+    assert.ok(spawnedAmbient.length >= 1, 'shutdown listener should spawn record-session-usage (ambient test)');
+    const ambientEnv = spawnedAmbient[0].env ?? {};
     assert.equal(
-      childEnv.ADLC_MANIFEST_KEY,
+      ambientEnv.ADLC_MANIFEST_KEY,
       undefined,
-      'Pi shutdown must honor env: {} hermeticity and not leak ambient ADLC_MANIFEST_KEY',
+      'Pi shutdown must honor env hermeticity and not leak ambient ADLC_MANIFEST_KEY',
     );
     assert.equal(
-      childEnv.ADLC_MANIFEST_PRIVATE_KEY,
+      ambientEnv.ADLC_MANIFEST_PRIVATE_KEY,
       undefined,
-      'Pi shutdown must scrub ADLC_MANIFEST_PRIVATE_KEY from spawned child env',
+      'Pi shutdown must scrub ambient ADLC_MANIFEST_PRIVATE_KEY from spawned child env',
     );
+
+    // Case 2: Explicit secret scrubbing when caller-supplied env carries signing keys
+    const spawnedExplicit = [];
+    const fakeSpawnExplicit = (bin, args, opts) => {
+      spawnedExplicit.push({ bin, args, env: opts?.env ? { ...opts.env } : {} });
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const listenerExplicit = shutdownMod.makeShutdownListener({
+      key: null,
+      env: {
+        PATH: binDir,
+        ADLC_MANIFEST_KEY: 'explicit-hmac',
+        ADLC_MANIFEST_PRIVATE_KEY: 'ed25519-priv:explicit',
+        ADLC_ADMIN_KEY: 'explicit-admin',
+      },
+      pi: { appendEntry() {} },
+      getActive: () => ({ ticketId: 'T1' }),
+      getCwd: () => repo.dir,
+      getEntries: () => [],
+      spawnImpl: fakeSpawnExplicit,
+    });
+    await listenerExplicit({ transcriptPath: transcript, sessionId: 's2' }, {});
+
+    assert.ok(spawnedExplicit.length >= 1, 'shutdown listener should spawn record-session-usage (explicit scrub test)');
+    const explicitEnv = spawnedExplicit[0].env ?? {};
+    for (const secretKey of ['ADLC_MANIFEST_KEY', 'ADLC_MANIFEST_PRIVATE_KEY', 'ADLC_ADMIN_KEY']) {
+      assert.equal(
+        explicitEnv[secretKey],
+        undefined,
+        `Pi shutdown must scrub ${secretKey} from explicitly supplied env`,
+      );
+    }
   });
 
   it('F14 (Herdr): sync-herdr-mirror.mjs strips broken lib/src/ from mirrored output', async () => {

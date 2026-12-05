@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { countTargetLines, importTarget, readTargetFile } from '../lib/target.mjs';
-import { cleanupDir, createScratchRepo, makeTempDir, writeActiveTicket } from '../lib/git-repo.mjs';
+import { cleanupDir, computeTicketHash, createScratchRepo, writeActiveTicket } from '../lib/git-repo.mjs';
 import {
   createSyntheticForest,
   generateSyntheticEd25519,
@@ -119,7 +119,6 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
     mkdirSync(adlcDir, { recursive: true });
     writeFileSync(join(adlcDir, 'admin.pub'), ed.publicKeyPem, 'utf8');
 
-    // Write a valid entry + broken prev entry so repairChain re-chains and signs with Ed25519
     const e1 = signEd25519Entry(
       { seq: 1, gate: 'p0', ts: '2026-06-01T00:00:01.000Z', ticket: 'T1', data: { ok: true }, files: {}, prev: null },
       ed.privateKey,
@@ -144,45 +143,85 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
     assert.equal(ver.valid, true, `repaired Ed25519 manifest must verify cleanly (got ${JSON.stringify(ver)})`);
   });
 
-  it('F09: gate-manifest migrate-branch strips/updates sigAlg cleanly when re-signing', async () => {
-    const src = readTargetFile('packages/gate-manifest/lib/migrate-branch.mjs');
-    // Also exercise planMigrateBranch / verify RESERVED handles sigAlg
-    const repo = createScratchRepo({ prefix: 'adlc-e2e-f09-mbranch-' });
+  it('F09: gate-manifest migrate-branch contentKey excludes sigAlg (RESERVED)', async () => {
+    const mb = await importTarget('packages/gate-manifest/lib/migrate-branch.mjs');
+    assert.equal(
+      mb.contentKey({ gate: 'p4', sigAlg: 'ed25519' }),
+      mb.contentKey({ gate: 'p4' }),
+      'migrate-branch contentKey must treat sigAlg as a reserved chain field',
+    );
+  });
+
+  it('F09: gate-manifest migrate-branch salvages committed Ed25519 root-tail entry into a verified segment', async () => {
+    const repo = createScratchRepo({
+      prefix: 'adlc-e2e-f09-mbranch-',
+      initialFiles: {
+        'README.md': '# scratch\n',
+        '.gitignore': '.adlc/manifest.d/.lineage\n.adlc/manifest.d/*.lock\n',
+      },
+    });
     track(repo.dir);
 
     const ed = generateSyntheticEd25519();
-    const hmacKey = generateSyntheticHmacKey();
-    const forest = createSyntheticForest(repo.dir, {
-      auth: 'keyed',
-      writeAdminPub: true,
-      ed25519: ed,
-      hmacKey,
-      rootMode: 'ed25519',
-      segments: [],
-    });
+    const adlcDir = join(repo.dir, '.adlc');
+    mkdirSync(adlcDir, { recursive: true });
+    writeFileSync(join(adlcDir, 'admin.pub'), ed.publicKeyPem, 'utf8');
 
-    // Append an extra Ed25519 entry to root (simulating a stale branch that wrote to root)
-    const rootPath = join(forest.dir, 'manifest.jsonl');
-    const lastRoot = forest.rootRawLines.at(-1);
-    const extraEntry = signEd25519Entry(
+    const e1 = signEd25519Entry(
+      { seq: 1, gate: 'p0', ts: '2026-06-01T00:00:01.000Z', ticket: 'T1', data: { ok: true }, files: {}, prev: null },
+      ed.privateKey,
+    );
+    const e1Raw = JSON.stringify(e1);
+    const e2 = signEd25519Entry(
+      { seq: 2, gate: 'p4', ts: '2026-06-01T00:00:02.000Z', ticket: 'T1', data: { ok: true }, files: {}, prev: sha256Hex(e1Raw) },
+      ed.privateKey,
+    );
+    writeFileSync(join(adlcDir, 'manifest.jsonl'), `${e1Raw}\n${JSON.stringify(e2)}\n`, 'utf8');
+    const sourceRef = repo.commit('pre-cutover branch with Ed25519 root-tail entry');
+
+    // Working root diverges via main's manifest-cutover (shared prefix = [e1])
+    const cutover = signEd25519Entry(
       {
-        seq: forest.rootRawLines.length + 1,
-        gate: 'p4',
-        ts: '2026-06-03T00:00:01.000Z',
-        ticket: 'T1',
-        data: { ok: true },
+        seq: 2,
+        gate: 'manifest-cutover',
+        ts: '2026-06-01T00:01:00.000Z',
+        data: { reason: 'cutover', rootLines: 1, rootSha256: sha256Hex(`${e1Raw}\n`) },
         files: {},
-        prev: sha256Hex(lastRoot),
+        prev: sha256Hex(e1Raw),
       },
       ed.privateKey,
     );
-    writeFileSync(rootPath, `${[...forest.rootRawLines, JSON.stringify(extraEntry)].join('\n')}\n`, 'utf8');
+    writeFileSync(join(adlcDir, 'manifest.jsonl'), `${e1Raw}\n${JSON.stringify(cutover)}\n`, 'utf8');
+    mkdirSync(join(adlcDir, 'manifest.d'), { recursive: true });
+    writeFileSync(
+      join(adlcDir, 'manifest.d', '.store.json'),
+      `${JSON.stringify({ format: 'adlc-manifest-segments', version: 1, auth: 'keyed' })}\n`,
+      'utf8',
+    );
+    repo.commit('main cutover to segmented manifest');
 
     const mb = await importTarget('packages/gate-manifest/lib/migrate-branch.mjs');
-    // Re-signing with HMAC key must NOT leave stale sigAlg: 'ed25519' copied from the source entry
-    const res = mb.migrateBranch(forest.dir, { cwd: repo.dir, key: hmacKey, write: true });
-    assert.ok(res, 'migrateBranch should return a result');
-    assert.match(src, /sigAlg/, 'migrate-branch.mjs must explicitly handle sigAlg when re-signing');
+    const verifyMod = await importTarget('packages/gate-manifest/lib/verify.mjs');
+
+    const plan = mb.planMigrateBranch(adlcDir, { cwd: repo.dir, sourceRef, key: ed.privateKeyEnv });
+    assert.equal(plan.decision, 'plan', `expected planMigrateBranch decision="plan", got ${JSON.stringify(plan)}`);
+    assert.equal(plan.entries.length, 1, 'expected 1 root-tail entry planned for salvage');
+
+    const res = mb.migrateBranch(adlcDir, { cwd: repo.dir, sourceRef, key: ed.privateKeyEnv, write: true });
+    assert.equal(res.decision, 'applied', `migrateBranch must apply cleanly (got ${JSON.stringify(res)})`);
+    assert.equal(res.written, true, 'migrateBranch must set written=true');
+    assert.equal(typeof res.segment, 'string', 'migrateBranch must report salvaged segment filename');
+
+    const segEntries = readFileSync(join(adlcDir, 'manifest.d', res.segment), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.equal(segEntries[0].gate, 'p4', 'first salvaged entry must be p4');
+    assert.equal(segEntries[0].sigAlg, 'ed25519', 'salvaged entry must carry valid sigAlg="ed25519"');
+    assert.equal(segEntries.at(-1).gate, 'manifest-salvage', 'terminal entry must be manifest-salvage');
+
+    const ver = verifyMod.verify(adlcDir, { key: null, requireSignatures: true });
+    assert.equal(ver.valid, true, `forest must verify cleanly after migrateBranch (got ${JSON.stringify(ver)})`);
   });
 
   it('F09: gate-manifest adopt authenticates Ed25519 segment via .adlc/admin.pub without private key', async () => {
@@ -251,7 +290,6 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
     );
 
     const att = await importTarget('packages/prosecute/lib/attestation-store.mjs');
-    // Pure Ed25519 mode (key: null, publicKey: ed.publicKeyPem): PR dropped the historical HMAC revocation!
     const res = att.assertNoTruncation({
       prEntries: [edApprove],
       observedEntries: [historicalRevocation],
@@ -286,7 +324,6 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
     );
     const baseSha = repo.commit('base with admin.pub and cutover');
 
-    // Add a new segment carrying a syntactically valid ULID + v2 fields but cryptographically BOGUS Ed25519 signature
     const ulid = generateSyntheticUlid();
     const bogusSeg = {
       seq: 1,
@@ -476,30 +513,50 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
     assert.equal(res.status, 'gate-fail', `expected status="gate-fail", got ${JSON.stringify(res)}`);
   });
 
-  it('F11: verifyRepro rejects signal-killed / exit 126-127 and forbids dash/ksh/fish/env', async () => {
+  it('F11: verifyRepro forbids dash, ksh, fish, and env wrappers (operationalError, not ENOENT)', async () => {
     const vr = await importTarget('packages/prosecute/lib/verify-repro.mjs');
-    const dir = track(makeTempDir('adlc-e2e-f11-vr-'));
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f11-vr-forb-' });
+    track(repo.dir);
 
-    // Forbidden shell / wrapper commands must be rejected (operationalError / exitCode 1)
     for (const forbidden of ['dash -c "exit 1"', 'ksh -c "exit 1"', 'fish -c "exit 1"', 'env node -e "process.exit(1)"']) {
       const res = vr.verifyRepro({
         cmd: forbidden,
         expectFail: true,
-        root: dir,
+        root: repo.dir,
         unsafeNoSandbox: true,
       });
       assert.equal(
         res.reproduced,
         false,
-        `verifyRepro must reject forbidden command "${forbidden}" (got ${JSON.stringify(res)})`,
+        `verifyRepro must reject "${forbidden}" (got ${JSON.stringify(res)})`,
+      );
+      assert.equal(
+        res.operationalError,
+        true,
+        `verifyRepro must flag operationalError on forbidden "${forbidden}" (got ${JSON.stringify(res)})`,
+      );
+      assert.doesNotMatch(
+        String(res.error ?? ''),
+        /ENOENT/i,
+        `"${forbidden}" must be blocked by FORBIDDEN_COMMANDS, not spawnSync ENOENT (got: ${res.error})`,
+      );
+      assert.match(
+        String(res.error ?? ''),
+        /forbidden|disallowed/i,
+        `expected forbidden command error for "${forbidden}" (got: ${res.error})`,
       );
     }
+  });
 
-    // Signal-killed child must NOT count as reproduced: true even with expectFail: true
+  it('F11: verifyRepro rejects signal-killed child (SIGKILL) even with expectFail: true', async () => {
+    const vr = await importTarget('packages/prosecute/lib/verify-repro.mjs');
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f11-vr-sig-' });
+    track(repo.dir);
+
     const sigRes = vr.verifyRepro({
       cmd: `${process.execPath} -e "process.kill(process.pid,'SIGKILL')"`,
       expectFail: true,
-      root: dir,
+      root: repo.dir,
       unsafeNoSandbox: true,
     });
     assert.equal(
@@ -507,12 +564,17 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
       false,
       `signal-killed child must NOT count as reproduced:true (got ${JSON.stringify(sigRes)})`,
     );
+  });
 
-    // Exit 127 (command not found) must NOT count as reproduced: true
+  it('F11: verifyRepro rejects exit 127 even with expectFail: true', async () => {
+    const vr = await importTarget('packages/prosecute/lib/verify-repro.mjs');
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f11-vr-127-' });
+    track(repo.dir);
+
     const e127 = vr.verifyRepro({
       cmd: `${process.execPath} -e "process.exit(127)"`,
       expectFail: true,
-      root: dir,
+      root: repo.dir,
       unsafeNoSandbox: true,
     });
     assert.equal(
@@ -522,17 +584,19 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
     );
   });
 
-  it('F11: cross-model.mjs normalizes anthropic/claude-* and preserves unscoped revocations', async () => {
+  it('F11: cross-model.mjs normalizeProvider collapses anthropic/claude-* slugs to "anthropic"', async () => {
     const cm = await importTarget('packages/prosecute/lib/cross-model.mjs');
     assert.equal(
       cm.normalizeProvider('anthropic/claude-opus-4-7'),
       'anthropic',
       'normalizeProvider must collapse anthropic/claude-* slugs to "anthropic"',
     );
+  });
 
+  it('F11: cross-model.mjs preserves unscoped observed revocations during truncation check', async () => {
+    const cm = await importTarget('packages/prosecute/lib/cross-model.mjs');
     const hmacKey = generateSyntheticHmacKey();
     const rev = 'b'.repeat(40);
-    // An observed revocation with NO authorProvider (unscoped) must NOT be dropped before truncation check!
     const unscopedRevocation = signHmacEntry(
       {
         seq: 1,
@@ -585,22 +649,37 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
     }
   });
 
-  it('F11: adlc-decision supports --prompt-only, adlc-prosecute --help lists verify-repro & bin <= 400L, consensus-fix has no timer.unref', () => {
-    const decRes = runTargetBin('packages/prosecute/bin/adlc-decision.mjs', ['--prompt-only']);
+  it('F11: adlc-decision supports --prompt-only', () => {
+    const repo = createScratchRepo({ prefix: 'adlc-e2e-f11-decision-' });
+    track(repo.dir);
+    let decRes = runTargetBin('packages/prosecute/bin/adlc-decision.mjs', ['--prompt-only'], { cwd: repo.dir });
+    if (decRes.status !== 0 && /missing command|expected "evaluate"/i.test(decRes.stderr)) {
+      decRes = runTargetBin(
+        'packages/prosecute/bin/adlc-decision.mjs',
+        ['evaluate', '--pack', 'change-risk-v1', '--prompt-only'],
+        { cwd: repo.dir },
+      );
+    }
     assert.equal(
       decRes.status,
       0,
       `adlc-decision --prompt-only must exit 0 (status=${decRes.status}, stderr=${decRes.stderr})`,
     );
-    assert.ok(decRes.stdout.trim().length > 0, 'adlc-decision --prompt-only must output prompt content');
+    assert.ok(decRes.stdout.trim().length > 0, 'adlc-decision --prompt-only must emit non-empty prompt output');
+  });
 
+  it('F11: adlc-prosecute --help documents verify-repro', () => {
     const helpRes = runTargetBin('packages/prosecute/bin/adlc-prosecute.mjs', ['--help']);
-    assert.equal(helpRes.status, 0);
+    assert.equal(helpRes.status, 0, `adlc-prosecute --help should exit 0 (stderr=${helpRes.stderr})`);
     assert.match(helpRes.stdout, /verify-repro/, 'adlc-prosecute --help must document verify-repro');
+  });
 
+  it('F11: packages/prosecute/bin/adlc-prosecute.mjs is split to <= 400 lines', () => {
     const binLines = countTargetLines('packages/prosecute/bin/adlc-prosecute.mjs');
     assert.ok(binLines <= 400, `packages/prosecute/bin/adlc-prosecute.mjs must be <= 400 lines, got ${binLines}`);
+  });
 
+  it('F11: packages/prosecute/lib/consensus-fix/runner.mjs has zero timer.unref() calls', () => {
     const cfSrc = readTargetFile('packages/prosecute/lib/consensus-fix/runner.mjs');
     assert.doesNotMatch(
       cfSrc,
@@ -611,38 +690,81 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
 
   // ── F12: Runner evidence cwd, normalizedDir/Cwd & parallax verdict ───────
 
-  it('F12: runner resolves relative manifest evidence paths against cwd (not process.cwd())', async () => {
+  it('F12: runner assertPhase("p5") resolves relative manifest evidence paths against cwd (not process.cwd())', async () => {
     const repo = createScratchRepo({ prefix: 'adlc-e2e-f12-cwd-' });
     track(repo.dir);
 
-    const relTranscript = '.adlc/p5-transcript.txt';
-    const content = 'transcript body for cwd test\n';
-    repo.writeFile(relTranscript, content);
+    const ticket = writeActiveTicket(repo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'] });
+    const tHash = computeTicketHash(ticket);
+    const rev = repo.headSha();
 
-    const p5ev = await importTarget('packages/runner/lib/p5-evidence.mjs');
-    const entry = {
-      type: 'p5-complete',
-      transcript: {
-        path: relTranscript,
-        hash: sha256Hex(content),
+    const relTranscript = '.adlc/p5-transcript.txt';
+    const relPrompt = '.adlc/p5-prompt.txt';
+    const relInputs = '.adlc/p5-inputs.txt';
+    const tBody = 'transcript body for cwd test\n';
+    const pBody = 'prompt body for cwd test\n';
+    const iBody = 'inputs body for cwd test\n';
+    repo.writeFile(relTranscript, tBody);
+    repo.writeFile(relPrompt, pBody);
+    repo.writeFile(relInputs, iBody);
+
+    const items = [
+      { gate: 'p5-pass-completed', type: 'p5-pass-completed', ticket: 'T1', revision: rev, lens: 'security', dry: true },
+      { gate: 'p5-pass-completed', type: 'p5-pass-completed', ticket: 'T1', revision: rev, lens: 'correctness', dry: true },
+      { gate: 'p5-pass-completed', type: 'p5-pass-completed', ticket: 'T1', revision: rev, lens: 'tests', dry: true },
+      { gate: 'p5-dry-pass', type: 'p5-dry-pass', ticket: 'T1', revision: rev, lens: 'security', consecutiveDry: 1 },
+      { gate: 'p5-dry-pass', type: 'p5-dry-pass', ticket: 'T1', revision: rev, lens: 'correctness', consecutiveDry: 2 },
+      { gate: 'p5-dry-pass', type: 'p5-dry-pass', ticket: 'T1', revision: rev, lens: 'tests', consecutiveDry: 3 },
+      {
+        gate: 'p5-complete',
+        type: 'p5-complete',
+        ticket: 'T1',
+        ticketHash: tHash,
+        revision: rev,
+        consecutiveDry: 3,
+        dryLenses: ['security', 'correctness', 'tests'],
+        provenance: { reviewer: 'rev', command: 'adlc-prosecute' },
+        transcript: { path: relTranscript, hash: sha256Hex(tBody) },
+        reviewPacket: {
+          cleanWorktree: rev,
+          prompt: { path: relPrompt, hash: sha256Hex(pBody) },
+          inputs: { path: relInputs, hash: sha256Hex(iBody) },
+        },
       },
-    };
-    const errors = p5ev.transcriptIntegrityErrors(entry, repo.dir);
-    assert.deepEqual(
-      errors,
-      [],
-      `transcriptIntegrityErrors must resolve relative path against explicit cwd (got ${JSON.stringify(errors)})`,
-    );
+    ];
+    const rawLines = [];
+    let prev = null;
+    for (const [i, item] of items.entries()) {
+      const e = { seq: i + 1, ts: `2026-06-01T00:00:0${i + 1}.000Z`, files: {}, prev: prev ? sha256Hex(prev) : null, ...item };
+      const raw = JSON.stringify(e);
+      rawLines.push(raw);
+      prev = raw;
+    }
+    writeFileSync(join(repo.dir, '.adlc', 'manifest.jsonl'), `${rawLines.join('\n')}\n`, 'utf8');
+
+    const assertions = await importTarget('packages/runner/lib/assertions.mjs');
+    const res = assertions.assertPhase('p5', { dir: '.adlc', cwd: repo.dir, ticket: 'T1', revision: rev, key: null });
+    assert.equal(res.ok, true, `assertPhase("p5") must resolve relative evidence paths against cwd (got ${JSON.stringify(res)})`);
+    assert.deepEqual(res.errors, [], `expected 0 errors (got ${JSON.stringify(res.errors)})`);
   });
 
-  it('F12: runner rejects failing parallax records for P1 architectural phase and aligns p6-acceptance-packet', async () => {
+  it('F12: runner rejects failing parallax records for P1 architectural phase (with p6-acceptance-packet invariant)', async () => {
     const repo = createScratchRepo({ prefix: 'adlc-e2e-f12-parallax-' });
     track(repo.dir);
     writeActiveTicket(repo.dir, { id: 'T1', rails: ['test/frozen.test.mjs'] });
 
+    const assertions = await importTarget('packages/runner/lib/assertions.mjs');
+
+    // Baseline invariant guard (runs before bug check so it always executes):
+    const p6Reqs = assertions.requirementsForPhase('p6');
+    const reqList = Array.isArray(p6Reqs) ? p6Reqs : (p6Reqs?.gates ?? p6Reqs?.required ?? []);
+    assert.ok(
+      JSON.stringify(reqList).includes('p6-acceptance-packet'),
+      `runner P6 contract must retain p6-acceptance-packet (got ${JSON.stringify(p6Reqs)})`,
+    );
+
     const adlcDir = join(repo.dir, '.adlc');
     mkdirSync(adlcDir, { recursive: true });
-    // Seed a FAILING parallax entry that still stamped executionWitnessed: true
     const rawLines = [];
     let prev = null;
     for (const [i, item] of [
@@ -665,7 +787,6 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
     }
     writeFileSync(join(adlcDir, 'manifest.jsonl'), `${rawLines.join('\n')}\n`, 'utf8');
 
-    const assertions = await importTarget('packages/runner/lib/assertions.mjs');
     const p1Res = assertions.assertPhase('p1', {
       dir: '.adlc',
       cwd: repo.dir,
@@ -684,13 +805,6 @@ describe('Tier 1 — F09–F12: Gate Manifest, Rails-Guard, Prosecute & Runner',
       parallaxRejected,
       true,
       `runner P1 architectural assertion must specifically reject the failing parallax gate (got ${JSON.stringify(p1Res)})`,
-    );
-
-    const p6Reqs = assertions.requirementsForPhase('p6');
-    const reqList = Array.isArray(p6Reqs) ? p6Reqs : (p6Reqs?.gates ?? p6Reqs?.required ?? []);
-    assert.ok(
-      JSON.stringify(reqList).includes('p6-acceptance-packet'),
-      `runner P6 contract must require p6-acceptance-packet (got ${JSON.stringify(p6Reqs)})`,
     );
   });
 });

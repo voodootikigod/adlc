@@ -10,21 +10,26 @@ function formatError(err) {
   if (cause && typeof cause === 'object') {
     const code = cause.code ? `[${cause.code}] ` : '';
     const msg = cause.message || String(cause);
-    return `${code}${msg}`;
+    return err.failureType === 'hookFailed' && err.message
+      ? `${err.message}: ${code}${msg}`
+      : `${code}${msg}`;
+  }
+  if (typeof cause === 'string' && cause.length > 0 && cause !== err.message) {
+    return err.message ? `${err.message}: ${cause}` : cause;
   }
   const code = err.code ? `[${err.code}] ` : '';
   return `${code}${err.message || String(err)}`;
 }
 
-function isTopLevelFileCrash(data) {
+function isTopLevelFileEvent(data) {
   if (!data || data.nesting !== 0) return false;
   if (data.details?.type === 'suite') return false;
   const name = String(data.name ?? '');
   const file = String(data.file ?? '');
-  if (!file) return false;
-  // When a test file crashes at top-level load (SyntaxError / unhandled top-level throw),
-  // node:test emits a nesting=0 test:fail whose name matches the file path/basename.
-  return name === file || file.endsWith(name) || name.endsWith('.test.mjs');
+  if (!file || !name) return false;
+  // Match exact file path or path-separator-bounded relative/basename only,
+  // never matching an arbitrary top-level it("...foo.test.mjs") title.
+  return name === file || file.endsWith(`/${name}`) || file.endsWith(`\\${name}`);
 }
 
 export default async function* jsonReporter(source) {
@@ -43,6 +48,7 @@ export default async function* jsonReporter(source) {
     if (event.type === 'test:pass') {
       const data = event.data ?? {};
       if (data.details?.type === 'suite') continue;
+      if (isTopLevelFileEvent(data)) continue; // Ignore empty-file pass sentinel
       const relFile = data.file ? relative(baseDir, data.file).replaceAll('\\', '/') : '';
       const isSkipped = data.skip !== undefined || data.todo !== undefined;
       if (isSkipped) {
@@ -58,14 +64,19 @@ export default async function* jsonReporter(source) {
       });
     } else if (event.type === 'test:fail') {
       const data = event.data ?? {};
-      if (data.details?.type === 'suite') continue;
+      const failureType = data.details?.error?.failureType ?? null;
+      const isSuite = data.details?.type === 'suite';
+      // Only suppress redundant parent-suite wrapper when a child subtest already failed.
+      // Suite hook crashes (hookFailed), synchronous describe() throws (testCodeFailure),
+      // or timeouts MUST be recorded as operational errors so they never exit 0.
+      if (isSuite && failureType === 'subtestsFailed') continue;
+
       const relFile = data.file ? relative(baseDir, data.file).replaceAll('\\', '/') : '';
       const errMsg = formatError(data.details?.error);
-      const failureType = data.details?.error?.failureType ?? null;
       if (failureType === 'cancelledByParent' || failureType === 'testTimeoutFailure') {
         cancelled += 1;
       }
-      if (isTopLevelFileCrash(data)) {
+      if (isTopLevelFileEvent(data) || isSuite) {
         operationalErrors.push({
           file: relFile,
           name: data.name ?? '',

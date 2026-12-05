@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SCRUBBED_ENV_KEYS } from './lib/proc.mjs';
+import { scrubEnv } from './lib/proc.mjs';
 
 const SUITE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
 const REPORTER_PATH = join(SUITE_ROOT, 'lib', 'json-reporter.mjs');
@@ -45,9 +45,13 @@ function parseCliArgs(argv) {
       opts.json = true;
     } else if (arg === '--target') {
       if (i + 1 >= argv.length) return { error: 'Missing value for --target' };
-      opts.target = argv[++i];
+      const val = argv[++i];
+      if (!val || !val.trim()) return { error: 'Empty value for --target' };
+      opts.target = val;
     } else if (arg.startsWith('--target=')) {
-      opts.target = arg.slice('--target='.length);
+      const val = arg.slice('--target='.length);
+      if (!val || !val.trim()) return { error: 'Empty value for --target' };
+      opts.target = val;
     } else if (arg === '--tier') {
       if (i + 1 >= argv.length) return { error: 'Missing value for --tier' };
       opts.tier = argv[++i];
@@ -106,18 +110,16 @@ function discoverTierFiles(tierNum) {
 }
 
 function buildChildEnv(resolvedTarget, isolatedTmpDir) {
-  const env = { ...process.env };
-  for (const key of SCRUBBED_ENV_KEYS) {
-    delete env[key];
-  }
-  env.ADLC_E2E_TARGET = resolvedTarget;
-  env.ADLC_E2E_SUITE_ROOT = SUITE_ROOT;
-  env.TMPDIR = isolatedTmpDir;
-  env.TMP = isolatedTmpDir;
-  env.TEMP = isolatedTmpDir;
   const targetBin = join(resolvedTarget, 'node_modules', '.bin');
-  env.PATH = env.PATH ? `${targetBin}:${env.PATH}` : targetBin;
-  return env;
+  const nextPath = process.env.PATH ? `${targetBin}:${process.env.PATH}` : targetBin;
+  return scrubEnv(process.env, {
+    ADLC_E2E_TARGET: resolvedTarget,
+    ADLC_E2E_SUITE_ROOT: SUITE_ROOT,
+    TMPDIR: isolatedTmpDir,
+    TMP: isolatedTmpDir,
+    TEMP: isolatedTmpDir,
+    PATH: nextPath,
+  });
 }
 
 function main() {
@@ -131,7 +133,17 @@ function main() {
     process.exit(0);
   }
 
-  const rawTarget = opts.target ?? process.env.ADLC_E2E_TARGET ?? process.cwd();
+  let rawTarget = opts.target;
+  if (rawTarget === null) {
+    if (Object.hasOwn(process.env, 'ADLC_E2E_TARGET')) {
+      if (!String(process.env.ADLC_E2E_TARGET ?? '').trim()) {
+        emitOperationalError('Empty value for ADLC_E2E_TARGET', { json: opts.json, target: null, tier: opts.tier });
+      }
+      rawTarget = process.env.ADLC_E2E_TARGET;
+    } else {
+      rawTarget = process.cwd();
+    }
+  }
   const absTarget = resolve(rawTarget);
   if (!existsSync(absTarget)) {
     emitOperationalError(`Target directory does not exist: ${absTarget}`, { json: opts.json, target: absTarget, tier: opts.tier });
@@ -209,7 +221,7 @@ function main() {
       );
 
       const res = spawnSync(process.execPath, nodeArgs, {
-        cwd: SUITE_ROOT,
+        cwd: isolatedTmp,
         env: runEnv,
         encoding: 'utf8',
         timeout: 180_000,
@@ -241,16 +253,29 @@ function main() {
         continue;
       }
 
+      let tierOperational = false;
       if (Array.isArray(report.operationalErrors) && report.operationalErrors.length > 0) {
-        operationalError = true;
+        tierOperational = true;
         for (const oe of report.operationalErrors) {
           operationalMessages.push(`tier ${tier} (${oe.file}): ${oe.error}`);
         }
       }
-      if (report.total === 0) {
-        operationalError = true;
-        operationalMessages.push(`tier ${tier}: 0 tests executed`);
+      if (res.signal !== null) {
+        tierOperational = true;
+        operationalMessages.push(`tier ${tier}: test runner terminated by signal ${res.signal}`);
+      } else if (res.status !== 0 && !tierOperational && report.failed === 0 && (report.cancelled ?? 0) === 0) {
+        tierOperational = true;
+        const detail = res.stderr.trim() ? `: ${res.stderr.trim()}` : '';
+        operationalMessages.push(`tier ${tier}: node --test exited ${res.status} with 0 recorded failures${detail}`);
       }
+      if (report.total === 0) {
+        tierOperational = true;
+        operationalMessages.push(`tier ${tier}: 0 tests executed`);
+      } else if (report.passed === 0 && report.failed === 0 && (report.cancelled ?? 0) === 0) {
+        tierOperational = true;
+        operationalMessages.push(`tier ${tier}: 0 tests executed (${report.skipped} skipped/todo, 0 passed, 0 failed)`);
+      }
+      if (tierOperational) operationalError = true;
 
       total += report.total;
       passed += report.passed;
@@ -264,6 +289,7 @@ function main() {
         failed: report.failed,
         skipped: report.skipped,
         durationMs: report.durationMs,
+        ...(tierOperational ? { operationalError: true } : {}),
       };
 
       for (const f of report.failures ?? []) {
@@ -294,7 +320,8 @@ function main() {
     durationMs,
     tiers: tiersSummary,
     failures: allFailures,
-    ...(operationalError ? { operationalError: true, operationalMessages } : {}),
+    operationalError,
+    ...(operationalError ? { operationalMessages } : {}),
   };
 
   if (opts.json) {
@@ -319,7 +346,7 @@ function main() {
     }
   }
 
-  if (operationalError || total === 0) {
+  if (operationalError || total === 0 || (passed === 0 && failed === 0 && cancelled === 0)) {
     process.exit(1);
   }
   if (failed > 0 || cancelled > 0) {
