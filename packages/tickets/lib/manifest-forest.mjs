@@ -195,18 +195,8 @@ export function verifyManifestForest(
     }
   }
 
-  const compactionCheck = verifyCompactionSegments({
-    segmentRawByName,
-    key,
-    publicKey: effectivePublicKey,
-  });
-  if (!compactionCheck.ok) {
-    return forestFail(compactionCheck.message, totalCount, segmentNames.length, {
-      seq: compactionCheck.seq, lineNo: compactionCheck.lineNo, reason: compactionCheck.reason, segment: compactionCheck.segment,
-    });
-  }
-
   let ed25519Cutover = null;
+  let attestedSegments = null;
   if (hasEd25519Verifier) {
     const binding = verifyEd25519EpochBindings({
       dir, rootRaw, rootResult, segmentRawByName, segmentResults,
@@ -218,6 +208,7 @@ export function verifyManifestForest(
       });
     }
     ed25519Cutover = binding.ed25519Cutover;
+    attestedSegments = binding.attestedSegments;
 
     const edEra = checkForestEd25519Era({
       segmentNames, anchorBySegment,
@@ -237,6 +228,22 @@ export function verifyManifestForest(
         seq: null, lineNo: null, reason: 'no valid ed25519 signatures', segment: 'root',
       });
     }
+  }
+
+  const compactionCheck = verifyCompactionSegments({
+    dir,
+    segmentRawByName,
+    segmentResults,
+    key,
+    publicKey: effectivePublicKey,
+    hasEd25519Verifier,
+    forestSawEd25519,
+    attestedSegments,
+  });
+  if (!compactionCheck.ok) {
+    return forestFail(compactionCheck.message, totalCount, segmentNames.length, {
+      seq: compactionCheck.seq, lineNo: compactionCheck.lineNo, reason: compactionCheck.reason, segment: compactionCheck.segment,
+    });
   }
 
   const signed = hasHmacKey ? allSigned : (hasEd25519Verifier && requireSignatures && forestSawEd25519);

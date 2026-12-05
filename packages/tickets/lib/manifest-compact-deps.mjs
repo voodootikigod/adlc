@@ -4,6 +4,7 @@
 import { conflict, invalid } from './errors.mjs';
 import {
   compactedMatchesPinned,
+  compactedMatchesRetained,
   parseAndValidateCompactionSegment,
   parseRawManifestEntries,
 } from './manifest-compaction-verify.mjs';
@@ -20,51 +21,97 @@ export function compareByUlid(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function addAbsentPin(pinnedByHolder, holder, segment, pin) {
+  let list = pinnedByHolder.get(holder);
+  if (!list) {
+    list = [];
+    pinnedByHolder.set(holder, list);
+  }
+  list.push({ segment, pin });
+}
+
+function addPresentPin(presentPinnedByHolder, holder, segment) {
+  let set = presentPinnedByHolder.get(holder);
+  if (!set) {
+    set = new Set();
+    presentPinnedByHolder.set(holder, set);
+  }
+  set.add(segment);
+}
+
 export function collectCheckpointRetirementDeps({ rootRaw, segmentRawByName, allSegments, key, publicKey }) {
   const pinnedByHolder = new Map();
   const presentPinnedByHolder = new Map();
   const proofsBySegment = new Map();
   const hasEd25519Verifier = publicKey !== null || isEd25519PrivateKey(key);
-  if (!hasEd25519Verifier) return { pinnedByHolder, presentPinnedByHolder, proofsBySegment };
-
   const allSegmentsSet = new Set(allSegments);
-  const cpExtract = extractValidEpochCheckpoints({ rootRaw, segmentRawByName, key, publicKey });
-  if (cpExtract.ok) {
-    for (const cp of cpExtract.checkpoints) {
-      for (const [pinnedSeg, pinnedInfo] of Object.entries(cp.data.segments)) {
-        const targetMap = allSegmentsSet.has(pinnedSeg) ? presentPinnedByHolder : pinnedByHolder;
-        let holderPins = targetMap.get(cp.segment);
-        if (!holderPins) {
-          holderPins = new Map();
-          targetMap.set(cp.segment, holderPins);
+
+  if (hasEd25519Verifier) {
+    const cpExtract = extractValidEpochCheckpoints({ rootRaw, segmentRawByName, key, publicKey });
+    if (cpExtract.ok) {
+      for (const cp of cpExtract.checkpoints) {
+        if (cp.source !== 'epoch-checkpoint') continue;
+        for (const [pinnedSeg, pinnedInfo] of Object.entries(cp.data.segments)) {
+          if (allSegmentsSet.has(pinnedSeg)) {
+            addPresentPin(presentPinnedByHolder, cp.segment, pinnedSeg);
+          } else {
+            addAbsentPin(pinnedByHolder, cp.segment, pinnedSeg, {
+              kind: 'epoch',
+              sha256: pinnedInfo.sha256,
+              lines: pinnedInfo.lines,
+            });
+          }
         }
-        holderPins.set(pinnedSeg, pinnedInfo);
       }
     }
   }
 
   for (const [segName, raw] of segmentRawByName.entries()) {
     const entries = parseRawManifestEntries(raw);
-    const parsed = parseAndValidateCompactionSegment(segName, entries, { key, publicKey, requireEd25519: true });
+    const parsed = parseAndValidateCompactionSegment(segName, entries, { key, publicKey, requireEd25519: false });
     if (!parsed.ok || !parsed.isCompaction) continue;
+
     const segProofs = new Map();
     for (const rec of parsed.compactedRecords) {
       segProofs.set(rec.segment, {
+        holder: segName,
         sha256: rec.sha256,
         lines: rec.entries,
         preEd25519Sha256: rec.preEd25519Sha256 ?? null,
         preEd25519Lines: rec.preEd25519Lines ?? null,
+        isEd25519: parsed.isVerifiedEd25519,
       });
     }
     proofsBySegment.set(segName, segProofs);
+
+    for (const rec of parsed.retainedRecords) {
+      if (allSegmentsSet.has(rec.segment)) {
+        addPresentPin(presentPinnedByHolder, segName, rec.segment);
+      } else {
+        addAbsentPin(pinnedByHolder, segName, rec.segment, {
+          kind: 'retained',
+          entries: rec.entries,
+          sha256: rec.sha256,
+          preEd25519Lines: Number.isInteger(rec.preEd25519Lines) && rec.preEd25519Lines >= 1 ? rec.preEd25519Lines : null,
+          preEd25519Sha256: rec.preEd25519Sha256 ?? null,
+          holderIsEd25519: parsed.isVerifiedEd25519,
+        });
+      }
+    }
   }
   return { pinnedByHolder, presentPinnedByHolder, proofsBySegment };
 }
 
-function findProvingSegments(pinnedSeg, pinnedInfo, candidatePool, proofsBySegment) {
+function proverMatchesPin(prover, pin) {
+  if (!prover || !pin) return false;
+  if (pin.kind === 'epoch') return prover.isEd25519 && compactedMatchesPinned(prover, pin);
+  return compactedMatchesRetained(prover, pin, { holderIsEd25519: pin.holderIsEd25519 });
+}
+
+function findProvingSegments(pinnedSeg, pin, candidatePool, proofsBySegment) {
   const out = [];
   for (const cand of candidatePool) {
-    if (compactedMatchesPinned(proofsBySegment.get(cand)?.get(pinnedSeg), pinnedInfo)) {
+    if (proverMatchesPin(proofsBySegment.get(cand)?.get(pinnedSeg), pin)) {
       out.push(cand);
     }
   }
@@ -111,11 +158,11 @@ export function selectCompactionPartitions(
       }
     }
     for (const holder of ['root', ...retainedSet]) {
-      const pinnedMap = pinnedByHolder.get(holder);
-      if (!pinnedMap) continue;
-      for (const [pinnedSeg, pinnedInfo] of pinnedMap.entries()) {
-        if (findProvingSegments(pinnedSeg, pinnedInfo, retainedSet, proofsBySegment).length > 0) continue;
-        const removedProvers = findProvingSegments(pinnedSeg, pinnedInfo, targetSet, proofsBySegment);
+      const pins = pinnedByHolder.get(holder);
+      if (!pins) continue;
+      for (const { segment: pinnedSeg, pin } of pins) {
+        if (findProvingSegments(pinnedSeg, pin, retainedSet, proofsBySegment).length > 0) continue;
+        const removedProvers = findProvingSegments(pinnedSeg, pin, targetSet, proofsBySegment);
         const culpable = removedProvers[0] ?? [...targetSet][0];
         throw conflict(
           'CHECKPOINT_DEPENDENCY',
@@ -136,11 +183,11 @@ export function selectCompactionPartitions(
 
   const queue = [...retainedSet];
   const protectPinnedForHolder = (holder) => {
-    const pinnedMap = pinnedByHolder.get(holder);
-    if (!pinnedMap) return;
-    for (const [pinnedSeg, pinnedInfo] of pinnedMap.entries()) {
-      if (findProvingSegments(pinnedSeg, pinnedInfo, retainedSet, proofsBySegment).length > 0) continue;
-      const provers = findProvingSegments(pinnedSeg, pinnedInfo, allSegments, proofsBySegment).sort(compareByUlid);
+    const pins = pinnedByHolder.get(holder);
+    if (!pins) return;
+    for (const { segment: pinnedSeg, pin } of pins) {
+      if (findProvingSegments(pinnedSeg, pin, retainedSet, proofsBySegment).length > 0) continue;
+      const provers = findProvingSegments(pinnedSeg, pin, allSegments, proofsBySegment).sort(compareByUlid);
       const chosen = provers.at(-1);
       if (chosen && !retainedSet.has(chosen)) {
         addRetained(chosen, 'checkpoint-dependency');
@@ -203,30 +250,31 @@ export function computePruneOrder(eligible, segInfoMap, retainedSet, checkpointD
     }
   }
 
-  // 2. Checkpoint retirement constraints: holders before provers of already-absent
-  //    segments, and on-disk pinned pre-Ed25519 segments before holders attesting them.
+  // 2. Hard checkpoint retirement constraints: holders strictly before provers
+  //    of already-absent segments (epoch checkpoints & compaction retained records).
   for (const seg of eligible) {
-    const pinnedMap = pinnedByHolder.get(seg);
-    if (pinnedMap) {
-      for (const [pinnedSeg, pinnedInfo] of pinnedMap.entries()) {
-        if (findProvingSegments(pinnedSeg, pinnedInfo, retainedSet, proofsBySegment).length > 0) continue;
-        for (const prover of findProvingSegments(pinnedSeg, pinnedInfo, eligible, proofsBySegment)) {
-          addEdge(seg, prover);
-        }
+    const pins = pinnedByHolder.get(seg);
+    if (!pins) continue;
+    for (const { segment: pinnedSeg, pin } of pins) {
+      if (findProvingSegments(pinnedSeg, pin, retainedSet, proofsBySegment).length > 0) continue;
+      for (const prover of findProvingSegments(pinnedSeg, pin, eligible, proofsBySegment)) {
+        addEdge(seg, prover);
       }
     }
+  }
+
+  // 3. On-disk pinned retained & unpruned compacted targets before their holders.
+  for (const seg of eligible) {
     const presentPinned = presentPinnedByHolder.get(seg);
     if (presentPinned) {
-      for (const pinnedSeg of presentPinned.keys()) {
+      for (const pinnedSeg of presentPinned) {
         addEdge(pinnedSeg, seg);
       }
     }
     const segProofs = proofsBySegment.get(seg);
     if (segProofs) {
       for (const provedSeg of segProofs.keys()) {
-        if (segInfoMap.get(provedSeg)?.preEd25519Lines > 0) {
-          addEdge(provedSeg, seg);
-        }
+        addEdge(provedSeg, seg);
       }
     }
   }

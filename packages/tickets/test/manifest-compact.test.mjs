@@ -1151,4 +1151,427 @@ test('F08 Iter 3: readCompactedSegments & verifyManifestForest reject rogue batc
   }
 });
 
+test('F08 Iter 4: Repros A-D — retainedSegmentDigests truncation, tampering & deletion fail closed while post-compaction appends pass', (t) => {
+  const kp = generateEd25519KeyPair();
+  const hmacKey = 'iter4-retained-hmac';
 
+  // Repro A: Retained mixed segment (1 HMAC pass + 1 Ed25519 needs-attention)
+  {
+    const root = tmp(t, 'f08-iter4-repro-a-');
+    const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+    const h1 = `h1-${generateSegmentUlid(1_700_000_200_000)}.jsonl`;
+    const h2 = `h2-${generateSegmentUlid(1_700_000_201_000)}.jsonl`;
+    const m1 = `m1-${generateSegmentUlid(1_700_000_202_000)}.jsonl`;
+    writeJsonl(segmentPath(dir, h1), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor, gate: 'build' })]);
+    writeJsonl(segmentPath(dir, h2), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor, gate: 'test' })]);
+    const l1 = makeSignedEntry(1, null, hmacKey, {
+      anchor: rootAnchor,
+      gate: 'cross-model-review',
+      data: { verdict: 'pass', provider: 'openai', revision: 'rev1' },
+    });
+    const [l1Line] = writeJsonl(segmentPath(dir, m1), [l1]);
+
+    const cp = writeEd25519EpochCheckpoint(dir, { key: kp.privateKey, now: () => 1_700_000_202_500 });
+    const l2 = makeSignedEntry(2, l1Line, kp.privateKey, {
+      gate: 'cross-model-review',
+      data: { verdict: 'needs-attention', provider: 'openai', revision: 'rev1' },
+    });
+    const [, l2Line] = writeJsonl(segmentPath(dir, m1), [l1, l2]);
+
+    const comp1 = compactManifestSegments(dir, {
+      key: kp.privateKey,
+      dryRun: false,
+      segments: [h1, h2, cp.segment],
+      now: () => 1_700_000_203_000,
+    });
+    assert.equal(comp1.applied, true);
+    assert.equal(verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true }).valid, true);
+
+    // Attack 1 (Repro A): truncate Ed25519 revocation line 2 -> FAIL CLOSED
+    writeFileSync(segmentPath(dir, m1), `${l1Line}\n`);
+    const vTrunc = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vTrunc.valid, false, 'Repro A: truncating retained mixed segment Ed25519 tail must fail');
+    assert.equal(vTrunc.break.segment, m1);
+    assert.equal(vTrunc.break.reason, 'compaction retained segment mismatch');
+
+    // Attack 2: replace line 2 with a different valid Ed25519 entry (same line count) -> FAIL CLOSED
+    const l2Alt = makeSignedEntry(2, l1Line, kp.privateKey, {
+      gate: 'cross-model-review',
+      data: { verdict: 'pass', provider: 'openai', revision: 'rev1' },
+    });
+    writeJsonl(segmentPath(dir, m1), [l1, l2Alt]);
+    const vSwap = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vSwap.valid, false, 'replacing line 2 of retained mixed segment must fail digest check');
+    assert.equal(vSwap.break.segment, m1);
+    assert.equal(vSwap.break.reason, 'compaction retained segment mismatch');
+
+    // Positive append-safe check: restore [l1, l2] + append valid Ed25519 l3 -> PASSES!
+    const l3 = makeSignedEntry(3, l2Line, kp.privateKey, { gate: 'p4-build', data: { ok: true } });
+    writeJsonl(segmentPath(dir, m1), [l1, l2, l3]);
+    const vAppended = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vAppended.valid, true, `append-safe mixed segment must verify: ${vAppended.message}`);
+    assert.equal(vAppended.signed, true);
+
+    // Rolling compaction of appended m1 into comp2 (while comp1 stays retained) -> PASSES!
+    const comp2 = compactManifestSegments(dir, {
+      key: kp.privateKey,
+      dryRun: false,
+      segments: [m1],
+      now: () => 1_700_000_204_000,
+    });
+    assert.equal(comp2.applied, true);
+    const vRolled = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vRolled.valid, true, vRolled.message);
+    assert.equal(vRolled.signed, true);
+  }
+
+  // Repro B: Retained pure-Ed25519 segment truncation, tamper & append-safe check
+  {
+    const root = tmp(t, 'f08-iter4-repro-b-');
+    const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+    const h1 = `h1-${generateSegmentUlid(1_700_000_210_000)}.jsonl`;
+    const h2 = `h2-${generateSegmentUlid(1_700_000_211_000)}.jsonl`;
+    writeJsonl(segmentPath(dir, h1), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor, gate: 'build' })]);
+    writeJsonl(segmentPath(dir, h2), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor, gate: 'test' })]);
+    writeEd25519EpochCheckpoint(dir, { key: kp.privateKey, now: () => 1_700_000_212_000 });
+
+    const ed1 = `ed1-${generateSegmentUlid(1_700_000_212_500)}.jsonl`;
+    const l1 = makeSignedEntry(1, null, kp.privateKey, {
+      anchor: rootAnchor,
+      gate: 'cross-model-review',
+      data: { verdict: 'pass', provider: 'openai', revision: 'rev1' },
+    });
+    const l1Line = JSON.stringify(l1);
+    const l2 = makeSignedEntry(2, l1Line, kp.privateKey, {
+      gate: 'cross-model-review',
+      data: { verdict: 'needs-attention', provider: 'openai', revision: 'rev1' },
+    });
+    const [, l2Line] = writeJsonl(segmentPath(dir, ed1), [l1, l2]);
+
+    const comp = compactManifestSegments(dir, { key: kp.privateKey, dryRun: false, keepRecent: 1, now: () => 1_700_000_213_000 });
+    assert.equal(comp.applied, true);
+    assert.deepEqual(comp.retainedSegments, [ed1]);
+
+    // Attack (Repro B): truncate pure-Ed25519 retained segment -> FAIL CLOSED
+    writeFileSync(segmentPath(dir, ed1), `${l1Line}\n`);
+    const vTrunc = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vTrunc.valid, false, 'Repro B: truncating retained pure-Ed25519 segment must fail');
+    assert.equal(vTrunc.break.segment, ed1);
+    assert.equal(vTrunc.break.reason, 'compaction retained segment mismatch');
+
+    // Attack: 1-byte trailing newline tamper -> FAIL CLOSED
+    writeFileSync(segmentPath(dir, ed1), `${l1Line}\n${l2Line}\n\n`);
+    const vWs = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vWs.valid, false, 'whitespace tamper on retained pure-Ed25519 segment must fail');
+    assert.equal(vWs.break.reason, 'compaction retained segment mismatch');
+
+    // Positive append-safe check: restore + append valid Ed25519 line 3 -> PASSES!
+    const l3 = makeSignedEntry(3, l2Line, kp.privateKey, { gate: 'p4-build', data: { ok: true } });
+    writeJsonl(segmentPath(dir, ed1), [l1, l2, l3]);
+    const vAppended = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vAppended.valid, true, `append-safe pure-Ed25519 segment must verify: ${vAppended.message}`);
+    assert.equal(vAppended.signed, true);
+  }
+
+  // Repro C: Retained pure-Ed25519 segment wholesale deletion -> FAIL CLOSED
+  {
+    const root = tmp(t, 'f08-iter4-repro-c-');
+    const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: kp.publicKey, rootKey: hmacKey });
+    const h1 = `h1-${generateSegmentUlid(1_700_000_220_000)}.jsonl`;
+    const h2 = `h2-${generateSegmentUlid(1_700_000_221_000)}.jsonl`;
+    writeJsonl(segmentPath(dir, h1), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor, gate: 'build' })]);
+    writeJsonl(segmentPath(dir, h2), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor, gate: 'test' })]);
+    writeEd25519EpochCheckpoint(dir, { key: kp.privateKey, now: () => 1_700_000_222_000 });
+
+    const ed1 = `ed1-${generateSegmentUlid(1_700_000_222_500)}.jsonl`;
+    writeJsonl(segmentPath(dir, ed1), [
+      makeSignedEntry(1, null, kp.privateKey, {
+        anchor: rootAnchor,
+        gate: 'cross-model-review',
+        data: { verdict: 'needs-attention', provider: 'openai', revision: 'rev1' },
+      }),
+    ]);
+    const comp = compactManifestSegments(dir, { key: kp.privateKey, dryRun: false, keepRecent: 1, now: () => 1_700_000_223_000 });
+    assert.equal(comp.applied, true);
+
+    unlinkSync(segmentPath(dir, ed1));
+    const vDel = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vDel.valid, false, 'Repro C: deleting retained pure-Ed25519 segment must fail');
+    assert.equal(vDel.break.segment, ed1);
+    assert.equal(vDel.break.reason, 'compaction missing retained segment');
+  }
+
+  // Repro D: Retained HMAC-v2 segment truncation, deletion, append-safety, rolling compaction & Ed25519 cutover
+  {
+    const root = tmp(t, 'f08-iter4-repro-d-');
+    const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: null, rootKey: hmacKey });
+    const h1 = `h1-${generateSegmentUlid(1_700_000_230_000)}.jsonl`;
+    const h2 = `h2-${generateSegmentUlid(1_700_000_231_000)}.jsonl`;
+    const s1 = `s1-${generateSegmentUlid(1_700_000_232_000)}.jsonl`;
+    writeJsonl(segmentPath(dir, h1), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor, gate: 'build' })]);
+    writeJsonl(segmentPath(dir, h2), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor, gate: 'test' })]);
+    const l1 = makeSignedEntry(1, null, hmacKey, {
+      anchor: rootAnchor,
+      gate: 'cross-model-review',
+      data: { verdict: 'pass', provider: 'openai', revision: 'rev1' },
+    });
+    const l1Line = JSON.stringify(l1);
+    const l2 = makeSignedEntry(2, l1Line, hmacKey, {
+      gate: 'cross-model-review',
+      data: { verdict: 'needs-attention', provider: 'openai', revision: 'rev1' },
+    });
+    const [, l2Line] = writeJsonl(segmentPath(dir, s1), [l1, l2]);
+
+    const comp1 = compactManifestSegments(dir, { key: hmacKey, dryRun: false, keepRecent: 1, now: () => 1_700_000_233_000 });
+    assert.equal(comp1.applied, true);
+
+    // Attack 1 (Repro D): truncate retained HMAC segment -> FAIL CLOSED
+    writeFileSync(segmentPath(dir, s1), `${l1Line}\n`);
+    const vTrunc = verifyManifestForest(dir, { key: hmacKey, publicKey: null, requireSignatures: true });
+    assert.equal(vTrunc.valid, false, 'Repro D: truncating retained HMAC segment must fail');
+    assert.equal(vTrunc.break.segment, s1);
+    assert.equal(vTrunc.break.reason, 'compaction retained segment mismatch');
+
+    // Attack 2: wholesale deletion of retained HMAC segment -> FAIL CLOSED
+    unlinkSync(segmentPath(dir, s1));
+    const vDel = verifyManifestForest(dir, { key: hmacKey, publicKey: null, requireSignatures: true });
+    assert.equal(vDel.valid, false, 'deleting retained HMAC segment must fail');
+    assert.equal(vDel.break.segment, s1);
+    assert.equal(vDel.break.reason, 'compaction missing retained segment');
+
+    // Positive append-safe check: restore + append HMAC line 3 -> PASSES!
+    const l3 = makeSignedEntry(3, l2Line, hmacKey, { gate: 'p4-build', data: { ok: true } });
+    writeJsonl(segmentPath(dir, s1), [l1, l2, l3]);
+    const vAppended = verifyManifestForest(dir, { key: hmacKey, publicKey: null, requireSignatures: true });
+    assert.equal(vAppended.valid, true, `append-safe HMAC segment must verify: ${vAppended.message}`);
+    assert.equal(vAppended.signed, true);
+
+    // Rolling HMAC compaction of appended s1 while comp1 stays retained -> PASSES!
+    const comp2 = compactManifestSegments(dir, { key: hmacKey, dryRun: false, segments: [s1], now: () => 1_700_000_234_000 });
+    assert.equal(comp2.applied, true);
+    const vRolled = verifyManifestForest(dir, { key: hmacKey, publicKey: null, requireSignatures: true });
+    assert.equal(vRolled.valid, true, vRolled.message);
+    assert.equal(vRolled.signed, true);
+
+    // Subsequent Ed25519 epoch cutover over historical rolling-HMAC-compacted forest -> PASSES!
+    writeFileSync(join(dir, ADMIN_PUB_FILENAME), kp.publicKey);
+    const cp = writeEd25519EpochCheckpoint(dir, { key: kp.privateKey, now: () => 1_700_000_235_000 });
+    assert.equal(cp.verified.valid, true);
+    const vPostCutover = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vPostCutover.valid, true, vPostCutover.message);
+    assert.equal(vPostCutover.signed, true);
+  }
+
+  // Keyless mode retained truncation, deletion & append-safety + HMAC crash-window compacted tamper defense
+  {
+    const rootK = tmp(t, 'f08-iter4-keyless-');
+    const { dir: dirK, rootAnchor: anchorK } = makeForest(rootK, { auth: 'keyless', publicKey: null, rootKey: null });
+    const k1 = `k1-${generateSegmentUlid(1_700_000_240_000)}.jsonl`;
+    const k2 = `k2-${generateSegmentUlid(1_700_000_241_000)}.jsonl`;
+    const k3 = `k3-${generateSegmentUlid(1_700_000_242_000)}.jsonl`;
+    writeJsonl(segmentPath(dirK, k1), [makeSignedEntry(1, null, null, { anchor: anchorK })]);
+    writeJsonl(segmentPath(dirK, k2), [makeSignedEntry(1, null, null, { anchor: anchorK })]);
+    const kl1 = makeSignedEntry(1, null, null, { anchor: anchorK });
+    const kl1Line = JSON.stringify(kl1);
+    const kl2 = makeSignedEntry(2, kl1Line, null, { gate: 'p5-prosecute' });
+    const [, kl2Line] = writeJsonl(segmentPath(dirK, k3), [kl1, kl2]);
+
+    const compK = compactManifestSegments(dirK, { key: null, dryRun: false, keepRecent: 1, now: () => 1_700_000_243_000 });
+    assert.equal(compK.applied, true);
+
+    writeFileSync(segmentPath(dirK, k3), `${kl1Line}\n`);
+    const vKTrunc = verifyManifestForest(dirK, { key: null, publicKey: null, requireSignatures: false });
+    assert.equal(vKTrunc.valid, false);
+    assert.equal(vKTrunc.break.reason, 'compaction retained segment mismatch');
+
+    unlinkSync(segmentPath(dirK, k3));
+    const vKDel = verifyManifestForest(dirK, { key: null, publicKey: null, requireSignatures: false });
+    assert.equal(vKDel.valid, false);
+    assert.equal(vKDel.break.reason, 'compaction missing retained segment');
+
+    const kl3 = makeSignedEntry(3, kl2Line, null, { gate: 'p6-accept' });
+    writeJsonl(segmentPath(dirK, k3), [kl1, kl2, kl3]);
+    assert.equal(verifyManifestForest(dirK, { key: null, publicKey: null, requireSignatures: false }).valid, true);
+
+    // Crash-window tamper on still-on-disk compacted segment in HMAC mode -> FAIL CLOSED
+    const rootCrash = tmp(t, 'f08-iter4-hmac-crash-');
+    const { dir: dirCrash, rootAnchor: anchorCrash } = makeForest(rootCrash, { auth: 'keyed', publicKey: null, rootKey: hmacKey });
+    const c1 = `c1-${generateSegmentUlid(1_700_000_250_000)}.jsonl`;
+    const c2 = `c2-${generateSegmentUlid(1_700_000_251_000)}.jsonl`;
+    const cl1 = makeSignedEntry(1, null, hmacKey, { anchor: anchorCrash });
+    const cl1Line = JSON.stringify(cl1);
+    const cl2 = makeSignedEntry(2, cl1Line, hmacKey, { gate: 'cross-model-review', data: { verdict: 'needs-attention', provider: 'openai', revision: 'r1' } });
+    writeJsonl(segmentPath(dirCrash, c1), [cl1, cl2]);
+    writeJsonl(segmentPath(dirCrash, c2), [makeSignedEntry(1, null, hmacKey, { anchor: anchorCrash })]);
+
+    assert.throws(
+      () => compactManifestSegments(dirCrash, {
+        key: hmacKey,
+        dryRun: false,
+        keepRecent: 0,
+        faultInjector: (step) => { if (step === 'after-checkpoint-write') throw new Error('crash-hmac-write'); },
+      }),
+      /crash-hmac-write/,
+    );
+    assert.equal(verifyManifestForest(dirCrash, { key: hmacKey, publicKey: null, requireSignatures: true }).valid, true);
+    writeFileSync(segmentPath(dirCrash, c1), `${cl1Line}\n`);
+    const vCrashTamper = verifyManifestForest(dirCrash, { key: hmacKey, publicKey: null, requireSignatures: true });
+    assert.equal(vCrashTamper.valid, false, 'truncating unpruned HMAC compacted segment in crash window must fail');
+    assert.equal(vCrashTamper.break.segment, c1);
+    assert.equal(vCrashTamper.break.reason, 'compaction segment mismatch');
+  }
+});
+
+test('F08 Iter 4: rolling compaction & crash-safe prune order protect provers of retained pure-Ed25519, HMAC, and batched segments', (t) => {
+  const kp = generateEd25519KeyPair();
+  const hmacKey = 'iter4-rolling-hmac';
+
+  // 1. Pure-Ed25519 rolling compaction: comp1 retains ed1 -> comp2 compacts ed1
+  {
+    const root = tmp(t, 'f08-iter4-roll-ed-');
+    const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: kp.publicKey, rootKey: kp.privateKey });
+    const s1 = `s1-${generateSegmentUlid(1_700_000_300_000)}.jsonl`;
+    const s2 = `s2-${generateSegmentUlid(1_700_000_301_000)}.jsonl`;
+    const ed1 = `ed1-${generateSegmentUlid(1_700_000_302_000)}.jsonl`;
+    writeJsonl(segmentPath(dir, s1), [makeSignedEntry(1, null, kp.privateKey, { anchor: rootAnchor })]);
+    writeJsonl(segmentPath(dir, s2), [makeSignedEntry(1, null, kp.privateKey, { anchor: rootAnchor })]);
+    writeJsonl(segmentPath(dir, ed1), [makeSignedEntry(1, null, kp.privateKey, { anchor: rootAnchor, gate: 'p5-prosecute' })]);
+
+    // Give comp1 a NEWER ULID than comp2 so we can test auto keepRecent: 1 protecting comp2 too
+    const comp1 = compactManifestSegments(dir, {
+      dryRun: false,
+      key: kp.privateKey,
+      segments: [s1, s2],
+      ulid: generateSegmentUlid(1_700_000_500_000),
+    });
+    assert.deepEqual(comp1.retainedSegments, [ed1]);
+    const comp2 = compactManifestSegments(dir, {
+      dryRun: false,
+      key: kp.privateKey,
+      segments: [ed1],
+      ulid: generateSegmentUlid(1_700_000_400_000),
+    });
+    assert.equal(comp2.applied, true);
+    assert.equal(verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true }).valid, true);
+
+    // Explicit compaction of comp2 while comp1 stays retained -> CHECKPOINT_DEPENDENCY, disk untouched
+    const ed2 = `ed2-${generateSegmentUlid(1_700_000_350_000)}.jsonl`;
+    writeJsonl(segmentPath(dir, ed2), [makeSignedEntry(1, null, kp.privateKey, { anchor: rootAnchor })]);
+    const before = discoverSegments(dir).valid;
+    assert.throws(
+      () => compactManifestSegments(dir, { dryRun: false, key: kp.privateKey, segments: [comp2.targetSegment, ed2] }),
+      (err) => err.code === 'CHECKPOINT_DEPENDENCY',
+    );
+    assert.deepEqual(discoverSegments(dir).valid, before);
+    assert.equal(verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true }).valid, true);
+
+    // Auto keepRecent: 1 retains comp1 (newest ULID) -> MUST auto-protect comp2 via checkpoint-dependency!
+    const autoPlan = planManifestCompaction(dir, { key: kp.privateKey, keepRecent: 1 });
+    assert.ok(autoPlan.skippedSegments.some((s) => s.segment === comp1.targetSegment && s.reason === 'keep-recent'));
+    assert.ok(autoPlan.skippedSegments.some((s) => s.segment === comp2.targetSegment && s.reason === 'checkpoint-dependency'));
+    assert.equal(autoPlan.applied, false);
+
+    // Full compaction of [comp1, comp2, ed2] with mid-prune crash -> comp1 pruned strictly BEFORE comp2!
+    const prunedOrder = [];
+    assert.throws(
+      () => compactManifestSegments(dir, {
+        dryRun: false,
+        key: kp.privateKey,
+        keepRecent: 0,
+        faultInjector: (step, ctx) => {
+          if (step === 'after-prune-one') {
+            prunedOrder.push(ctx.segment);
+            const vMid = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+            assert.equal(vMid.valid, true, `mid-prune verification failed after unlinking ${ctx.segment}: ${vMid.message}`);
+            if (prunedOrder.includes(comp1.targetSegment)) throw new Error('crash-after-comp1');
+          }
+        },
+      }),
+      /crash-after-comp1/,
+    );
+    assert.ok(prunedOrder.includes(comp1.targetSegment));
+    assert.equal(prunedOrder.includes(comp2.targetSegment), false, 'comp2 must NOT be pruned before comp1');
+    assert.equal(existsSync(segmentPath(dir, comp2.targetSegment)), true);
+    const retry = compactManifestSegments(dir, { dryRun: false, key: kp.privateKey, keepRecent: 0 });
+    assert.equal(retry.applied, true);
+    assert.equal(verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true }).valid, true);
+  }
+
+  // 2. HMAC rolling compaction: explicit refusal + crash-safe prune ordering
+  {
+    const root = tmp(t, 'f08-iter4-roll-hmac-');
+    const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: null, rootKey: hmacKey });
+    const h1 = `h1-${generateSegmentUlid(1_700_000_310_000)}.jsonl`;
+    const h2 = `h2-${generateSegmentUlid(1_700_000_311_000)}.jsonl`;
+    const h3 = `h3-${generateSegmentUlid(1_700_000_312_000)}.jsonl`;
+    writeJsonl(segmentPath(dir, h1), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor })]);
+    writeJsonl(segmentPath(dir, h2), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor })]);
+    writeJsonl(segmentPath(dir, h3), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor })]);
+
+    const comp1 = compactManifestSegments(dir, { dryRun: false, key: hmacKey, keepRecent: 1 });
+    const comp2 = compactManifestSegments(dir, { dryRun: false, key: hmacKey, segments: [h3] });
+    const h4 = `h4-${generateSegmentUlid(1_700_000_320_000)}.jsonl`;
+    writeJsonl(segmentPath(dir, h4), [makeSignedEntry(1, null, hmacKey, { anchor: rootAnchor })]);
+
+    assert.throws(
+      () => compactManifestSegments(dir, { dryRun: false, key: hmacKey, segments: [comp2.targetSegment, h4] }),
+      (err) => err.code === 'CHECKPOINT_DEPENDENCY',
+    );
+    assert.equal(verifyManifestForest(dir, { key: hmacKey, publicKey: null, requireSignatures: true }).valid, true);
+
+    const prunedHmac = [];
+    assert.throws(
+      () => compactManifestSegments(dir, {
+        dryRun: false,
+        key: hmacKey,
+        keepRecent: 0,
+        faultInjector: (step, ctx) => {
+          if (step === 'after-prune-one') {
+            prunedHmac.push(ctx.segment);
+            const vMid = verifyManifestForest(dir, { key: hmacKey, publicKey: null, requireSignatures: true });
+            assert.equal(vMid.valid, true, `HMAC mid-prune failed after ${ctx.segment}: ${vMid.message}`);
+            if (prunedHmac.includes(comp1.targetSegment)) throw new Error('crash-hmac-comp1');
+          }
+        },
+      }),
+      /crash-hmac-comp1/,
+    );
+    assert.equal(prunedHmac.includes(comp2.targetSegment), false, 'HMAC comp2 must NOT be pruned before comp1');
+    assert.equal(compactManifestSegments(dir, { dryRun: false, key: hmacKey, keepRecent: 0 }).applied, true);
+    assert.equal(verifyManifestForest(dir, { key: hmacKey, publicKey: null, requireSignatures: true }).valid, true);
+  }
+
+  // 3. Batched retainedSegmentDigests (>50 pure-Ed25519 retained segments): truncation & deletion fail closed
+  {
+    const root = tmp(t, 'f08-iter4-batch-ret-');
+    const { dir, rootAnchor } = makeForest(root, { auth: 'keyed', publicKey: kp.publicKey, rootKey: kp.privateKey });
+    const segs = [];
+    for (let i = 0; i < 58; i += 1) {
+      const seg = `be-${String(i).padStart(3, '0')}-${generateSegmentUlid(1_700_000_000_000 + i * 100)}.jsonl`;
+      const e1 = makeSignedEntry(1, null, kp.privateKey, { anchor: rootAnchor, data: { i } });
+      const e1Line = JSON.stringify(e1);
+      const e2 = makeSignedEntry(2, e1Line, kp.privateKey, { gate: 'cross-model-review', data: { verdict: 'needs-attention', provider: 'openai', revision: `r${i}` } });
+      writeJsonl(segmentPath(dir, seg), [e1, e2]);
+      segs.push({ seg, e1Line, full: readFileSync(segmentPath(dir, seg), 'utf8') });
+    }
+    const res = compactManifestSegments(dir, { dryRun: false, key: kp.privateKey, keepRecent: 55 });
+    assert.equal(res.applied, true);
+    assert.equal(res.checkpoint.data.retainedBatchCount, 2);
+
+    const target = segs[57];
+    writeFileSync(segmentPath(dir, target.seg), `${target.e1Line}\n`);
+    const vTrunc = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vTrunc.valid, false, 'truncating batched retained pure-Ed25519 segment must fail');
+    assert.equal(vTrunc.break.segment, target.seg);
+    assert.equal(vTrunc.break.reason, 'compaction retained segment mismatch');
+
+    unlinkSync(segmentPath(dir, target.seg));
+    const vDel = verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true });
+    assert.equal(vDel.valid, false, 'deleting batched retained pure-Ed25519 segment must fail');
+    assert.equal(vDel.break.segment, target.seg);
+    assert.equal(vDel.break.reason, 'compaction missing retained segment');
+
+    writeFileSync(segmentPath(dir, target.seg), target.full);
+    assert.equal(verifyManifestForest(dir, { key: null, publicKey: kp.publicKey, requireSignatures: true }).valid, true);
+  }
+});

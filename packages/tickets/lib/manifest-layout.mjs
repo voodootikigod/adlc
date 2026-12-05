@@ -3,6 +3,7 @@
 
 import {
   existsSync,
+  fstatSync,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -262,4 +263,41 @@ export function hasManifestCutoverTail(rootRaw) {
   } catch {
     return false;
   }
+}
+
+export function rawPrefixBytesForLineCount(filePath, lineCount) {
+  if (!Number.isInteger(lineCount) || lineCount < 0) return null;
+  if (lineCount === 0) return Buffer.alloc(0);
+  let st;
+  try { st = lstatSync(filePath); } catch { return null; }
+  if (st.isSymbolicLink() || !st.isFile()) return null;
+
+  let fd;
+  try { fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)); } catch { return null; }
+  let buf;
+  try {
+    if (!fstatSync(fd).isFile()) return null;
+    buf = readFileSync(fd);
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+
+  let totalNonEmpty = 0;
+  let nextNonEmptyStart = -1;
+  let start = 0;
+  while (start < buf.length) {
+    const nl = buf.indexOf(0x0a, start);
+    const lineEnd = nl === -1 ? buf.length : nl;
+    const nextStart = nl === -1 ? buf.length : nl + 1;
+    if (buf.subarray(start, lineEnd).toString('utf8').trim() !== '') {
+      totalNonEmpty += 1;
+      if (totalNonEmpty === lineCount + 1) nextNonEmptyStart = start;
+    }
+    start = nextStart;
+  }
+  if (lineCount > totalNonEmpty) return null;
+  if (lineCount === totalNonEmpty) return buf;
+  return nextNonEmptyStart >= 0 ? buf.subarray(0, nextNonEmptyStart) : null;
 }

@@ -5,7 +5,7 @@
 
 import { canonicalJson, sha256 } from './canonical.mjs';
 import { SIG_ALG_ED25519, entrySigValid, isEd25519PrivateKey } from './manifest-crypto.mjs';
-import { SEGMENT_NAME_RE } from './manifest-layout.mjs';
+import { SEGMENT_NAME_RE, rawPrefixBytesForLineCount, segmentPath } from './manifest-layout.mjs';
 
 export const MANIFEST_COMPACTION_GATE = 'manifest-compaction';
 export const MANIFEST_COMPACTION_BATCH_GATE = 'manifest-compaction-batch';
@@ -56,6 +56,27 @@ export function compactedMatchesPinned(comp, pinned) {
   if (!comp || !pinned) return false;
   return (comp.sha256 === pinned.sha256 && comp.lines === pinned.lines)
     || (comp.preEd25519Sha256 === pinned.sha256 && comp.preEd25519Lines === pinned.lines);
+}
+
+export function compactedMatchesRetained(
+  prover,
+  rec,
+  { holderIsEd25519 = false, requireEd25519OrAttested = false, attestedSegments = null } = {},
+) {
+  if (!prover || !rec) return false;
+  if (holderIsEd25519) {
+    if (!prover.isEd25519) return false;
+  } else if (requireEd25519OrAttested) {
+    if (!prover.isEd25519 && !(attestedSegments && attestedSegments.has(prover.holder))) return false;
+  }
+  if (!Number.isInteger(prover.lines) || prover.lines < rec.entries) return false;
+  if (prover.lines === rec.entries && prover.sha256 !== rec.sha256) return false;
+  if (holderIsEd25519 && Number.isInteger(rec.preEd25519Lines) && rec.preEd25519Lines >= 1) {
+    const matchesPre = (prover.preEd25519Lines === rec.preEd25519Lines && prover.preEd25519Sha256 === rec.preEd25519Sha256)
+      || (prover.lines === rec.preEd25519Lines && prover.sha256 === rec.preEd25519Sha256);
+    if (!matchesPre) return false;
+  }
+  return true;
 }
 
 function entryMatchesMode(entry, mode, key, publicKey) {
@@ -302,11 +323,73 @@ export function parseAndValidateCompactionSegment(segName, entries, { key = null
   };
 }
 
-export function verifyCompactionSegments({ segmentRawByName, key = null, publicKey = null }) {
+function matchesOnDiskPrefix(dir, segmentResults, rec) {
+  const segRes = segmentResults.get(rec.segment);
+  if (!segRes || segRes.count < rec.entries) return false;
+  const prefix = rawPrefixBytesForLineCount(segmentPath(dir, rec.segment), rec.entries);
+  return prefix !== null && sha256(prefix) === rec.sha256;
+}
+
+export function verifyCompactionSegments({
+  dir = null,
+  segmentRawByName,
+  segmentResults = null,
+  key = null,
+  publicKey = null,
+  hasEd25519Verifier = publicKey !== null || isEd25519PrivateKey(key),
+  forestSawEd25519 = false,
+  attestedSegments = null,
+}) {
+  const proversBySegment = new Map();
+  const retainedBindings = [];
+  const compactedBindings = [];
+
   for (const [segName, raw] of segmentRawByName.entries()) {
     const entries = parseRawManifestEntries(raw);
     const res = parseAndValidateCompactionSegment(segName, entries, { key, publicKey, requireEd25519: false });
     if (!res.ok) return res;
+    if (!res.isCompaction) continue;
+
+    for (const rec of res.compactedRecords) {
+      const prover = {
+        holder: segName,
+        lines: rec.entries,
+        sha256: rec.sha256,
+        preEd25519Lines: Number.isInteger(rec.preEd25519Lines) && rec.preEd25519Lines >= 1 ? rec.preEd25519Lines : null,
+        preEd25519Sha256: isHex64(rec.preEd25519Sha256) ? rec.preEd25519Sha256 : null,
+        isEd25519: res.isVerifiedEd25519,
+      };
+      const list = proversBySegment.get(rec.segment);
+      if (list) list.push(prover);
+      else proversBySegment.set(rec.segment, [prover]);
+      compactedBindings.push({ holder: segName, rec });
+    }
+    for (const rec of res.retainedRecords) {
+      retainedBindings.push({ holder: segName, holderIsEd25519: res.isVerifiedEd25519, rec });
+    }
   }
+
+  if (dir === null || !segmentResults) return { ok: true };
+
+  const requireEd25519OrAttested = hasEd25519Verifier && forestSawEd25519;
+  for (const { holder, holderIsEd25519, rec } of retainedBindings) {
+    if (segmentResults.has(rec.segment)) {
+      if (!matchesOnDiskPrefix(dir, segmentResults, rec)) {
+        return fail(rec.segment, null, null, 'compaction retained segment mismatch', `manifest.d/${rec.segment}: digest or line count does not match retained record in ${holder}`);
+      }
+    } else {
+      const provers = proversBySegment.get(rec.segment) ?? [];
+      if (!provers.some((p) => compactedMatchesRetained(p, rec, { holderIsEd25519, requireEd25519OrAttested, attestedSegments }))) {
+        return fail(rec.segment, null, null, 'compaction missing retained segment', `manifest.d/${rec.segment}: retained segment referenced by ${holder} is missing without a matching compaction record`);
+      }
+    }
+  }
+
+  for (const { holder, rec } of compactedBindings) {
+    if (segmentResults.has(rec.segment) && !matchesOnDiskPrefix(dir, segmentResults, rec)) {
+      return fail(rec.segment, null, null, 'compaction segment mismatch', `manifest.d/${rec.segment}: digest or line count does not match compaction record in ${holder}`);
+    }
+  }
+
   return { ok: true };
 }
