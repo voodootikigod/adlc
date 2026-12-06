@@ -328,4 +328,4 @@ if (values.record && violations.length === 0) {
 }
 
 // --- exit ---
-process.exit(violations.length > 0 ? 2 : 0);
+process.exitCode = violations.length > 0 ? 2 : 0;

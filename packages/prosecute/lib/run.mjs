@@ -225,11 +225,11 @@ function classifyPass(pass) {
   return { verified, needsHuman, killed, deferred, dry };
 }
 
-function openFindingIgnoringSeverity(openFindings, finding) {
+function openEntryIgnoringSeverity(openFindings, finding) {
   const baseKey = findingIdentity(finding, { includeSeverity: false });
   if (!baseKey) return null;
   for (const open of openFindings.values()) {
-    if (findingIdentity(open, { includeSeverity: false }) === baseKey) return open;
+    if (findingIdentity(open.finding, { includeSeverity: false }) === baseKey) return open;
   }
   return null;
 }
@@ -243,20 +243,43 @@ function extractReproSpec(f) {
   return { cmd, expectFail, timeoutMs };
 }
 
-function reproSpecsFor(finding, openFinding = null) {
+function specDedupKey(spec) {
+  return `${spec.cmd}\u0000${spec.expectFail ? '1' : '0'}\u0000${spec.timeoutMs ?? ''}`;
+}
+
+function appendUniqueSpec(specs, spec) {
+  if (!spec) return specs;
+  const key = specDedupKey(spec);
+  if (specs.some((existing) => specDedupKey(existing) === key)) return specs;
+  return [...specs, spec];
+}
+
+function mergeOpenFinding(openFindings, identity, finding, { preserveFinding = false, extraSpec = null } = {}) {
+  const existing = openFindings.get(identity);
+  let specs = existing ? existing.specs : [];
+  specs = appendUniqueSpec(specs, extractReproSpec(finding));
+  specs = appendUniqueSpec(specs, extraSpec);
+  openFindings.set(identity, {
+    finding: preserveFinding && existing ? existing.finding : finding,
+    specs,
+  });
+}
+
+function cloneOpenFindings(openFindings) {
+  const cloned = new Map();
+  for (const [identity, entry] of openFindings.entries()) {
+    cloned.set(identity, { finding: entry.finding, specs: [...entry.specs] });
+  }
+  return cloned;
+}
+
+function reproSpecsFor(finding, openEntry = null) {
   const claimSpec = extractReproSpec(finding);
   if (finding.verified_status !== 'killed') {
     return claimSpec ? [claimSpec] : [];
   }
-  const openSpec = extractReproSpec(openFinding);
-  if (!openSpec) {
-    return claimSpec ? [claimSpec] : [];
-  }
-  const specs = [openSpec];
-  if (claimSpec && (claimSpec.cmd !== openSpec.cmd || claimSpec.expectFail !== openSpec.expectFail)) {
-    specs.push(claimSpec);
-  }
-  return specs;
+  const baseSpecs = openEntry ? [...openEntry.specs] : [];
+  return appendUniqueSpec(baseSpecs, claimSpec);
 }
 
 function seedOpenFindingsFromManifest(dir, ticket, revision, cwd) {
@@ -275,22 +298,26 @@ function seedOpenFindingsFromManifest(dir, ticket, revision, cwd) {
     const identity = findingIdentity(entry.finding);
     if (!identity) continue;
     if (type === 'p5-finding-verified' || type === 'p5-finding-needs-human') {
-      openFindings.set(identity, entry.finding);
+      mergeOpenFinding(openFindings, identity, entry.finding);
     } else if (type === 'p5-finding-kill-refuted') {
-      if (!openFindings.has(identity)) {
-        openFindings.set(identity, entry.finding);
-      } else if (!extractReproSpec(openFindings.get(identity)) && extractReproSpec(entry.finding)) {
-        openFindings.set(identity, entry.finding);
-      }
+      const existing = openFindings.get(identity);
+      const rv = entry.reproVerification;
+      const hasRvSpec = rv && existing?.specs.some(
+        (s) => s.cmd === rv.cmd && s.expectFail === Boolean(rv.expectFail),
+      );
+      const refutedSpec = !hasRvSpec && rv && typeof rv.cmd === 'string' && rv.cmd.length > 0 && rv.reproduced === true
+        ? { cmd: rv.cmd, expectFail: Boolean(rv.expectFail), timeoutMs: undefined }
+        : null;
+      mergeOpenFinding(openFindings, identity, entry.finding, { preserveFinding: true, extraSpec: refutedSpec });
     } else if (type === 'p5-finding-killed') {
       openFindings.delete(identity);
     } else if (type === 'p5-finding-deferred') {
-      const open = openFindings.get(identity) ?? openFindingIgnoringSeverity(openFindings, entry.finding);
+      const open = openFindings.get(identity) ?? openEntryIgnoringSeverity(openFindings, entry.finding);
       const allowed = open
-        ? canDeferFinding(open.severity, entry.finding.severity)
+        ? canDeferFinding(open.finding.severity, entry.finding.severity)
         : canDeferFinding(entry.finding.severity, entry.finding.severity);
       if (allowed) {
-        if (open) openFindings.delete(findingIdentity(open));
+        if (open) openFindings.delete(findingIdentity(open.finding));
         deferredFindings.set(identity, entry.finding);
       }
     }
@@ -573,14 +600,14 @@ export function runProsecution(input, {
 
   // Pre-append executable repro verification so operational or schema failures
   // never pollute the append-only manifest.
-  const simOpen = new Map(openFindings);
+  const simOpen = cloneOpenFindings(openFindings);
   const reproVerifications = new Map();
   const refutedKills = new Set();
   for (const [passIdx, pass] of input.passes.entries()) {
     const passNo = passIdx + 1;
     for (const [findingIdx, finding] of pass.findings.entries()) {
       const identity = findingIdentity(finding);
-      const matchingOpen = simOpen.get(identity) ?? openFindingIgnoringSeverity(simOpen, finding);
+      const matchingOpen = simOpen.get(identity) ?? openEntryIgnoringSeverity(simOpen, finding);
       const specs = reproSpecsFor(finding, matchingOpen);
       const keyId = `${passIdx}:${findingIdx}`;
       if (requireExecutedRepro && (finding.verified_status === 'verified' || finding.verified_status === 'killed') && specs.length === 0) {
@@ -643,20 +670,18 @@ export function runProsecution(input, {
         reproVerifications.set(keyId, firstRefutingVerification ?? recordedVerification);
       }
       if (finding.verified_status === 'verified' || finding.verified_status === 'needs-human') {
-        simOpen.set(identity, finding);
+        mergeOpenFinding(simOpen, identity, finding);
       } else if (finding.verified_status === 'killed') {
         if (refutedKills.has(keyId)) {
-          if (!matchingOpen) {
-            simOpen.set(identity, finding);
-          } else if (simOpen.has(identity) && !extractReproSpec(simOpen.get(identity)) && extractReproSpec(finding)) {
-            simOpen.set(identity, finding);
+          if (simOpen.has(identity) || !matchingOpen) {
+            mergeOpenFinding(simOpen, identity, finding, { preserveFinding: true });
           }
         } else {
           simOpen.delete(identity);
         }
       } else if (finding.verified_status === 'deferred') {
-        if (!matchingOpen || canDeferFinding(matchingOpen.severity, finding.severity)) {
-          if (matchingOpen) simOpen.delete(findingIdentity(matchingOpen));
+        if (!matchingOpen || canDeferFinding(matchingOpen.finding.severity, finding.severity)) {
+          if (matchingOpen) simOpen.delete(findingIdentity(matchingOpen.finding));
         }
       }
     }
@@ -684,10 +709,10 @@ export function runProsecution(input, {
       const keyId = `${index}:${findingIdx}`;
       const reproVerification = reproVerifications.get(keyId);
       const identity = findingIdentity(finding);
-      const matchingOpen = openFindings.get(identity) ?? openFindingIgnoringSeverity(openFindings, finding);
+      const matchingOpen = openFindings.get(identity) ?? openEntryIgnoringSeverity(openFindings, finding);
       const deferRejected = finding.verified_status === 'deferred'
         && Boolean(matchingOpen)
-        && !canDeferFinding(matchingOpen.severity, finding.severity);
+        && !canDeferFinding(matchingOpen.finding.severity, finding.severity);
       const killRefuted = finding.verified_status === 'killed' && refutedKills.has(keyId);
 
       writeEvidence('p5-finding-raw', {
@@ -710,7 +735,7 @@ export function runProsecution(input, {
           pass: passNo,
           lens: pass.lens,
           finding,
-          openSeverity: matchingOpen.severity,
+          openSeverity: matchingOpen.finding.severity,
           ...binding,
         }, dir, cwd, key);
         continue;
@@ -728,10 +753,8 @@ export function runProsecution(input, {
           reproVerification,
           ...binding,
         }, dir, cwd, key);
-        if (!matchingOpen) {
-          openFindings.set(identity, finding);
-        } else if (openFindings.has(identity) && !extractReproSpec(openFindings.get(identity)) && extractReproSpec(finding)) {
-          openFindings.set(identity, finding);
+        if (openFindings.has(identity) || !matchingOpen) {
+          mergeOpenFinding(openFindings, identity, finding, { preserveFinding: true });
         }
         continue;
       }
@@ -748,11 +771,11 @@ export function runProsecution(input, {
       }, dir, cwd, key);
 
       if (finding.verified_status === 'verified' || finding.verified_status === 'needs-human') {
-        openFindings.set(identity, finding);
+        mergeOpenFinding(openFindings, identity, finding);
       } else if (finding.verified_status === 'killed') {
         openFindings.delete(identity);
       } else if (finding.verified_status === 'deferred') {
-        if (matchingOpen) openFindings.delete(findingIdentity(matchingOpen));
+        if (matchingOpen) openFindings.delete(findingIdentity(matchingOpen.finding));
         deferredFindings.set(identity, finding);
       }
     }
@@ -913,7 +936,7 @@ export function runProsecution(input, {
     ticket,
     revision: resolvedRevision,
     passes: passResults,
-    openFindings: Array.from(openFindings.values()),
+    openFindings: Array.from(openFindings.values(), (entry) => entry.finding),
     deferredFindings: deferredList,
     deferredIds,
     message: openFindings.size > 0

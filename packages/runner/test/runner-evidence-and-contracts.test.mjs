@@ -273,4 +273,32 @@ describe('F12 runner evidence & contract hardening', () => {
     const healed = assertPhase('p5', { dir, ticket: 'T1', cwd, revision: rev });
     assert.equal(healed.ok, true, JSON.stringify(healed.errors));
   });
+
+  it('rejects p5-complete when verified -> needs-human -> kill-refuted remains unhealed', (t) => {
+    const { cwd, dir, ticketHash, storeHash } = makeRepo(t);
+    const finding = {
+      id: 'F-NH-REF',
+      file: 'src/app.mjs',
+      line_start: 1,
+      line_end: 1,
+      category: 'security',
+      severity: 'high',
+      claim: 'unfixed auth check',
+      evidence: 'line 1',
+    };
+    const { rev } = recordFullP5({ cwd, dir, ticketHash, storeHash });
+    appendManifestEntry({ type: 'p5-finding-verified', ticket: 'T1', revision: rev, finding }, dir, { cwd, key: null });
+    appendManifestEntry({ type: 'p5-finding-needs-human', ticket: 'T1', revision: rev, finding }, dir, { cwd, key: null });
+    appendManifestEntry({ type: 'p5-finding-kill-refuted', ticket: 'T1', revision: rev, finding }, dir, { cwd, key: null });
+    recordFullP5({ cwd, dir, ticketHash, storeHash });
+
+    const rejected = assertPhase('p5', { dir, ticket: 'T1', cwd, revision: rev });
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.errors.join('\n'), /unresolved p5-finding-kill-refuted F-NH-REF/);
+
+    appendManifestEntry({ type: 'p5-finding-killed', ticket: 'T1', revision: rev, finding }, dir, { cwd, key: null });
+    recordFullP5({ cwd, dir, ticketHash, storeHash });
+    const healed = assertPhase('p5', { dir, ticket: 'T1', cwd, revision: rev });
+    assert.equal(healed.ok, true, JSON.stringify(healed.errors));
+  });
 });

@@ -100,7 +100,9 @@ export function formatCustomLensesSection(lenses) {
     if (typeof lens?.name !== 'string' || !SAFE_LENS_NAME_RE.test(lens.name) || lens.name.includes('..')) {
       throw new Error(`invalid custom lens name ${JSON.stringify(lens?.name)}`);
     }
-    const safePath = typeof lens.path === 'string' && !/[\r\n\0<>]/.test(lens.path)
+    const safePath = typeof lens.path === 'string'
+      && lens.path.trim().length > 0
+      && !/[\x00-\x1f\x7f\u2028\u2029<>()]/.test(lens.path)
       ? lens.path
       : `${ADLC_DIR}/lenses/${lens.name}.md`;
     return `### Lens: ${lens.name} (${safePath})\n${lens.fenced}`;

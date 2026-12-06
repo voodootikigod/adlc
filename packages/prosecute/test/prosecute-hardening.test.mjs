@@ -8,7 +8,7 @@ import { sha256 } from '@adlc/core';
 import { gitRepo, tmp } from '@adlc/core/test-kit';
 import { runProsecution, resolveProsecutionRevision } from '../lib/run.mjs';
 import { recordCrossModelReview, evaluateCrossModelRevision } from '../lib/cross-model.mjs';
-import { loadCustomLenses } from '../lib/lenses.mjs';
+import { formatCustomLensesSection, loadCustomLenses } from '../lib/lenses.mjs';
 import { main as decisionMain } from '../lib/decision-layer/cli.mjs';
 import { changesetKey, selectWinner } from '../lib/consensus-fix/agreement.mjs';
 import { validateCandidate } from '../lib/consensus-fix/runner.mjs';
@@ -578,6 +578,197 @@ describe('F11 prosecute security & ergonomics hardening', () => {
       }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY });
       assert.equal(res.exitCode, 1);
       assert.match(res.errors[0], /invalid custom lens filename/);
+    }
+  });
+
+  it('preserves accumulated repro specs across needs-human, re-emitted verified, cross-invocation replay, and fake repro_cmd', (t) => {
+    const reproCmd = `${process.execPath} -e "process.exit(0)"`;
+    const fakeCmd = `${process.execPath} -e "process.exit(2)"`;
+    const dryPasses = [
+      { lens: 'security', findings: [], dry_evidence: 'dry 1' },
+      { lens: 'correctness', findings: [], dry_evidence: 'dry 2' },
+      { lens: 'tests', findings: [], dry_evidence: 'dry 3' },
+    ];
+
+    // 1A: needs-human without repro_cmd under --verify-repro cannot erase Pass 1 verified repro_cmd
+    {
+      const { cwd, dir, rev, basePacket } = setupRepo(t);
+      const res = runProsecution({
+        ...basePacket,
+        passes: [
+          { lens: 'security', findings: [makeFinding({ id: 'F-NH-1', repro_cmd: reproCmd })] },
+          { lens: 'security', findings: [makeFinding({ id: 'F-NH-1', verified_status: 'needs-human' })] },
+          {
+            lens: 'security',
+            findings: [makeFinding({
+              id: 'F-NH-1',
+              verified_status: 'killed',
+              repro_cmd: fakeCmd,
+              verification: { reason: 'claimed fixed', method: 'repro', evidence: 'ran fake' },
+            })],
+          },
+          ...dryPasses,
+        ],
+      }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY, verifyRepro: true, unsafeNoSandbox: true });
+      assert.equal(res.exitCode, 2);
+      assert.equal(res.openFindings.length, 1);
+      const manifest = readFileSync(join(dir, 'manifest.jsonl'), 'utf8');
+      assert.match(manifest, /p5-finding-kill-refuted/);
+      assert.doesNotMatch(manifest, /p5-complete/);
+    }
+
+    // 1B: re-emitted verified without repro_cmd in default mode cannot erase Pass 1 repro_cmd
+    {
+      const { cwd, dir, rev, basePacket } = setupRepo(t);
+      const res = runProsecution({
+        ...basePacket,
+        passes: [
+          { lens: 'security', findings: [makeFinding({ id: 'F-VER-2', repro_cmd: reproCmd })] },
+          { lens: 'security', findings: [makeFinding({ id: 'F-VER-2', verified_status: 'verified' })] },
+          {
+            lens: 'security',
+            findings: [makeFinding({
+              id: 'F-VER-2',
+              verified_status: 'killed',
+              verification: { reason: 'prose', method: 'manual', evidence: 'looks ok' },
+            })],
+          },
+          ...dryPasses,
+        ],
+      }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY, unsafeNoSandbox: true });
+      assert.equal(res.exitCode, 2);
+      assert.equal(res.openFindings.length, 1);
+      assert.doesNotMatch(readFileSync(join(dir, 'manifest.jsonl'), 'utf8'), /p5-complete/);
+    }
+
+    // 1C: cross-invocation needs-human (both 2-run and 3-run) preserves earlier verified repro_cmd
+    {
+      const { cwd, dir, rev, basePacket } = setupRepo(t);
+      const r1 = runProsecution({
+        ...basePacket,
+        passes: [{ lens: 'security', findings: [makeFinding({ id: 'F-CROSS-1', repro_cmd: reproCmd })] }],
+      }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY, verifyRepro: true, unsafeNoSandbox: true });
+      assert.equal(r1.exitCode, 2);
+
+      const r2 = runProsecution({
+        ...basePacket,
+        passes: [{ lens: 'security', findings: [makeFinding({ id: 'F-CROSS-1', verified_status: 'needs-human' })] }],
+      }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY, verifyRepro: true, unsafeNoSandbox: true });
+      assert.equal(r2.exitCode, 2);
+
+      const r3 = runProsecution({
+        ...basePacket,
+        passes: [
+          {
+            lens: 'security',
+            findings: [makeFinding({
+              id: 'F-CROSS-1',
+              verified_status: 'killed',
+              repro_cmd: fakeCmd,
+              verification: { reason: 'claimed fixed', method: 'repro', evidence: 'ran fake' },
+            })],
+          },
+          ...dryPasses,
+        ],
+      }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY, verifyRepro: true, unsafeNoSandbox: true });
+      assert.equal(r3.exitCode, 2);
+      assert.equal(r3.openFindings.length, 1);
+      assert.doesNotMatch(readFileSync(join(dir, 'manifest.jsonl'), 'utf8'), /p5-complete/);
+    }
+
+    // 1D: needs-human with fake non-reproducing repro_cmd cannot displace earlier verified repro_cmd
+    {
+      const { cwd, dir, rev, basePacket } = setupRepo(t);
+      const res = runProsecution({
+        ...basePacket,
+        passes: [
+          { lens: 'security', findings: [makeFinding({ id: 'F-FAKE-NH', repro_cmd: reproCmd })] },
+          { lens: 'security', findings: [makeFinding({ id: 'F-FAKE-NH', verified_status: 'needs-human', repro_cmd: fakeCmd })] },
+          {
+            lens: 'security',
+            findings: [makeFinding({
+              id: 'F-FAKE-NH',
+              verified_status: 'killed',
+              verification: { reason: 'claimed fixed', method: 'manual', evidence: 'ok' },
+            })],
+          },
+          ...dryPasses,
+        ],
+      }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY, verifyRepro: true, unsafeNoSandbox: true });
+      assert.equal(res.exitCode, 2);
+      assert.equal(res.openFindings.length, 1);
+      assert.doesNotMatch(readFileSync(join(dir, 'manifest.jsonl'), 'utf8'), /p5-complete/);
+    }
+
+    // 1E: genuine kill succeeds once ALL accumulated repro specs stop reproducing
+    {
+      const { cwd, dir, rev, basePacket } = setupRepo(t);
+      let stillBuggy = true;
+      const stubRepro = ({ cmd }) => ({
+        reproduced: cmd === 'repro-1' ? stillBuggy : false,
+        exitCode: stillBuggy && cmd === 'repro-1' ? 0 : 2,
+        operationalError: false,
+        status: stillBuggy && cmd === 'repro-1' ? 0 : 2,
+        signal: null,
+        sandbox: 'none',
+      });
+      const r1 = runProsecution({
+        ...basePacket,
+        passes: [
+          { lens: 'security', findings: [makeFinding({ id: 'F-HEAL', repro_cmd: 'repro-1' })] },
+          { lens: 'security', findings: [makeFinding({ id: 'F-HEAL', verified_status: 'needs-human', repro_cmd: 'repro-2' })] },
+        ],
+      }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY, verifyRepro: true, verifyReproFn: stubRepro });
+      assert.equal(r1.exitCode, 2);
+
+      stillBuggy = false;
+      const r2 = runProsecution({
+        ...basePacket,
+        passes: [
+          {
+            lens: 'security',
+            findings: [makeFinding({
+              id: 'F-HEAL',
+              verified_status: 'killed',
+              repro_cmd: 'repro-2',
+              verification: { reason: 'fixed', method: 'repro', evidence: 'repro-1 and repro-2 no longer reproduce' },
+            })],
+          },
+          ...dryPasses,
+        ],
+      }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY, verifyRepro: true, verifyReproFn: stubRepro });
+      assert.equal(r2.exitCode, 0);
+      assert.equal(r2.openFindings.length, 0);
+      assert.match(readFileSync(join(dir, 'manifest.jsonl'), 'utf8'), /p5-complete/);
+    }
+  });
+
+  it('sanitizes unsafe control, Unicode separator, angle-bracket, and paren characters in lens.path', () => {
+    const clean = formatCustomLensesSection([
+      { name: 'payments', path: '.adlc/lenses/payments.md', fenced: '<<UNTRUSTED:LENS:payments:abc>>\nbody\n<<END>>' },
+    ]);
+    assert.match(clean, /### Lens: payments \(\.adlc\/lenses\/payments\.md\)/);
+
+    const unsafePaths = [
+      '.adlc/lenses/pay\x1b[31m.md',
+      '.adlc/lenses/pay\u2028inject.md',
+      '.adlc/lenses/pay\u2029inject.md',
+      '.adlc/lenses/pay\x7f.md',
+      '.adlc/lenses/pay)inject(.md',
+      '.adlc/lenses/<pay>.md',
+      '.adlc/lenses/pay\r\n.md',
+      '.adlc/lenses/pay\0.md',
+      '   ',
+    ];
+    for (const badPath of unsafePaths) {
+      const formatted = formatCustomLensesSection([
+        { name: 'payments', path: badPath, fenced: '<<UNTRUSTED:LENS:payments:abc>>\nbody\n<<END>>' },
+      ]);
+      assert.match(
+        formatted,
+        /### Lens: payments \(\.adlc\/lenses\/payments\.md\)/,
+        `expected fallback safe path for: ${JSON.stringify(badPath)}`,
+      );
     }
   });
 });
