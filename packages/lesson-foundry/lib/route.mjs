@@ -77,7 +77,6 @@ export function extractQuotedLiteral(text) {
       let buf = '';
       let tooLong = false;
       let closed = false;
-      let hitContraction = false;
       let j = i + 1;
       for (; j < len; j++) {
         const c = text[j];
@@ -92,10 +91,7 @@ export function extractQuotedLiteral(text) {
           continue;
         }
         if (c === "'") {
-          if (j + 1 < len && WORD_CHAR_RE.test(text[j + 1])) {
-            hitContraction = true;
-            break;
-          }
+          if (j + 1 < len && WORD_CHAR_RE.test(text[j + 1])) break;
           if (!tooLong && buf.length >= 1) return buf;
           i = j;
           closed = true;
@@ -106,7 +102,7 @@ export function extractQuotedLiteral(text) {
           if (buf.length > MAX_QUOTED_LEN) tooLong = true;
         }
       }
-      if (!closed && !hitContraction) singleQuoteSkipUntil = j;
+      if (!closed) singleQuoteSkipUntil = j;
       continue;
     }
 

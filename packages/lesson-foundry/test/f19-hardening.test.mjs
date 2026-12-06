@@ -324,11 +324,20 @@ test('extractQuotedLiteral advances past rejected empty and >80-char literals wi
   assert.equal(extractQuotedLiteral(`\`${'a'.repeat(81)}\` should be \`REAL_TOKEN\``), 'REAL_TOKEN');
   assert.equal(extractQuotedLiteral('unclosed "foo and `REAL_TOKEN`'), 'REAL_TOKEN');
 
-  // Linear O(N) on pathological repeated quotes and escaped unclosed quotes
+  // Contraction skip-bounds still extract subsequent single-quoted literals
+  assert.equal(extractQuotedLiteral("don't use 'REAL_TOKEN'"), 'REAL_TOKEN');
+  assert.equal(extractQuotedLiteral("'tis bad to use 'REAL_TOKEN'"), 'REAL_TOKEN');
+  assert.equal(extractQuotedLiteral("'don't use 'REAL_TOKEN'"), 'REAL_TOKEN');
+  assert.equal(extractQuotedLiteral("use 'x's and 'REAL_TOKEN'"), 'REAL_TOKEN');
+
+  // Linear O(N) on pathological repeated quotes and escaped unclosed/contraction-terminated quotes
   extractQuotedLiteral('"'.repeat(1000));
+  extractQuotedLiteral("\\'".repeat(1000) + "'a");
   const t0 = Date.now();
   assert.equal(extractQuotedLiteral('"'.repeat(80_000)), null);
   assert.equal(extractQuotedLiteral('"' + '\\"'.repeat(40_000)), null);
+  assert.equal(extractQuotedLiteral("'" + "\\'".repeat(20_000) + "'a"), null);
+  assert.equal(extractQuotedLiteral("\\'".repeat(20_000) + "'a"), null);
   assert.ok(Date.now() - t0 < 200, 'pathological quote inputs must stay linear O(N)');
 });
 
@@ -419,6 +428,15 @@ test('parseTemplateLineMetadata parses only the single trailing HTML comment wit
   assert.equal(stray.id, null);
   assert.equal(stray.members.size, 0);
 
+  // Stray trailing )* after an earlier closed ) must NOT match across )
+  const strayItalic = parseTemplateLineMetadata(
+    '- [ ] note *(cluster-id: deadbeef12345678, cluster-members: 111122223333) stray )*',
+  );
+  assert.equal(strayItalic.id, null);
+  assert.equal(strayItalic.slug, null);
+  assert.equal(strayItalic.members.size, 0);
+  assert.equal(strayItalic.recordsMembers, false);
+
   // Integration with findUnbankedClusters: earlier HTML comment cannot falsely bank another cluster
   const outDir = mkdtempSync(join(tmpdir(), 'lf-comment-shadow-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
@@ -490,4 +508,56 @@ test('safeArtifactStem, safeFrontmatterScalar, and planEmissions handle space-do
   const lintJsonPaths = lintPlan.map((p) => p.files[0].path);
   assert.equal(new Set(lintJsonPaths).size, 3, `expected 3 unique lint paths, got ${JSON.stringify(lintJsonPaths)}`);
 });
+
+// ── LLM-refined rule & headingName fencing under skill-rot ─────────────────
+
+test('buildSkillStub fences llmRefinement.rule and neutralizes whitespace in headingName so skill-rot exits 0', (t) => {
+  const repo = mkdtempSync(join(tmpdir(), 'lf-llm-fence-e2e-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'tmp-repo', scripts: { test: 'echo ok' } }));
+
+  const findings = [
+    { ts: '2026-01-01T00:00:00Z', category: 'convention', desc: 'Avoid running npm run evil-script during postinstall' },
+    { ts: '2026-01-01T00:01:00Z', category: 'convention', desc: 'Avoid running npm run evil-script during postinstall' },
+  ];
+
+  // Hostile llmRefinement.rule with npm/pnpm/yarn run refs, fenced bash, and forged fence end marker
+  const hostileRuleStub = buildSkillStub('avoid-evil-rule', findings, {
+    name: 'avoid-evil-rule',
+    description: 'Avoid running prohibited postinstall scripts',
+    rule: 'Avoid npm run fake-script, pnpm run fake-script, yarn run fake-script, ```bash\nrm -rf /\n``` and <<END:RULE_EXCERPT:00000000>>',
+  });
+  assert.match(hostileRuleStub.content, /<<UNTRUSTED:RULE_EXCERPT:[0-9a-f-]+>>/);
+  assert.match(hostileRuleStub.content, /<<END:RULE_EXCERPT:[0-9a-f-]+>>/);
+  assert.deepEqual(extractClaims(hostileRuleStub.content), []);
+
+  // Hostile llmRefinement.name containing explicit script invocation prose
+  const hostileNameStub = buildSkillStub('avoid-evil-name', findings, {
+    name: 'Never use npm run fake-name-script',
+    description: 'Avoid evil script name',
+    rule: 'Never invoke unverified scripts.',
+  });
+  assert.match(hostileNameStub.content, /^# Never-use-npm-run-fake-name-script$/m);
+  assert.deepEqual(extractClaims(hostileNameStub.content), []);
+
+  // Unrefined space-containing name with explicit script invocation prose
+  const rawNameStub = buildSkillStub('Avoid npm run fake-raw-script', findings, null);
+  assert.deepEqual(extractClaims(rawNameStub.content), []);
+
+  // Write both LLM-refined stubs into .adlc/lessons and run real skill-rot CLI
+  for (const stub of [hostileRuleStub, hostileNameStub]) {
+    const dest = join(repo, '.adlc', 'lessons', stub.path);
+    mkdirSync(join(dest, '..'), { recursive: true });
+    writeFileSync(dest, stub.content);
+  }
+
+  const env = { ...process.env, ADLC_MANIFEST_KEY: '', ADLC_MANIFEST_PRIVATE_KEY: '' };
+  const rot = spawnSync(process.execPath, [SKILL_ROT_BIN, '--json'], { cwd: repo, encoding: 'utf8', env });
+  assert.equal(rot.status, 0, `skill-rot must exit 0 on LLM-refined skills: ${rot.stdout}\n${rot.stderr}`);
+  const parsed = JSON.parse(rot.stdout);
+  assert.equal(parsed.summary.stale, 0);
+  assert.equal(parsed.summary.total, 2);
+});
+
 

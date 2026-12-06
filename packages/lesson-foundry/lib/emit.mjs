@@ -204,12 +204,14 @@ export function buildSkillStub(name, findings, llmRefinement) {
   const category = safeFrontmatterScalar(findings[0]?.category ?? 'pattern', 'pattern');
   const desc = safeFrontmatterScalar(llmRefinement?.description ?? findings[0]?.desc ?? safeName, safeName);
   const displayName = safeFrontmatterScalar(llmRefinement?.name ?? safeName, 'lesson-skill');
-  const headingName = sanitizeMarkdownInline(llmRefinement?.name ?? safeName).replace(/`/g, "'") || 'lesson-skill';
-  const fallbackRule = sanitizeMarkdownBlockLine(`Avoid: ${findings[0]?.desc ?? safeName}`).replace(/`/g, "'")
-    || `Avoid: ${safeName}`;
-  const rule = llmRefinement?.rule
-    ? (sanitizeMarkdownBlockLine(llmRefinement.rule).replace(/`/g, "'") || `Avoid: ${safeName}`)
-    : fence('RULE_EXCERPT', fallbackRule, 2000, { bias: 'head' });
+  const headingName =
+    sanitizeMarkdownInline(llmRefinement?.name ?? safeName).replace(/`/g, "'").replace(/\s+/g, '-') || 'lesson-skill';
+  const fallbackRule =
+    sanitizeMarkdownBlockLine(`Avoid: ${findings[0]?.desc ?? safeName}`).replace(/`/g, "'") || `Avoid: ${safeName}`;
+  const ruleBody = llmRefinement?.rule
+    ? sanitizeMarkdownBlockLine(llmRefinement.rule).replace(/`/g, "'") || fallbackRule
+    : fallbackRule;
+  const rule = fence('RULE_EXCERPT', ruleBody, 2000, { bias: 'head' });
 
   const evidenceQuotes = findings
     .slice(0, 3)

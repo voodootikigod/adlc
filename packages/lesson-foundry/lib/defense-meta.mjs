@@ -147,7 +147,7 @@ export function parseTemplateLineMetadata(line) {
       if (!candidate.includes('-->')) annot = candidate;
     }
   } else {
-    const italicMatch = trimmed.match(/\*\(([^*]*)\)\*$/);
+    const italicMatch = trimmed.match(/\*\(([^*)]*)\)\*$/);
     if (italicMatch) annot = italicMatch[1];
   }
   if (annot === null) return empty;
