@@ -21,7 +21,7 @@ const TOOLCALL_KEYS = ['toolCall', 'tool_call', 'tool'];
 const NAME_KEYS = ['name', 'toolName', 'tool_name'];
 const ARGS_KEYS = ['args', 'arguments', 'params', 'parameters', 'input', 'tool_input'];
 const WORKSPACE_KEYS = ['workspacePaths', 'workspace_paths', 'workspaceRoots', 'workspace_roots'];
-const PATH_KEYS = new Set(['targetfile', 'absolutepath', 'filepath', 'path', 'file_path', 'target_file', 'dest_file', 'destfile', 'dest', 'destination', 'destpath', 'target', 'file', 'filename', 'targetpath', 'source', 'sourcefile', 'src', 'src_file', 'dst', 'dst_file', 'output', 'output_file', 'output_path', 'out_file', 'outfile', 'outpath', 'outputpath', 'targetcontentpath', 'targetdir']);
+const PATH_KEYS = new Set(['targetfile', 'absolutepath', 'filepath', 'path', 'file_path', 'target_file', 'dest_file', 'destfile', 'dest', 'destination', 'destpath', 'target', 'file', 'filename', 'targetpath', 'source', 'sourcefile', 'src', 'src_file', 'dst', 'dst_file', 'output', 'output_file', 'output_path', 'out_file', 'outfile', 'outpath', 'outputpath', 'targetcontentpath', 'targetdir', 'target_dir']);
 const IGNORED_SCAN_KEYS = new Set(['CommandLine', 'command', 'cmd', 'code', 'CodeContent', 'content', 'ReplacementContent', 'TargetContent', 'Instruction', 'Description', 'Prompt', 'Message', 'message']);
 
 const pass = () => ({ decision: 'pass', allow_tool: true });
@@ -221,7 +221,7 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
     }
     if (paths.length > 0) {
       const cache = trackerCache ?? new Map();
-      const getT = (r) => (cache.has(r) ? cache.get(r) : (cache.set(r, createPersistentTracker(r, env)), cache.get(r)));
+      const getT = (r, e = env) => (cache.has(r) ? cache.get(r) : (cache.set(r, createPersistentTracker(r, e)), cache.get(r)));
       for (const raw of paths) {
         const t = resolveGeminiTarget(raw, payload, env, TARGET_DEPS);
         if (!t.anchored) { if (enforcing) return forceAsk(`unanchorable relative path "${raw}"`, env); continue; }
@@ -238,10 +238,10 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
         if (checked.denyReason) return deny(checked.denyReason);
         if (enforcing && b && !isPathInside(can, b)) return forceAsk(`target path "${raw}" mutates outside workspace`, env);
         const eff = checked.primaryEff; if (!eff) continue;
-        const tr = getT(eff); const sid = resolveSessionId({ payload, env });
+        const tr = getT(eff, checked.primaryEnv ?? env); const sid = resolveSessionId({ payload, env });
         if (enforcing) {
           if (tr?.isInvalidated?.(sid)) return deny('session invalidated due to secret disclosure — failing closed');
-          const g = checkBuildGate({ sessionID: sid, tracker: tr, root: eff, env }); if (g.decision === 'deny') return deny(`build-gate — ${g.reason}`);
+          const g = checkBuildGate({ sessionID: sid, tracker: tr, root: eff, env: checked.primaryEnv ?? env }); if (g.decision === 'deny') return deny(`build-gate — ${g.reason}`);
         }
         if (cls === 'mutating' && tr?.recordEdit) {
           const tp = resolveTranscriptPath({ payload, conversationId: sid, env });

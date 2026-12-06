@@ -11557,6 +11557,7 @@ var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "AbsolutePath",
   "TargetContentPath",
   "TargetDir",
+  "target_dir",
   "old_path",
   "new_path",
   "oldPath",
@@ -12186,303 +12187,155 @@ import { existsSync as existsSync15, lstatSync as lstatSync16, realpathSync as r
 import { homedir as homedir3, tmpdir as tmpdir2 } from "node:os";
 import { basename as basename5, dirname as dirname14, isAbsolute as isAbsolute10, join as join21, relative as relative6, resolve as resolve10 } from "node:path";
 
-// packages/hook-engine/lib/gitattributes-glob.mjs
-var GITATTRIBUTES_PATH_RE = /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i;
-var GITATTRIBUTES_SHELL_RE = /(^|[\s=;,"'/\\$.()[\]{}])\.gitattributes(?=$|[\s=;,"'/\\$.()[\]{}])/i;
-var GITATTR_TARGET = ".gitattributes";
-var GITATTR_FULL_MASK = (1 << GITATTR_TARGET.length + 1) - 1;
-var GITATTR_ACCEPT_BIT = 1 << GITATTR_TARGET.length;
-var GITATTR_STEP_LIMIT = 4096;
-function matchPosixCharClass(cls, ch) {
-  const c = cls.toLowerCase();
-  switch (c) {
-    case "alpha":
-    case "lower":
-    case "upper":
-      return ch >= "a" && ch <= "z";
-    case "alnum":
-    case "word":
-      return ch >= "a" && ch <= "z" || ch >= "0" && ch <= "9" || c === "word" && ch === "_";
-    case "digit":
-    case "xdigit":
-      return ch >= "0" && ch <= "9" || c === "xdigit" && ch >= "a" && ch <= "f";
-    case "punct":
-      return ch === ".";
-    case "graph":
-    case "print":
-    case "ascii":
-      return true;
-    default:
-      return false;
-  }
-}
-function parseGlobBracket(pat, start) {
-  let i = start + 1;
-  let neg = false;
-  if (i < pat.length && (pat[i] === "!" || pat[i] === "^")) {
-    neg = true;
-    i += 1;
-  }
-  const exactPreds = [];
-  const foldPreds = [];
-  const first = i;
-  while (i < pat.length) {
-    if (pat[i] === "]" && i > first) {
-      return {
-        fn: (ch) => neg ? !exactPreds.some((p) => p(ch)) : exactPreds.some((p) => p(ch)) || foldPreds.some((p) => p(ch)),
-        nextIdx: i + 1
-      };
-    }
-    if (pat[i] === "[" && pat[i + 1] === ":") {
-      const close = pat.indexOf(":]", i + 2);
-      if (close > i + 2) {
-        const cls = pat.slice(i + 2, close);
-        const pred = (ch) => matchPosixCharClass(cls, ch);
-        exactPreds.push(pred);
-        foldPreds.push(pred);
-        i = close + 2;
-        continue;
-      }
-    }
-    if (i + 2 < pat.length && pat[i + 1] === "-" && pat[i + 2] !== "]") {
-      const lo = pat[i];
-      const hi = pat[i + 2];
-      const loL = lo.toLowerCase();
-      const hiL = hi.toLowerCase();
-      exactPreds.push((ch) => ch >= lo && ch <= hi);
-      foldPreds.push((ch) => ch >= loL && ch <= hiL);
-      i += 3;
-      continue;
-    }
-    const lit = pat[i];
-    const litL = lit.toLowerCase();
-    exactPreds.push((ch) => ch === lit);
-    foldPreds.push((ch) => ch === litL);
-    i += 1;
-  }
-  return null;
-}
-function findMatchingGroup(pat, start, openCh, closeCh, respectBrackets = openCh !== "{") {
-  let depth = 0;
-  let inBracket = false;
-  for (let i = start; i < pat.length; i += 1) {
-    const c = pat[i];
-    if (respectBrackets && inBracket) {
-      if (c === "[" && pat[i + 1] === ":") {
-        const cl = pat.indexOf(":]", i + 2);
-        if (cl > 0) {
-          i = cl + 1;
-          continue;
-        }
-      }
-      if (c === "]") inBracket = false;
-      continue;
-    }
-    if (respectBrackets && c === "[") {
-      inBracket = true;
-      continue;
-    }
-    if (c === openCh) depth += 1;
-    else if (c === closeCh) {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-function splitTopLevelGroup(str, sep3, respectBrackets = sep3 !== ",") {
-  const parts = [];
-  let start = 0;
-  let braceD = 0;
-  let parenD = 0;
-  let inBracket = false;
-  for (let i = 0; i < str.length; i += 1) {
-    const c = str[i];
-    if (respectBrackets && inBracket) {
-      if (c === "[" && str[i + 1] === ":") {
-        const cl = str.indexOf(":]", i + 2);
-        if (cl > 0) {
-          i = cl + 1;
-          continue;
-        }
-      }
-      if (c === "]") inBracket = false;
-      continue;
-    }
-    if (respectBrackets && c === "[") {
-      inBracket = true;
-      continue;
-    }
-    if (c === "{") braceD += 1;
-    else if (c === "}") braceD = Math.max(0, braceD - 1);
-    else if (c === "(") parenD += 1;
-    else if (c === ")") parenD = Math.max(0, parenD - 1);
-    else if (c === sep3 && braceD === 0 && parenD === 0) {
-      parts.push(str.slice(start, i));
-      start = i + 1;
-    }
-  }
-  parts.push(str.slice(start));
-  return parts;
-}
-function stepGitattrPattern(pat, initMask, depth, memo, budget) {
-  if (budget.exhausted) return GITATTR_FULL_MASK;
-  if (initMask === 0) return 0;
-  if (depth > 8) {
-    budget.exhausted = true;
-    return GITATTR_FULL_MASK;
-  }
-  const memoKey = `${pat}\0${initMask}`;
-  const cached = memo.get(memoKey);
-  if (cached !== void 0) return cached;
-  if (++budget.steps > budget.limit) {
-    budget.exhausted = true;
-    return GITATTR_FULL_MASK;
-  }
-  let mask = initMask;
-  for (let i = 0; i < pat.length && mask !== 0 && !budget.exhausted; ) {
-    if (++budget.steps > budget.limit) {
-      budget.exhausted = true;
-      return GITATTR_FULL_MASK;
-    }
-    const ch = pat[i];
-    if ((ch === "@" || ch === "?" || ch === "+" || ch === "*" || ch === "!") && pat[i + 1] === "(") {
-      const close = findMatchingGroup(pat, i + 1, "(", ")", true);
-      if (close > i + 1) {
-        const alts = [...new Set(splitTopLevelGroup(pat.slice(i + 2, close), "|", true))];
-        const stepUnion = (m) => {
-          let acc = 0;
-          for (const a of alts) {
-            if (++budget.steps > budget.limit) {
-              budget.exhausted = true;
-              return GITATTR_FULL_MASK;
-            }
-            acc |= stepGitattrPattern(a, m, depth + 1, memo, budget);
-            if (budget.exhausted) return GITATTR_FULL_MASK;
-          }
-          return acc;
-        };
-        if (ch === "@") {
-          mask = stepUnion(mask);
-          if (budget.exhausted) return GITATTR_FULL_MASK;
-        } else if (ch === "?") {
-          mask |= stepUnion(mask);
-          if (budget.exhausted) return GITATTR_FULL_MASK;
-        } else if (ch === "+" || ch === "*") {
-          let total = ch === "*" ? mask : 0;
-          let frontier = stepUnion(mask);
-          if (budget.exhausted) return GITATTR_FULL_MASK;
-          total |= frontier;
-          while (frontier !== 0 && !budget.exhausted) {
-            const nxt = stepUnion(frontier) & ~total;
-            if (budget.exhausted) return GITATTR_FULL_MASK;
-            total |= nxt;
-            frontier = nxt;
-          }
-          mask = total;
-        } else {
-          let next2 = 0;
-          for (let pos = 0; pos <= GITATTR_TARGET.length && !budget.exhausted; pos += 1) {
-            if ((mask & 1 << pos) === 0) continue;
-            const matched = stepUnion(1 << pos);
-            if (budget.exhausted) return GITATTR_FULL_MASK;
-            for (let end = pos; end <= GITATTR_TARGET.length; end += 1) {
-              if ((matched & 1 << end) === 0) next2 |= 1 << end;
-            }
-          }
-          mask = next2;
-        }
-        i = close + 1;
-        continue;
-      }
-    }
-    if (ch === "{") {
-      const close = findMatchingGroup(pat, i, "{", "}", false);
-      if (close > i) {
-        const inner = pat.slice(i + 1, close);
-        const alts = splitTopLevelGroup(inner, ",", false);
-        if (alts.length > 1) {
-          let next2 = 0;
-          for (const a of new Set(alts)) {
-            if (++budget.steps > budget.limit) {
-              budget.exhausted = true;
-              return GITATTR_FULL_MASK;
-            }
-            next2 |= stepGitattrPattern(a, mask, depth + 1, memo, budget);
-            if (budget.exhausted) return GITATTR_FULL_MASK;
-          }
-          mask = next2;
-          i = close + 1;
-          continue;
-        }
-        const rm = /^([A-Za-z])\.\.([A-Za-z])(?:\.\.([+-]?\d+))?$/.exec(inner);
-        if (rm) {
-          const a = rm[1].charCodeAt(0);
-          const b = rm[2].charCodeAt(0);
-          const rawStep = rm[3] !== void 0 ? Math.abs(parseInt(rm[3], 10)) : 1;
-          const stepMag = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1;
-          const step = a <= b ? stepMag : -stepMag;
-          const chars = /* @__PURE__ */ new Set();
-          for (let c = a; step > 0 ? c <= b : c >= b; c += step) {
-            chars.add(String.fromCharCode(c).toLowerCase());
-          }
-          let next2 = 0;
-          for (let pos = 0; pos < GITATTR_TARGET.length; pos += 1) {
-            if ((mask & 1 << pos) !== 0 && chars.has(GITATTR_TARGET[pos])) next2 |= 1 << pos + 1;
-          }
-          mask = next2;
-          i = close + 1;
-          continue;
-        }
-      }
-    }
-    if (ch === "*") {
-      const lsb = mask & -mask;
-      mask = GITATTR_FULL_MASK + 1 - lsb & GITATTR_FULL_MASK;
+// packages/hook-engine/lib/bash-shell-decode.mjs
+var ANSI_C_SIMPLE = {
+  a: "\x07",
+  b: "\b",
+  e: "\x1B",
+  E: "\x1B",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "	",
+  v: "\v",
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+  "?": "?"
+};
+function readAnsiCBody(cmd, start) {
+  let i = start;
+  let out = "";
+  let nulHit = false;
+  while (i < cmd.length) {
+    const ch = cmd[i];
+    if (ch === "'") return { value: out, nextIdx: i + 1 };
+    if (ch !== "\\") {
+      if (ch === "\0") nulHit = true;
+      else if (!nulHit) out += ch;
       i += 1;
       continue;
     }
-    if (ch === "?") {
-      mask = mask << 1 & GITATTR_FULL_MASK;
+    if (i + 1 >= cmd.length) return { value: out, nextIdx: cmd.length };
+    const esc = cmd[i + 1];
+    if (Object.prototype.hasOwnProperty.call(ANSI_C_SIMPLE, esc)) {
+      if (!nulHit) out += ANSI_C_SIMPLE[esc];
+      i += 2;
+      continue;
+    }
+    if (esc === "x") {
+      const m = /^[0-9a-fA-F]{1,2}/.exec(cmd.slice(i + 2));
+      if (m) {
+        const code = parseInt(m[0], 16);
+        if (code === 0) nulHit = true;
+        else if (!nulHit) out += String.fromCharCode(code);
+        i += 2 + m[0].length;
+      } else {
+        if (!nulHit) out += "\\x";
+        i += 2;
+      }
+      continue;
+    }
+    if (esc === "u" || esc === "U") {
+      const m = (esc === "u" ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(cmd.slice(i + 2));
+      if (m) {
+        const cp = parseInt(m[0], 16);
+        if (cp === 0) nulHit = true;
+        else if (!nulHit && cp <= 1114111) out += String.fromCodePoint(cp);
+        i += 2 + m[0].length;
+      } else {
+        if (!nulHit) out += `\\${esc}`;
+        i += 2;
+      }
+      continue;
+    }
+    if (esc >= "0" && esc <= "7") {
+      const m = /^[0-7]{1,3}/.exec(cmd.slice(i + 1));
+      const code = parseInt(m[0], 8) & 255;
+      if (code === 0) nulHit = true;
+      else if (!nulHit) out += String.fromCharCode(code);
+      i += 1 + m[0].length;
+      continue;
+    }
+    if (esc === "c") {
+      if (i + 2 >= cmd.length) {
+        if (!nulHit) out += "\\c";
+        return { value: out, nextIdx: cmd.length };
+      }
+      const next = cmd[i + 2];
+      let code;
+      if (next === "\\" && i + 3 < cmd.length && (cmd[i + 3] === "\\" || cmd[i + 3] === "'")) {
+        code = cmd[i + 3] === "\\" ? 28 : 39 ^ 64;
+        i += 4;
+      } else {
+        code = next === "?" ? 127 : next.toUpperCase().charCodeAt(0) & 31;
+        i += 3;
+      }
+      if (code === 0) nulHit = true;
+      else if (!nulHit) out += String.fromCharCode(code);
+      continue;
+    }
+    if (!nulHit) out += `\\${esc}`;
+    i += 2;
+  }
+  return { value: out, nextIdx: cmd.length };
+}
+function formatDecodedAnsiC(decoded) {
+  if (!/\s/.test(decoded)) return decoded;
+  if (!decoded.includes("'")) return `'${decoded}'`;
+  if (!/["\\$`]/.test(decoded)) return `"${decoded}"`;
+  return decoded;
+}
+function decodeBashAnsiCQuotes(cmd) {
+  if (typeof cmd !== "string" || !cmd.includes("$'") && !cmd.includes('$"')) return cmd;
+  let out = "";
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < cmd.length; ) {
+    const c = cmd[i];
+    if (!inSingle && c === "\\" && i + 1 < cmd.length) {
+      out += c + cmd[i + 1];
+      i += 2;
+      continue;
+    }
+    if (inSingle) {
+      if (c === "'") inSingle = false;
+      out += c;
       i += 1;
       continue;
     }
-    if (ch === "[") {
-      const parsed = parseGlobBracket(pat, i);
-      if (parsed) {
-        let next2 = 0;
-        for (let pos = 0; pos < GITATTR_TARGET.length; pos += 1) {
-          if ((mask & 1 << pos) !== 0 && parsed.fn(GITATTR_TARGET[pos])) next2 |= 1 << pos + 1;
-        }
-        mask = next2;
-        i = parsed.nextIdx;
-        continue;
-      }
+    if (inDouble) {
+      if (c === '"') inDouble = false;
+      out += c;
+      i += 1;
+      continue;
     }
-    const chL = ch.toLowerCase();
-    let next = 0;
-    for (let pos = 0; pos < GITATTR_TARGET.length; pos += 1) {
-      if ((mask & 1 << pos) !== 0 && GITATTR_TARGET[pos] === chL) next |= 1 << pos + 1;
+    if (c === "$" && cmd[i + 1] === "'") {
+      const { value, nextIdx } = readAnsiCBody(cmd, i + 2);
+      out += formatDecodedAnsiC(value);
+      i = nextIdx;
+      continue;
     }
-    mask = next;
+    if (c === "$" && cmd[i + 1] === '"') {
+      inDouble = true;
+      out += '"';
+      i += 2;
+      continue;
+    }
+    if (c === "'") inSingle = true;
+    else if (c === '"') inDouble = true;
+    out += c;
     i += 1;
   }
-  if (budget.exhausted) return GITATTR_FULL_MASK;
-  memo.set(memoKey, mask);
-  return mask;
+  return out;
 }
-function hasExplicitDotAnchor(normBase) {
-  return normBase.startsWith(".") || /[{,(|]\./.test(normBase) || /^\[\.\]|\[:punct:\]/.test(normBase) || normBase.startsWith("{") && /[{,],|,[}]/.test(normBase) && normBase.includes(".") || (/^[?*!]\(/.test(normBase) || /^[@+]\(/.test(normBase) && /(\(\||\|\||\|\))/.test(normBase)) && normBase.includes(".");
-}
-function isGitattributesGlobBasename(rawBase) {
-  if (!rawBase) return false;
-  const normBase = rawBase.replace(/\*+/g, "*");
-  if (!/[*?[\]{}@+!]/.test(normBase)) return normBase.toLowerCase() === GITATTR_TARGET;
-  if (!hasExplicitDotAnchor(normBase) || /^\.[*?]+$/.test(normBase)) return false;
-  if (normBase.length > 256) return true;
-  const budget = { steps: 0, limit: GITATTR_STEP_LIMIT, exhausted: false };
-  const mask = stepGitattrPattern(normBase, 1, 0, /* @__PURE__ */ new Map(), budget);
-  return budget.exhausted || (mask & GITATTR_ACCEPT_BIT) !== 0;
+function hasExpandableBrace(s) {
+  const open = s.indexOf("{");
+  if (open < 0) return false;
+  const close = s.lastIndexOf("}");
+  if (close <= open + 1) return false;
+  const mid = s.slice(open + 1, close);
+  return mid.includes(",") || mid.includes("..");
 }
 function splitRawShellWords(cmd) {
   const out = [];
@@ -12512,6 +12365,79 @@ function splitRawShellWords(cmd) {
   if (cur) out.push(cur);
   return out;
 }
+function tokenizeCommand2(cmd) {
+  if (typeof cmd !== "string") return [];
+  const out = [];
+  const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(cmd)) !== null) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+function findMatchingGroup(pat, start, openCh, closeCh, respectBrackets = openCh !== "{") {
+  let depth = 0;
+  let inBracket = false;
+  for (let i = start; i < pat.length; i += 1) {
+    const c = pat[i];
+    if (respectBrackets && inBracket) {
+      const d = pat[i + 1];
+      if (c === "[" && (d === ":" || d === "=" || d === ".")) {
+        const cl = pat.indexOf(`${d}]`, i + 2);
+        if (cl > i + 1) {
+          i = cl + 1;
+          continue;
+        }
+      }
+      if (c === "]") inBracket = false;
+      continue;
+    }
+    if (respectBrackets && c === "[") {
+      inBracket = true;
+      continue;
+    }
+    if (c === openCh) depth += 1;
+    else if (c === closeCh) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+function splitTopLevelGroup(str, sep3, respectBrackets = sep3 !== ",") {
+  const parts = [];
+  let start = 0;
+  let braceD = 0;
+  let parenD = 0;
+  let inBracket = false;
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str[i];
+    if (respectBrackets && inBracket) {
+      const d = str[i + 1];
+      if (c === "[" && (d === ":" || d === "=" || d === ".")) {
+        const cl = str.indexOf(`${d}]`, i + 2);
+        if (cl > i + 1) {
+          i = cl + 1;
+          continue;
+        }
+      }
+      if (c === "]") inBracket = false;
+      continue;
+    }
+    if (respectBrackets && c === "[") {
+      inBracket = true;
+      continue;
+    }
+    if (c === "{") braceD += 1;
+    else if (c === "}") braceD = Math.max(0, braceD - 1);
+    else if (c === "(") parenD += 1;
+    else if (c === ")") parenD = Math.max(0, parenD - 1);
+    else if (c === sep3 && braceD === 0 && parenD === 0) {
+      parts.push(str.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start));
+  return parts;
+}
 function lastTopLevelSlash(str) {
   let braceD = 0;
   let last = -1;
@@ -12523,58 +12449,279 @@ function lastTopLevelSlash(str) {
   }
   return last;
 }
-function extractBasenameCandidates(cand) {
-  const sl0 = lastTopLevelSlash(cand);
-  const tail0 = sl0 >= 0 ? cand.slice(sl0 + 1) : cand;
-  if (!tail0.includes("{") || !tail0.includes("/") && !tail0.includes("\\")) {
-    return { bases: [tail0], overflow: false };
+function expandSlashBraces(cand) {
+  if (!cand.includes("{") || !cand.includes("/") && !cand.includes("\\")) {
+    return { paths: [cand], overflow: false };
   }
-  const bases = [];
-  const queue = [{ s: tail0, d: 0 }];
+  const paths = [];
+  const queue = [{ s: cand, d: 0 }];
   let overflow = false;
   while (queue.length > 0) {
     const { s, d } = queue.shift();
-    const sl = lastTopLevelSlash(s);
-    const t = sl >= 0 ? s.slice(sl + 1) : s;
-    if (!t.includes("{") || !t.includes("/") && !t.includes("\\")) {
-      bases.push(t);
-      continue;
-    }
     let expanded = false;
-    for (let open = t.indexOf("{"); open >= 0; open = t.indexOf("{", open + 1)) {
-      const close = findMatchingGroup(t, open, "{", "}", false);
+    for (let open = s.indexOf("{"); open >= 0; open = s.indexOf("{", open + 1)) {
+      const close = findMatchingGroup(s, open, "{", "}", false);
       if (close <= open) continue;
-      const inner = t.slice(open + 1, close);
+      const inner = s.slice(open + 1, close);
       if (!inner.includes("/") && !inner.includes("\\")) continue;
       const alts = [...new Set(splitTopLevelGroup(inner, ",", false))];
       if (alts.length <= 1) continue;
-      if (d >= 4 || bases.length + queue.length + alts.length > 64) {
+      if (d >= 4 || paths.length + queue.length + alts.length > 64) {
         overflow = true;
         break;
       }
-      const pre = t.slice(0, open);
-      const post = t.slice(close + 1);
+      const pre = s.slice(0, open);
+      const post = s.slice(close + 1);
       for (const alt of alts) queue.push({ s: `${pre}${alt}${post}`, d: d + 1 });
       expanded = true;
       break;
     }
     if (overflow) break;
-    if (!expanded) {
-      const idx = Math.max(t.lastIndexOf("/"), t.lastIndexOf("\\"));
-      bases.push(idx >= 0 ? t.slice(idx + 1) : t);
-    }
+    if (!expanded) paths.push(s);
   }
-  return { bases, overflow };
+  return { paths, overflow };
 }
-function hasGitattributesShellAccess(cmd) {
-  if (typeof cmd !== "string" || !cmd) return false;
-  if (GITATTRIBUTES_SHELL_RE.test(cmd)) return true;
-  const norm = cmd.replace(/\\/g, "/");
-  if (GITATTRIBUTES_SHELL_RE.test(norm)) return true;
-  const unescaped = cmd.replace(/\\(.)/g, "$1").replace(/["'`]/g, "");
-  if (GITATTRIBUTES_SHELL_RE.test(unescaped)) return true;
-  const deobf = norm.replace(/[[\]{}()\\*?`"'$]/g, "");
-  if (GITATTRIBUTES_SHELL_RE.test(deobf)) return true;
+
+// packages/hook-engine/lib/gitattributes-glob.mjs
+var GITATTRIBUTES_PATH_RE = /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i;
+var GITATTRIBUTES_SHELL_RE = /(^|[\s=;,"'/\\$.()[\]{}])\.gitattributes(?=$|[\s=;,"'/\\$.()[\]{}])/i;
+var GITATTR_TARGET = ".gitattributes";
+var TRUST_ROOT_GLOB_TARGETS = [
+  ".adlc",
+  ".booster",
+  ".master-key",
+  ".auth-key",
+  ".adlc-secrets",
+  ".adlc-runtime-secrets",
+  ".session-secret",
+  ".store.json",
+  ".env.local"
+];
+var GITATTR_STEP_LIMIT = 4096;
+function parseGlobBracket(pat, start) {
+  let i = start + 1;
+  let neg = false;
+  if (i < pat.length && (pat[i] === "!" || pat[i] === "^")) {
+    neg = true;
+    i += 1;
+  }
+  const exactPreds = [];
+  const foldPreds = [];
+  const first = i;
+  let exotic = false;
+  while (i < pat.length) {
+    if (pat[i] === "]" && i > first) {
+      const inner = pat.slice(first, i);
+      if (inner.includes("{") && hasExpandableBrace(pat.slice(first))) {
+        return hasExpandableBrace(inner) ? { fn: () => true, nextIdx: i + 1 } : { failClosed: true, nextIdx: i + 1 };
+      }
+      if (exotic) return { fn: () => true, nextIdx: i + 1 };
+      return {
+        fn: (ch) => neg ? !exactPreds.some((p) => p(ch)) : exactPreds.some((p) => p(ch)) || foldPreds.some((p) => p(ch)),
+        nextIdx: i + 1
+      };
+    }
+    const d = pat[i + 1];
+    if (pat[i] === "[" && (d === ":" || d === "=" || d === ".")) {
+      const close = pat.indexOf(`${d}]`, i + 2);
+      if (close > i + 2) {
+        exotic = true;
+        i = close + 2;
+        continue;
+      }
+    }
+    if (i + 2 < pat.length && pat[i + 1] === "-" && pat[i + 2] !== "]") {
+      const lo = pat[i];
+      const hi = pat[i + 2];
+      const loL = lo.toLowerCase();
+      const hiL = hi.toLowerCase();
+      exactPreds.push((ch) => ch >= lo && ch <= hi);
+      foldPreds.push((ch) => ch >= loL && ch <= hiL);
+      i += 3;
+      continue;
+    }
+    const lit = pat[i];
+    const litL = lit.toLowerCase();
+    exactPreds.push((ch) => ch === lit);
+    foldPreds.push((ch) => ch === litL);
+    i += 1;
+  }
+  return null;
+}
+function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
+  const fullMask = (1 << target.length + 1) - 1;
+  if (budget.exhausted) return fullMask;
+  if (initMask === 0) return 0;
+  if (depth > 8) {
+    budget.exhausted = true;
+    return fullMask;
+  }
+  const memoKey = `${pat}\0${initMask}`;
+  const cached = memo.get(memoKey);
+  if (cached !== void 0) return cached;
+  if (++budget.steps > budget.limit) {
+    budget.exhausted = true;
+    return fullMask;
+  }
+  let mask = initMask;
+  for (let i = 0; i < pat.length && mask !== 0 && !budget.exhausted; ) {
+    if (++budget.steps > budget.limit) {
+      budget.exhausted = true;
+      return fullMask;
+    }
+    const ch = pat[i];
+    if ((ch === "@" || ch === "?" || ch === "+" || ch === "*" || ch === "!") && pat[i + 1] === "(") {
+      const close = findMatchingGroup(pat, i + 1, "(", ")", true);
+      if (close > i + 1) {
+        const body = pat.slice(i + 2, close);
+        if (ch === "!" && (hasExpandableBrace(body) || body.includes("!(") || /\[[:.=]/.test(body) || /[A-Z]/.test(body))) {
+          budget.exhausted = true;
+          return fullMask;
+        }
+        const alts = [...new Set(splitTopLevelGroup(body, "|", true))];
+        const stepUnion = (m) => {
+          let acc = 0;
+          for (const a of alts) {
+            if (++budget.steps > budget.limit) {
+              budget.exhausted = true;
+              return fullMask;
+            }
+            acc |= stepGlobPattern(target, a, m, depth + 1, memo, budget);
+            if (budget.exhausted) return fullMask;
+          }
+          return acc;
+        };
+        if (ch === "@") {
+          mask = stepUnion(mask);
+          if (budget.exhausted) return fullMask;
+        } else if (ch === "?") {
+          mask |= stepUnion(mask);
+          if (budget.exhausted) return fullMask;
+        } else if (ch === "+" || ch === "*") {
+          let total = ch === "*" ? mask : 0;
+          let frontier = stepUnion(mask);
+          if (budget.exhausted) return fullMask;
+          total |= frontier;
+          while (frontier !== 0 && !budget.exhausted) {
+            const nxt = stepUnion(frontier) & ~total;
+            if (budget.exhausted) return fullMask;
+            total |= nxt;
+            frontier = nxt;
+          }
+          mask = total;
+        } else {
+          let next2 = 0;
+          for (let pos = 0; pos <= target.length && !budget.exhausted; pos += 1) {
+            if ((mask & 1 << pos) === 0) continue;
+            const matched = stepUnion(1 << pos);
+            if (budget.exhausted) return fullMask;
+            for (let end = pos; end <= target.length; end += 1) {
+              if ((matched & 1 << end) === 0) next2 |= 1 << end;
+            }
+          }
+          mask = next2;
+        }
+        i = close + 1;
+        continue;
+      }
+    }
+    if (ch === "{") {
+      const close = findMatchingGroup(pat, i, "{", "}", false);
+      if (close > i) {
+        const inner = pat.slice(i + 1, close);
+        const alts = splitTopLevelGroup(inner, ",", false);
+        if (alts.length > 1) {
+          let next2 = 0;
+          for (const a of new Set(alts)) {
+            if (++budget.steps > budget.limit) {
+              budget.exhausted = true;
+              return fullMask;
+            }
+            next2 |= stepGlobPattern(target, a, mask, depth + 1, memo, budget);
+            if (budget.exhausted) return fullMask;
+          }
+          mask = next2;
+          i = close + 1;
+          continue;
+        }
+        const rm = /^([A-Za-z])\.\.([A-Za-z])(?:\.\.([+-]?\d+))?$/.exec(inner);
+        if (rm) {
+          const a = rm[1].charCodeAt(0);
+          const b = rm[2].charCodeAt(0);
+          const rawStep = rm[3] !== void 0 ? Math.abs(parseInt(rm[3], 10)) : 1;
+          const stepMag = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1;
+          const step = a <= b ? stepMag : -stepMag;
+          const chars = /* @__PURE__ */ new Set();
+          for (let c = a; step > 0 ? c <= b : c >= b; c += step) {
+            chars.add(String.fromCharCode(c).toLowerCase());
+          }
+          let next2 = 0;
+          for (let pos = 0; pos < target.length; pos += 1) {
+            if ((mask & 1 << pos) !== 0 && chars.has(target[pos])) next2 |= 1 << pos + 1;
+          }
+          mask = next2;
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    if (ch === "*") {
+      const lsb = mask & -mask;
+      mask = fullMask + 1 - lsb & fullMask;
+      i += 1;
+      continue;
+    }
+    if (ch === "?") {
+      mask = mask << 1 & fullMask;
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      const parsed = parseGlobBracket(pat, i);
+      if (parsed) {
+        if (parsed.failClosed) {
+          budget.exhausted = true;
+          return fullMask;
+        }
+        let next2 = 0;
+        for (let pos = 0; pos < target.length; pos += 1) {
+          if ((mask & 1 << pos) !== 0 && parsed.fn(target[pos])) next2 |= 1 << pos + 1;
+        }
+        mask = next2;
+        i = parsed.nextIdx;
+        continue;
+      }
+    }
+    const chL = ch.toLowerCase();
+    let next = 0;
+    for (let pos = 0; pos < target.length; pos += 1) {
+      if ((mask & 1 << pos) !== 0 && target[pos] === chL) next |= 1 << pos + 1;
+    }
+    mask = next;
+    i += 1;
+  }
+  if (budget.exhausted) return fullMask;
+  memo.set(memoKey, mask);
+  return mask;
+}
+function hasExplicitDotAnchor(normBase) {
+  return normBase.startsWith(".") || /[{,(|]\./.test(normBase) || /^\[\.\]|\[:punct:\]|^\[\[[=.]/.test(normBase) || normBase.startsWith("{") && /[{,],|,[}]/.test(normBase) && normBase.includes(".") || (/^[?*!]\(/.test(normBase) || /^[@+]\(/.test(normBase) && /(\(\||\|\||\|\))/.test(normBase)) && normBase.includes(".");
+}
+function matchesGlobTargets(targets, rawBase) {
+  if (!rawBase) return false;
+  const normBase = rawBase.replace(/\*+/g, "*");
+  if (!/[*?[\]{}@+!]/.test(normBase)) return targets.includes(normBase.toLowerCase());
+  if (!hasExplicitDotAnchor(normBase) || /^\.[*?]+$/.test(normBase)) return false;
+  if (normBase.length > 256) return true;
+  for (const target of targets) {
+    const acceptBit = 1 << target.length;
+    const budget = { steps: 0, limit: GITATTR_STEP_LIMIT, exhausted: false };
+    const mask = stepGlobPattern(target, normBase, 1, 0, /* @__PURE__ */ new Map(), budget);
+    if (budget.exhausted || (mask & acceptBit) !== 0) return true;
+  }
+  return false;
+}
+function collectShellWords(srcs) {
   const cands = /* @__PURE__ */ new Set();
   const addWord = (w) => {
     if (typeof w !== "string" || !w) return;
@@ -12589,17 +12736,54 @@ function hasGitattributesShellAccess(cmd) {
       if (rhs.includes("\\")) cands.add(rhs.replace(/\\(.)/g, "$1"));
     }
   };
-  for (const tok of shellTokens(cmd)) addWord(tok);
-  for (const rawWord of splitRawShellWords(cmd)) addWord(rawWord);
+  for (const s of srcs) {
+    for (const tok of shellTokens(s)) addWord(tok);
+    for (const rawWord of splitRawShellWords(s)) addWord(rawWord);
+  }
+  return cands;
+}
+function hasGitattributesShellAccess(cmd) {
+  if (typeof cmd !== "string" || !cmd) return false;
+  const dec = decodeBashAnsiCQuotes(cmd);
+  const srcs = dec !== cmd ? [cmd, dec] : [cmd];
+  for (const s of srcs) {
+    if (GITATTRIBUTES_SHELL_RE.test(s)) return true;
+    const norm = s.replace(/\\/g, "/");
+    if (GITATTRIBUTES_SHELL_RE.test(norm)) return true;
+    const unescaped = s.replace(/\\(.)/g, "$1").replace(/["'`]/g, "");
+    if (GITATTRIBUTES_SHELL_RE.test(unescaped)) return true;
+    const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, "$2").replace(/[[\]{}()\\*?`"'$]/g, "");
+    if (GITATTRIBUTES_SHELL_RE.test(deobf)) return true;
+  }
   const seenBases = /* @__PURE__ */ new Set();
-  for (const cand of cands) {
+  for (const cand of collectShellWords(srcs)) {
     if (/(^|[/\\])\.gitattributes$/i.test(cand)) return true;
-    const { bases, overflow } = extractBasenameCandidates(cand);
-    if (overflow && (cand.includes(".") || cand.includes("[:punct:]"))) return true;
-    for (const base of bases) {
+    const { paths, overflow } = expandSlashBraces(cand);
+    if (overflow && (cand.includes(".") || /\[[:=.]/.test(cand))) return true;
+    for (const p of paths) {
+      const sl = lastTopLevelSlash(p);
+      const base = sl >= 0 ? p.slice(sl + 1) : p;
       if (seenBases.has(base)) continue;
       seenBases.add(base);
-      if (isGitattributesGlobBasename(base)) return true;
+      if (matchesGlobTargets([GITATTR_TARGET], base)) return true;
+    }
+  }
+  return false;
+}
+function hasTrustRootGlobAccess(cmd) {
+  if (typeof cmd !== "string" || !cmd) return false;
+  const dec = decodeBashAnsiCQuotes(cmd);
+  const srcs = dec !== cmd ? [cmd, dec] : [cmd];
+  const seenSegs = /* @__PURE__ */ new Set();
+  for (const cand of collectShellWords(srcs)) {
+    const { paths, overflow } = expandSlashBraces(cand);
+    if (overflow && (cand.includes(".") || /\[[:=.]/.test(cand))) return true;
+    for (const p of paths) {
+      for (const seg of p.split(/[/\\]+/)) {
+        if (!seg || seenSegs.has(seg) || !/[*?[\]{}@+!]/.test(seg)) continue;
+        seenSegs.add(seg);
+        if (matchesGlobTargets(TRUST_ROOT_GLOB_TARGETS, seg)) return true;
+      }
     }
   }
   return false;
@@ -12736,6 +12920,53 @@ function extractFlagPathArgs(bin, tokens) {
     if (attached) out.push(attached);
   }
   return out;
+}
+var unquote = (s) => (s.startsWith('"') && s.endsWith('"') || s.startsWith("'") && s.endsWith("'")) && s.length >= 2 ? s.slice(1, -1) : s;
+function collectShellCandidateTokens(cmd) {
+  const dec = decodeBashAnsiCQuotes(cmd);
+  const srcs = dec !== cmd ? [cmd, dec] : [cmd];
+  const items = [];
+  for (const src of srcs) {
+    let expectingCmd = true;
+    for (const raw of tokenizeCommand2(src)) {
+      if (!raw || raw.length > 4096) continue;
+      if (/^(;|&&|\|\||\|)$/.test(raw)) {
+        expectingCmd = true;
+        continue;
+      }
+      const outRedir = /^[0-9]*>+/.test(raw);
+      if (!outRedir && expectingCmd && /^[A-Za-z_][A-Za-z0-9_]*=/.test(raw)) {
+        const rhs = raw.slice(raw.indexOf("=") + 1).trim();
+        if (rhs) items.push({ rawToken: rhs, isOutRedirect: false, isCommandToken: false });
+        continue;
+      }
+      const hadFlag = /^--?[a-zA-Z0-9_-]+=/.test(raw);
+      const cleaned = unquote(raw.replace(/^[0-9]*[><]+/, "").replace(/^--?[a-zA-Z0-9_-]+=/, "").trim());
+      if (!cleaned) continue;
+      if (cleaned.startsWith("-")) {
+        const att = extractAttachedShortFlagPath(cleaned);
+        if (att) items.push({ rawToken: att, isOutRedirect: false, isCommandToken: false });
+        continue;
+      }
+      const isCommandToken = expectingCmd && !outRedir && !hadFlag;
+      if (isCommandToken) expectingCmd = false;
+      items.push({ rawToken: cleaned, isOutRedirect: outRedir, isCommandToken });
+    }
+    for (const rm of src.match(/[0-9]*[><]+\s*([^<>&|;\s]+)/g) ?? []) {
+      const target = unquote(rm.replace(/^[0-9]*[><]+\s*/, "").trim());
+      if (target) items.push({ rawToken: target, isOutRedirect: rm.includes(">"), isCommandToken: false });
+    }
+  }
+  const seen = new Set(items.map((it) => it.rawToken));
+  for (const src of srcs) {
+    for (const st of shellTokens(src)) {
+      if (st && st.length <= 4096 && !st.startsWith("-") && !seen.has(st)) {
+        seen.add(st);
+        items.push({ rawToken: st, isOutRedirect: false, isCommandToken: false });
+      }
+    }
+  }
+  return items;
 }
 
 // packages/hook-engine/lib/command-verify.mjs
@@ -12951,14 +13182,6 @@ function isCaseInsensitiveFs(root, fns) {
   if (!fns) caseSensitivityCache.set(root, res);
   return res;
 }
-function tokenizeCommand2(cmd) {
-  if (typeof cmd !== "string") return [];
-  const out = [];
-  const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(cmd)) !== null) out.push(m[1] ?? m[2] ?? m[3]);
-  return out;
-}
 var realpathOr2 = (p) => {
   try {
     return existsSync15(p) ? realpathSync5(p) : p;
@@ -12976,50 +13199,9 @@ var isTrustedNodeExec = (p) => {
     return false;
   }
 };
-var unquote = (s) => (s.startsWith('"') && s.endsWith('"') || s.startsWith("'") && s.endsWith("'")) && s.length >= 2 ? s.slice(1, -1) : s;
-function collectShellCandidateTokens(cmd) {
-  const items = [];
-  let expectingCmd = true;
-  for (const raw of tokenizeCommand2(cmd)) {
-    if (!raw || raw.length > 4096) continue;
-    if (/^(;|&&|\|\||\|)$/.test(raw)) {
-      expectingCmd = true;
-      continue;
-    }
-    const outRedir = /^[0-9]*>+/.test(raw);
-    if (!outRedir && expectingCmd && /^[A-Za-z_][A-Za-z0-9_]*=/.test(raw)) {
-      const rhs = raw.slice(raw.indexOf("=") + 1).trim();
-      if (rhs) items.push({ rawToken: rhs, isOutRedirect: false, isCommandToken: false });
-      continue;
-    }
-    const hadFlag = /^--?[a-zA-Z0-9_-]+=/.test(raw);
-    const cleaned = unquote(raw.replace(/^[0-9]*[><]+/, "").replace(/^--?[a-zA-Z0-9_-]+=/, "").trim());
-    if (!cleaned) continue;
-    if (cleaned.startsWith("-")) {
-      const att = extractAttachedShortFlagPath(cleaned);
-      if (att) items.push({ rawToken: att, isOutRedirect: false, isCommandToken: false });
-      continue;
-    }
-    const isCommandToken = expectingCmd && !outRedir && !hadFlag;
-    if (isCommandToken) expectingCmd = false;
-    items.push({ rawToken: cleaned, isOutRedirect: outRedir, isCommandToken });
-  }
-  for (const rm of cmd.match(/[0-9]*[><]+\s*([^<>&|;\s]+)/g) ?? []) {
-    const target = unquote(rm.replace(/^[0-9]*[><]+\s*/, "").trim());
-    if (target) items.push({ rawToken: target, isOutRedirect: rm.includes(">"), isCommandToken: false });
-  }
-  const seen = new Set(items.map((it) => it.rawToken));
-  for (const st of shellTokens(cmd)) {
-    if (st && st.length <= 4096 && !st.startsWith("-") && !seen.has(st)) {
-      seen.add(st);
-      items.push({ rawToken: st, isOutRedirect: false, isCommandToken: false });
-    }
-  }
-  return items;
-}
 function isUnauthorizedWorkspaceEscape(cmd, { root = null, cwd = root } = {}) {
   if (!cmd || typeof cmd !== "string") return false;
-  const norm = cmd.replace(/\\/g, "/");
+  const norm = decodeBashAnsiCQuotes(cmd).replace(/\\/g, "/");
   if (/(^|[\s=;,"'(])~(?=$|[\s/;"')])|(\$HOME\b|\$\{HOME\})/.test(norm)) return true;
   if (/\bfind\b/i.test(norm) && /(-exec|-execdir|-ok|-delete)\b/i.test(norm)) return true;
   if (/(^|[\s=;,"'/\\$.()[\]])\.\.(?=$|[\s=;,"'/\\$.()[\]])/.test(norm)) return true;
@@ -13042,21 +13224,22 @@ function isUnauthorizedWorkspaceEscape(cmd, { root = null, cwd = root } = {}) {
 }
 function isTrustRootSecretAccess(cmd, overrideEscaped = null) {
   if (!cmd || typeof cmd !== "string") return false;
-  const norm = cmd.replace(/\\/g, "/");
-  if (overrideEscaped && (overrideEscaped.test(cmd) || overrideEscaped.test(norm))) return true;
+  const dec = decodeBashAnsiCQuotes(cmd);
+  const norm = dec.replace(/\\/g, "/");
+  if (overrideEscaped && (overrideEscaped.test(cmd) || overrideEscaped.test(dec) || overrideEscaped.test(norm))) return true;
   if (/(master[\w*?.-]*key|auth[\w*?.-]*key|session[\w*?.-]*secret|tickets?[\w*?.-]*json|session[\w*?.-]*ledger)/i.test(norm)) return true;
   if (/(^|[\s=;,"'/\\$.()[\]])\.(adlc|booster|master|auth|session|adlc-secrets)[\w*?.-]*/i.test(norm)) return true;
-  const deobf = norm.replace(/[[\]{}()\\*?`"'$]/g, "");
+  const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, "$2").replace(/[[\]{}()\\*?`"'$]/g, "");
   if (/(master-?key|auth-?key|session-?secret|tickets?\.json|session-?ledger|current-?ticket)/i.test(deobf)) return true;
   const re = /(^|[\s=;,"'/\\$.()[\]])(\.adlc|\.booster|\.master-key|\.auth-key|\.adlc-secrets|\.adlc-runtime-secrets|\.session-secret|\.store\.json|session-[a-f0-9]+\.secret|\/dev\/shm\/\.adlc|\.env\.local)/i;
-  return re.test(norm) || re.test(deobf);
+  return re.test(norm) || re.test(deobf) || hasTrustRootGlobAccess(cmd);
 }
 function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd = root, env = process.env } = {}) {
   if (!cmd || typeof cmd !== "string") return false;
   if (/\b(cat|head|tail|less|more|od|xxd|strings|source|\.)\s+.*[*?[\]{}]/i.test(cmd)) return true;
   const effCwd = cwd ?? root;
   const ro = isReadonlyCommand(cmd, { root, cwd: effCwd, env });
-  const norm = cmd.replace(/\\/g, "/");
+  const norm = decodeBashAnsiCQuotes(cmd).replace(/\\/g, "/");
   if (!ro && /(^|[\s=;,"'/$.()[\]])(node_modules\/\.bin\/(node|mocha|jest|vitest|npm|npx|adlc)(\.exe|\.cmd|\.ps1)?|\.mocharc(\.(js|cjs|mjs|json|yaml|yml))?|jest\.config\.(js|cjs|mjs|ts|json)|vitest\.config\.(js|cjs|mjs|ts))(?=$|[\s=;,"'/$.()[\]])/i.test(norm)) {
     const items = collectShellCandidateTokens(cmd);
     if (!(items.length > 0 && !/[\r\n;&|<>$`()={}]/.test(cmd) && items.every((it) => it.isCommandToken || !/(node_modules\/\.bin\/|\.mocharc|jest\.config\.|vitest\.config\.)/i.test(it.rawToken.replace(/\\/g, "/"))))) return true;
@@ -14633,7 +14816,7 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
           }
         } else if (isShell) {
           const cmd = extractCommandString(args);
-          const normCmd = String(cmd ?? "").replace(/\\/g, "/");
+          const normCmd = decodeBashAnsiCQuotes(String(cmd ?? "")).replace(/\\/g, "/");
           const shellAnchorBase = isNested ? outerWs : root;
           const actualCwd = rawWd && typeof rawWd === "string" && rawWd.trim() ? resolveKernelDir(rawWd, shellAnchorBase) : root;
           const allowImplicit = hasUnambiguousWorkspaceCwd2(payload, env, root);
@@ -14734,7 +14917,7 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
 
 // packages/hook-engine/lib/gemini-paths.mjs
 import { dirname as dirname17, isAbsolute as isAbsolute12, join as join25, resolve as resolve11 } from "node:path";
-var DELETE_OR_MOVE_RE = /^(deletefile|removefile|renamefile|movefile|unlink|rmdir|deletedir|removedir)$/;
+var DELETE_OR_MOVE_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
 function isGeminiDeleteOrMoveTool(tool) {
   return DELETE_OR_MOVE_RE.test(String(tool ?? "").toLowerCase().replace(/[^a-z]/g, ""));
 }
@@ -14892,7 +15075,9 @@ function checkGeminiTargetRailsAndXwt(raw, target, {
       }
     }
   }
-  return { denyReason: null, primaryEff: effSet[0]?.root ?? null };
+  const primary = effSet[0] ?? null;
+  const primaryEnv = primary && canonWs && primary.canon !== canonWs ? envForLinkedWorktree(env) : env;
+  return { denyReason: null, primaryEff: primary?.root ?? null, primaryEnv };
 }
 
 // packages/hook-engine/lib/gemini-guard.mjs
@@ -14901,7 +15086,7 @@ var TOOLCALL_KEYS = ["toolCall", "tool_call", "tool"];
 var NAME_KEYS = ["name", "toolName", "tool_name"];
 var ARGS_KEYS = ["args", "arguments", "params", "parameters", "input", "tool_input"];
 var WORKSPACE_KEYS = ["workspacePaths", "workspace_paths", "workspaceRoots", "workspace_roots"];
-var PATH_KEYS = /* @__PURE__ */ new Set(["targetfile", "absolutepath", "filepath", "path", "file_path", "target_file", "dest_file", "destfile", "dest", "destination", "destpath", "target", "file", "filename", "targetpath", "source", "sourcefile", "src", "src_file", "dst", "dst_file", "output", "output_file", "output_path", "out_file", "outfile", "outpath", "outputpath", "targetcontentpath", "targetdir"]);
+var PATH_KEYS = /* @__PURE__ */ new Set(["targetfile", "absolutepath", "filepath", "path", "file_path", "target_file", "dest_file", "destfile", "dest", "destination", "destpath", "target", "file", "filename", "targetpath", "source", "sourcefile", "src", "src_file", "dst", "dst_file", "output", "output_file", "output_path", "out_file", "outfile", "outpath", "outputpath", "targetcontentpath", "targetdir", "target_dir"]);
 var IGNORED_SCAN_KEYS = /* @__PURE__ */ new Set(["CommandLine", "command", "cmd", "code", "CodeContent", "content", "ReplacementContent", "TargetContent", "Instruction", "Description", "Prompt", "Message", "message"]);
 var pass = () => ({ decision: "pass", allow_tool: true });
 var deny = (r) => ({ decision: "deny", reason: `ADLC rails-guard: ${r}`, allow_tool: false, deny_reason: `ADLC rails-guard: ${r}` });
@@ -15168,7 +15353,7 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
     }
     if (paths.length > 0) {
       const cache = trackerCache ?? /* @__PURE__ */ new Map();
-      const getT = (r) => cache.has(r) ? cache.get(r) : (cache.set(r, createPersistentTracker(r, env)), cache.get(r));
+      const getT = (r, e = env) => cache.has(r) ? cache.get(r) : (cache.set(r, createPersistentTracker(r, e)), cache.get(r));
       for (const raw of paths) {
         const t = resolveGeminiTarget(raw, payload, env, TARGET_DEPS);
         if (!t.anchored) {
@@ -15190,11 +15375,11 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
         if (enforcing && b && !isPathInside(can, b)) return forceAsk(`target path "${raw}" mutates outside workspace`, env);
         const eff = checked.primaryEff;
         if (!eff) continue;
-        const tr = getT(eff);
+        const tr = getT(eff, checked.primaryEnv ?? env);
         const sid = resolveSessionId({ payload, env });
         if (enforcing) {
           if (tr?.isInvalidated?.(sid)) return deny("session invalidated due to secret disclosure \u2014 failing closed");
-          const g = checkBuildGate({ sessionID: sid, tracker: tr, root: eff, env });
+          const g = checkBuildGate({ sessionID: sid, tracker: tr, root: eff, env: checked.primaryEnv ?? env });
           if (g.decision === "deny") return deny(`build-gate \u2014 ${g.reason}`);
         }
         if (cls === "mutating" && tr?.recordEdit) {

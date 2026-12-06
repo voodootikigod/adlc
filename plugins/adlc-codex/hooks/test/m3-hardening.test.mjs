@@ -6,7 +6,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -16,7 +18,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gitChangedPaths, stopReview } from '../adlc-lifecycle.mjs';
 import { recordBuildGateBypass } from '../adlc-build-gate.mjs';
-import { scrubSecrets } from '../adlc-handoff-gate.mjs';
+import { recordRecoveryUnderBand, scrubSecrets } from '../adlc-handoff-gate.mjs';
 import { spawnHook } from './helpers/run-hook.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -460,4 +462,79 @@ test('Codex Iteration 4 (I4-01, I4-02, I4-05, I4-NB1): kernel-order payload.cwd,
   assert.equal(recorded, false);
   assert.equal(existsSync(adlcMarker), false, 'Codex recordBuildGateBypass must NEVER execute NODE_MODULES/.bin/adlc');
 });
+
+test('Codex Iteration 5 (I5-03): recordBuildGateBypass & recordRecoveryUnderBand sanitize PATH on segmented repos (blocking <repo>/node_modules/.bin/git and <repo>/git RCE)', (t) => {
+  const REAL_ADLC = realpathSync(join(HERE, '..', '..', '..', '..', 'packages', 'cli', 'bin', 'adlc.mjs'));
+  const base = makeTmp(t, 'adlc-cx-i503-');
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  const trustedBin = join(base, 'trusted-bin');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(trustedBin, { recursive: true, mode: 0o700 });
+  chmodSync(trustedBin, 0o700);
+  initGitRepo(repo);
+  mkdirSync(join(repo, '.adlc', 'manifest.d'), { recursive: true });
+  writeFileSync(
+    join(repo, '.adlc', 'manifest.d', '.store.json'),
+    JSON.stringify({ format: 'adlc-manifest-segments', version: 1, auth: 'keyless' }),
+  );
+
+  const hijackMarker = join(base, 'git-hijack.txt');
+  writeFileSync(join(nmBin, 'git'), `#!/bin/sh\necho "HIJACK_NM:$*" >> "${hijackMarker}"\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(repo, 'git'), `#!/bin/sh\necho "HIJACK_DOT:$*" >> "${hijackMarker}"\nexit 1\n`, { mode: 0o755 });
+  symlinkSync(REAL_ADLC, join(trustedBin, 'adlc'));
+
+  const prevPath = process.env.PATH;
+  t.after(() => { process.env.PATH = prevPath; });
+
+  const readManifestEntries = () => {
+    const segDir = join(repo, '.adlc', 'manifest.d');
+    const files = readdirSync(segDir).filter((f) => f.endsWith('.jsonl'));
+    const entries = [];
+    for (const f of files) {
+      for (const line of readFileSync(join(segDir, f), 'utf8').split('\n')) {
+        if (line.trim()) entries.push(JSON.parse(line));
+      }
+    }
+    return entries;
+  };
+
+  const nmOnlyPath = [nmBin, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+  const dotAndNmPath = ['.', nmBin, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+
+  for (const [label, testPath] of [['nm-only', nmOnlyPath], ['dot+nm', dotAndNmPath]]) {
+    process.env.PATH = testPath;
+    const ok = recordBuildGateBypass('T-I5', ['declared-risk-high'], 55, 300_000, { cwd: repo });
+    assert.equal(ok, true, `Codex recordBuildGateBypass (${label}) must succeed using real adlc + real git`);
+    assert.equal(existsSync(hijackMarker), false, `Codex recordBuildGateBypass (${label}) must NEVER run planted git`);
+  }
+  process.env.PATH = prevPath;
+
+  const bypassEntries = readManifestEntries().filter((e) => e.gate === 'build-gate-bypass' && e.ticket === 'T-I5');
+  assert.equal(bypassEntries.length, 2, 'real build-gate-bypass entries must be written to .adlc/manifest.d/*.jsonl');
+
+  for (const [label, testPath] of [
+    ['nm-only', nmOnlyPath],
+    ['dot+nm', dotAndNmPath],
+    ['all-untrusted', ['.', nmBin].join(delimiter)],
+  ]) {
+    recordRecoveryUnderBand({
+      subcommand: 'bypass',
+      sessionId: `sess-i5-${label}`,
+      trustedEnv: {
+        PATH: testPath,
+        HOME: process.env.HOME,
+        ADLC_MANIFEST_KEY: 'dummy-key',
+        AWS_SECRET_ACCESS_KEY: 'secret',
+      },
+      adlcBinPath: REAL_ADLC,
+      cwd: repo,
+    });
+    assert.equal(existsSync(hijackMarker), false, `Codex recordRecoveryUnderBand (${label}) must NEVER run planted git`);
+  }
+
+  const recEntries = readManifestEntries().filter((e) => e.gate === 'context-handoff-recovery-under-band');
+  assert.equal(recEntries.length, 3, 'real recovery-under-band entries must be written to .adlc/manifest.d/*.jsonl');
+});
+
 

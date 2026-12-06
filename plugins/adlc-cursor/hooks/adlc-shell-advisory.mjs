@@ -15,10 +15,10 @@
 // only to keep an honest agent honest; it is not a control and must never be
 // described as one.
 
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { railPreconditions, TRUST_ROOT_RAILS } from '../rails-checker.mjs';
-import { envForCheckoutRoot, resolveOwning } from './adlc-rails-guard.mjs';
-import { extractAllToolWorkdirs, resolveRailPath, ticketStoreExists } from '@adlc/core';
+import { candidateRoots, envForCheckoutRoot, resolveOwning } from './adlc-rails-guard.mjs';
+import { canonicalizePath, extractAllToolWorkdirs, findInnermostCheckoutRoot, resolveRailPath, ticketStoreExists } from '@adlc/core';
 import {
   checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
@@ -99,6 +99,7 @@ export function adviseShell(payload, { root, env = process.env } = {}) {
 
     const owningRoot = root ?? resolveOwning(payload, undefined, undefined, env).root ?? process.cwd();
     const effectiveEnv = envForCheckoutRoot(owningRoot, owningRoot, env);
+    const payloadDeclaredRoots = candidateRoots(payload);
 
     // Rail set: the active ticket's rails when enforcement is active; the
     // trust roots alone otherwise (they are worth flagging in any ADLC repo).
@@ -112,17 +113,84 @@ export function adviseShell(payload, { root, env = process.env } = {}) {
       rails = [...TRUST_ROOT_RAILS];
     }
 
-    // Cross-worktree discovery: also detect active rails in linked git worktrees.
-    const linkedActive = [];
-    const wtEnv = envForLinkedWorktree(env);
-    for (const wt of discoverLinkedWorktrees(owningRoot)) {
-      const wtPre = railPreconditions({ root: wt, env: wtEnv });
-      if (wtPre.state === 'active') {
-        linkedActive.push({ root: wt, rails: wtPre.rails });
+    // Build anchor bases early so distinct checkouts resolved by payload.cwd /
+    // tool_input.workdir are inspected even when owningRoot is inactive/non-ADLC.
+    const anchorBases = [owningRoot];
+    const addAnchor = (rawDir) => {
+      if (typeof rawDir !== 'string' || !rawDir.trim()) return;
+      const r = resolveKernelDir(rawDir.trim(), owningRoot);
+      if (r && !anchorBases.includes(r)) anchorBases.push(r);
+    };
+    if (typeof payload?.cwd === 'string' && payload.cwd.trim()) {
+      const trimmedCwd = payload.cwd.trim();
+      if (isAbsolute(trimmedCwd) || root != null || payloadDeclaredRoots.length > 0) {
+        addAnchor(trimmedCwd);
       }
     }
+    for (const bagKey of ['tool_input', 'toolInput', 'input', 'args', 'arguments']) {
+      if (payload?.[bagKey] && typeof payload[bagKey] === 'object') {
+        for (const wd of extractAllToolWorkdirs(payload[bagKey])) addAnchor(wd);
+      }
+    }
+    for (const wd of extractAllToolWorkdirs(payload)) {
+      if (wd !== payload?.cwd) addAnchor(wd);
+    }
 
-    if (rails.length === 0 && linkedActive.length === 0) {
+    // Cross-worktree & cross-checkout discovery: detect active rails in linked
+    // git worktrees AND in distinct checkouts resolved by payload.cwd/workdir.
+    const linkedActive = [];
+    const seenLinked = new Set();
+    const wtEnv = envForLinkedWorktree(env);
+    const addLinkedFrom = (anchorRoot) => {
+      for (const wt of discoverLinkedWorktrees(anchorRoot)) {
+        const key = canonicalizePath(resolve(wt));
+        if (seenLinked.has(key)) continue;
+        seenLinked.add(key);
+        const wtPre = railPreconditions({ root: wt, env: wtEnv });
+        if (wtPre.state === 'active') {
+          linkedActive.push({ root: wt, rails: wtPre.rails });
+        }
+      }
+    };
+    addLinkedFrom(owningRoot);
+
+    const owningCanon = canonicalizePath(resolve(owningRoot));
+    const declaredCanons = new Set(payloadDeclaredRoots.map((r) => canonicalizePath(resolve(r))));
+    const extraCheckouts = [];
+    const extraCheckoutMap = new Map();
+    const addExtraCheckout = (dir, fromAnchor) => {
+      const checkoutRoot = findInnermostCheckoutRoot(dir, { storeOverride: null, preserveSpelling: true });
+      if (!checkoutRoot) return;
+      const key = canonicalizePath(resolve(checkoutRoot));
+      if (key === owningCanon) return;
+      const existing = extraCheckoutMap.get(key);
+      if (existing) {
+        if (fromAnchor) existing.fromAnchor = true;
+        return;
+      }
+      let ecPre = railPreconditions({ root: checkoutRoot, env: wtEnv });
+      if (ecPre.state === 'inactive' && env?.ADLC_TICKET && declaredCanons.has(key)) {
+        ecPre = railPreconditions({ root: checkoutRoot, env: envForCheckoutRoot(checkoutRoot, checkoutRoot, env) });
+      }
+      let ecRails = [];
+      let ecActive = false;
+      if (ecPre.state === 'active') {
+        ecRails = ecPre.rails;
+        ecActive = true;
+      } else if (ticketStoreExists(checkoutRoot, null)) {
+        ecRails = [...TRUST_ROOT_RAILS];
+      }
+      addLinkedFrom(checkoutRoot);
+      if (ecRails.length > 0) {
+        const entry = { root: checkoutRoot, rails: ecRails, active: ecActive, fromAnchor };
+        extraCheckoutMap.set(key, entry);
+        extraCheckouts.push(entry);
+      }
+    };
+    for (let i = 1; i < anchorBases.length; i += 1) addExtraCheckout(anchorBases[i], true);
+    for (const dr of payloadDeclaredRoots) addExtraCheckout(dr, false);
+
+    if (rails.length === 0 && linkedActive.length === 0 && extraCheckouts.length === 0) {
       return { permission: 'allow' }; // not an ADLC repo → nothing to advise on
     }
 
@@ -133,21 +201,15 @@ export function adviseShell(payload, { root, env = process.env } = {}) {
 
     const hits = [];
     if (safety.verdict === 'check-paths') {
-      const anchorBases = [owningRoot];
-      const addAnchor = (rawDir) => {
-        if (typeof rawDir !== 'string' || !rawDir.trim()) return;
-        const r = resolveKernelDir(rawDir.trim(), owningRoot);
-        if (r && !anchorBases.includes(r)) anchorBases.push(r);
-      };
-      if (typeof payload?.cwd === 'string' && isAbsolute(payload.cwd)) addAnchor(payload.cwd);
-      for (const bagKey of ['tool_input', 'toolInput', 'input', 'args', 'arguments']) {
-        if (payload?.[bagKey] && typeof payload[bagKey] === 'object') {
-          for (const wd of extractAllToolWorkdirs(payload[bagKey])) addAnchor(wd);
+      const checkCandAgainst = (cand, checkRoot, checkRails) => {
+        const rel = resolveRailPath(cand, checkRoot);
+        if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) return;
+        for (const rail of checkRails) {
+          if (matchRailPath(rail, rel, { checkAncestorDir: safety.checkAncestorDir })) {
+            hits.push(rail);
+          }
         }
-      }
-      for (const wd of extractAllToolWorkdirs(payload)) {
-        if (wd !== payload?.cwd) addAnchor(wd);
-      }
+      };
       for (const p of safety.paths) {
         for (const baseDir of anchorBases) {
           const wtHit = checkLinkedWorktreeTarget(p, {
@@ -159,14 +221,11 @@ export function adviseShell(payload, { root, env = process.env } = {}) {
           if (wtHit.hit) {
             hits.push(wtHit.worktreeAncestor ? `linked worktree ${wtHit.linkedWorktree}` : (wtHit.rail ?? `linked worktree ${wtHit.linkedWorktree}`));
           }
-          if (rails.length > 0) {
-            for (const cand of resolveTargetPathCandidates(p, baseDir).candidates) {
-              const rel = resolveRailPath(cand, owningRoot);
-              for (const rail of rails) {
-                if (matchRailPath(rail, rel, { checkAncestorDir: safety.checkAncestorDir })) {
-                  hits.push(rail);
-                }
-              }
+          if (rails.length > 0 || extraCheckouts.length > 0) {
+            const cands = resolveTargetPathCandidates(p, baseDir).candidates;
+            for (const cand of cands) {
+              if (rails.length > 0) checkCandAgainst(cand, owningRoot, rails);
+              for (const ec of extraCheckouts) checkCandAgainst(cand, ec.root, ec.rails);
             }
           }
         }
@@ -184,13 +243,20 @@ export function adviseShell(payload, { root, env = process.env } = {}) {
           if (prefix && command.includes(prefix)) hits.push(rail);
         }
       }
+      for (const ec of extraCheckouts) {
+        if (!ec.fromAnchor) continue;
+        for (const rail of ec.rails) {
+          const prefix = literalPrefix(rail);
+          if (prefix && command.includes(prefix)) hits.push(rail);
+        }
+      }
     }
 
     if (hits.length > 0) {
       return formatAdvisory([...new Set(hits)].join(', '));
     }
 
-    if (safety.verdict === 'deny-unsafe' && (primaryActive || linkedActive.length > 0)) {
+    if (safety.verdict === 'deny-unsafe' && (primaryActive || linkedActive.length > 0 || extraCheckouts.some((ec) => ec.active))) {
       const targetScope = linkedActive.length > 0 && !primaryActive
         ? 'linked worktree frozen rails'
         : 'active frozen rails / trust roots';

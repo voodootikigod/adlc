@@ -32,7 +32,12 @@ import {
   HOOK_SECRET_ENV_VARS as CORE_HOOK_SECRET_ENV_VARS,
   scrubHookSecretsInPlace,
 } from '../../../../packages/core/lib/trusted-binary.mjs';
-import { isDirectEntry as checkDirectEntry, resolveTrustedBin } from '../../../../packages/hook-engine/lib/entry.mjs';
+import {
+  buildAllowlistedChildEnv,
+  buildTrustedChildEnv,
+  isDirectEntry as checkDirectEntry,
+  resolveTrustedBin,
+} from '../../../../packages/hook-engine/lib/entry.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -630,6 +635,7 @@ const TAIL_READ_WORKER_PATH = join(dirname(fileURLToPath(import.meta.url)), 'tai
  */
 export function boundedTailRead(path, { maxBytes, deadlineMs }) {
   const result = spawnSync(process.execPath, [TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
+    env: buildTrustedChildEnv(process.env),
     timeout: deadlineMs,
     killSignal: 'SIGKILL',
     maxBuffer: maxBytes + 4096,
@@ -962,10 +968,7 @@ export function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adl
     return;
   }
   try {
-    const env = {};
-    for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
-      if (trustedEnv[name] !== undefined) env[name] = trustedEnv[name];
-    }
+    const env = buildAllowlistedChildEnv(trustedEnv, RECOVERY_AUDIT_ENV_ALLOWLIST);
     const args = [
       'gate-manifest',
       'record',

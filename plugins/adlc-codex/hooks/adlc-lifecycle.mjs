@@ -2582,6 +2582,13 @@ function isUntrustedPathDir(dir) {
   if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
   return false;
 }
+function stripTrailingPathSeparators(dir) {
+  if (dir.length <= 1) return dir;
+  const trimmed2 = dir.replace(/[\\/]+$/, "");
+  if (trimmed2.length === 0) return dir[0];
+  if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
+  return trimmed2;
+}
 function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
   const kept = [];
@@ -2590,9 +2597,10 @@ function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
     let realDir = dir;
     try {
       realDir = realpathSync2(dir);
-    } catch {
+    } catch (err) {
+      if (err?.code === "ELOOP") continue;
       try {
-        if (lstatSync4(dir).isSymbolicLink()) continue;
+        if (lstatSync4(stripTrailingPathSeparators(dir)).isSymbolicLink()) continue;
       } catch {
       }
       kept.push(dir);

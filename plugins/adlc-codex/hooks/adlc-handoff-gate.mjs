@@ -96,6 +96,16 @@ var HOOK_SECRET_ENV_VARS = Object.freeze([
   "ADLC_ADMIN_KEY",
   "ADLC_SIGNING_KEY"
 ]);
+function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
+  const out = {};
+  if (!env || typeof env !== "object") return out;
+  const blocked = new Set(Array.isArray(names) ? names : HOOK_SECRET_ENV_VARS);
+  for (const [key, value] of Object.entries(env)) {
+    if (blocked.has(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
 function scrubHookSecretsInPlace(env = process.env, names = HOOK_SECRET_ENV_VARS) {
   const removed = [];
   if (!env || typeof env !== "object") return removed;
@@ -2410,6 +2420,13 @@ function isUntrustedPathDir(dir) {
   if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
   return false;
 }
+function stripTrailingPathSeparators(dir) {
+  if (dir.length <= 1) return dir;
+  const trimmed2 = dir.replace(/[\\/]+$/, "");
+  if (trimmed2.length === 0) return dir[0];
+  if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
+  return trimmed2;
+}
 function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
   const kept = [];
@@ -2418,9 +2435,10 @@ function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
     let realDir = dir;
     try {
       realDir = realpathSync3(dir);
-    } catch {
+    } catch (err) {
+      if (err?.code === "ELOOP") continue;
       try {
-        if (lstatSync4(dir).isSymbolicLink()) continue;
+        if (lstatSync4(stripTrailingPathSeparators(dir)).isSymbolicLink()) continue;
       } catch {
       }
       kept.push(dir);
@@ -2438,6 +2456,41 @@ function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
     kept.push(dir);
   }
   return kept.join(sep);
+}
+function buildTrustedChildEnv(env = process.env, { keyed = false, key = void 0 } = {}) {
+  const childEnv = scrubHookSecrets(env);
+  for (const k of Object.keys(childEnv)) {
+    if (k === "PATH" || process.platform === "win32" && k.toUpperCase() === "PATH") {
+      if (typeof childEnv[k] === "string") {
+        const sanitized = sanitizeTrustedPath(childEnv[k]);
+        if (sanitized.length > 0) childEnv[k] = sanitized;
+        else delete childEnv[k];
+      }
+    }
+  }
+  const effectiveKey = key !== void 0 ? key : keyed ? env?.ADLC_MANIFEST_KEY : null;
+  if (typeof effectiveKey === "string" && effectiveKey.length > 0) {
+    childEnv.ADLC_MANIFEST_KEY = effectiveKey;
+  }
+  return childEnv;
+}
+function buildAllowlistedChildEnv(sourceEnv, allowlist) {
+  const out = {};
+  if (!sourceEnv || typeof sourceEnv !== "object") return out;
+  const allowSet = new Set(allowlist);
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v === void 0) continue;
+    const isPath = k === "PATH" || process.platform === "win32" && k.toUpperCase() === "PATH";
+    if (isPath && allowSet.has("PATH")) {
+      if (typeof v === "string") {
+        const cleanPath = sanitizeTrustedPath(v);
+        if (cleanPath.length > 0) out.PATH = cleanPath;
+      }
+      continue;
+    }
+    if (allowSet.has(k)) out[k] = v;
+  }
+  return out;
 }
 function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
   if (impl !== resolveTrustedBinary) {
@@ -2885,10 +2938,7 @@ function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd } =
     resolvedBinPath = realpathSync4(adlcBinPath);
   } catch {
   }
-  const env = {};
-  for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
-    if (process.env[name] !== void 0) env[name] = process.env[name];
-  }
+  const env = buildAllowlistedChildEnv(process.env, RECOVERY_AUDIT_ENV_ALLOWLIST);
   const args = [
     resolvedBinPath,
     "gate-manifest",
@@ -3510,6 +3560,7 @@ function toRepoRelative(path, root = process.cwd()) {
 var TAIL_READ_WORKER_PATH = join8(dirname7(fileURLToPath4(import.meta.url)), "tail-read-worker.mjs");
 function boundedTailRead(path, { maxBytes, deadlineMs }) {
   const result = spawnSync2(process.execPath, [TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
+    env: buildTrustedChildEnv(process.env),
     timeout: deadlineMs,
     killSignal: "SIGKILL",
     maxBuffer: maxBytes + 4096
@@ -3654,10 +3705,7 @@ function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adlcBinPat
     return;
   }
   try {
-    const env = {};
-    for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
-      if (trustedEnv[name] !== void 0) env[name] = trustedEnv[name];
-    }
+    const env = buildAllowlistedChildEnv(trustedEnv, RECOVERY_AUDIT_ENV_ALLOWLIST);
     const args = [
       "gate-manifest",
       "record",

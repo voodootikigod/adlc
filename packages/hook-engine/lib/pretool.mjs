@@ -72,7 +72,7 @@ export const EXTENDED_FILE_PATH_KEYS = Object.freeze([
   'file_path', 'filePath', 'FilePath', 'path', 'Path', 'file', 'filename',
   'notebook_path', 'notebookPath', 'TargetFile', 'target_file',
   'targetFile', 'target', 'target_path', 'targetPath',
-  'AbsolutePath', 'TargetContentPath', 'TargetDir',
+  'AbsolutePath', 'TargetContentPath', 'TargetDir', 'target_dir',
   'old_path', 'new_path', 'oldPath', 'newPath',
   'source', 'destination', 'dest', 'dest_file', 'destFile', 'destPath',
 ]);

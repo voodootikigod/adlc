@@ -22,7 +22,11 @@ import { existsSync, readFileSync, openSync, fstatSync, readSync, closeSync, rea
 import { spawnSync } from 'node:child_process';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
-import { isDirectEntry as checkDirectEntry, resolveTrustedBin } from '../../../../packages/hook-engine/lib/entry.mjs';
+import {
+  buildAllowlistedChildEnv,
+  isDirectEntry as checkDirectEntry,
+  resolveTrustedBin,
+} from '../../../../packages/hook-engine/lib/entry.mjs';
 import {
   isRecoveryEligibleToolName,
   isBareInspectionPwd,
@@ -243,10 +247,7 @@ export function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { 
   // happened in resolveTrustedBinary above).
   let resolvedBinPath = adlcBinPath;
   try { resolvedBinPath = realpathSync(adlcBinPath); } catch { /* fall back to the candidate as-is */ }
-  const env = {};
-  for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
-    if (process.env[name] !== undefined) env[name] = process.env[name];
-  }
+  const env = buildAllowlistedChildEnv(process.env, RECOVERY_AUDIT_ENV_ALLOWLIST);
   const args = [
     resolvedBinPath,
     'gate-manifest', 'record', 'build-gate-bypass',

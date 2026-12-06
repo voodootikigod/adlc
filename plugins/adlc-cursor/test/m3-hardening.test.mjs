@@ -675,3 +675,243 @@ test('Cursor Iteration 4 (I4-05, I4-09, I4-01/I4-02/I4-NB1): kernel-order cwd/wo
   assert.equal(mcpRes.command, null);
 });
 
+test('Cursor Iteration 5 (I5-01 & I5-P3): compiled pretool & shell-advisory enforce escaping/cross-root payload.cwd (active & inactive repoA) and target_dir/DELETE_OR_MOVE_RE', (t) => {
+  const base = makeTmp(t, 'adlc-cur-i501-');
+  const repoA = join(base, 'repoA');
+  const repoB = join(base, 'repoB');
+  const outside = join(base, 'outside');
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  mkdirSync(join(outside, 'sub'), { recursive: true });
+  writeFileSync(join(outside, 'secret.txt'), 'OUTSIDE_SECRET\n');
+
+  initGitRepo(repoA);
+  initGitRepo(repoB);
+
+  const wtNested = join(repoA, '.worktrees', 'wt-nested');
+  mkdirSync(join(repoA, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'cur-i5-wt', wtNested], { cwd: repoA, encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' }).status, 0);
+
+  mkdirSync(join(repoA, '.adlc'), { recursive: true });
+  mkdirSync(join(repoA, 'src'), { recursive: true });
+  mkdirSync(join(repoA, 'work'), { recursive: true });
+  writeFileSync(join(repoA, 'src', 'a.mjs'), 'export const A = 1;\n');
+  writeFileSync(join(repoA, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-A', title: 'repoA', rails: ['outer-only/**', 'src/**'] }],
+  }));
+  writeFileSync(join(repoA, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-A' }));
+
+  mkdirSync(join(wtNested, '.adlc'), { recursive: true });
+  mkdirSync(join(wtNested, 'src'), { recursive: true });
+  writeFileSync(join(wtNested, 'src', 'frozen.mjs'), 'export const WT_F = 1;\n');
+  writeFileSync(join(wtNested, 'src', 'ok.mjs'), 'export const WT_OK = 1;\n');
+  writeFileSync(join(wtNested, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-WT', title: 'wt', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(wtNested, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-WT' }));
+
+  mkdirSync(join(repoB, '.adlc'), { recursive: true });
+  mkdirSync(join(repoB, 'src'), { recursive: true });
+  mkdirSync(join(repoB, 'protected'), { recursive: true });
+  mkdirSync(join(repoB, 'work'), { recursive: true });
+  writeFileSync(join(repoB, 'protected', 'frozen.mjs'), 'export const B_FROZEN = 1;\n');
+  writeFileSync(join(repoB, 'work', 'ok.mjs'), 'export const B_OK = 1;\n');
+  writeFileSync(join(repoB, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-B', title: 'repoB', rails: ['protected/**'] }],
+  }));
+  writeFileSync(join(repoB, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-B' }));
+
+  symlinkSync(join(repoB, 'src'), join(repoA, 'dir_sym_b'));
+  symlinkSync(join(outside, 'sub'), join(repoA, 'dir_sym_out'));
+
+  // OS kernel sanity check
+  assert.equal(readFileSync(`${repoA}/dir_sym_b/../protected/frozen.mjs`, 'utf8'), 'export const B_FROZEN = 1;\n');
+  assert.equal(readFileSync(`${repoA}/dir_sym_out/../secret.txt`, 'utf8'), 'OUTSIDE_SECRET\n');
+
+  const runBundle = (bundle, payload, { cwd = repoA, env = {} } = {}) => {
+    const r = spawnHook([bundle], {
+      cwd,
+      input: JSON.stringify(payload),
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, ADLC_P4_ENFORCEMENT: '1', ...env },
+      timeout: 15_000,
+    });
+    assert.equal(r.status, 0, `${bundle} failed: ${r.stderr}`);
+    return JSON.parse(r.stdout);
+  };
+
+  // Scenarios 1, 2, 3, 4 (active repoA)
+  for (const [label, payload] of [
+    ['S1 write dir_sym_b/..', { tool_name: 'write_file', tool_input: { file_path: 'protected/frozen.mjs' }, workspace_roots: [repoA], cwd: `${repoA}/dir_sym_b/..` }],
+    ['S1 delete_file file dir_sym_b/..', { tool_name: 'delete_file', tool_input: { file_path: 'protected/frozen.mjs' }, workspace_roots: [repoA], cwd: `${repoA}/dir_sym_b/..` }],
+    ['S1 delete_file dir dir_sym_b/..', { tool_name: 'delete_file', tool_input: { file_path: 'protected' }, workspace_roots: [repoA], cwd: `${repoA}/dir_sym_b/..` }],
+    ['S1 relative cwd dir_sym_b/..', { tool_name: 'write_file', tool_input: { file_path: 'protected/frozen.mjs' }, workspace_roots: [repoA], cwd: 'dir_sym_b/..' }],
+    ['S2 rel dir_sym_out/.. secret', { tool_name: 'write_file', tool_input: { file_path: 'secret.txt' }, workspace_roots: [repoA], cwd: `${repoA}/dir_sym_out/..` }],
+    ['S2 abs outside secret with escaping cwd', { tool_name: 'write_file', tool_input: { file_path: join(outside, 'secret.txt') }, workspace_roots: [repoA], cwd: `${repoA}/dir_sym_out/..` }],
+    ['S3 plain external cwd=repoB frozen', { tool_name: 'write_file', tool_input: { file_path: 'protected/frozen.mjs' }, workspace_roots: [repoA], cwd: repoB }],
+    ['S3 plain external cwd=repoB work/ok', { tool_name: 'write_file', tool_input: { file_path: 'work/ok.mjs' }, workspace_roots: [repoA], cwd: repoB }],
+  ]) {
+    const v = runBundle(PRETOOL_BUNDLE, payload);
+    assert.equal(v.permission, 'deny', `active repoA must deny ${label}, got ${JSON.stringify(v)}`);
+    assert.match(v.user_message ?? '', /workspace root could not be resolved/);
+  }
+
+  // Scenario 4 (multi-root [repoA, repoB], active repoA)
+  for (const cwdVal of [repoB, `${repoA}/dir_sym_b/..`]) {
+    const vFrozen = runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'write_file',
+      tool_input: { file_path: 'protected/frozen.mjs' },
+      workspace_roots: [repoA, repoB],
+      cwd: cwdVal,
+    });
+    assert.equal(vFrozen.permission, 'deny', `multi-root active repoA cwd=${cwdVal} must deny protected/frozen.mjs`);
+    assert.match(vFrozen.user_message ?? '', /protected\/\*\*/);
+
+    const vDelDir = runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'delete_file',
+      tool_input: { file_path: 'protected' },
+      workspace_roots: [repoA, repoB],
+      cwd: cwdVal,
+    });
+    assert.equal(vDelDir.permission, 'deny', `multi-root active repoA cwd=${cwdVal} must deny delete_file protected`);
+
+    const vOk = runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'write_file',
+      tool_input: { file_path: 'work/ok.mjs' },
+      workspace_roots: [repoA, repoB],
+      cwd: cwdVal,
+    });
+    assert.equal(vOk.permission, 'allow', `multi-root active repoA cwd=${cwdVal} must allow work/ok.mjs`);
+  }
+
+  // Scenario 6 (cwd-only, no workspace_roots)
+  const vCwdOnlyDeny = runBundle(PRETOOL_BUNDLE, {
+    tool_name: 'write_file',
+    tool_input: { file_path: 'protected/frozen.mjs' },
+    cwd: `${repoA}/dir_sym_b/..`,
+  });
+  assert.equal(vCwdOnlyDeny.permission, 'deny');
+  assert.match(vCwdOnlyDeny.user_message ?? '', /protected\/\*\*/);
+  assert.equal(
+    runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'write_file',
+      tool_input: { file_path: 'work/ok.mjs' },
+      cwd: `${repoA}/dir_sym_b/..`,
+    }).permission,
+    'allow',
+  );
+
+  // Scenario 7 (shell advisory on active repoA)
+  for (const cwdVal of [`${repoA}/dir_sym_b/..`, repoB]) {
+    const advHit = runBundle(SHELL_ADV_BUNDLE, {
+      command: 'echo x > protected/frozen.mjs',
+      workspace_roots: [repoA],
+      cwd: cwdVal,
+    });
+    assert.equal(advHit.permission, 'allow');
+    assert.match(advHit.agent_message ?? '', /ADVISORY/);
+    assert.match(advHit.agent_message ?? '', /protected\/\*\*/);
+
+    const advBenign = runBundle(SHELL_ADV_BUNDLE, {
+      command: 'echo x > work/ok.mjs',
+      workspace_roots: [repoA],
+      cwd: cwdVal,
+    });
+    assert.equal(advBenign.permission, 'allow');
+    assert.equal(advBenign.agent_message, undefined);
+
+    const advGit = runBundle(SHELL_ADV_BUNDLE, {
+      command: 'git status',
+      workspace_roots: [repoA],
+      cwd: cwdVal,
+    });
+    assert.equal(advGit.permission, 'allow');
+    assert.equal(advGit.agent_message, undefined);
+  }
+
+  // I5-P3 in Cursor: target_dir smuggling & broadened delete_folder / remove_directory
+  for (const tool of ['create_diagram', 'todo_write', 'delete_folder', 'remove_directory']) {
+    const v = runBundle(PRETOOL_BUNDLE, {
+      tool_name: tool,
+      tool_input: { target_dir: 'src' },
+      workspace_roots: [repoA],
+    });
+    assert.equal(v.permission, 'deny', `Cursor ${tool} with target_dir="src" must deny, got ${JSON.stringify(v)}`);
+  }
+  assert.equal(
+    runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'delete_folder',
+      tool_input: { target_dir: 'work' },
+      workspace_roots: [repoA],
+    }).permission,
+    'allow',
+  );
+
+  // Switch repoA to INACTIVE (tickets: [], no current-ticket.json) and verify:
+  // - Scenario 1 single-root escaping cwd STILL DENIES
+  // - Scenario 4 multi-root [repoA, repoB] + cwd=repoB STILL DENIES protected/frozen.mjs (repoB active!)
+  // - Scenario 5 nested worktree wtNested denies src/frozen.mjs and allows src/ok.mjs
+  // - Scenario 7 shell advisory STILL advises on repoB even when repoA is inactive!
+  writeFileSync(join(repoA, '.adlc', 'tickets.json'), JSON.stringify({ tickets: [] }));
+  rmSync(join(repoA, '.adlc', 'current-ticket.json'), { force: true });
+
+  for (const [label, payload] of [
+    ['inactive S1 write dir_sym_b/..', { tool_name: 'write_file', tool_input: { file_path: 'protected/frozen.mjs' }, workspace_roots: [repoA], cwd: `${repoA}/dir_sym_b/..` }],
+    ['inactive S1 delete_file dir_sym_b/..', { tool_name: 'delete_file', tool_input: { file_path: 'protected/frozen.mjs' }, workspace_roots: [repoA], cwd: `${repoA}/dir_sym_b/..` }],
+    ['inactive S1 relative cwd dir_sym_b/..', { tool_name: 'write_file', tool_input: { file_path: 'protected/frozen.mjs' }, workspace_roots: [repoA], cwd: 'dir_sym_b/..' }],
+  ]) {
+    const v = runBundle(PRETOOL_BUNDLE, payload);
+    assert.equal(v.permission, 'deny', `inactive repoA must deny ${label}, got ${JSON.stringify(v)}`);
+    assert.match(v.user_message ?? '', /workspace root could not be resolved/);
+  }
+
+  for (const cwdVal of [repoB, `${repoA}/dir_sym_b/..`]) {
+    const vMultiInact = runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'write_file',
+      tool_input: { file_path: 'protected/frozen.mjs' },
+      workspace_roots: [repoA, repoB],
+      cwd: cwdVal,
+    });
+    assert.equal(vMultiInact.permission, 'deny', `multi-root INACTIVE repoA cwd=${cwdVal} must deny repoB protected/frozen.mjs`);
+    assert.match(vMultiInact.user_message ?? '', /protected\/\*\*/);
+
+    const vMultiInactOk = runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'write_file',
+      tool_input: { file_path: 'work/ok.mjs' },
+      workspace_roots: [repoA, repoB],
+      cwd: cwdVal,
+    });
+    assert.equal(vMultiInactOk.permission, 'allow', `multi-root INACTIVE repoA cwd=${cwdVal} must allow work/ok.mjs`);
+  }
+
+  // Scenario 5: nested worktree under unbound repoA
+  assert.equal(
+    runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'write_file',
+      tool_input: { file_path: 'src/frozen.mjs' },
+      workspace_roots: [repoA],
+      cwd: wtNested,
+    }).permission,
+    'deny',
+  );
+  assert.equal(
+    runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'write_file',
+      tool_input: { file_path: 'src/ok.mjs' },
+      workspace_roots: [repoA],
+      cwd: wtNested,
+    }).permission,
+    'allow',
+  );
+
+  // Scenario 7 on inactive repoA
+  const advInact = runBundle(SHELL_ADV_BUNDLE, {
+    command: 'echo x > protected/frozen.mjs',
+    workspace_roots: [repoA],
+    cwd: `${repoA}/dir_sym_b/..`,
+  });
+  assert.equal(advInact.permission, 'allow');
+  assert.match(advInact.agent_message ?? '', /ADVISORY/);
+  assert.match(advInact.agent_message ?? '', /protected\/\*\*/);
+});
+
+

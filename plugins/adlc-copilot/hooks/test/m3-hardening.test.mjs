@@ -6,7 +6,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -418,4 +420,48 @@ test('Copilot Iteration 4 (I4-01, I4-02, I4-05, I4-NB1): kernel-order payload.cw
   assert.equal(recorded, false);
   assert.equal(existsSync(adlcMarker), false, 'Copilot recordBuildGateBypass must NEVER execute NODE_MODULES/.bin/adlc');
 });
+
+test('Copilot Iteration 5 (I5-03): recordBuildGateBypass sanitizes PATH on segmented repos (blocking <repo>/node_modules/.bin/git and <repo>/git RCE)', (t) => {
+  const REAL_ADLC = realpathSync(join(HERE, '..', '..', '..', '..', 'packages', 'cli', 'bin', 'adlc.mjs'));
+  const base = makeTmp(t, 'adlc-cp-i503-');
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  const trustedBin = join(base, 'trusted-bin');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(trustedBin, { recursive: true, mode: 0o700 });
+  chmodSync(trustedBin, 0o700);
+  initGitRepo(repo);
+  mkdirSync(join(repo, '.adlc', 'manifest.d'), { recursive: true });
+  writeFileSync(
+    join(repo, '.adlc', 'manifest.d', '.store.json'),
+    JSON.stringify({ format: 'adlc-manifest-segments', version: 1, auth: 'keyless' }),
+  );
+
+  const hijackMarker = join(base, 'git-hijack.txt');
+  writeFileSync(join(nmBin, 'git'), `#!/bin/sh\necho "HIJACK_NM:$*" >> "${hijackMarker}"\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(repo, 'git'), `#!/bin/sh\necho "HIJACK_DOT:$*" >> "${hijackMarker}"\nexit 1\n`, { mode: 0o755 });
+  symlinkSync(REAL_ADLC, join(trustedBin, 'adlc'));
+
+  const prevPath = process.env.PATH;
+  t.after(() => { process.env.PATH = prevPath; });
+
+  const nmOnlyPath = [nmBin, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+  const dotAndNmPath = ['.', nmBin, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+
+  for (const [label, testPath] of [['nm-only', nmOnlyPath], ['dot+nm', dotAndNmPath]]) {
+    process.env.PATH = testPath;
+    const ok = recordBuildGateBypass('T-CP-I5', ['declared-risk-high'], 55, 300_000, { cwd: repo });
+    assert.equal(ok, true, `Copilot recordBuildGateBypass (${label}) must succeed using real adlc + real git`);
+    assert.equal(existsSync(hijackMarker), false, `Copilot recordBuildGateBypass (${label}) must NEVER run planted git`);
+  }
+  process.env.PATH = prevPath;
+
+  const segDir = join(repo, '.adlc', 'manifest.d');
+  const entries = readdirSync(segDir)
+    .filter((f) => f.endsWith('.jsonl'))
+    .flatMap((f) => readFileSync(join(segDir, f), 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)));
+  const bypassEntries = entries.filter((e) => e.gate === 'build-gate-bypass' && e.ticket === 'T-CP-I5');
+  assert.equal(bypassEntries.length, 2, 'real build-gate-bypass entries must be written to .adlc/manifest.d/*.jsonl');
+});
+
 

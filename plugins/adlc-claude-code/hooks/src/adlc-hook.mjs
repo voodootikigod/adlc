@@ -95,6 +95,7 @@ import {
   decideAdversarialReviewNotice,
 } from '../../../../packages/core/lib/risk-tier.mjs';
 import {
+  buildAllowlistedChildEnv,
   buildTrustedChildEnv,
   isDirectEntry as isDirectEntryShared,
   resolveTrustedBin,
@@ -2668,10 +2669,7 @@ export function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adl
     // resolveTrustedBinary's PATH search cannot fully verify the resolved
     // executable's provenance (ownership, symlink target, content); see this
     // function's own doc comment and RECOVERY_AUDIT_ENV_ALLOWLIST's comment.
-    const env = {};
-    for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
-      if (trustedEnv[name] !== undefined) env[name] = trustedEnv[name];
-    }
+    const env = buildAllowlistedChildEnv(trustedEnv, RECOVERY_AUDIT_ENV_ALLOWLIST);
     // Invoke via THIS process's own already-running interpreter
     // (process.execPath), never by executing adlcBinPath directly. `adlc` is
     // itself a `#!/usr/bin/env node` script — spawnSync(adlcBinPath, ...)

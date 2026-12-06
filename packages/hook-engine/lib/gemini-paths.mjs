@@ -14,7 +14,7 @@ import {
 
 export { resolveTargetPathCandidates };
 
-const DELETE_OR_MOVE_RE = /^(deletefile|removefile|renamefile|movefile|unlink|rmdir|deletedir|removedir)$/;
+const DELETE_OR_MOVE_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
 
 export function isGeminiDeleteOrMoveTool(tool) {
   return DELETE_OR_MOVE_RE.test(String(tool ?? '').toLowerCase().replace(/[^a-z]/g, ''));
@@ -177,5 +177,7 @@ export function checkGeminiTargetRailsAndXwt(raw, target, {
       }
     }
   }
-  return { denyReason: null, primaryEff: effSet[0]?.root ?? null };
+  const primary = effSet[0] ?? null;
+  const primaryEnv = (primary && canonWs && primary.canon !== canonWs) ? envForLinkedWorktree(env) : env;
+  return { denyReason: null, primaryEff: primary?.root ?? null, primaryEnv };
 }

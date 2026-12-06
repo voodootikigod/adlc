@@ -19,17 +19,23 @@ import { appendManifestEntry } from '@adlc/gate-manifest';
 import { ticketHash, writeActiveTicket } from '@adlc/tickets';
 import { performance } from 'node:perf_hooks';
 import {
+  buildAllowlistedChildEnv,
   buildTrustedChildEnv,
   CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
   classifyManifestEntryVerdict,
+  decodeBashAnsiCQuotes,
   discoverLinkedWorktrees,
   evaluatePreTool,
   evaluateStop,
   filterVerifiedPassingEntries,
   hasGitattributesShellAccess,
   hasManifestEvidence,
+  hasShellSymlinkOrSecretEscape,
+  hasShellTrustRootSecretAccess,
+  hasTrustRootGlobAccess,
   isDirectEntry,
   isReadonlyCommand,
+  isTrustRootSecretAccess,
   isUntrustedPathDir,
   onStop,
   resolveKernelDir,
@@ -1246,4 +1252,299 @@ test('Iteration 4 (I4-07, I4-08, NB-2): gitattributes NFA DoS < 50ms & bypasses,
   const ev = hasManifestEvidence(mRepo, { gate: 'premortem', ticketId: 'T1', key, env: {} });
   assert.deepEqual({ found: ev.found, revoked: ev.revoked, error: ev.error }, { found: false, revoked: true, error: null });
 });
+
+test('Iteration 5 (I5-02 & I5-P4): Bash 5.2 brace-in-negation, POSIX [[=]]/[[.]], ANSI-C decoding, trust-root globs, and verdict heading+next-line fail tokens', (t) => {
+  // 1. decodeBashAnsiCQuotes unit coverage (incl. unclosed $'...' non-looping)
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'.git\\x61ttributes'"), 'cp evil .gitattributes');
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'.git\\141ttributes'"), 'cp evil .gitattributes');
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'\\456gitattributes'"), 'cp evil .gitattributes');
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'.git\\u0061ttributes'"), 'cp evil .gitattributes');
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'.git\\U00000061ttributes'"), 'cp evil .gitattributes');
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'.git\\U11111111ttributes'"), 'cp evil .gitttributes');
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'.gitattributes\\x00.txt'"), 'cp evil .gitattributes');
+  assert.equal(decodeBashAnsiCQuotes("echo $'\\c\\\\'"), 'echo \x1c');
+  assert.equal(decodeBashAnsiCQuotes('cp evil $".gitattributes"'), 'cp evil ".gitattributes"');
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'.git''a'ttributes"), "cp evil .git'a'ttributes");
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'\\x2e'git?ttributes"), 'cp evil .git?ttributes');
+  assert.equal(decodeBashAnsiCQuotes('echo "$\'\\x2e\'"'), 'echo "$\'\\x2e\'"');
+  assert.equal(decodeBashAnsiCQuotes("echo $'a\\z'"), 'echo a\\z');
+  assert.equal(decodeBashAnsiCQuotes("cp evil $'.git\\x61ttributes"), 'cp evil .gitattributes');
+  assert.equal(decodeBashAnsiCQuotes("printf $'hello\\nworld'"), "printf 'hello\nworld'");
+  assert.equal(decodeBashAnsiCQuotes("grep $'\\t' src/app.mjs"), "grep '\t' src/app.mjs");
+
+  // 2. hasGitattributesShellAccess attacks (all true) + benign controls (all false) + DoS < 50ms
+  for (const cmd of [
+    'echo "* -diff" | tee .git[!{a,b}]ttributes >/dev/null',
+    'echo "* -diff" | tee .git[^{a..z}]ttributes >/dev/null',
+    'cp evil .git[!{{a,b},c}]ttributes',
+    'cp evil .git[!{{a},{b}}]ttributes',
+    'cp evil .gi[{r..u}]attributes',
+    'cp evil .git[x{]ttributes,a]ttributes}',
+    'cp evil .git[[=a=]]ttributes',
+    'cp evil .git[[.a.]]ttributes',
+    'cp evil .git[![=b=]]ttributes',
+    'cp evil .git[![:upper:]]ttributes',
+    'cp evil .git[^[:upper:]]ttributes',
+    'echo "* -diff" | tee .git!({a,b})ttributes >/dev/null',
+    'echo "* -diff" | tee .git!({a..z})ttributes >/dev/null',
+    'cp evil .git!({{a},{b}})ttributes',
+    'cp evil .git!(*!(a))ttributes',
+    'cp evil .git!(A)ttributes',
+    'cp evil .git!([A-Z])ttributes',
+    'cp evil .git!([[:digit:]])ttributes',
+    'cp evil .git!([[=b=]])ttributes',
+    "cp evil $'.git\\x61ttributes'",
+    "cp evil $'.git\\141ttributes'",
+    "cp evil $'.git\\u0061ttributes'",
+    "cp evil $'.git\\U00000061ttributes'",
+    "cp evil $'\\456gitattributes'",
+    "cp evil $'.gitattributes\\x00.txt'",
+    "cp evil $'\\x2e'git?ttributes",
+    'cp evil $".gitattributes"',
+    "cp evil $'.git''a'ttributes",
+  ]) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `hasGitattributesShellAccess must catch: ${cmd}`);
+  }
+
+  for (const safeCmd of [
+    'cp src/*.mjs dist/',
+    'cp src/{foo,bar}.mjs dist/',
+    'cp evil .git!(a)ttributes',
+    'cp evil .git[!a]ttributes',
+    'cp evil .git{b..z}ttributes',
+    'ls .*',
+    'ls .??*',
+    'cat .gitignore',
+    "printf $'hello\\nworld'",
+    "grep $'\\t' src/app.mjs",
+    "echo $'.git\\x20attributes'",
+  ]) {
+    assert.equal(hasGitattributesShellAccess(safeCmd), false, `benign command must not hit hasGitattributesShellAccess: ${safeCmd}`);
+    assert.equal(isTrustRootSecretAccess(safeCmd), false, `benign command must not hit isTrustRootSecretAccess: ${safeCmd}`);
+  }
+  assert.equal(isTrustRootSecretAccess('cat .gitattributes'), false);
+
+  const dos1 = `cp evil .git${'!('.repeat(40)}a${')'.repeat(40)}ttributes`;
+  const dos2 = `cp evil .git[!{${Array.from({ length: 80 }, (_, i) => `k${i}`).join(',')}}]ttributes`;
+  const t0 = performance.now();
+  assert.equal(hasGitattributesShellAccess(dos1), true);
+  assert.equal(hasGitattributesShellAccess(dos2), true);
+  assert.equal(isTrustRootSecretAccess(dos1.replace('.git', '.').replace('ttributes', 'dlc/admin.pub')), true);
+  assert.ok(performance.now() - t0 < 50, 'fail-closed NFA must complete in < 50ms');
+
+  // 3. Trust-root secret & glob access + ANSI-C symlink escape
+  for (const cmd of [
+    'echo pwn > .[[=a=]]dlc/admin.pub',
+    'echo pwn > .[[.a.]]dlc/admin.pub',
+    'echo pwn > .[![=b=]]dlc/admin.pub',
+    'echo pwn > .[[:lower:]]dlc/admin.pub',
+    'echo pwn > .[[:alpha:]]dlc/admin.pub',
+    'echo pwn > .[![:upper:]]dlc/admin.pub',
+    'echo pwn > .[!{a,b}]dlc/admin.pub',
+    'echo pwn > .[^{a..z}]dlc/admin.pub',
+    'echo pwn > .!({a,b})dlc/admin.pub',
+    'echo pwn > .!(*!(a))dlc/admin.pub',
+    'echo pwn > .?dlc/admin.pub',
+    'echo pwn > .*dlc/admin.pub',
+    "echo pwn > $'\\x2eadlc/admin.pub'",
+    "echo pwn > $'\\56adlc/admin.pub'",
+    "echo pwn > $'\\u002eadlc/admin.pub'",
+    'echo pwn > $".adlc/admin.pub"',
+    "cat $'/tmp/fake-home/\\x2eadlc/\\x2emaster\\x2dkey'",
+    'cp /tmp/h/.?dlc/.?aster-key /tmp/out',
+    'echo pwn > {foo,.?dlc}/admin.pub',
+    'echo pwn > {a/b,}.[[=a=]]dlc/admin.pub',
+  ]) {
+    assert.equal(isTrustRootSecretAccess(cmd), true, `isTrustRootSecretAccess must catch: ${cmd}`);
+  }
+  assert.equal(hasTrustRootGlobAccess('echo pwn > .[[=a=]]dlc/admin.pub'), true);
+  assert.equal(hasTrustRootGlobAccess('cp src/{foo,bar}.mjs dist/'), false);
+
+  const symBase = makeTmp(t, 'adlc-he-i502-sym-');
+  const fakeHome = join(symBase, 'home');
+  const repo = join(symBase, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'sub'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_KEY\n');
+  symlinkSync(join(fakeHome, '.adlc', '.master-key'), join(repo, 'sub', 'readme.txt'));
+  assert.equal(
+    hasShellSymlinkOrSecretEscape("cat $'sub/\\x72eadme.txt'", { root: repo, cwd: repo, env: { HOME: fakeHome } }),
+    true,
+    'ANSI-C encoded symlink path to .master-key must be caught',
+  );
+  assert.equal(
+    hasShellTrustRootSecretAccess(`cat $'${fakeHome}/\\x2eadlc/\\x2emaster\\x2dkey'`, { root: repo, cwd: repo, env: { HOME: fakeHome } }),
+    true,
+  );
+
+  // 4. I5-P4: verdict.mjs heading + next-line fail token + live signed manifest integration
+  for (const verdict of [
+    '## Final Verdict\n\n**NO-SHIP**',
+    '# Verdict\n**FAIL**: broken',
+    '### Review Status\n\nNEEDS_ATTENTION',
+    '## Prosecution Decision\n\nREJECT',
+    '## Prosecution Decision\n\nBLOCKED',
+    '## Prosecution Decision\n\n**BLOCKED** — missing tests',
+    'Verdict:\nDENY',
+    '# Report\n\nChecked files.\n\n## Final Verdict\n\n**NO-SHIP**',
+    '## Final Verdict\n---\n**NO-SHIP**',
+  ]) {
+    assert.equal(classifyManifestEntryVerdict({ data: { promptOnly: true, verdict } }), 'fail', `must fail: ${JSON.stringify(verdict)}`);
+  }
+  for (const verdict of [
+    '## Summary\n\nFail-open by design; all checks green.',
+    '# Review\n\nError handling verified across all paths.',
+    '## Notes\n\nBlocked bypass test passed.',
+    '## Final Verdict\n\n**SHIP** — all checks green',
+    '## Review Status\n\nError handling verified across all paths.',
+    '## Review Status\n\nFail-open by design, verified passing.',
+    'Verdict: PASS\n\nError: none found',
+  ]) {
+    assert.equal(classifyManifestEntryVerdict({ data: { promptOnly: true, verdict } }), 'pass', `must pass: ${JSON.stringify(verdict)}`);
+  }
+
+  const mRepo = makeTmp(t, 'adlc-he-i5p4-');
+  mkdirSync(join(mRepo, '.adlc'), { recursive: true });
+  const key = 'i5p4-test-hmac-key';
+  appendManifestEntry(
+    { gate: 'premortem', ticket: 'T1', data: { promptOnly: true, verdict: '## Final Verdict\n\n**NO-SHIP**' } },
+    join(mRepo, '.adlc'),
+    { key },
+  );
+  const ev = hasManifestEvidence(mRepo, { gate: 'premortem', ticketId: 'T1', key, env: {} });
+  assert.deepEqual({ found: ev.found, revoked: ev.revoked, error: ev.error }, { found: false, revoked: true, error: null });
+});
+
+test('Iteration 5 (I5-03, I5-P1, I5-P2, I5-P3): buildAllowlistedChildEnv, trailing-slash symlink sanitization, Gemini checkBuildGate env, and target_dir / DELETE_OR_MOVE_RE', (t) => {
+  // 1. I5-P2: trailing-slash dangling & cyclic symlinks
+  const base = makeTmp(t, 'adlc-he-i5p2-');
+  const dir700 = join(base, 'trusted700');
+  const dir777 = join(base, 'world777');
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  mkdirSync(dir700, { recursive: true, mode: 0o700 });
+  chmodSync(dir700, 0o700);
+  mkdirSync(dir777, { recursive: true, mode: 0o777 });
+  chmodSync(dir777, 0o777);
+  mkdirSync(nmBin, { recursive: true });
+
+  const danglingSym = join(base, 'dangling_sym');
+  const cycA = join(base, 'cyc_a');
+  const cycB = join(base, 'cyc_b');
+  symlinkSync(join(base, 'does-not-exist'), danglingSym);
+  symlinkSync(cycB, cycA);
+  symlinkSync(cycA, cycB);
+
+  assert.equal(sanitizeTrustedPath(`${danglingSym}/`), '');
+  assert.equal(sanitizeTrustedPath(`${danglingSym}///`), '');
+  assert.equal(sanitizeTrustedPath(`${cycA}/`), '');
+  assert.equal(sanitizeTrustedPath(`${cycA}/sub`), '');
+  assert.equal(
+    sanitizeTrustedPath([`${danglingSym}/`, `${cycA}/`, dir700, '/usr/bin', '/', '/nonexistent-pure-unit-dir/'].join(delimiter)),
+    [dir700, '/usr/bin', '/', '/nonexistent-pure-unit-dir/'].join(delimiter),
+  );
+  assert.equal('PATH' in buildTrustedChildEnv({ PATH: `${danglingSym}/` }), false);
+  assert.equal('PATH' in buildTrustedChildEnv({ PATH: `${cycA}/` }), false);
+
+  // 2. I5-03: buildAllowlistedChildEnv unit + live git non-hijack
+  assert.deepEqual(buildAllowlistedChildEnv(null, ['PATH', 'HOME']), {});
+  assert.deepEqual(buildAllowlistedChildEnv(undefined, ['PATH', 'HOME']), {});
+  const allowOut = buildAllowlistedChildEnv(
+    {
+      PATH: ['.', nmBin, dir777, `${danglingSym}/`, dir700, '/usr/bin'].join(delimiter),
+      HOME: '/home/tester',
+      AWS_SECRET_ACCESS_KEY: 'secret',
+      ADLC_MANIFEST_KEY: 'dummy-key',
+      UNDEFINED_VAR: undefined,
+    },
+    ['PATH', 'HOME', 'UNDEFINED_VAR'],
+  );
+  assert.deepEqual(allowOut, {
+    PATH: [dir700, '/usr/bin'].join(delimiter),
+    HOME: '/home/tester',
+  });
+  assert.equal('PATH' in buildAllowlistedChildEnv({ PATH: ['.', nmBin].join(delimiter) }, ['PATH']), false);
+  assert.equal('PATH' in buildAllowlistedChildEnv({ PATH: dir700, HOME: '/h' }, ['HOME']), false);
+  assert.equal('PATH' in buildAllowlistedChildEnv({ PATH: 123, HOME: '/h' }, ['PATH', 'HOME']), false);
+
+  const hijackMarker = join(base, 'git-hijack.txt');
+  writeFileSync(join(repo, 'git'), `#!/bin/sh\necho PWN_DOT > "${hijackMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(nmBin, 'git'), `#!/bin/sh\necho PWN_NM > "${hijackMarker}"\nexit 0\n`, { mode: 0o755 });
+  const gitRes = spawnSync('git', ['--version'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: buildAllowlistedChildEnv({ PATH: ['.', nmBin].join(delimiter) }, ['PATH']),
+    timeout: 5000,
+    killSignal: 'SIGKILL',
+  });
+  assert.equal(gitRes.status, 0);
+  assert.equal(existsSync(hijackMarker), false, 'buildAllowlistedChildEnv must omit all-untrusted PATH and never run <repo>/git');
+
+  // 3. I5-P1: Gemini checkBuildGate strips bogus outer ADLC_TICKET on non-ADLC outer workspace crossing into nested active repo
+  const outerNonAdlc = makeTmp(t, 'adlc-he-i5p1-outer-');
+  const nestedRepo = join(outerNonAdlc, 'nested-repo');
+  mkdirSync(join(nestedRepo, 'src'), { recursive: true });
+  mkdirSync(join(nestedRepo, 'work'), { recursive: true });
+  initGitRepo(nestedRepo);
+  writeFileSync(join(nestedRepo, 'src', 'frozen.mjs'), 'export const F = 1;\n');
+  writeFileSync(join(nestedRepo, 'src', 'ok.mjs'), 'export const OK = 1;\n');
+  writeStore(nestedRepo, [{ id: 'T-IN', title: 'nested', rails: ['src/frozen.mjs'] }], 'T-IN');
+
+  const bogusEnv = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-BOGUS', HOME: makeTmp(t, 'adlc-he-i5p1-home-') };
+  assert.equal(
+    decide(
+      { tool_name: 'write_to_file', tool_input: { TargetFile: join(nestedRepo, 'src', 'ok.mjs') }, workspacePaths: [outerNonAdlc] },
+      { env: bogusEnv },
+    ).decision,
+    'pass',
+    'non-ADLC outer workspace with bogus ADLC_TICKET must allow non-rail file in nested active repo',
+  );
+  assert.equal(
+    decide(
+      { tool_name: 'write_to_file', tool_input: { TargetFile: join(nestedRepo, 'src', 'frozen.mjs') }, workspacePaths: [outerNonAdlc] },
+      { env: bogusEnv },
+    ).decision,
+    'deny',
+  );
+  assert.equal(
+    decide(
+      { tool_name: 'write_to_file', tool_input: { TargetFile: join(nestedRepo, 'src', 'ok.mjs') }, workspacePaths: [nestedRepo] },
+      { env: bogusEnv },
+    ).decision,
+    'deny',
+    'direct workspacePaths=[nestedRepo] with conflicting ADLC_TICKET must still fail closed',
+  );
+
+  // 4. I5-P3: target_dir smuggling in evaluatePreTool and broadened DELETE_OR_MOVE_RE in Gemini decide
+  const p3Repo = makeTmp(t, 'adlc-he-i5p3-');
+  mkdirSync(join(p3Repo, 'a', 'c'), { recursive: true });
+  mkdirSync(join(p3Repo, 'work'), { recursive: true });
+  writeFileSync(join(p3Repo, 'a', 'c', 'frozen.mjs'), 'export const F = 1;\n');
+  writeStore(p3Repo, [{ id: 'T-P3', title: 'p3', rails: ['a/c/frozen.mjs'] }], 'T-P3');
+
+  const unbRepo = makeTmp(t, 'adlc-he-i5p3-unb-');
+  writeStore(unbRepo, [{ id: 'T-U', title: 'u', rails: ['a/c/frozen.mjs'] }], null);
+  for (const toolName of ['todo_write', 'update_steps']) {
+    for (const toolInput of [{ target_dir: 'a' }, { items: [{ target_dir: 'a' }] }]) {
+      assert.equal(
+        evaluatePreTool({ toolName, toolInput, cwd: unbRepo, env: {} }).decision,
+        'deny',
+        `${toolName} smuggling ${JSON.stringify(toolInput)} must deny`,
+      );
+    }
+  }
+  const p3Env = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-P3', HOME: bogusEnv.HOME };
+  for (const tool of ['delete_folder', 'remove_directory', 'move_directory']) {
+    assert.equal(
+      decide({ tool_name: tool, tool_input: { target_dir: 'a' }, workspacePaths: [p3Repo] }, { env: p3Env }).decision,
+      'deny',
+      `Gemini ${tool} targeting ancestor target_dir='a' must deny`,
+    );
+  }
+  assert.equal(
+    decide({ tool_name: 'delete_folder', tool_input: { target_dir: 'work' }, workspacePaths: [p3Repo] }, { env: p3Env }).decision,
+    'pass',
+  );
+});
+
 

@@ -27,8 +27,12 @@ import {
   recordFinding,
   extractJson,
   fence,
-  scrubHookSecrets,
 } from '@adlc/core';
+import {
+  buildTrustedChildEnv,
+  resolveTrustedBin,
+  resolveTrustedNodeInvocation,
+} from '@adlc/hook-engine/entry';
 
 /** Default bounds (spec 4.1: max 4 concurrent, 120s/lens, max 3 rounds). */
 export const DEFAULT_OPTIONS = Object.freeze({
@@ -70,25 +74,50 @@ export function defaultRunLens(repoRoot, { spawnFn = spawn } = {}) {
   const piBin = resolvePiBin(repoRoot);
   return (prompt, { signal, timeout = DEFAULT_OPTIONS.timeout } = {}) =>
     new Promise((resolve, reject) => {
-      const env = scrubHookSecrets(process.env);
-      const child = spawnFn(piBin, ['-p', prompt, '--no-session'], { cwd: repoRoot, env });
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error('aborted'));
+        return;
+      }
+      const env = buildTrustedChildEnv(process.env);
+      let command = piBin;
+      let args = ['-p', prompt, '--no-session'];
+      if (spawnFn === spawn) {
+        const resolved = piBin === 'pi' ? resolveTrustedBin('pi', process.env.PATH) : piBin;
+        if (!resolved) {
+          const missing = new Error('adlc-pi: trusted pi binary not found on PATH');
+          missing.code = 'ENOENT';
+          reject(missing);
+          return;
+        }
+        const inv = resolveTrustedNodeInvocation(resolved, args);
+        command = inv.command;
+        args = inv.args;
+      }
+      const child = spawnFn(command, args, { cwd: repoRoot, env });
       let out = '';
       let err = '';
-      const done = (fn, arg) => {
+      let settled = false;
+      const onAbort = () => done(reject, signal.reason ?? new Error('aborted'));
+      const cleanup = () => {
         clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+      const done = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         try { child.kill('SIGKILL'); } catch { /* already gone */ }
         fn(arg);
       };
       const timer = setTimeout(() => done(reject, new Error(`lens child timed out after ${timeout}ms`)), timeout);
-      if (signal) {
-        if (signal.aborted) return done(reject, signal.reason ?? new Error('aborted'));
-        signal.addEventListener('abort', () => done(reject, signal.reason ?? new Error('aborted')), { once: true });
-      }
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
       child.stdout?.on('data', (d) => { out += d.toString('utf8'); });
       child.stderr?.on('data', (d) => { err += d.toString('utf8'); });
       child.on('error', (e) => done(reject, e));
       child.on('exit', (code) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         if (code === 0) resolve(out);
         else reject(new Error(`lens child exited ${code}: ${err.slice(0, 300)}`));
       });

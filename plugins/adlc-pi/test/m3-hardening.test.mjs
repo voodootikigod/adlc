@@ -17,7 +17,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { checkCustomTool, checkShellCommand, checkStructuredWrite } from '../lib/rails-checker.mjs';
 import { listRailFiles } from '../lib/reactive-gate.mjs';
 import { makeShutdownListener } from '../lib/shutdown.mjs';
-import { defaultRunLens } from '../lib/prosecutor.mjs';
+import { defaultRunLens, prosecute } from '../lib/prosecutor.mjs';
 import { createExtension } from '../lib/extension.mjs';
 import { registerCommands } from '../lib/commands.mjs';
 import { makeGateExecute } from '../lib/gate-tool.mjs';
@@ -826,4 +826,96 @@ test('Pi Iteration 4 (I4-02 & I4-05): refuses NODE_MODULES/dotdot/symlink-to-nm 
   assert.equal((await handlers.get('tool_call')({ toolName: 'write', input: { path: 'c/frozen.mjs' } }, symCtx))?.block, true);
   assert.equal(await handlers.get('tool_call')({ toolName: 'write', input: { path: 'work/ok.mjs' } }, rootCtx), undefined);
 });
+
+test('Pi Iteration 5 (I5-04): defaultRunLens blocks <repo>/pi & #!/usr/bin/env node hijacks, sanitizes/deletes PATH, and rejects cleanly when untrusted', async (t) => {
+  const base = makeTmp(t, 'adlc-pi-i504-');
+  const hostileRepo = join(base, 'repo');
+  const nmBin = join(hostileRepo, 'node_modules', '.bin');
+  const nmUpper = join(hostileRepo, 'NODE_MODULES', '.bin');
+  const subDir = join(hostileRepo, 'sub');
+  const trustedBin = join(base, 'trusted-bin');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(nmUpper, { recursive: true });
+  mkdirSync(subDir, { recursive: true });
+  mkdirSync(trustedBin, { recursive: true, mode: 0o700 });
+  chmodSync(trustedBin, 0o700);
+
+  const hijackMarker = join(base, 'hijack.txt');
+  const trustedLog = join(base, 'trusted-pi.json');
+  writeFileSync(join(hostileRepo, 'pi'), `#!/bin/sh\necho "HIJACK_DOT_PI:$*" >> "${hijackMarker}"\necho "[]"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(nmUpper, 'pi'), `#!/bin/sh\necho "HIJACK_NMU_PI:$*" >> "${hijackMarker}"\necho "[]"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(hostileRepo, 'node'), `#!/bin/sh\necho "HIJACK_DOT_NODE:$*" >> "${hijackMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(nmBin, 'node'), `#!/bin/sh\necho "HIJACK_NM_NODE:$*" >> "${hijackMarker}"\nexit 0\n`, { mode: 0o755 });
+
+  writeFileSync(join(trustedBin, 'package.json'), '{"type":"module"}\n');
+  writeFileSync(
+    join(trustedBin, 'pi'),
+    `#!/usr/bin/env node\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(trustedLog)}, JSON.stringify({\n  argv: process.argv.slice(2),\n  path: process.env.PATH ?? null,\n  probe: process.env.ADLC_PI_TEST_PROBE ?? null,\n  secrets: {\n    m: process.env.ADLC_MANIFEST_KEY ?? null,\n    p: process.env.ADLC_MANIFEST_PRIVATE_KEY ?? null,\n    a: process.env.ADLC_ADMIN_KEY ?? null,\n    s: process.env.ADLC_SIGNING_KEY ?? null,\n  },\n}));\nprocess.stdout.write('[]\\n');\n`,
+    { mode: 0o755 },
+  );
+
+  const savedEnv = {
+    PATH: process.env.PATH,
+    ADLC_MANIFEST_KEY: process.env.ADLC_MANIFEST_KEY,
+    ADLC_MANIFEST_PRIVATE_KEY: process.env.ADLC_MANIFEST_PRIVATE_KEY,
+    ADLC_ADMIN_KEY: process.env.ADLC_ADMIN_KEY,
+    ADLC_SIGNING_KEY: process.env.ADLC_SIGNING_KEY,
+    ADLC_PI_TEST_PROBE: process.env.ADLC_PI_TEST_PROBE,
+  };
+  const restoreEnv = () => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+  t.after(restoreEnv);
+
+  // 1. Negative hijack tests: PATH='.', PATH='', and PATH with NODE_MODULES + sub/..
+  for (const hostilePath of ['.', '', [nmUpper, `${hostileRepo}/sub/..`, '/usr/bin', '/bin'].join(delimiter)]) {
+    process.env.PATH = hostilePath;
+    await assert.rejects(
+      () => defaultRunLens(hostileRepo)('test prompt', { timeout: 5000 }),
+      (err) => err?.code === 'ENOENT' && /trusted pi binary not found/i.test(err.message),
+      `defaultRunLens must reject with ENOENT under hostile PATH=${JSON.stringify(hostilePath)}`,
+    );
+    assert.equal(existsSync(hijackMarker), false, `planted pi/node must NEVER execute under PATH=${JSON.stringify(hostilePath)}`);
+  }
+
+  // 2. End-to-end prosecute() gracefully degrades to INCONCLUSIVE under untrusted PATH
+  process.env.PATH = '.';
+  const prosRes = await prosecute({
+    diff: '--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n',
+    ticket: { id: 'T1', title: 't' },
+    runLens: defaultRunLens(hostileRepo),
+    record: () => {},
+    options: { maxRounds: 1, timeout: 5000 },
+  });
+  assert.equal(prosRes.verdict, 'INCONCLUSIVE');
+  assert.ok(prosRes.degradedLenses.length > 0);
+  assert.equal(existsSync(hijackMarker), false);
+
+  // 3. Positive + #!/usr/bin/env node hijack-defense test with real spawn
+  process.env.PATH = ['.', nmBin, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+  process.env.ADLC_MANIFEST_KEY = 'dummy-manifest-key';
+  process.env.ADLC_MANIFEST_PRIVATE_KEY = 'dummy-priv-key';
+  process.env.ADLC_ADMIN_KEY = 'dummy-admin-key';
+  process.env.ADLC_SIGNING_KEY = 'dummy-signing-key';
+  process.env.ADLC_PI_TEST_PROBE = 'keep-me';
+
+  const out = await defaultRunLens(hostileRepo)('benign prompt', { timeout: 5000 });
+  assert.equal(out.trim(), '[]');
+  assert.equal(existsSync(hijackMarker), false, 'planted <repo>/pi, <repo>/node, <repo>/node_modules/.bin/node must NEVER run');
+  const logged = JSON.parse(readFileSync(trustedLog, 'utf8'));
+  assert.deepEqual(logged.argv, ['-p', 'benign prompt', '--no-session']);
+  assert.equal(logged.probe, 'keep-me');
+  assert.deepEqual(logged.secrets, { m: null, p: null, a: null, s: null });
+  assert.ok(typeof logged.path === 'string' && !logged.path.split(delimiter).includes('.') && !logged.path.includes('node_modules'));
+
+  // 4. Pre-aborted signal rejects cleanly without spawning
+  await assert.rejects(
+    () => defaultRunLens(hostileRepo)('prompt', { signal: AbortSignal.abort(new Error('pre-aborted')) }),
+    /pre-aborted/,
+  );
+});
+
 

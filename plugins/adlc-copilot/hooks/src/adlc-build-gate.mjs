@@ -41,7 +41,11 @@ import { isAbsolute, join, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
-import { isDirectEntry as checkDirectEntry, resolveTrustedBin } from '../../../../packages/hook-engine/lib/entry.mjs';
+import {
+  buildAllowlistedChildEnv,
+  isDirectEntry as checkDirectEntry,
+  resolveTrustedBin,
+} from '../../../../packages/hook-engine/lib/entry.mjs';
 import {
   canonicalizePath,
   extractAllToolWorkdirs,
@@ -309,9 +313,7 @@ export const BYPASS_RECORD_ENV_ALLOWLIST = Object.freeze([
 const BYPASS_RECORD_TIMEOUT_MS = 5000;
 
 function allowlistedEnv(env) {
-  return Object.fromEntries(
-    BYPASS_RECORD_ENV_ALLOWLIST.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]),
-  );
+  return buildAllowlistedChildEnv(env, BYPASS_RECORD_ENV_ALLOWLIST);
 }
 
 const MANIFEST_SCAN_MAX_FILES = 500;

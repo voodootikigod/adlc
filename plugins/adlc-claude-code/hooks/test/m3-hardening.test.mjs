@@ -6,7 +6,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,6 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordRecoveryUnderBand } from '../adlc-hook.mjs';
 import { spawnHook } from './helpers/run-hook.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -444,4 +447,57 @@ test('Claude Code Iteration 4 (I4-01, I4-02, I4-05): compiled adlc-hook.mjs bloc
   assert.equal(revRes.status, 0, revRes.stderr);
   assert.equal(existsSync(gitMarker), false, 'review mode must NEVER execute <repo>/git under PATH="."');
 });
+
+test('Claude Code Iteration 5 (I5-03): recordRecoveryUnderBand sanitizes PATH on segmented repos (blocking <repo>/node_modules/.bin/git and <repo>/git RCE)', (t) => {
+  const REAL_ADLC = realpathSync(join(HERE, '..', '..', '..', '..', 'packages', 'cli', 'bin', 'adlc.mjs'));
+  const base = makeTmp(t, 'adlc-cc-i503-');
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  mkdirSync(nmBin, { recursive: true });
+  initGitRepo(repo);
+  mkdirSync(join(repo, '.adlc', 'manifest.d'), { recursive: true });
+  writeFileSync(
+    join(repo, '.adlc', 'manifest.d', '.store.json'),
+    JSON.stringify({ format: 'adlc-manifest-segments', version: 1, auth: 'keyless' }),
+  );
+
+  const hijackMarker = join(base, 'git-hijack.txt');
+  writeFileSync(join(nmBin, 'git'), `#!/bin/sh\necho "HIJACK_NM:$*" >> "${hijackMarker}"\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(repo, 'git'), `#!/bin/sh\necho "HIJACK_DOT:$*" >> "${hijackMarker}"\nexit 1\n`, { mode: 0o755 });
+
+  const prevCwd = process.cwd();
+  t.after(() => { process.chdir(prevCwd); });
+  process.chdir(repo);
+
+  const nmOnlyPath = [nmBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+  const dotAndNmPath = ['.', nmBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+  const allUntrustedPath = ['.', nmBin].join(delimiter);
+
+  for (const [label, testPath] of [
+    ['nm-only', nmOnlyPath],
+    ['dot+nm', dotAndNmPath],
+    ['all-untrusted', allUntrustedPath],
+  ]) {
+    recordRecoveryUnderBand({
+      subcommand: 'bypass',
+      sessionId: `sess-cc-i5-${label}`,
+      trustedEnv: {
+        PATH: testPath,
+        HOME: process.env.HOME,
+        ADLC_MANIFEST_KEY: 'dummy-key',
+        AWS_SECRET_ACCESS_KEY: 'secret',
+      },
+      adlcBinPath: REAL_ADLC,
+    });
+    assert.equal(existsSync(hijackMarker), false, `Claude Code recordRecoveryUnderBand (${label}) must NEVER run planted git`);
+  }
+
+  const segDir = join(repo, '.adlc', 'manifest.d');
+  const entries = readdirSync(segDir)
+    .filter((f) => f.endsWith('.jsonl'))
+    .flatMap((f) => readFileSync(join(segDir, f), 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)));
+  const recEntries = entries.filter((e) => e.gate === 'context-handoff-recovery-under-band');
+  assert.equal(recEntries.length, 3, 'real recovery-under-band entries must be written to .adlc/manifest.d/*.jsonl');
+});
+
 

@@ -6216,6 +6216,13 @@ function isUntrustedPathDir(dir) {
   if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
   return false;
 }
+function stripTrailingPathSeparators(dir) {
+  if (dir.length <= 1) return dir;
+  const trimmed2 = dir.replace(/[\\/]+$/, "");
+  if (trimmed2.length === 0) return dir[0];
+  if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
+  return trimmed2;
+}
 function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
   const kept = [];
@@ -6224,9 +6231,10 @@ function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
     let realDir = dir;
     try {
       realDir = realpathSync4(dir);
-    } catch {
+    } catch (err) {
+      if (err?.code === "ELOOP") continue;
       try {
-        if (lstatSync14(dir).isSymbolicLink()) continue;
+        if (lstatSync14(stripTrailingPathSeparators(dir)).isSymbolicLink()) continue;
       } catch {
       }
       kept.push(dir);
@@ -6608,6 +6616,7 @@ var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "AbsolutePath",
   "TargetContentPath",
   "TargetDir",
+  "target_dir",
   "old_path",
   "new_path",
   "oldPath",
@@ -6711,13 +6720,7 @@ function isSmuggleCheckedUiTool(name) {
   const n = normalizeToolName(name);
   return NON_FS_UI_TOOL_NAMES.has(n) || NON_MUTATING_STRUCTURED_TOOL_NAMES.has(n);
 }
-var DELETE_OR_MOVE_TOOL_NAMES = /* @__PURE__ */ new Set([
-  "deletefile",
-  "removefile",
-  "renamefile",
-  "movefile",
-  "unlink"
-]);
+var DELETE_OR_MOVE_TOOL_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
 var UI_CMD_OR_CODE_KEY_RE = /^(?:command|cmd|commandline|command_line|exec|shell|terminal|script|code|eval|program|patch|diff|edits|changes|operations)$/i;
 var UI_WORKDIR_KEY_RE = /^(?:cwd|dir_?path|working_?dir(?:ectory)?|work_?dir|root|directory)$/i;
 var CURSOR_ENVELOPE_ROOT_KEYS = /* @__PURE__ */ new Set([
@@ -6772,7 +6775,7 @@ function isNonFsUiTool(name, payload = null) {
   return true;
 }
 function isDeleteOrMoveTool(name) {
-  return DELETE_OR_MOVE_TOOL_NAMES.has(normalizeToolName(name));
+  return DELETE_OR_MOVE_TOOL_RE.test(normalizeToolName(name));
 }
 function classifyTool(name) {
   const n = normalizeToolName(name);
@@ -7036,6 +7039,19 @@ var EXPLICIT_WORKSPACE_KEYS = ["workspace_roots", "workspaceRoots", "workspace_r
 function hasExplicitWorkspaceDeclaration(payload) {
   return Boolean(firstString(payload, EXPLICIT_WORKSPACE_KEYS));
 }
+function explicitWorkspaceRoots(payload) {
+  const raw = [];
+  if (payload && typeof payload === "object") {
+    for (const k of EXPLICIT_WORKSPACE_KEYS) {
+      const v = payload[k];
+      if (typeof v === "string") raw.push(v);
+      else if (Array.isArray(v)) {
+        for (const e of v) if (typeof e === "string") raw.push(e);
+      }
+    }
+  }
+  return raw.map(absoluteRoot).filter((r) => r != null);
+}
 function hasLocalDefaultTicketStore(dir) {
   return existsSync16(join22(dir, ".adlc", "tickets", ".store.json")) || existsSync16(join22(dir, ".adlc", "tickets.json"));
 }
@@ -7140,16 +7156,19 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
 }
 function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
   const roots = candidateRoots(payload);
+  const explicitRoots = explicitWorkspaceRoots(payload);
+  const effectiveRoots = explicitRoots.length > 0 ? explicitRoots : roots;
   const rawStoreOverride = env?.ADLC_TICKET_STORE ?? env?.ADLC_TICKETS ?? null;
   const cwdOnlyRoot = roots.length > 0 && !hasExplicitWorkspaceDeclaration(payload);
-  const base = roots[0] ?? fallback ?? hostProjectRoot(env);
+  const base = effectiveRoots[0] ?? fallback ?? hostProjectRoot(env);
   const absFile = !filePath ? void 0 : isAbsolute12(filePath) ? resolve9(filePath) : base != null ? resolve9(base, filePath) : void 0;
   const climbIfCwdOnly = (chosen) => {
     if (!cwdOnlyRoot || !chosen) return chosen;
     const safeOverride = sanitizeDiscoveryStoreOverride(rawStoreOverride, chosen, chosen);
     return findInnermostCheckoutRoot(chosen, { storeOverride: safeOverride, preserveSpelling: true }) ?? chosen;
   };
-  const payloadCwd = absoluteRoot(payload?.cwd);
+  const rawPayloadCwd = typeof payload?.cwd === "string" && payload.cwd.trim() ? payload.cwd.trim() : null;
+  const payloadCwd = absoluteRoot(rawPayloadCwd) ?? (rawPayloadCwd && base != null ? normalizeRootPath(resolveKernelDir(rawPayloadCwd, base)) : null);
   const rawCands = [];
   const anchorBases = [];
   const xwtAnchorBases = [];
@@ -7167,8 +7186,15 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
     if (primaryKernelAbs) rawCands.push(primaryKernelAbs);
     rawCands.push(...primaryRes.candidates);
     const subCandidates = [];
-    if (!isAbsolute12(filePath) && payloadCwd && base != null && payloadCwd !== base && contains(base, payloadCwd) && preferInnermostCheckout(base, [payloadCwd], { requireStore: false, preserveSpelling: true }) === base) {
-      subCandidates.push({ dir: payloadCwd, isWorkdir: false });
+    if (!isAbsolute12(filePath) && payloadCwd && base != null && payloadCwd !== base) {
+      if (contains(base, payloadCwd) && preferInnermostCheckout(base, [payloadCwd], { requireStore: false, preserveSpelling: true }) === base) {
+        subCandidates.push({ dir: payloadCwd, isWorkdir: false });
+      } else {
+        xwtAnchorBases.push(payloadCwd);
+        const cwdRes = resolveTargetPathCandidates(filePath, payloadCwd);
+        if (cwdRes.kernelAbs) extraWorkdirKernels.push(cwdRes.kernelAbs);
+        rawCands.push(...cwdRes.candidates);
+      }
     }
     if (!isAbsolute12(filePath)) {
       for (const wd of extractPayloadWorkdirs(payload, payloadCwd ?? base)) {
@@ -7191,11 +7217,9 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
         if (!subKernelAbs) {
           subKernelAbs = subRes.kernelAbs;
         }
-        if (subRes.kernelAbs !== subRes.abs) {
-          if (roots.length > 0 && !roots.some((r) => contains(climbIfCwdOnly(r), subRes.kernelAbs))) {
-            subKernelEscapedViaSymlink = true;
-            extraWorkdirKernels.push(subRes.kernelAbs);
-          }
+        if (effectiveRoots.length > 0 && !effectiveRoots.some((r) => contains(climbIfCwdOnly(r), subRes.kernelAbs))) {
+          subKernelEscapedViaSymlink = true;
+          extraWorkdirKernels.push(subRes.kernelAbs);
         }
       }
       rawCands.push(...subRes.candidates);
@@ -7212,7 +7236,7 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
         preserveSpelling: true
       }) ?? climbed;
     };
-    const climbedRoots = roots.map((raw) => climbIfCwdOnly(raw));
+    const climbedRoots = effectiveRoots.map((raw) => climbIfCwdOnly(raw));
     const bestRootContaining = (targetPath) => climbedRoots.filter((raw) => contains(raw, targetPath)).map((raw) => ({ raw, real: realpathDeepest(resolve9(raw)) })).sort((a, b) => b.real.length - a.real.length)[0] ?? null;
     const escapingExtraKernel = extraWorkdirKernels.find(
       (k) => !climbedRoots.some((r) => contains(r, k))
@@ -7397,12 +7421,14 @@ function decide(payload, { root, env = process.env } = {}) {
       return { permission: "allow" };
     }
     const checkAncestorDir = isDeleteOrMoveTool(tool) || isSmuggleCheckedUiTool(tool);
-    const payloadCwd = absoluteRoot(payload?.cwd);
-    const declaredRoots = candidateRoots(payload);
+    const rawPayloadCwd = typeof payload?.cwd === "string" && payload.cwd.trim() ? payload.cwd.trim() : null;
+    const payloadCwd = absoluteRoot(rawPayloadCwd) ?? (rawPayloadCwd && root != null ? normalizeRootPath(resolveKernelDir(rawPayloadCwd, root)) : null);
+    const explicitDeclared = explicitWorkspaceRoots(payload);
+    const declaredRoots = root == null && explicitDeclared.length > 0 ? explicitDeclared : candidateRoots(payload);
     const owners = filePaths.map((filePath) => {
       if (root != null) {
         const explicitBases = [root];
-        if (!isAbsolute12(filePath) && payloadCwd && payloadCwd !== root && contains(root, payloadCwd)) {
+        if (!isAbsolute12(filePath) && payloadCwd && payloadCwd !== root) {
           explicitBases.push(payloadCwd);
         }
         if (!isAbsolute12(filePath)) {
@@ -7420,7 +7446,8 @@ function decide(payload, { root, env = process.env } = {}) {
             absFile: void 0,
             outerRoot: root,
             candidates: explicitCandidates,
-            anchorBases: explicitBases
+            anchorBases: explicitBases,
+            xwtAnchorBases: payloadCwd && payloadCwd !== root && !contains(root, payloadCwd) ? [payloadCwd] : []
           }
         };
       }
@@ -7447,11 +7474,13 @@ function decide(payload, { root, env = process.env } = {}) {
           };
         }
       }
-      if (declaredRoots.length > 1) {
+      if (declaredRoots.length > 0) {
         const realOwned = realpathDeepest(resolve9(owned.root));
+        const seenSibs = /* @__PURE__ */ new Set([realOwned]);
         for (const sibRoot of declaredRoots) {
           const realSib = realpathDeepest(resolve9(sibRoot));
-          if (realSib === realOwned) continue;
+          if (seenSibs.has(realSib)) continue;
+          seenSibs.add(realSib);
           const ownedNestedInSib = contains(sibRoot, owned.root);
           for (const cand of candsToCheck) {
             if (!contains(sibRoot, cand)) continue;
@@ -7460,7 +7489,7 @@ function decide(payload, { root, env = process.env } = {}) {
               filePath: cand,
               tool,
               root: sibRoot,
-              baseDir: owned.anchorBases?.[0] ?? sibRoot,
+              baseDir: sibRoot,
               env: envForCheckoutRoot(sibRoot, sibRoot, env),
               checkAncestorDir
             });

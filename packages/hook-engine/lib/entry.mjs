@@ -55,6 +55,14 @@ export function isUntrustedPathDir(dir) {
   return false;
 }
 
+function stripTrailingPathSeparators(dir) {
+  if (dir.length <= 1) return dir;
+  const trimmed = dir.replace(/[\\/]+$/, '');
+  if (trimmed.length === 0) return dir[0];
+  if (/^[A-Za-z]:$/.test(trimmed)) return `${trimmed}${dir[trimmed.length]}`;
+  return trimmed;
+}
+
 /**
  * Strip untrusted directories (empty, relative, `node_modules`, `.`/`..`
  * segments, and existing POSIX world-writable dirs like `/tmp` or `0777`)
@@ -78,11 +86,13 @@ export function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
     let realDir = dir;
     try {
       realDir = realpathSync(dir);
-    } catch {
-      // Strip dangling or cyclic symlinks; keep genuinely nonexistent absolute
+    } catch (err) {
+      // Strip cyclic symlinks (ELOOP) and dangling symlinks (including trailing-
+      // slash forms like `<dangling_sym>/`); keep genuinely nonexistent absolute
       // directories so pure unit tests stay deterministic.
+      if (err?.code === 'ELOOP') continue;
       try {
-        if (lstatSync(dir).isSymbolicLink()) continue;
+        if (lstatSync(stripTrailingPathSeparators(dir)).isSymbolicLink()) continue;
       } catch {
         // nonexistent path
       }
@@ -133,6 +143,35 @@ export function buildTrustedChildEnv(env = process.env, { keyed = false, key = u
     childEnv.ADLC_MANIFEST_KEY = effectiveKey;
   }
   return childEnv;
+}
+
+/**
+ * Build an allowlist-only child environment, sanitizing `PATH` (and Windows
+ * case-insensitive `Path`) through `sanitizeTrustedPath` and omitting `PATH`
+ * entirely when sanitization strips all entries (so `PATH=""` never triggers
+ * POSIX `.` cwd fallback in spawned helpers such as `git`).
+ *
+ * @param {Record<string, string | undefined> | null | undefined} sourceEnv
+ * @param {readonly string[]} allowlist
+ * @returns {Record<string, string | undefined>}
+ */
+export function buildAllowlistedChildEnv(sourceEnv, allowlist) {
+  const out = {};
+  if (!sourceEnv || typeof sourceEnv !== 'object') return out;
+  const allowSet = new Set(allowlist);
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v === undefined) continue;
+    const isPath = k === 'PATH' || (process.platform === 'win32' && k.toUpperCase() === 'PATH');
+    if (isPath && allowSet.has('PATH')) {
+      if (typeof v === 'string') {
+        const cleanPath = sanitizeTrustedPath(v);
+        if (cleanPath.length > 0) out.PATH = cleanPath;
+      }
+      continue;
+    }
+    if (allowSet.has(k)) out[k] = v;
+  }
+  return out;
 }
 
 /**

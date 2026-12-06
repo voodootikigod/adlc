@@ -5466,11 +5466,6 @@ var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   ])
 ]);
 
-// packages/hook-engine/lib/gitattributes-glob.mjs
-var GITATTR_TARGET = ".gitattributes";
-var GITATTR_FULL_MASK = (1 << GITATTR_TARGET.length + 1) - 1;
-var GITATTR_ACCEPT_BIT = 1 << GITATTR_TARGET.length;
-
 // packages/hook-engine/lib/pretool.mjs
 var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "file_path",
@@ -5491,6 +5486,7 @@ var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "AbsolutePath",
   "TargetContentPath",
   "TargetDir",
+  "target_dir",
   "old_path",
   "new_path",
   "oldPath",

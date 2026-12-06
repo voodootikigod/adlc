@@ -11337,6 +11337,13 @@ function isUntrustedPathDir(dir) {
   if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
   return false;
 }
+function stripTrailingPathSeparators(dir) {
+  if (dir.length <= 1) return dir;
+  const trimmed2 = dir.replace(/[\\/]+$/, "");
+  if (trimmed2.length === 0) return dir[0];
+  if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
+  return trimmed2;
+}
 function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
   const kept = [];
@@ -11345,9 +11352,10 @@ function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
     let realDir = dir;
     try {
       realDir = realpathSync4(dir);
-    } catch {
+    } catch (err) {
+      if (err?.code === "ELOOP") continue;
       try {
-        if (lstatSync15(dir).isSymbolicLink()) continue;
+        if (lstatSync15(stripTrailingPathSeparators(dir)).isSymbolicLink()) continue;
       } catch {
       }
       kept.push(dir);
@@ -11382,6 +11390,24 @@ function buildTrustedChildEnv(env = process.env, { keyed = false, key = void 0 }
     childEnv.ADLC_MANIFEST_KEY = effectiveKey;
   }
   return childEnv;
+}
+function buildAllowlistedChildEnv(sourceEnv, allowlist) {
+  const out = {};
+  if (!sourceEnv || typeof sourceEnv !== "object") return out;
+  const allowSet = new Set(allowlist);
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v === void 0) continue;
+    const isPath = k === "PATH" || process.platform === "win32" && k.toUpperCase() === "PATH";
+    if (isPath && allowSet.has("PATH")) {
+      if (typeof v === "string") {
+        const cleanPath = sanitizeTrustedPath(v);
+        if (cleanPath.length > 0) out.PATH = cleanPath;
+      }
+      continue;
+    }
+    if (allowSet.has(k)) out[k] = v;
+  }
+  return out;
 }
 function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
   if (impl !== resolveTrustedBinary) {
@@ -13551,10 +13577,7 @@ function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adlcBinPat
     return;
   }
   try {
-    const env = {};
-    for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
-      if (trustedEnv[name] !== void 0) env[name] = trustedEnv[name];
-    }
+    const env = buildAllowlistedChildEnv(trustedEnv, RECOVERY_AUDIT_ENV_ALLOWLIST);
     const args = ["gate-manifest", "record", "context-handoff-recovery-under-band", "--data", JSON.stringify({ subcommand, sessionId, host: "claude-code" })];
     const r = spawnSync(process.execPath, [adlcBinPath, ...args], { encoding: "utf8", env, timeout: 5e3 });
     if (r.error || typeof r.status === "number" && r.status !== 0 || r.signal) {

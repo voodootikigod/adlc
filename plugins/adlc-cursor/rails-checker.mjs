@@ -109,9 +109,7 @@ export function isSmuggleCheckedUiTool(name) {
   return NON_FS_UI_TOOL_NAMES.has(n) || NON_MUTATING_STRUCTURED_TOOL_NAMES.has(n);
 }
 
-const DELETE_OR_MOVE_TOOL_NAMES = new Set([
-  'deletefile', 'removefile', 'renamefile', 'movefile', 'unlink',
-]);
+const DELETE_OR_MOVE_TOOL_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
 
 const UI_CMD_OR_CODE_KEY_RE = /^(?:command|cmd|commandline|command_line|exec|shell|terminal|script|code|eval|program|patch|diff|edits|changes|operations)$/i;
 const UI_WORKDIR_KEY_RE = /^(?:cwd|dir_?path|working_?dir(?:ectory)?|work_?dir|root|directory)$/i;
@@ -171,7 +169,7 @@ export function isNonFsUiTool(name, payload = null) {
 }
 
 export function isDeleteOrMoveTool(name) {
-  return DELETE_OR_MOVE_TOOL_NAMES.has(normalizeToolName(name));
+  return DELETE_OR_MOVE_TOOL_RE.test(normalizeToolName(name));
 }
 
 /**

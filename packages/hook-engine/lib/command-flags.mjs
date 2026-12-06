@@ -1,10 +1,15 @@
 // command-flags.mjs — strict safe-binary and git read-only flag auditing for
 // command-verify.mjs (keeping command-verify.mjs < 350L and gemini-guard < 400L).
 
+import { shellTokens } from '@adlc/core';
+import { decodeBashAnsiCQuotes, tokenizeCommand } from './bash-shell-decode.mjs';
+
+export { decodeBashAnsiCQuotes } from './bash-shell-decode.mjs';
 export {
   GITATTRIBUTES_PATH_RE,
   GITATTRIBUTES_SHELL_RE,
   hasGitattributesShellAccess,
+  hasTrustRootGlobAccess,
 } from './gitattributes-glob.mjs';
 
 const FILE_READER_BINS = new Set(['cat', 'head', 'tail', 'ls', 'grep', 'rg']);
@@ -214,4 +219,50 @@ export function extractFlagPathArgs(bin, tokens) {
     if (attached) out.push(attached);
   }
   return out;
+}
+
+const unquote = (s) => (((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) && s.length >= 2) ? s.slice(1, -1) : s;
+
+export function collectShellCandidateTokens(cmd) {
+  const dec = decodeBashAnsiCQuotes(cmd);
+  const srcs = dec !== cmd ? [cmd, dec] : [cmd];
+  const items = [];
+  for (const src of srcs) {
+    let expectingCmd = true;
+    for (const raw of tokenizeCommand(src)) {
+      if (!raw || raw.length > 4096) continue;
+      if (/^(;|&&|\|\||\|)$/.test(raw)) { expectingCmd = true; continue; }
+      const outRedir = /^[0-9]*>+/.test(raw);
+      if (!outRedir && expectingCmd && /^[A-Za-z_][A-Za-z0-9_]*=/.test(raw)) {
+        const rhs = raw.slice(raw.indexOf('=') + 1).trim();
+        if (rhs) items.push({ rawToken: rhs, isOutRedirect: false, isCommandToken: false });
+        continue;
+      }
+      const hadFlag = /^--?[a-zA-Z0-9_-]+=/.test(raw);
+      const cleaned = unquote(raw.replace(/^[0-9]*[><]+/, '').replace(/^--?[a-zA-Z0-9_-]+=/, '').trim());
+      if (!cleaned) continue;
+      if (cleaned.startsWith('-')) {
+        const att = extractAttachedShortFlagPath(cleaned);
+        if (att) items.push({ rawToken: att, isOutRedirect: false, isCommandToken: false });
+        continue;
+      }
+      const isCommandToken = expectingCmd && !outRedir && !hadFlag;
+      if (isCommandToken) expectingCmd = false;
+      items.push({ rawToken: cleaned, isOutRedirect: outRedir, isCommandToken });
+    }
+    for (const rm of src.match(/[0-9]*[><]+\s*([^<>&|;\s]+)/g) ?? []) {
+      const target = unquote(rm.replace(/^[0-9]*[><]+\s*/, '').trim());
+      if (target) items.push({ rawToken: target, isOutRedirect: rm.includes('>'), isCommandToken: false });
+    }
+  }
+  const seen = new Set(items.map((it) => it.rawToken));
+  for (const src of srcs) {
+    for (const st of shellTokens(src)) {
+      if (st && st.length <= 4096 && !st.startsWith('-') && !seen.has(st)) {
+        seen.add(st);
+        items.push({ rawToken: st, isOutRedirect: false, isCommandToken: false });
+      }
+    }
+  }
+  return items;
 }

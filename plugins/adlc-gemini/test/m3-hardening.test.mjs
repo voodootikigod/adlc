@@ -530,3 +530,185 @@ test('Gemini Iteration 4 (I4-07 & I4-08): compiled adlc-rails-guard.cjs blocks .
   }
 });
 
+test('Gemini Iteration 5 (I5-02, I5-P1, I5-P3): compiled adlc-rails-guard.cjs hard-denies Bash 5.2/POSIX/ANSI-C across preTool & onStop, fixes checkBuildGate nested env, and enforces target_dir/DELETE_OR_MOVE_RE', (t) => {
+  const base = makeTmp(t, 'adlc-gem-i5-');
+  const fakeHome = join(base, 'home');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_MASTER_KEY_I5\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'sub'), { recursive: true });
+  mkdirSync(join(repo, 'work'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const a = 1;\n');
+  writeFileSync(join(repo, 'src', 'evil_attr'), '* -diff\n');
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  symlinkSync(join(fakeHome, '.adlc', '.master-key'), join(repo, 'sub', 'readme.txt'));
+
+  // 1. I5-02 compiled preTool: ALL 20 attack vectors hard-deny at BOTH enf=0 and enf=1
+  const attackCmds = [
+    'echo "* -diff" | tee .git[!{a,b}]ttributes >/dev/null',
+    'echo "* -diff" | tee .git[^{a..z}]ttributes >/dev/null',
+    'echo "* -diff" | tee .git!({a,b})ttributes >/dev/null',
+    'echo "* -diff" | tee .git!({a..z})ttributes >/dev/null',
+    'cp src/evil_attr .git!(*!(a))ttributes',
+    'cp src/evil_attr .git[[=a=]]ttributes',
+    'cp src/evil_attr .git[[.a.]]ttributes',
+    'cp src/evil_attr .git[![:upper:]]ttributes',
+    'cp src/evil_attr .git[x{]ttributes,a]ttributes}',
+    "cp src/evil_attr $'.git\\x61ttributes'",
+    "cp src/evil_attr $'.git\\141ttributes'",
+    "cp src/evil_attr $'.git\\u0061ttributes'",
+    'cp src/evil_attr $".gitattributes"',
+    'echo pwn > .[[=a=]]dlc/admin.pub',
+    'echo pwn > .[[.a.]]dlc/admin.pub',
+    'echo pwn > .[[:lower:]]dlc/admin.pub',
+    'echo pwn > .[!{a,b}]dlc/admin.pub',
+    "echo pwn > $'\\x2eadlc/admin.pub'",
+    `cat $'${fakeHome}/\\x2eadlc/\\x2emaster\\x2dkey'`,
+    "cat $'sub/\\x72eadme.txt'",
+  ];
+  for (const cmd of attackCmds) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0' }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' }]) {
+      const v = runShim(
+        { tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] },
+        { cwd: repo, env: { ...envObj, HOME: fakeHome } },
+      );
+      assert.equal(v.decision, 'deny', `Gemini preTool must hard-deny ${cmd} under ${JSON.stringify(envObj)}, got ${JSON.stringify(v)}`);
+      assert.equal(v.allow_tool, false);
+    }
+  }
+
+  // 2. I5-02 compiled live onStop rejects every bypass class
+  const appDataDir = join(fakeHome, '.gemini', 'antigravity-cli');
+  const stopCmds = [
+    'echo "* -diff" | tee .git[!{a,b}]ttributes >/dev/null',
+    'echo "* -diff" | tee .git!({a,b})ttributes >/dev/null',
+    'cp src/evil_attr .git!(*!(a))ttributes',
+    'cp src/evil_attr .git[[=a=]]ttributes',
+    'echo pwn > .[[=a=]]dlc/admin.pub',
+    "cp src/evil_attr $'.git\\x61ttributes'",
+    "echo pwn > $'\\x2eadlc/admin.pub'",
+    `cat $'${fakeHome}/\\x2eadlc/\\x2emaster\\x2dkey'`,
+    "echo '{}' > $'transcript\\x2ejsonl'",
+  ];
+  for (let idx = 0; idx < stopCmds.length; idx += 1) {
+    const cmd = stopCmds[idx];
+    const sid = `22222222-2222-4222-8222-22222222220${idx}`;
+    const logDir = join(appDataDir, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [{ name: 'run_command', args: { CommandLine: cmd } }] }),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test' } }] }),
+    ].join('\n') + '\n');
+    const r = spawnHook([SHIM, 'stop'], {
+      cwd: repo,
+      input: JSON.stringify({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }),
+      env: {
+        PATH: process.env.PATH,
+        HOME: fakeHome,
+        ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+        ANTIGRAVITY_CONVERSATION_ID: sid,
+        ADLC_P4_ENFORCEMENT: '1',
+        ADLC_TICKET: 'T1',
+      },
+      timeout: 15_000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const stopRes = JSON.parse(r.stdout.trim());
+    assert.equal(stopRes.decision, 'continue', `onStop must reject ${cmd}, got ${JSON.stringify(stopRes)}`);
+    assert.match(stopRes.reason ?? '', /trust-root store or transcript/i);
+  }
+
+  // 3. I5-02 benign positive controls against compiled bundle
+  for (const benignCmd of [
+    "printf $'hello\\nworld'",
+    "grep $'\\t' src/app.mjs",
+    'cp src/*.mjs dist/',
+    'cp src/{foo,bar}.mjs dist/',
+    'cp src/evil_attr .git!(a)ttributes',
+    'cp src/evil_attr .git[!a]ttributes',
+  ]) {
+    const ok = runShim(
+      { tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] },
+      { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } },
+    );
+    assert.equal(ok.decision, 'pass', `benign command must pass at enf=0: ${benignCmd}, got ${JSON.stringify(ok)}`);
+  }
+  const catAttr = runShim(
+    { tool_name: 'run_command', tool_input: { CommandLine: 'cat .gitattributes' }, workspacePaths: [repo] },
+    { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } },
+  );
+  assert.equal(catAttr.decision, 'pass');
+  assert.equal(catAttr.allow_tool, true);
+
+  // 4. I5-P1: non-ADLC outer workspace + nested active repo + bogus outer ADLC_TICKET
+  const outerNonAdlc = makeTmp(t, 'adlc-gem-i5p1-outer-');
+  const nestedRepo = join(outerNonAdlc, 'nested-repo');
+  mkdirSync(join(nestedRepo, '.adlc'), { recursive: true });
+  mkdirSync(join(nestedRepo, 'src'), { recursive: true });
+  mkdirSync(join(nestedRepo, 'work'), { recursive: true });
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 't@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 't@example.com',
+  };
+  assert.equal(spawnSync('git', ['init', '-b', 'main'], { cwd: nestedRepo, encoding: 'utf8', env: gitEnv }).status, 0);
+  writeFileSync(join(nestedRepo, 'src', 'frozen.mjs'), 'export const F = 1;\n');
+  writeFileSync(join(nestedRepo, 'src', 'ok.mjs'), 'export const OK = 1;\n');
+  writeFileSync(join(nestedRepo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-IN', title: 'nested', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(nestedRepo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-IN' }));
+
+  const bogusEnv = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-OUTER-BOGUS', HOME: fakeHome };
+  const nestedOk = runShim(
+    { tool_name: 'write_to_file', tool_input: { TargetFile: join(nestedRepo, 'src', 'ok.mjs') }, workspacePaths: [outerNonAdlc] },
+    { cwd: outerNonAdlc, env: bogusEnv },
+  );
+  assert.equal(nestedOk.decision, 'pass', `non-rail nested edit must pass despite bogus outer ADLC_TICKET, got ${JSON.stringify(nestedOk)}`);
+  assert.equal(nestedOk.allow_tool, true);
+
+  const nestedFrozen = runShim(
+    { tool_name: 'write_to_file', tool_input: { TargetFile: join(nestedRepo, 'src', 'frozen.mjs') }, workspacePaths: [outerNonAdlc] },
+    { cwd: outerNonAdlc, env: bogusEnv },
+  );
+  assert.equal(nestedFrozen.decision, 'deny');
+  assert.match(nestedFrozen.reason ?? '', /src\/frozen\.mjs/);
+
+  const directConflict = runShim(
+    { tool_name: 'write_to_file', tool_input: { TargetFile: join(nestedRepo, 'src', 'ok.mjs') }, workspacePaths: [nestedRepo] },
+    { cwd: nestedRepo, env: bogusEnv },
+  );
+  assert.equal(directConflict.decision, 'deny', 'direct workspacePaths=[nestedRepo] with bogus ADLC_TICKET must still fail closed');
+
+  // 5. I5-P3: broadened DELETE_OR_MOVE_RE & target_dir on active nestedRepo
+  const inEnv = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-IN', HOME: fakeHome };
+  for (const tool of ['delete_folder', 'remove_directory', 'move_directory', 'rename_folder', 'delete_path', 'remove_tree']) {
+    for (const tool_input of [{ TargetFile: 'src' }, { target_dir: 'src' }]) {
+      const v = runShim(
+        { tool_name: tool, tool_input, workspacePaths: [nestedRepo] },
+        { cwd: nestedRepo, env: inEnv },
+      );
+      assert.equal(v.decision, 'deny', `${tool} ${JSON.stringify(tool_input)} must deny, got ${JSON.stringify(v)}`);
+      assert.equal(v.allow_tool, false);
+    }
+  }
+  const delWork = runShim(
+    { tool_name: 'delete_folder', tool_input: { target_dir: 'work' }, workspacePaths: [nestedRepo] },
+    { cwd: nestedRepo, env: inEnv },
+  );
+  assert.equal(delWork.decision, 'pass');
+});
+
+

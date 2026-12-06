@@ -2610,6 +2610,13 @@ function isUntrustedPathDir(dir) {
   if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
   return false;
 }
+function stripTrailingPathSeparators(dir) {
+  if (dir.length <= 1) return dir;
+  const trimmed2 = dir.replace(/[\\/]+$/, "");
+  if (trimmed2.length === 0) return dir[0];
+  if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
+  return trimmed2;
+}
 function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
   const kept = [];
@@ -2618,9 +2625,10 @@ function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
     let realDir = dir;
     try {
       realDir = realpathSync3(dir);
-    } catch {
+    } catch (err) {
+      if (err?.code === "ELOOP") continue;
       try {
-        if (lstatSync5(dir).isSymbolicLink()) continue;
+        if (lstatSync5(stripTrailingPathSeparators(dir)).isSymbolicLink()) continue;
       } catch {
       }
       kept.push(dir);
@@ -2638,6 +2646,24 @@ function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
     kept.push(dir);
   }
   return kept.join(sep);
+}
+function buildAllowlistedChildEnv(sourceEnv, allowlist) {
+  const out = {};
+  if (!sourceEnv || typeof sourceEnv !== "object") return out;
+  const allowSet = new Set(allowlist);
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v === void 0) continue;
+    const isPath = k === "PATH" || process.platform === "win32" && k.toUpperCase() === "PATH";
+    if (isPath && allowSet.has("PATH")) {
+      if (typeof v === "string") {
+        const cleanPath = sanitizeTrustedPath(v);
+        if (cleanPath.length > 0) out.PATH = cleanPath;
+      }
+      continue;
+    }
+    if (allowSet.has(k)) out[k] = v;
+  }
+  return out;
 }
 function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
   if (impl !== resolveTrustedBinary) {
@@ -2791,9 +2817,7 @@ var BYPASS_RECORD_ENV_ALLOWLIST = Object.freeze([
 ]);
 var BYPASS_RECORD_TIMEOUT_MS = 5e3;
 function allowlistedEnv(env) {
-  return Object.fromEntries(
-    BYPASS_RECORD_ENV_ALLOWLIST.filter((name) => env[name] !== void 0).map((name) => [name, env[name]])
-  );
+  return buildAllowlistedChildEnv(env, BYPASS_RECORD_ENV_ALLOWLIST);
 }
 var MANIFEST_SCAN_MAX_FILES = 500;
 var MANIFEST_SCAN_MAX_BYTES_PER_FILE = 1024 * 1024;

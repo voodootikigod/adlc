@@ -16,7 +16,7 @@ import {
   isTrustRootSecretAccess, hasShellTrustRootSecretAccess, hasShellSymlinkOrSecretEscape,
   isReadonlyCommand, isVerificationCommand, resolveUserHome,
 } from './command-verify.mjs';
-import { GITATTRIBUTES_PATH_RE, hasGitattributesShellAccess } from './command-flags.mjs';
+import { decodeBashAnsiCQuotes, GITATTRIBUTES_PATH_RE, hasGitattributesShellAccess } from './command-flags.mjs';
 import {
   createPersistentTracker, resolveSessionId, computePrefixHash, hasDiscoverableTests,
   getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey, verifyPreExistingTestFiles,
@@ -266,7 +266,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
           }
         } else if (isShell) {
           const cmd = extractCommandString(args);
-          const normCmd = String(cmd ?? '').replace(/\\/g, '/');
+          const normCmd = decodeBashAnsiCQuotes(String(cmd ?? '')).replace(/\\/g, '/');
           const shellAnchorBase = isNested ? outerWs : root;
           const actualCwd = rawWd && typeof rawWd === 'string' && rawWd.trim() ? resolveKernelDir(rawWd, shellAnchorBase) : root;
           const allowImplicit = hasUnambiguousWorkspaceCwd(payload, env, root);

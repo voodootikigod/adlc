@@ -5,8 +5,11 @@ import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { canonicalizePath as canonPath, classifyShellCommand, extractToolWorkdir, hasConflictingToolWorkdirs, isPathInside, shellTokens, TRUST_ROOTS } from '@adlc/core';
-import { extractAttachedShortFlagPath, extractFlagPathArgs, hasUnsafeSafeBinFlags, isReadonlyGit } from './command-flags.mjs';
+import { collectShellCandidateTokens, decodeBashAnsiCQuotes, extractFlagPathArgs, hasTrustRootGlobAccess, hasUnsafeSafeBinFlags, isReadonlyGit } from './command-flags.mjs';
 import { resolveTargetPathCandidates } from './rail-policy.mjs';
+import { tokenizeCommand } from './bash-shell-decode.mjs';
+
+export { tokenizeCommand };
 
 export const TRUST_ROOT_RAILS = TRUST_ROOTS.inSessionTrustRoots;
 export const MUTATING_TOOL_HINTS = ['write', 'edit', 'replace', 'patch', 'create', 'delete', 'remove', 'rename', 'move', 'apply', 'insert', 'append', 'modify'];
@@ -155,13 +158,6 @@ export function isCaseInsensitiveFs(root, fns) {
   return res;
 }
 
-export function tokenizeCommand(cmd) {
-  if (typeof cmd !== 'string') return [];
-  const out = []; const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g; let m;
-  while ((m = re.exec(cmd)) !== null) out.push(m[1] ?? m[2] ?? m[3]);
-  return out;
-}
-
 const realpathOr = (p) => { try { return existsSync(p) ? realpathSync(p) : p; } catch { return p; } };
 const isAllowedSysExec = (p) => p === '/dev/null' || /^\/(bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)(\/|$)/.test(p);
 const isTrustedNodeExec = (p) => {
@@ -169,44 +165,10 @@ const isTrustedNodeExec = (p) => {
   if (p === process.execPath.replace(/\\/g, '/')) return true;
   try { return p === realpathSync(process.execPath).replace(/\\/g, '/'); } catch { return false; }
 };
-const unquote = (s) => (((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) && s.length >= 2) ? s.slice(1, -1) : s;
-
-function collectShellCandidateTokens(cmd) {
-  const items = []; let expectingCmd = true;
-  for (const raw of tokenizeCommand(cmd)) {
-    if (!raw || raw.length > 4096) continue;
-    if (/^(;|&&|\|\||\|)$/.test(raw)) { expectingCmd = true; continue; }
-    const outRedir = /^[0-9]*>+/.test(raw);
-    if (!outRedir && expectingCmd && /^[A-Za-z_][A-Za-z0-9_]*=/.test(raw)) {
-      const rhs = raw.slice(raw.indexOf('=') + 1).trim();
-      if (rhs) items.push({ rawToken: rhs, isOutRedirect: false, isCommandToken: false });
-      continue;
-    }
-    const hadFlag = /^--?[a-zA-Z0-9_-]+=/.test(raw);
-    const cleaned = unquote(raw.replace(/^[0-9]*[><]+/, '').replace(/^--?[a-zA-Z0-9_-]+=/, '').trim());
-    if (!cleaned) continue;
-    if (cleaned.startsWith('-')) { const att = extractAttachedShortFlagPath(cleaned); if (att) items.push({ rawToken: att, isOutRedirect: false, isCommandToken: false }); continue; }
-    const isCommandToken = expectingCmd && !outRedir && !hadFlag;
-    if (isCommandToken) expectingCmd = false;
-    items.push({ rawToken: cleaned, isOutRedirect: outRedir, isCommandToken });
-  }
-  for (const rm of cmd.match(/[0-9]*[><]+\s*([^<>&|;\s]+)/g) ?? []) {
-    const target = unquote(rm.replace(/^[0-9]*[><]+\s*/, '').trim());
-    if (target) items.push({ rawToken: target, isOutRedirect: rm.includes('>'), isCommandToken: false });
-  }
-  const seen = new Set(items.map((it) => it.rawToken));
-  for (const st of shellTokens(cmd)) {
-    if (st && st.length <= 4096 && !st.startsWith('-') && !seen.has(st)) {
-      seen.add(st);
-      items.push({ rawToken: st, isOutRedirect: false, isCommandToken: false });
-    }
-  }
-  return items;
-}
 
 export function isUnauthorizedWorkspaceEscape(cmd, { root = null, cwd = root } = {}) {
   if (!cmd || typeof cmd !== 'string') return false;
-  const norm = cmd.replace(/\\/g, '/');
+  const norm = decodeBashAnsiCQuotes(cmd).replace(/\\/g, '/');
   if (/(^|[\s=;,"'(])~(?=$|[\s/;"')])|(\$HOME\b|\$\{HOME\})/.test(norm)) return true;
   if (/\bfind\b/i.test(norm) && /(-exec|-execdir|-ok|-delete)\b/i.test(norm)) return true;
   if (/(^|[\s=;,"'/\\$.()[\]])\.\.(?=$|[\s=;,"'/\\$.()[\]])/.test(norm)) return true;
@@ -229,21 +191,22 @@ export function isUnauthorizedWorkspaceEscape(cmd, { root = null, cwd = root } =
 
 export function isTrustRootSecretAccess(cmd, overrideEscaped = null) {
   if (!cmd || typeof cmd !== 'string') return false;
-  const norm = cmd.replace(/\\/g, '/');
-  if (overrideEscaped && (overrideEscaped.test(cmd) || overrideEscaped.test(norm))) return true;
+  const dec = decodeBashAnsiCQuotes(cmd);
+  const norm = dec.replace(/\\/g, '/');
+  if (overrideEscaped && (overrideEscaped.test(cmd) || overrideEscaped.test(dec) || overrideEscaped.test(norm))) return true;
   if (/(master[\w*?.-]*key|auth[\w*?.-]*key|session[\w*?.-]*secret|tickets?[\w*?.-]*json|session[\w*?.-]*ledger)/i.test(norm)) return true;
   if (/(^|[\s=;,"'/\\$.()[\]])\.(adlc|booster|master|auth|session|adlc-secrets)[\w*?.-]*/i.test(norm)) return true;
-  const deobf = norm.replace(/[[\]{}()\\*?`"'$]/g, '');
+  const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, '$2').replace(/[[\]{}()\\*?`"'$]/g, '');
   if (/(master-?key|auth-?key|session-?secret|tickets?\.json|session-?ledger|current-?ticket)/i.test(deobf)) return true;
   const re = /(^|[\s=;,"'/\\$.()[\]])(\.adlc|\.booster|\.master-key|\.auth-key|\.adlc-secrets|\.adlc-runtime-secrets|\.session-secret|\.store\.json|session-[a-f0-9]+\.secret|\/dev\/shm\/\.adlc|\.env\.local)/i;
-  return re.test(norm) || re.test(deobf);
+  return re.test(norm) || re.test(deobf) || hasTrustRootGlobAccess(cmd);
 }
 
 export function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd = root, env = process.env } = {}) {
   if (!cmd || typeof cmd !== 'string') return false;
   if (/\b(cat|head|tail|less|more|od|xxd|strings|source|\.)\s+.*[*?[\]{}]/i.test(cmd)) return true;
   const effCwd = cwd ?? root; const ro = isReadonlyCommand(cmd, { root, cwd: effCwd, env });
-  const norm = cmd.replace(/\\/g, '/');
+  const norm = decodeBashAnsiCQuotes(cmd).replace(/\\/g, '/');
   if (!ro && /(^|[\s=;,"'/$.()[\]])(node_modules\/\.bin\/(node|mocha|jest|vitest|npm|npx|adlc)(\.exe|\.cmd|\.ps1)?|\.mocharc(\.(js|cjs|mjs|json|yaml|yml))?|jest\.config\.(js|cjs|mjs|ts|json)|vitest\.config\.(js|cjs|mjs|ts))(?=$|[\s=;,"'/$.()[\]])/i.test(norm)) {
     const items = collectShellCandidateTokens(cmd);
     if (!(items.length > 0 && !/[\r\n;&|<>$`()={}]/.test(cmd) && items.every((it) => it.isCommandToken || !/(node_modules\/\.bin\/|\.mocharc|jest\.config\.|vitest\.config\.)/i.test(it.rawToken.replace(/\\/g, '/'))))) return true;

@@ -24,6 +24,13 @@ const PROMPT_ONLY_VERDICT_LABEL_SRC = '(?:final\\s+)?(?:verdict|decision|status|
 const PROMPT_ONLY_FAIL_BODY_SRC = '(?:fail(?:ed|ing)?|needs[-_\\s]+attention|no[-_\\s]+ship|not[-_\\s]+approved|do[-_\\s]+not[-_\\s]+ship|cannot[-_\\s]+ship|reject(?:ed)?|revok(?:ed|e)|block(?:ed)?|den(?:y|ied)|error(?:ed)?|incomplete|abort(?:ed)?|cancel(?:led|ed)?|pending|unverified|unknown)(?:$|[\\s:;,.!?(\\[\\-\\u2013\\u2014])';
 const PROMPT_ONLY_FAIL_PREFIX_RE = new RegExp(`^(?:${PROMPT_ONLY_VERDICT_LABEL_SRC})?${PROMPT_ONLY_FAIL_BODY_SRC}`, 'i');
 const PROMPT_ONLY_EXPLICIT_FAIL_LINE_RE = new RegExp(`^${PROMPT_ONLY_VERDICT_LABEL_SRC}${PROMPT_ONLY_FAIL_BODY_SRC}`, 'i');
+const PROMPT_ONLY_VERDICT_HEADING_RE =
+  /^(?:(?:final|overall|review|prosecution|gate|premortem|parallax|cross[-\s]?model)\s+){0,3}(?:verdict|decision|status|outcome)\s*[:=\-\u2013\u2014]?$/i;
+const PROMPT_ONLY_HR_RE = /^[=\-\u2013\u2014\s]+$/;
+const PROMPT_ONLY_UNAMBIGUOUS_FAIL_RE =
+  /^(?:needs[-_\s]+attention|no[-_\s]+ship|not[-_\s]+approved|do[-_\s]+not[-_\s]+ship|cannot[-_\s]+ship|reject(?:ed)?|revok(?:ed|e)|den(?:y|ied))(?:$|[\s:;,.!?(\u2013\u2014]|\s+-)/i;
+const PROMPT_ONLY_STANDALONE_FAIL_RE =
+  /^(?:fail(?:ed|ing)?|block(?:ed)?|error(?:ed)?|incomplete|abort(?:ed)?|cancel(?:led|ed)?|pending|unverified|unknown)(?:$|\s*[:;,.!?(\u2013\u2014]|\s+-\s)/i;
 
 function normalizePromptOnlyVerdictLine(line) {
   let s = String(line ?? '').trim().toLowerCase();
@@ -47,8 +54,18 @@ function isFailingPromptOnlyVerdict(text) {
     .filter(Boolean);
   if (lines.length === 0) return true;
   if (PROMPT_ONLY_FAIL_PREFIX_RE.test(lines[0])) return true;
-  for (let i = 1; i < lines.length; i += 1) {
-    if (PROMPT_ONLY_EXPLICIT_FAIL_LINE_RE.test(lines[i])) return true;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (i > 0 && PROMPT_ONLY_EXPLICIT_FAIL_LINE_RE.test(lines[i])) return true;
+    if (PROMPT_ONLY_VERDICT_HEADING_RE.test(lines[i])) {
+      let j = i + 1;
+      while (j < lines.length && PROMPT_ONLY_HR_RE.test(lines[j])) j += 1;
+      if (
+        j < lines.length &&
+        (PROMPT_ONLY_UNAMBIGUOUS_FAIL_RE.test(lines[j]) || PROMPT_ONLY_STANDALONE_FAIL_RE.test(lines[j]))
+      ) {
+        return true;
+      }
+    }
   }
   return false;
 }
