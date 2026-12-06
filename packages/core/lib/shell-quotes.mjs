@@ -8,9 +8,7 @@ const F_SQ = 0, F_ANSIC = 1, F_BT = 2, F_DQ = 3, F_PARAM = 4, F_CMDSUB = 5, F_PA
 const KIND_MASK = 7;
 const B_WORD_START = 1 << 3;
 const B_DQ_PARAM = 1 << 4;
-const B_SUBSHELL = 1 << 5;
-const B_EXTGLOB = 1 << 6;
-const B_AMBIG_BANG = 1 << 7;
+const B_EXTGLOB = 1 << 5;
 
 export function isWordSeparator(ch) {
   return (
@@ -61,8 +59,9 @@ export function scanBacktickSpan(s, start, stripContinuations = false) {
  * or `` `...` ``) inside double quotes. Balances basic nested quotes, parens,
  * braces, and `#` comments in O(N) time and immediately fails closed
  * (`closed: false, opaque: true`) on ambiguous/complex grammar (`case`, `<<`
- * heredocs, unquoted line continuations, or bare `'`/`$'` inside double-quoted
- * `${...}`). Returns `null` if `s[start]` does not open a substitution.
+ * heredocs, unquoted line continuations, bare `'`/`$'` inside double-quoted
+ * `${...}`, unquoted no-space `)#`/`(#`, or `#` inside open extglob/ambig-bang).
+ * Returns `null` if `s[start]` does not open a substitution.
  */
 export function scanDoubleQuotedSubst(s, start, stripContinuations = false) {
   const c0 = s[start];
@@ -77,14 +76,15 @@ export function scanDoubleQuotedSubst(s, start, stripContinuations = false) {
   if (openPos > start + 1) { out += '$'; hadLineContinuation = true; chunkStart = openPos; }
 
   let opaque = opener === '(';
-  const frames = [opener === '(' ? (F_CMDSUB | B_WORD_START) : (F_PARAM | B_DQ_PARAM)];
-  let i = openPos + 1;
-
   const buildResult = (endPos, closed) => {
     const end = Math.min(endPos, s.length);
     const text = stripContinuations ? (hadLineContinuation ? out + s.slice(chunkStart, end) : s.slice(start, end)) : '';
     return { end, closed, text, hadLineContinuation, opaque: opaque || !closed };
   };
+
+  if (opener === '(' && s[skipLineContinuations(s, openPos + 1)] === '#') return buildResult(s.length, false);
+  const frames = [opener === '(' ? (F_CMDSUB | B_WORD_START) : (F_PARAM | B_DQ_PARAM)];
+  let i = openPos + 1;
 
   while (i < s.length && frames.length > 0) {
     const topIdx = frames.length - 1;
@@ -111,6 +111,7 @@ export function scanDoubleQuotedSubst(s, start, stripContinuations = false) {
         if (s[p] === '(' || s[p] === '{') {
           if (p > i + 1) { out += s.slice(chunkStart, i + 1); hadLineContinuation = true; chunkStart = p; }
           opaque = true;
+          if (s[p] === '(' && s[skipLineContinuations(s, p + 1)] === '#') return buildResult(s.length, false);
           frames.push(s[p] === '(' ? (F_CMDSUB | B_WORD_START) : (F_PARAM | B_DQ_PARAM));
           i = p + 1; continue;
         }
@@ -127,20 +128,28 @@ export function scanDoubleQuotedSubst(s, start, stripContinuations = false) {
         opaque = true;
         const next = s[i + 1];
         if (next === "'") { if ((f & B_DQ_PARAM) !== 0) return buildResult(s.length, false); frames.push(F_ANSIC); i += 2; continue; }
-        if (next === '(' || next === '{') { frames.push(next === '(' ? (F_CMDSUB | B_WORD_START) : (F_PARAM | (f & B_DQ_PARAM))); i += 2; continue; }
+        if (next === '(' || next === '{') {
+          if (next === '(' && s[skipLineContinuations(s, i + 2)] === '#') return buildResult(s.length, false);
+          frames.push(next === '(' ? (F_CMDSUB | B_WORD_START | (f & B_EXTGLOB)) : (F_PARAM | (f & (B_DQ_PARAM | B_EXTGLOB))));
+          i += 2; continue;
+        }
       }
       i += 1; continue;
     }
 
-    // Command substitution `$(...)` or nested subshell/grouping/arith `(...)`.
+    // Command substitution `$(...)` or nested subshell/grouping/arith/extglob `(...)`.
     if (c === '\\') { if (isLineCont(s, i)) return buildResult(s.length, false); frames[topIdx] = f & ~B_WORD_START; i += 2; continue; }
-    if (c === '#' && (f & B_WORD_START) !== 0) { const nl = s.indexOf('\n', i + 1); i = nl === -1 ? s.length : nl; continue; }
+    if (c === '#') {
+      if ((f & B_EXTGLOB) !== 0) return buildResult(s.length, false);
+      if ((f & B_WORD_START) !== 0) { const nl = s.indexOf('\n', i + 1); i = nl === -1 ? s.length : nl; continue; }
+    }
     if (c === "'" || c === '"' || c === '`') { frames[topIdx] = f & ~B_WORD_START; frames.push(c === "'" ? F_SQ : c === '"' ? F_DQ : F_BT); i += 1; continue; }
     if (c === '$') {
       const next = s[i + 1];
       frames[topIdx] = f & ~B_WORD_START;
       if (next === '(' || next === '{' || next === "'") {
-        frames.push(next === '(' ? (F_CMDSUB | B_WORD_START) : next === '{' ? F_PARAM : F_ANSIC);
+        if (next === '(' && s[skipLineContinuations(s, i + 2)] === '#') return buildResult(s.length, false);
+        frames.push(next === '(' ? (F_CMDSUB | B_WORD_START | (f & B_EXTGLOB)) : next === '{' ? (F_PARAM | (f & B_EXTGLOB)) : F_ANSIC);
         i += 2; continue;
       }
       i += 1; continue;
@@ -150,120 +159,80 @@ export function scanDoubleQuotedSubst(s, start, stripContinuations = false) {
       return buildResult(s.length, false);
     }
     if (c === '(') {
+      if (s[skipLineContinuations(s, i + 1)] === '#') return buildResult(s.length, false);
       const prev = s[i - 1];
+      const isExt = (f & B_EXTGLOB) !== 0 || prev === '@' || prev === '+' || prev === '*' || prev === '?' || prev === '!';
       frames[topIdx] = f & ~B_WORD_START;
-      if (prev === '!') {
-        if (s[i + 1] === '#') return buildResult(s.length, false);
-        frames.push(F_PAREN | B_AMBIG_BANG);
-      } else if (prev === '@' || prev === '+' || prev === '*' || prev === '?' || (f & B_EXTGLOB) !== 0) {
-        frames.push(F_PAREN | B_EXTGLOB);
-      } else if (prev === '<' || prev === '>' || prev === '=' || prev === '$') {
-        frames.push(F_PAREN | B_WORD_START);
-      } else {
-        frames.push(F_PAREN | B_SUBSHELL | B_WORD_START);
-      }
+      frames.push(F_PAREN | (isExt ? B_EXTGLOB : B_WORD_START));
       i += 1; continue;
     }
     if (c === ')') {
-      const popped = frames.pop();
-      if (((popped & B_SUBSHELL) !== 0 || (popped & B_AMBIG_BANG) !== 0) && s[i + 1] === '#') {
+      frames.pop();
+      const pIdx = frames.length - 1;
+      const pKind = pIdx >= 0 ? (frames[pIdx] & KIND_MASK) : -1;
+      if (pKind !== -1 && pKind !== F_DQ && s[skipLineContinuations(s, i + 1)] === '#') {
         return buildResult(s.length, false);
       }
-      const pIdx = frames.length - 1;
-      if (pIdx >= 0) {
-        const pKind = frames[pIdx] & KIND_MASK;
-        if (pKind === F_CMDSUB || pKind === F_PAREN) {
-          if ((popped & B_SUBSHELL) !== 0 && (frames[pIdx] & B_EXTGLOB) === 0) frames[pIdx] |= B_WORD_START;
-          else frames[pIdx] &= ~B_WORD_START;
-        }
-      }
+      if (pKind === F_CMDSUB || pKind === F_PAREN) frames[pIdx] &= ~B_WORD_START;
       i += 1; continue;
     }
     if (c === 'c' && !isIdentChar(s[i - 1]) && s.startsWith('case', i) && !isIdentChar(s[i + 4])) return buildResult(s.length, false);
-    frames[topIdx] = ((f & B_EXTGLOB) === 0 && isCommentBoundary(c)) ? (f | B_WORD_START) : (f & ~B_WORD_START);
+    frames[topIdx] = isCommentBoundary(c) ? (f | B_WORD_START) : (f & ~B_WORD_START);
     i += 1;
   }
 
   return buildResult(i, frames.length === 0);
 }
 
-const P_WORD_PAREN = 0, P_SUBSHELL = 1, P_EXTGLOB = 2, P_AMBIG_BANG = 3;
-const BANG_PRECEDERS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time', '-p', '--', '!', '{']);
-
-/** Create an O(1)-per-char paren/comment boundary state for top-level shell scanners. */
+/** Create an O(1)-per-char paren/extglob comment-boundary state for top-level shell scanners. */
 export function createCommentState() {
-  return { atWordStart: true, cmdPos: true, cmdWord: '', prevChar: '', prevBangCmdPos: false, sawCaseInParen: false, stack: [] };
+  return { atWordStart: true, prevChar: '', extglobDepth: 0 };
 }
 
 export function resetCommentLine(st) {
-  st.atWordStart = true; st.cmdPos = true; st.cmdWord = ''; st.prevChar = '\n'; st.prevBangCmdPos = false;
+  st.atWordStart = true;
+  st.prevChar = '\n';
 }
 
 export function markCommentWordChar(st, ch = 'a') {
-  st.atWordStart = false; st.cmdPos = false; st.cmdWord = ''; st.prevChar = ch; st.prevBangCmdPos = false;
+  st.atWordStart = false;
+  st.prevChar = ch;
 }
 
 export function markCommentWord(st, s, start, end) {
-  const len = end - start;
-  if (len <= 0) return;
-  if (st.stack.length > 0 && len === 4 && s.startsWith('case', start)) st.sawCaseInParen = true;
-  const last = s[end - 1];
-  if (len === 1 && last === '!') {
-    st.prevBangCmdPos = st.atWordStart && st.cmdPos;
-    st.atWordStart = false; st.cmdWord = ''; st.prevChar = '!';
-    return;
-  }
-  if (st.cmdPos && !BANG_PRECEDERS.has(len <= 8 ? s.slice(start, end) : '')) st.cmdPos = false;
-  st.atWordStart = false; st.cmdWord = ''; st.prevChar = last; st.prevBangCmdPos = false;
+  if (end <= start) return;
+  st.atWordStart = false;
+  st.prevChar = s[end - 1];
 }
 
 export function stepCommentChar(st, c, s, i) {
-  const top = st.stack.length > 0 ? st.stack[st.stack.length - 1] : -1;
+  if (c === '#') {
+    if (st.extglobDepth > 0) return 'fail-closed';
+    st.atWordStart = false;
+    st.prevChar = '#';
+    return 'ok';
+  }
   if (c === '(') {
-    let kind = P_SUBSHELL, insideStart = true, insideCmd = true;
-    if (st.prevChar === '$' || st.prevChar === '<' || st.prevChar === '>' || st.prevChar === '=') {
-      kind = P_WORD_PAREN;
-    } else if (st.prevChar === '@' || st.prevChar === '+' || st.prevChar === '*' || st.prevChar === '?' || top === P_EXTGLOB) {
-      kind = P_EXTGLOB; insideStart = false; insideCmd = false;
-    } else if (st.prevChar === '!') {
-      kind = st.prevBangCmdPos ? P_AMBIG_BANG : P_EXTGLOB;
-      insideStart = false; insideCmd = kind === P_AMBIG_BANG;
+    if (st.extglobDepth > 0 || st.prevChar === '@' || st.prevChar === '+' || st.prevChar === '*' || st.prevChar === '?' || st.prevChar === '!') {
+      st.extglobDepth += 1;
     }
-    st.stack.push(kind);
-    st.atWordStart = insideStart; st.cmdPos = insideCmd; st.cmdWord = ''; st.prevChar = '('; st.prevBangCmdPos = false;
-    if (kind === P_AMBIG_BANG && s[skipLineContinuations(s, i + 1)] === '#') return 'fail-closed';
+    st.atWordStart = false;
+    st.prevChar = '(';
+    if (s[skipLineContinuations(s, i + 1)] === '#') return 'fail-closed';
     return 'ok';
   }
   if (c === ')') {
-    const popped = st.stack.length > 0 ? st.stack.pop() : P_SUBSHELL;
-    const nextHash = s[skipLineContinuations(s, i + 1)] === '#';
-    if (nextHash && (popped === P_AMBIG_BANG || (popped === P_SUBSHELL && st.sawCaseInParen))) return 'fail-closed';
-    const parentTop = st.stack.length > 0 ? st.stack[st.stack.length - 1] : -1;
-    const isSub = popped === P_SUBSHELL || popped === P_AMBIG_BANG;
-    st.atWordStart = parentTop === P_EXTGLOB ? false : isSub;
-    st.cmdPos = parentTop === P_EXTGLOB ? false : isSub;
-    st.cmdWord = ''; st.prevChar = ')'; st.prevBangCmdPos = false;
+    if (st.extglobDepth > 0) st.extglobDepth -= 1;
+    st.atWordStart = false;
+    st.prevChar = ')';
+    if (s[skipLineContinuations(s, i + 1)] === '#') return 'fail-closed';
     return 'ok';
   }
-  if (c === ' ' || c === '\t') {
-    if (st.cmdPos && st.cmdWord.length > 0) {
-      if (!BANG_PRECEDERS.has(st.cmdWord)) st.cmdPos = false;
-      st.cmdWord = '';
-    }
-    st.atWordStart = top !== P_EXTGLOB; st.prevChar = c; st.prevBangCmdPos = false;
+  if (c === '\n') {
+    resetCommentLine(st);
     return 'ok';
   }
-  if (c === '\n') { resetCommentLine(st); return 'ok'; }
-  if (c === ';' || c === '&' || c === '|') {
-    const inExtPipe = top === P_EXTGLOB && c === '|';
-    st.atWordStart = !inExtPipe; st.cmdPos = !inExtPipe; st.cmdWord = ''; st.prevChar = c; st.prevBangCmdPos = false;
-    return 'ok';
-  }
-  if (st.stack.length > 0 && st.atWordStart && c === 'c' && s.startsWith('case', i) && !isIdentChar(s[i + 4])) {
-    st.sawCaseInParen = true;
-  }
-  st.prevBangCmdPos = c === '!' && st.atWordStart && st.cmdPos;
-  if (st.cmdPos && st.cmdWord.length <= 8) st.cmdWord += c;
-  st.atWordStart = false; st.prevChar = c;
+  st.atWordStart = isCommentBoundary(c);
+  st.prevChar = c;
   return 'ok';
 }

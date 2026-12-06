@@ -71,7 +71,7 @@ function canPrecedeInnerCase(words, k, isObf) {
   if (k >= 2 && !isObf(k - 2) && (k === 2 || (!isObf(k - 3) && INNER_CASE_PRECEDERS.has(words[k - 3])))) {
     const w2 = words[k - 2], w1 = words[k - 1];
     if (w2 === 'time' && !isObf(k - 1) && (w1 === '-p' || w1 === '--')) return true;
-    if ((w2 === 'coproc' || w2 === 'function') && SHELL_IDENT_RE.test(w1)) return true;
+    if ((w2 === 'coproc' && SHELL_IDENT_RE.test(w1)) || (w2 === 'function' && !isObf(k - 1) && w1.length > 0 && w1 !== '(' && w1 !== ')' && w1 !== '((')) return true;
   }
   return (
     k >= 3 && !isObf(k - 3) && !isObf(k - 2) && !isObf(k - 1) &&

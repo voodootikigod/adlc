@@ -114,6 +114,58 @@ export function endsWithOddBackslashes(line) {
   return (count & 1) === 1;
 }
 
+/** Strip backslash-newline line continuations inside an unquoted text body (preserving `\\`). */
+export function stripUnquotedLineContinuations(text) {
+  const s = String(text ?? '');
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    if (s[i] === '\\') {
+      if (s[i + 1] === '\n') { i += 1; continue; }
+      out += s[i] + (s[i + 1] ?? '');
+      i += 1;
+      continue;
+    }
+    out += s[i];
+  }
+  return out;
+}
+
+/** Consume one heredoc body starting at `idx`, failing closed on split-delimiter continuations. */
+export function consumeHeredocBody(s, startIdx, { delim, stripTabs, quoted }) {
+  const bodyLines = [];
+  const contParts = [];
+  let idx = startIdx, inCont = false, matched = false, hasOpaqueSyntax = false, hasExpansion = false;
+  while (idx < s.length) {
+    const nlIdx = s.indexOf('\n', idx);
+    const rawLine = s.slice(idx, nlIdx === -1 ? s.length : nlIdx);
+    idx = nlIdx === -1 ? s.length : nlIdx + 1;
+    const part = stripTabs && contParts.length === 0 ? rawLine.replace(/^\t+/, '') : rawLine;
+    if (!quoted && nlIdx !== -1 && endsWithOddBackslashes(rawLine)) {
+      hasOpaqueSyntax = true;
+      inCont = true;
+      if (part.length > 1) contParts.push(part.slice(0, -1));
+      bodyLines.push(rawLine);
+      continue;
+    }
+    const hadCont = inCont;
+    const checkLine = hadCont ? `${contParts.join('')}${part}` : part;
+    contParts.length = 0;
+    inCont = false;
+    if (checkLine === delim) {
+      if (hadCont) return { idx, matched: false, failedClosed: true, hasOpaqueSyntax: true, hasExpansion: true };
+      matched = true; break;
+    }
+    if (hadCont && (stripTabs ? rawLine.replace(/^\t+/, '') : rawLine) === delim) {
+      return { idx, matched: false, failedClosed: true, hasOpaqueSyntax: true, hasExpansion: true };
+    }
+    if (!quoted) bodyLines.push(rawLine);
+  }
+  if (!quoted && bodyLines.length > 0) {
+    if (hasUnquotedHeredocExpansion(stripUnquotedLineContinuations(bodyLines.join('\n')))) hasExpansion = true;
+  }
+  return { idx, matched, failedClosed: false, hasOpaqueSyntax, hasExpansion };
+}
+
 /** Single-pass O(N) detector for Bash `{var}<` / `{var[...]}<` varfd redirects with nested/quoted brackets. */
 export function hasAnyVarFdRedirect(line, startIdx = 0) {
   const stack = [];
@@ -174,4 +226,71 @@ export function isUnsafeHeredocDelim(rawDelim, line, nextIndex) {
     rawDelim.includes('$[') ||
     rawDelim.includes('`')
   );
+}
+
+function isPrecededByFor(line, pos) {
+  let p = pos - 1;
+  while (p >= 0 && (line[p] === ' ' || line[p] === '\t')) p -= 1;
+  if (p < 2 || line[p] !== 'r' || line[p - 1] !== 'o' || line[p - 2] !== 'f') return false;
+  const b = p - 3 >= 0 ? line[p - 3] : '';
+  return b === '' || b === ' ' || b === '\t' || b === '\n' || b === ';' || b === '&' || b === '|' || b === '(' || b === '{';
+}
+
+/**
+ * Single-pass O(N) matcher identifying unquoted `((` indices on `line` whose
+ * outer and inner `(` close at an adjacent `))` pair on the same line, with
+ * no nested substitutions/quotes/process-substitutions/pipes (and no `;` unless
+ * preceded by `for`). Only invoked when `line.includes('((')`.
+ */
+export function findMatchedArithOpens(line) {
+  const opens = new Set();
+  const stack = [];
+  let quote = null;
+  const F_DIRTY = 1, F_SEMI = 2;
+  const mark = (bit) => { if (stack.length > 0) stack[stack.length - 1].flags |= bit; };
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (quote === "'") { if (c === "'") quote = null; continue; }
+    if (quote === "$'") { if (c === '\\') { i += 1; continue; } if (c === "'") quote = null; continue; }
+    if (quote === '"') {
+      if (c === '\\') { i += 1; continue; }
+      if (c === '$' || c === '`') {
+        const sub = scanDoubleQuotedSubst(line, i, false);
+        if (sub) { i = sub.end - 1; continue; }
+      }
+      if (c === '"') quote = null;
+      continue;
+    }
+    if (c === '\\') { i += 1; continue; }
+    if (c === '$' && line[i + 1] === "'") { mark(F_DIRTY); quote = "$'"; i += 1; continue; }
+    if (c === '`') { mark(F_DIRTY); i = scanBacktickSpan(line, i, false).end - 1; continue; }
+    if (c === "'" || c === '"') { mark(F_DIRTY); quote = c; continue; }
+    if ((c === '<' || c === '>') && line[i + 1] === '(') {
+      mark(F_DIRTY);
+      stack.push({ pos: i + 1, flags: F_DIRTY, innerClose: -1 });
+      i += 1;
+      continue;
+    }
+    if (c === '$' && (line[i + 1] === '(' || line[i + 1] === '{' || line[i + 1] === '[')) {
+      if (line[i + 1] === '(' && line[i + 2] === '(') continue;
+      mark(F_DIRTY);
+      if (line[i + 1] === '(') { stack.push({ pos: i + 1, flags: F_DIRTY, innerClose: -1 }); i += 1; }
+      continue;
+    }
+    if (c === '|') { mark(F_DIRTY); continue; }
+    if (c === ';') { mark(F_SEMI); continue; }
+    if (c === '(') { stack.push({ pos: i, flags: 0, innerClose: -1 }); continue; }
+    if (c === ')' && stack.length > 0) {
+      const top = stack.pop();
+      if (stack.length > 0) {
+        const parent = stack[stack.length - 1];
+        parent.flags |= top.flags;
+        if (top.pos === parent.pos + 1) parent.innerClose = i;
+      }
+      if (top.innerClose === i - 1 && (top.flags & F_DIRTY) === 0) {
+        if ((top.flags & F_SEMI) === 0 || isPrecededByFor(line, top.pos)) opens.add(top.pos);
+      }
+    }
+  }
+  return opens;
 }

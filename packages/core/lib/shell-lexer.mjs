@@ -4,11 +4,11 @@
 import {
   createCommentState, markCommentWordChar, resetCommentLine, scanBacktickSpan, scanDoubleQuotedSubst, stepCommentChar,
 } from './shell-quotes.mjs';
+import { consumeHeredocBody, findMatchedArithOpens } from './shell-expansions.mjs';
 import {
-  endsWithOddBackslashes, EXPANSION_DOLLAR_NEXT, hasAnyBraceExpansion, hasAnyVarFdRedirect,
-  hasClosingBracket, hasUnquotedHeredocExpansion, isUnsafeHeredocDelim, isWordSeparator,
-  NON_POSIX_WHITESPACE_RE, readLogicalCommandLine, readShellWordAt, stripShellLineContinuations,
-  stripUnquotedLineContinuations, tokenizeCommandWords, tokenizeCommandWordsDetailed,
+  EXPANSION_DOLLAR_NEXT, hasAnyBraceExpansion, hasAnyVarFdRedirect, hasClosingBracket,
+  isUnsafeHeredocDelim, isWordSeparator, NON_POSIX_WHITESPACE_RE, readLogicalCommandLine,
+  readShellWordAt, stripShellLineContinuations, tokenizeCommandWords, tokenizeCommandWordsDetailed,
   tokenizeShellWords, trimPosix,
 } from './shell-words.mjs';
 
@@ -18,16 +18,22 @@ export {
 };
 
 const FD_DUP_WORD_RE = /^(?:[0-9]+-?|-)$/;
+const N_PAREN = 0, N_PARAM = 1, N_BRACKET = 2, N_BRACE = 3;
+const isIdentChar = (ch) =>
+  (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch === '_';
 
 function scanCommandLine(line, segments, pendingHeredocs, state, caseBreakBeforeSeg) {
-  const { arithStack } = state;
+  const { nestStack } = state;
+  const arithOpens = line.includes('((') ? findMatchedArithOpens(line) : null;
+  let arithDepth = -1, arithBare = false;
   let current = '', quote = null, atWordStart = true;
   let hasFileRedirect = false, hasInputRedirect = false, hasPipe = false, hasProcessSubstitution = false;
-  let hasExpansion = false, hasOpaqueSyntax = false;
+  let hasExpansion = false, hasOpaqueSyntax = false, sawBareArithShift = false;
   const memo = { noCloseBracketUntil: -1, checkedVarFd: false, checkedBraces: false };
 
   const finish = (unterminated) => ({
-    unterminated, hasFileRedirect, hasInputRedirect, hasPipe, hasProcessSubstitution, hasExpansion, hasOpaqueSyntax,
+    unterminated, hasFileRedirect, hasInputRedirect, hasPipe, hasProcessSubstitution,
+    hasExpansion, hasOpaqueSyntax, sawBareArithShift,
   });
   const failClosedFrom = (pos) => {
     hasExpansion = true; hasOpaqueSyntax = true; current += line.slice(pos); segments.push(current); return finish(true);
@@ -86,36 +92,34 @@ function scanCommandLine(line, segments, pendingHeredocs, state, caseBreakBefore
     if ((c === '<' || c === '>') && line[i + 1] === '(') {
       hasProcessSubstitution = true;
       hasExpansion = true;
+      if (arithDepth === -1) nestStack.push(N_PAREN);
       atWordStart = true;
       current += c + '(';
       i += 1;
       continue;
     }
-    if (c === '(' && line[i + 1] === '(') {
-      hasExpansion = true;
-      hasOpaqueSyntax = true;
-      arithStack.push(0);
-      atWordStart = true;
-      current += '((';
-      i += 1;
-      continue;
-    }
-    if (arithStack.length > 0) {
-      if (c === '(') {
-        arithStack[arithStack.length - 1] += 1;
-        atWordStart = true;
-        current += c;
-        continue;
-      }
-      if (c === ')') {
-        if (arithStack[arithStack.length - 1] > 0) {
-          arithStack[arithStack.length - 1] -= 1; atWordStart = true; current += c; continue;
+    if (c === '(') {
+      if (line[i + 1] === '(') {
+        hasExpansion = true; hasOpaqueSyntax = true;
+        if (arithDepth === -1 && arithOpens?.has(i)) {
+          arithDepth = 0; arithBare = true;
+          atWordStart = true; current += '(('; i += 1; continue;
         }
-        arithStack.pop();
+      }
+      if (arithDepth >= 0) arithDepth += 1;
+      else nestStack.push(N_PAREN);
+      atWordStart = true; current += c; continue;
+    }
+    if (c === ')') {
+      if (arithDepth >= 0) {
+        if (arithDepth > 0) { arithDepth -= 1; atWordStart = true; current += c; continue; }
+        arithDepth = -1; arithBare = false;
         atWordStart = true;
         if (line[i + 1] === ')') { current += '))'; i += 1; continue; }
         current += c; continue;
       }
+      if (nestStack.length > 0 && nestStack[nestStack.length - 1] === N_PAREN) nestStack.pop();
+      atWordStart = true; current += c; continue;
     }
     if (c === '&' && line[i + 1] === '>') {
       const append = line[i + 2] === '>';
@@ -145,27 +149,37 @@ function scanCommandLine(line, segments, pendingHeredocs, state, caseBreakBefore
     }
     if (c === '$') {
       const next = line[i + 1];
+      if (arithDepth === -1 && next === '(' && line[i + 2] === '(' && arithOpens?.has(i + 1)) {
+        hasExpansion = true; hasOpaqueSyntax = true;
+        arithDepth = 0; arithBare = false;
+        atWordStart = true; current += '$(('; i += 2; continue;
+      }
       if (next === '(' || next === '{' || next === '[' || next === "'" || next === '"' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
         hasExpansion = true;
         if (next === '(' || next === '[') hasOpaqueSyntax = true;
-        if (next === '{') { state.paramDepth += 1; atWordStart = false; current += '${'; i += 1; continue; }
+        if (arithDepth === -1) {
+          if (next === '(') { nestStack.push(N_PAREN); atWordStart = true; current += '$('; i += 1; continue; }
+          if (next === '{') { nestStack.push(N_PARAM); atWordStart = false; current += '${'; i += 1; continue; }
+          if (next === '[') { nestStack.push(N_BRACKET); atWordStart = false; current += '$['; i += 1; continue; }
+        }
       }
       atWordStart = false; current += c; continue;
     }
     if (c === '~' && (i === 0 || isWordSeparator(line[i - 1]) || line[i - 1] === '=' || line[i - 1] === ':')) {
       hasExpansion = true; atWordStart = false; current += c; continue;
     }
-    if (c === '*' || c === '?' || (arithStack.length === 0 && (c === '@' || c === '+' || c === '!') && line[i + 1] === '(')) {
+    if (c === '*' || c === '?' || (arithDepth === -1 && (c === '@' || c === '+' || c === '!') && line[i + 1] === '(')) {
       hasExpansion = true; atWordStart = false; current += c; continue;
     }
     if (c === '[') {
-      state.bracketDepth += 1;
+      if (arithDepth === -1) nestStack.push(N_BRACKET);
       if (!hasExpansion && hasClosingBracket(line, i, memo)) hasExpansion = true;
       atWordStart = false; current += c; continue;
     }
-    if (c === ']' && state.bracketDepth > 0) state.bracketDepth -= 1;
-    if (c === '}' && state.paramDepth > 0) state.paramDepth -= 1;
+    if (c === ']' && arithDepth === -1 && nestStack.length > 0 && nestStack[nestStack.length - 1] === N_BRACKET) nestStack.pop();
+    if (c === '}' && arithDepth === -1 && nestStack.length > 0 && (nestStack[nestStack.length - 1] === N_PARAM || nestStack[nestStack.length - 1] === N_BRACE)) nestStack.pop();
     if (c === '{') {
+      if (arithDepth === -1 && nestStack.length > 0) nestStack.push(N_BRACE);
       if ((!hasOpaqueSyntax || !hasExpansion) && !memo.checkedVarFd) {
         memo.checkedVarFd = true;
         if (hasAnyVarFdRedirect(line, i)) {
@@ -177,12 +191,19 @@ function scanCommandLine(line, segments, pendingHeredocs, state, caseBreakBefore
         if (hasAnyBraceExpansion(line, i)) { hasExpansion = true; atWordStart = false; current += c; continue; }
       }
     }
+    if (arithDepth === -1 && nestStack.length > 0 && atWordStart && c === 'c' && line.startsWith('case', i) && !isIdentChar(line[i + 4])) {
+      state.sawCaseInNest = true;
+    }
     if (c === '<' && line[i + 1] === '<' && line[i + 2] === '<') {
       hasInputRedirect = true; atWordStart = true; current += '<<<'; i += 2; continue;
     }
     if (c === '<' && line[i + 1] === '<') {
-      if (arithStack.length > 0) { atWordStart = true; current += '<<'; i += 1; continue; }
-      if (state.paramDepth > 0 || state.bracketDepth > 0) return failClosedFrom(i);
+      if (arithDepth >= 0) {
+        if (nestStack.length > 0 || state.sawCaseInNest) return failClosedFrom(i);
+        if (arithBare) sawBareArithShift = true;
+        atWordStart = true; current += '<<'; i += 1; continue;
+      }
+      if (nestStack.length > 0 || state.sawCaseInNest) return failClosedFrom(i);
       hasInputRedirect = true;
       let k = i + 2;
       const stripTabs = line[k] === '-';
@@ -196,11 +217,11 @@ function scanCommandLine(line, segments, pendingHeredocs, state, caseBreakBefore
       pendingHeredocs.push({ delim: word, stripTabs, quoted });
       atWordStart = true; current += '<<'; i += 1; continue;
     }
-    if (c === '<' && arithStack.length === 0) hasInputRedirect = true;
+    if (c === '<' && arithDepth === -1) hasInputRedirect = true;
     if ((c === '&' && line[i + 1] === '&') || (c === '|' && line[i + 1] === '|')) {
       segments.push(current); current = ''; atWordStart = true; i += 1; continue;
     }
-    if (arithStack.length === 0 && c === ';' && (line[i + 1] === ';' || line[i + 1] === '&')) {
+    if (arithDepth === -1 && c === ';' && (line[i + 1] === ';' || line[i + 1] === '&')) {
       segments.push(current); current = ''; atWordStart = true;
       const len = line[i + 1] === ';' && line[i + 2] === '&' ? 3 : 2;
       caseBreakBeforeSeg.add(segments.length);
@@ -235,17 +256,20 @@ export function scanShellStructure(text) {
   let hasFileRedirect = false, hasInputRedirect = false, hasPipe = false, hasProcessSubstitution = false;
   let hasExpansion = false, hasOpaqueSyntax = s.includes('\0'), hadLineContinuation = false;
   const hasNonPosixWhitespace = NON_POSIX_WHITESPACE_RE.test(s);
-  const scanState = { arithStack: [], paramDepth: 0, bracketDepth: 0 };
+  const scanState = { nestStack: [], sawCaseInNest: false };
   const commentState = createCommentState();
   let idx = 0;
 
-  const makeResult = (unterminated) => ({
-    segments: unterminated ? null : segments,
-    caseBreakBeforeSeg: unterminated ? null : caseBreakBeforeSeg,
-    stripped: strippedLines.join('\n'),
-    unterminated, hasFileRedirect, hasInputRedirect, hasPipe, hasProcessSubstitution,
-    hasExpansion, hasOpaqueSyntax, hadLineContinuation, hasNonPosixWhitespace,
-  });
+  const makeResult = (unterminated) => {
+    if (unterminated && idx < s.length) strippedLines.push(s.slice(idx));
+    return {
+      segments: unterminated ? null : segments,
+      caseBreakBeforeSeg: unterminated ? null : caseBreakBeforeSeg,
+      stripped: strippedLines.join('\n'),
+      unterminated, hasFileRedirect, hasInputRedirect, hasPipe, hasProcessSubstitution,
+      hasExpansion, hasOpaqueSyntax, hadLineContinuation, hasNonPosixWhitespace,
+    };
+  };
 
   while (idx < s.length) {
     const logical = readLogicalCommandLine(s, idx, commentState);
@@ -262,35 +286,19 @@ export function scanShellStructure(text) {
     if (scanned.hasExpansion) hasExpansion = true;
     if (scanned.hasOpaqueSyntax) hasOpaqueSyntax = true;
 
+    if (logical.failedClosed || (scanned.sawBareArithShift && logical.endedWithNewline && idx < s.length)) {
+      hasExpansion = true; hasOpaqueSyntax = true; return makeResult(true);
+    }
     if (logical.unterminatedQuote || scanned.unterminated) return makeResult(true);
 
     if (pendingHeredocs.length > 0) {
       if (!logical.endedWithNewline) return makeResult(true);
       for (let h = 0; h < pendingHeredocs.length; h += 1) {
-        const { delim, stripTabs, quoted } = pendingHeredocs[h];
-        const bodyLines = [];
-        const contParts = [];
-        let matched = false;
-        while (idx < s.length) {
-          const nlIdx = s.indexOf('\n', idx);
-          const rawLine = s.slice(idx, nlIdx === -1 ? s.length : nlIdx);
-          idx = nlIdx === -1 ? s.length : nlIdx + 1;
-          const part = stripTabs && contParts.length === 0 ? rawLine.replace(/^\t+/, '') : rawLine;
-          if (!quoted && nlIdx !== -1 && endsWithOddBackslashes(rawLine)) {
-            hasOpaqueSyntax = true;
-            if (part.length > 1) contParts.push(part.slice(0, -1));
-            bodyLines.push(rawLine);
-            continue;
-          }
-          const checkLine = contParts.length > 0 ? `${contParts.join('')}${part}` : part;
-          contParts.length = 0;
-          if (checkLine === delim) { matched = true; break; }
-          if (!quoted) bodyLines.push(rawLine);
-        }
-        if (!quoted && bodyLines.length > 0) {
-          if (hasUnquotedHeredocExpansion(stripUnquotedLineContinuations(bodyLines.join('\n')))) hasExpansion = true;
-        }
-        if (!matched) return makeResult(true);
+        const body = consumeHeredocBody(s, idx, pendingHeredocs[h]);
+        idx = body.idx;
+        if (body.hasOpaqueSyntax) hasOpaqueSyntax = true;
+        if (body.hasExpansion) hasExpansion = true;
+        if (body.failedClosed || !body.matched) return makeResult(true);
       }
     }
   }
@@ -319,13 +327,13 @@ export function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
       if (c === '"') quote = null;
       continue;
     }
-    if (c === '#' && cs.atWordStart) {
+    if (c === '#' && cs.atWordStart && cs.extglobDepth === 0) {
       const nl = s.indexOf('\n', i + 1);
       i = nl === -1 ? s.length - 1 : nl;
       resetCommentLine(cs);
       continue;
     }
-    if (c === '\\') { markCommentWordChar(cs, s[i + 1] ?? '\\'); i += 1; continue; }
+    if (c === '\\') { markCommentWordChar(cs); i += 1; continue; }
     if (c === '$' && s[i + 1] === "'") { markCommentWordChar(cs, "'"); quote = "$'"; i += 1; continue; }
     if (c === '`') { markCommentWordChar(cs, '`'); i = scanBacktickSpan(s, i, false).end - 1; continue; }
     if (c === "'" || c === '"') { markCommentWordChar(cs, c); quote = c; continue; }
