@@ -366,6 +366,7 @@ export {
   endsWithOddBackslashes,
   EXPANSION_DOLLAR_NEXT,
   hasAnyBraceExpansion,
+  hasAnyVarFdRedirect,
   hasBraceExpansion,
   hasClosingBracket,
   hasUnquotedHeredocExpansion,

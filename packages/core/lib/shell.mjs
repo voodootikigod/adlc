@@ -12,8 +12,9 @@ import {
   tokenizeCommandWordsDetailed, tokenizeShellWords, trimPosix,
 } from './shell-lexer.mjs';
 import {
-  hasInterpreterArgMutation, INTERPRETER_VERBS, isBenignLocalAssignVar, isCwdEnvVar, isDangerousEnvVar,
-  isSafeVersionOrHelpOnly, isTrustedVerbPath, segmentHasOpaqueInterpreterFlag, SHELL_BIN_VERBS, unwrapCommandPrefix,
+  createKeywordState, hasInterpreterArgMutation, INTERPRETER_VERBS, isBenignLocalAssignVar, isCwdEnvVar,
+  isDangerousEnvVar, isSafeVersionOrHelpOnly, isTrustedVerbPath, keywordStateKey, segmentHasOpaqueInterpreterFlag,
+  SHELL_BIN_VERBS, unwrapCommandPrefix,
 } from './shell-prefix.mjs';
 import { analyzeSedSegment } from './shell-sed.mjs';
 import {
@@ -69,37 +70,29 @@ const WRITE_OPTION_WORD_RE = /^--(?:output|output-file|test-reporter-destination
 function unwrapDetailed(seg, carry = null) {
   const detailed = tokenizeCommandWordsDetailed(seg, { keepEmpty: true });
   const words = detailed.map((d) => d.word);
-  const state = {
-    checkedTail: false, checkedCaseArm: false,
-    inDoubleBracket: carry?.inDoubleBracket ?? false,
-    arithDepth: carry?.arithDepth ?? 0,
-    caseDepth: carry?.caseDepth ?? 0,
-    caseArmDepth: carry?.caseArmDepth ?? 0,
-  };
-  return { words, detailed, unwrap: unwrapCommandPrefix(words, detailed, state) };
+  return { words, detailed, unwrap: unwrapCommandPrefix(words, detailed, createKeywordState(carry)) };
 }
 
 function segmentEntries(scan) {
   const segs = scan.segments ?? [scan.stripped];
   const out = [];
   const seen = segs.length > 8 ? new Map() : null;
-  let carry = { inDoubleBracket: false, arithDepth: 0, caseDepth: 0, caseArmDepth: 0 };
-  for (const rawSeg of segs) {
-    const seg = trimPosix(rawSeg);
+  let carry = createKeywordState();
+  for (let segIdx = 0; segIdx < segs.length; segIdx += 1) {
+    if (scan.caseBreakBeforeSeg?.has(segIdx)) carry = { ...carry, inCaseBody: false };
+    const seg = trimPosix(segs[segIdx]);
     if (!seg) continue;
-    const key = `${carry.inDoubleBracket ? 1 : 0}:${carry.arithDepth}:${carry.caseDepth}:${carry.caseArmDepth}:${seg}`;
+    const key = `${keywordStateKey(carry)}:${seg}`;
     if (seen?.has(key)) {
       const prev = seen.get(key);
       if (prev) {
-        const u = prev.unwrap;
-        carry = { inDoubleBracket: u.unclosedBracket, arithDepth: u.arithDepth, caseDepth: u.caseDepth, caseArmDepth: u.caseArmDepth };
+        carry = prev.unwrap.kwCarry;
         if (out.length === 1) out.push(prev);
       }
       continue;
     }
     const parsed = unwrapDetailed(seg, carry);
-    const u = parsed.unwrap;
-    carry = { inDoubleBracket: u.unclosedBracket, arithDepth: u.arithDepth, caseDepth: u.caseDepth, caseArmDepth: u.caseArmDepth };
+    carry = parsed.unwrap.kwCarry;
     const entry = parsed.words.length > 0 ? { seg, ...parsed } : null;
     if (seen) seen.set(key, entry);
     if (entry) out.push(entry);

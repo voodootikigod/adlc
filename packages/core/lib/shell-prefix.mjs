@@ -1,8 +1,10 @@
 // Command-wrapper prefix unwrapping (`env`, `sudo`, `command`, `builtin`, `nohup`, `nice`, `time`).
 // Internal helper module: imported by shell-sed.mjs / shell.mjs and bundled automatically.
 
-import { hasAnyVarFdRedirect, tryUnwrapShellKeyword } from './shell-keywords.mjs';
-export { hasAnyVarFdRedirect };
+import {
+  createKeywordState, hasAnyVarFdRedirect, keywordStateKey, snapshotKeywordState, tryUnwrapShellKeyword,
+} from './shell-keywords.mjs';
+export { createKeywordState, hasAnyVarFdRedirect, keywordStateKey };
 
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SYSTEM_BIN_PATH_RE = /^\/(?:usr\/(?:local\/)?)?s?bin\/[A-Za-z0-9._+-]+$/;
@@ -46,7 +48,7 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
   const wrapperWriteTargets = [];
   const wrapperCwdTargets = [];
   let changesCwd = false, opaque = false, usedEnvWrapper = false, mutating = false, allowShellPrefix = true, idx = 0;
-  const kwState = state ?? { checkedTail: false, checkedCaseArm: false, inDoubleBracket: false, arithDepth: 0, caseDepth: 0, caseArmDepth: 0 };
+  const kwState = state ?? createKeywordState();
   const isObf = (i) => Boolean(wordMeta?.[i]?.obfuscated);
   const recordEnvAssign = (token) => {
     const eq = token.indexOf('=');
@@ -274,7 +276,7 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
   return {
     rawVerb, verb: baseVerb(rawVerb), args: words.slice(idx + 1),
     envAssignments, changesCwd, opaque, usedEnvWrapper, mutating, wrapperWriteTargets, wrapperCwdTargets,
-    unclosedBracket: kwState.inDoubleBracket, arithDepth: kwState.arithDepth, caseDepth: kwState.caseDepth, caseArmDepth: kwState.caseArmDepth,
+    kwCarry: snapshotKeywordState(kwState),
     verbObfuscated: isObf(idx),
     argObfuscated: wordMeta ? wordMeta.slice(idx + 1).map((m) => Boolean(m.obfuscated)) : [],
   };

@@ -1,7 +1,5 @@
-// Pure POSIX/Bash shell-keyword, compound-header, case-arm, and varfd syntax helpers.
-// Internal helper module importing only pure leaf quote scanners from shell-quotes.mjs.
-
-import { scanBacktickSpan, scanDoubleQuotedSubst } from './shell-quotes.mjs';
+// Pure POSIX/Bash shell-keyword, compound-header, and case-arm unwrapping helpers.
+export { hasAnyVarFdRedirect } from './shell-expansions.mjs';
 
 const SHELL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const COPROC_COMPOUND_OPENERS = new Set(['(', '{', '((', '[[', 'if', 'for', 'while', 'until', 'case', 'select']);
@@ -9,8 +7,38 @@ const SHELL_CONTROL_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'while', '
 const SHELL_COMPOUND_CLOSERS = new Set(['}', 'fi', 'done', 'esac']);
 const ARITH_BODY_OPENERS = new Set(['then', 'do', '{']);
 const COND_BODY_OPENERS = new Set(['then', 'do']);
+const INNER_CASE_PRECEDERS = new Set([
+  '(', '((', '{', ')', '!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time', 'coproc',
+]);
+const INNER_ESAC_PRECEDERS = new Set([')', '}', 'fi', 'done', 'esac', ']]', 'in']);
 
 const MAX_ARITH_DEPTH = 64;
+
+export function createKeywordState(carry = null) {
+  return {
+    checkedTail: false, checkedCaseSubject: false, checkedCaseArm: false,
+    inDoubleBracket: carry?.inDoubleBracket ?? false,
+    inCaseBody: carry?.inCaseBody ?? false,
+    arithDepth: carry?.arithDepth ?? 0,
+    caseDepth: carry?.caseDepth ?? 0,
+    caseSubjectDepth: carry?.caseSubjectDepth ?? 0,
+    caseArmDepth: carry?.caseArmDepth ?? 0,
+    innerCaseDepth: carry?.innerCaseDepth ?? 0,
+    innerParenDepth: carry?.innerParenDepth ?? 0,
+  };
+}
+
+export function snapshotKeywordState(s) {
+  return {
+    inDoubleBracket: s.inDoubleBracket, inCaseBody: s.inCaseBody, arithDepth: s.arithDepth,
+    caseDepth: s.caseDepth, caseSubjectDepth: s.caseSubjectDepth, caseArmDepth: s.caseArmDepth,
+    innerCaseDepth: s.innerCaseDepth, innerParenDepth: s.innerParenDepth,
+  };
+}
+
+export function keywordStateKey(c) {
+  return `${c.inDoubleBracket ? 1 : 0}:${c.inCaseBody ? 1 : 0}:${c.arithDepth}:${c.caseDepth}:${c.caseSubjectDepth}:${c.caseArmDepth}:${c.innerCaseDepth}:${c.innerParenDepth}`;
+}
 
 /** Single-pass balanced scan from unquoted `((` at `openIdx` to its matching unquoted `))`. */
 function scanDoubleParen(words, openIdx, isObf) {
@@ -38,41 +66,82 @@ function findDoubleBracketEnd(words, openIdx, isObf) {
   return -1;
 }
 
-/** Single-pass depth-balanced scan from `case` at `caseIdx` to depth-0 unquoted `in` (`k >= caseIdx + 2`, or -1). */
-function findCaseInKeyword(words, caseIdx, isObf) {
-  let depth = 0;
-  for (let k = caseIdx + 1; k < words.length; k += 1) {
-    if (isObf(k)) continue;
-    const w = words[k];
-    if (depth === 0 && k >= caseIdx + 2 && w === 'in') return k;
-    if (w === '((') { depth += 2; continue; }
-    if (w === '(') { depth += 1; continue; }
-    if (w === ')') {
-      if (depth === 0) return -1;
-      depth -= 1;
-    }
+function stepCaseDepth(words, k, isObf, baseCaseDepth, st) {
+  const w = words[k];
+  if (w === '((' || w === '(') {
+    const inc = w === '((' ? 2 : 1;
+    if (st.innerCase > 0) st.innerParen = Math.min(st.innerParen + inc, MAX_ARITH_DEPTH);
+    else st.depth = Math.min(st.depth + inc, MAX_ARITH_DEPTH);
+    return 0;
   }
-  return -1;
+  if (st.depth > baseCaseDepth && w === 'case' && (k === 0 || (!isObf(k - 1) && INNER_CASE_PRECEDERS.has(words[k - 1])))) {
+    st.innerCase = Math.min(st.innerCase + 1, MAX_ARITH_DEPTH);
+    return 0;
+  }
+  if (st.innerCase > 0 && st.innerParen === 0 && w === 'esac' && (k === 0 || (!isObf(k - 1) && INNER_ESAC_PRECEDERS.has(words[k - 1])))) {
+    st.innerCase -= 1;
+    return 0;
+  }
+  if (w === ')') {
+    if (st.innerCase > 0) { if (st.innerParen > 0) st.innerParen -= 1; return 0; }
+    if (st.depth === 0) return -1;
+    st.depth -= 1;
+    return st.depth === 0 ? 1 : 0;
+  }
+  return 0;
+}
+
+/** Single-pass depth-balanced scan through a `case` subject for depth-0 unquoted `in`. */
+function scanCaseSubjectIn(words, startIdx, isObf, startDepth = 0, minInIdx = startIdx, startInnerCase = 0, startInnerParen = 0) {
+  const st = { depth: startDepth, innerCase: startInnerCase, innerParen: startInnerParen };
+  for (let k = startIdx; k < words.length; k += 1) {
+    if (isObf(k)) continue;
+    if (st.depth === 0 && st.innerCase === 0 && k >= minInIdx && words[k] === 'in') {
+      return { inIdx: k, depth: 0, innerCase: 0, innerParen: 0 };
+    }
+    if (stepCaseDepth(words, k, isObf, 0, st) === -1) return { inIdx: -1, depth: 0, innerCase: 0, innerParen: 0 };
+  }
+  return { inIdx: -1, ...st };
 }
 
 /**
  * Single-pass depth-balanced scan for the unquoted `)` closing a `case` pattern
- * (or continuing a `|`-split `case` arm). Starts with `depth = startDepth`
- * (bounded by `MAX_ARITH_DEPTH`) and returns `{ end, depth }`.
+ * (or continuing a `|`-split `case` arm), tracking bounded paren depth and
+ * nested `case ... esac` blocks inside `$(...)` patterns.
  */
-function scanCaseArmClose(words, startIdx, isObf, startDepth = 1) {
-  let depth = startDepth;
+function scanCaseArmClose(words, startIdx, isObf, startDepth = 1, startInnerCase = 0, startInnerParen = 0) {
+  const st = { depth: startDepth, innerCase: startInnerCase, innerParen: startInnerParen };
   for (let k = startIdx; k < words.length; k += 1) {
     if (isObf(k)) continue;
-    const w = words[k];
-    if (w === '((') { depth = Math.min(depth + 2, MAX_ARITH_DEPTH); continue; }
-    if (w === '(') { depth = Math.min(depth + 1, MAX_ARITH_DEPTH); continue; }
-    if (w === ')') {
-      depth -= 1;
-      if (depth === 0) return { end: k, depth: 0 };
-    }
+    if (stepCaseDepth(words, k, isObf, 1, st) === 1) return { end: k, depth: 0, innerCase: 0, innerParen: 0 };
   }
-  return { end: -1, depth };
+  return { end: -1, ...st };
+}
+
+function enterCaseAfterIn(words, inIdx, isObf, state) {
+  let patStart = inIdx + 1;
+  if (patStart >= words.length) return { action: 'break', opaque: true };
+  if (words[patStart] === 'esac' && !isObf(patStart)) {
+    if (state.caseDepth > 0) {
+      state.caseDepth -= 1;
+      state.inCaseBody = state.caseDepth > 0;
+    }
+    return patStart + 1 < words.length
+      ? { action: 'continue', nextIdx: patStart + 1, opaque: true }
+      : { action: 'break', opaque: true };
+  }
+  if (words[patStart] === '(' && !isObf(patStart)) patStart += 1;
+  const { end: closeIdx, depth, innerCase, innerParen } = scanCaseArmClose(words, patStart, isObf, 1);
+  if (closeIdx !== -1) {
+    state.inCaseBody = true;
+    return closeIdx + 1 < words.length
+      ? { action: 'continue', nextIdx: closeIdx + 1, opaque: true }
+      : { action: 'break', opaque: true };
+  }
+  state.caseArmDepth = depth;
+  state.innerCaseDepth = innerCase;
+  state.innerParenDepth = innerParen;
+  return { action: 'break', opaque: true };
 }
 
 /**
@@ -133,8 +202,11 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
   const tok = words[idx];
   const unquoted = !isObf(idx);
 
-  if (unquoted && tok === 'esac' && state.caseArmDepth === 0) {
-    if (state.caseDepth > 0) state.caseDepth -= 1;
+  if (unquoted && tok === 'esac' && state.caseArmDepth === 0 && state.caseSubjectDepth === 0) {
+    if (state.caseDepth > 0) {
+      state.caseDepth -= 1;
+      state.inCaseBody = state.caseDepth > 0;
+    }
   }
 
   // Single-shot split-segment compound tail scan (strictly <= 1N across entire segment).
@@ -156,33 +228,76 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
     state.checkedTail = true;
   }
 
+  // Single-shot continuation for `|`-split `case` subjects carrying bounded paren depth.
+  if (!state.checkedCaseSubject && state.caseSubjectDepth > 0) {
+    const { inIdx, depth, innerCase, innerParen } = scanCaseSubjectIn(
+      words, idx, isObf, state.caseSubjectDepth, idx, state.innerCaseDepth, state.innerParenDepth,
+    );
+    if (inIdx !== -1) {
+      state.caseSubjectDepth = 0;
+      state.innerCaseDepth = 0;
+      state.innerParenDepth = 0;
+      return enterCaseAfterIn(words, inIdx, isObf, state);
+    }
+    state.caseSubjectDepth = depth;
+    state.innerCaseDepth = depth > 0 ? innerCase : 0;
+    state.innerParenDepth = depth > 0 ? innerParen : 0;
+    state.checkedCaseSubject = true;
+    if (depth > 0) return { action: 'break', opaque: true };
+  }
+
   // Single-shot continuation for `|`-split `case` arms carrying bounded paren depth.
   if (!state.checkedCaseArm && state.caseArmDepth > 0) {
-    const { end, depth } = scanCaseArmClose(words, idx, isObf, state.caseArmDepth);
+    const { end, depth, innerCase, innerParen } = scanCaseArmClose(
+      words, idx, isObf, state.caseArmDepth, state.innerCaseDepth, state.innerParenDepth,
+    );
     if (end !== -1) {
       state.caseArmDepth = 0;
+      state.innerCaseDepth = 0;
+      state.innerParenDepth = 0;
+      state.inCaseBody = true;
       return end + 1 < words.length
         ? { action: 'continue', nextIdx: end + 1, opaque: true }
         : { action: 'break', opaque: true };
     }
     state.caseArmDepth = depth;
+    state.innerCaseDepth = innerCase;
+    state.innerParenDepth = innerParen;
     state.checkedCaseArm = true;
   }
 
   // Quoted, unquoted, or reserved-word continuation `case` arm: `<pattern>) <cmd>`.
   // Runs before keyword dispatch so `if)`, `for)`, `case)`, `in)`, `{)`, `!)`, `'x')`, `")" )` all unwrap,
   // while preserving `( ls )`, `( ( ls ) )`, `( 'ls' )`, `))`, and `ls ')' bar`.
-  if (state.caseArmDepth === 0 && ((tok !== '(' && tok !== ')') || !unquoted) && words[idx + 1] === ')' && !isObf(idx + 1) && idx + 2 < words.length && words[idx + 2] !== ')') {
-    return { action: 'continue', nextIdx: idx + 2, opaque: true };
+  if (state.caseArmDepth === 0 && state.caseSubjectDepth === 0 && !state.inCaseBody && ((tok !== '(' && tok !== ')') || !unquoted) && words[idx + 1] === ')' && !isObf(idx + 1)) {
+    if (idx + 2 < words.length && words[idx + 2] !== ')') {
+      if (state.caseDepth > 0) state.inCaseBody = true;
+      return { action: 'continue', nextIdx: idx + 2, opaque: true };
+    }
+    if (idx + 2 === words.length && state.caseDepth > 0) {
+      state.inCaseBody = true;
+      return { action: 'break', opaque: true };
+    }
   }
 
   // Continuation `case` arm containing `$(...)`, `$((...))`, or Bash extglob (`@(`, `!(`, `+(`, `*(`, `?(`).
-  if (!state.checkedCaseArm && state.caseArmDepth === 0 && /[$@!+*?]$/.test(tok) && (words[idx + 1] === '(' || words[idx + 1] === '((') && !isObf(idx + 1)) {
-    const { end: closeIdx, depth } = scanCaseArmClose(words, idx, isObf, 1);
-    if (closeIdx !== -1 && closeIdx + 1 < words.length && words[closeIdx + 1] !== ')') {
-      return { action: 'continue', nextIdx: closeIdx + 1, opaque: true };
+  if (!state.checkedCaseArm && state.caseArmDepth === 0 && state.caseSubjectDepth === 0 && !state.inCaseBody && /[$@!+*?]$/.test(tok) && (words[idx + 1] === '(' || words[idx + 1] === '((') && !isObf(idx + 1)) {
+    const { end: closeIdx, depth, innerCase, innerParen } = scanCaseArmClose(words, idx, isObf, 1);
+    if (closeIdx !== -1) {
+      if (closeIdx + 1 < words.length && words[closeIdx + 1] !== ')') {
+        if (state.caseDepth > 0) state.inCaseBody = true;
+        return { action: 'continue', nextIdx: closeIdx + 1, opaque: true };
+      }
+      if (closeIdx + 1 === words.length && state.caseDepth > 0) {
+        state.inCaseBody = true;
+        return { action: 'break', opaque: true };
+      }
     }
-    if (closeIdx === -1 && state.caseDepth > 0) state.caseArmDepth = depth;
+    if (closeIdx === -1 && state.caseDepth > 0 && depth >= 2) {
+      state.caseArmDepth = depth;
+      state.innerCaseDepth = innerCase;
+      state.innerParenDepth = innerParen;
+    }
     state.checkedCaseArm = true;
   }
 
@@ -244,23 +359,19 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
       }
       return { action: 'break', opaque: true };
     }
-    if (tok === 'case' && state.caseArmDepth === 0) {
+    if (tok === 'case' && state.caseArmDepth === 0 && state.caseSubjectDepth === 0) {
       state.caseDepth = Math.min(state.caseDepth + 1, MAX_ARITH_DEPTH);
-      const inIdx = findCaseInKeyword(words, idx, isObf);
-      if (inIdx === -1) return { action: 'break', opaque: true };
-      let patStart = inIdx + 1;
-      if (patStart >= words.length) return { action: 'break', opaque: true };
-      if (words[patStart] === 'esac' && !isObf(patStart)) {
-        state.caseDepth -= 1;
-        return patStart + 1 < words.length
-          ? { action: 'continue', nextIdx: patStart + 1, opaque: true }
-          : { action: 'break', opaque: true };
+      state.inCaseBody = false;
+      const { inIdx, depth, innerCase, innerParen } = scanCaseSubjectIn(words, idx + 1, isObf, 0, idx + 2);
+      if (inIdx === -1) {
+        if (depth > 0) {
+          state.caseSubjectDepth = depth;
+          state.innerCaseDepth = innerCase;
+          state.innerParenDepth = innerParen;
+        }
+        return { action: 'break', opaque: true };
       }
-      if (words[patStart] === '(' && !isObf(patStart)) patStart += 1;
-      const { end: closeIdx, depth } = scanCaseArmClose(words, patStart, isObf, 1);
-      if (closeIdx !== -1) return { action: 'continue', nextIdx: closeIdx + 1, opaque: true };
-      state.caseArmDepth = depth;
-      return { action: 'break', opaque: true };
+      return enterCaseAfterIn(words, inIdx, isObf, state);
     }
     if (!tok.includes('$') && words[idx + 1] === '(' && words[idx + 2] === ')' && !isObf(idx + 1) && !isObf(idx + 2)) {
       return { action: 'continue', nextIdx: idx + 3, opaque: true };
@@ -268,47 +379,4 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
   }
 
   return null;
-}
-
-/** Single-pass O(N) detector for Bash `{var}<` / `{var[...]}<` varfd redirects with nested/quoted brackets. */
-export function hasAnyVarFdRedirect(line, startIdx = 0) {
-  const stack = [];
-  let quote = null;
-  for (let j = startIdx; j < line.length; j += 1) {
-    const ch = line[j];
-    if (quote !== null) {
-      if ((quote === '"' || quote === "$'") && ch === '\\') { j += 1; continue; }
-      if (quote === '"' && (ch === '$' || ch === '`')) {
-        const sub = scanDoubleQuotedSubst(line, j, false);
-        if (sub) { j = sub.end - 1; continue; }
-      }
-      if (ch === (quote === "$'" ? "'" : quote)) quote = null;
-      continue;
-    }
-    if (ch === '\\') { j += 1; continue; }
-    if (ch === '$' && line[j + 1] === "'") { quote = "$'"; j += 1; continue; }
-    if (ch === '`') { j = scanBacktickSpan(line, j, false).end - 1; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === '{') {
-      let k = j + 1;
-      const c0 = line.charCodeAt(k);
-      if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 === 95) {
-        k += 1;
-        while (k < line.length) {
-          const code = line.charCodeAt(k);
-          if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 95) k += 1;
-          else break;
-        }
-        if (line[k] === '}' && (line[k + 1] === '<' || line[k + 1] === '>')) return true;
-        if (line[k] === '[') { stack.push(true); j = k; continue; }
-        j = k - 1;
-      }
-      continue;
-    }
-    if (ch === '[') { stack.push(false); continue; }
-    if (ch === ']' && stack.length > 0 && stack.pop()) {
-      if (line[j + 1] === '}' && (line[j + 2] === '<' || line[j + 2] === '>')) return true;
-    }
-  }
-  return false;
 }

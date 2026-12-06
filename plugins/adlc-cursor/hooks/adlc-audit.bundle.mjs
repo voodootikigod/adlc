@@ -5553,19 +5553,12 @@ var init_markdown = __esm({
 });
 
 // packages/core/lib/shell-quotes.mjs
-var B_CMD_POS, B_WORD_START, B_CASE_PAT, B_PAT_OPEN, B_ARITH, NEED_IN_SHIFT, NEED_IN_MASK, CASE_DEPTH_SHIFT, CASE_DEPTH_UNIT;
+var B_WORD_START, B_DQ_PARAM;
 var init_shell_quotes = __esm({
   "packages/core/lib/shell-quotes.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
-    B_CMD_POS = 1 << 3;
-    B_WORD_START = 1 << 4;
-    B_CASE_PAT = 1 << 5;
-    B_PAT_OPEN = 1 << 6;
-    B_ARITH = 1 << 7;
-    NEED_IN_SHIFT = 8;
-    NEED_IN_MASK = 3 << NEED_IN_SHIFT;
-    CASE_DEPTH_SHIFT = 10;
-    CASE_DEPTH_UNIT = 1 << CASE_DEPTH_SHIFT;
+    B_WORD_START = 1 << 3;
+    B_DQ_PARAM = 1 << 4;
   }
 });
 
@@ -5586,11 +5579,20 @@ var init_shell_words = __esm({
   }
 });
 
+// packages/core/lib/shell-lexer.mjs
+var init_shell_lexer = __esm({
+  "packages/core/lib/shell-lexer.mjs"() {
+    init_define_ADLC_MCP_BUILD_METADATA();
+    init_shell_quotes();
+    init_shell_words();
+  }
+});
+
 // packages/core/lib/shell-keywords.mjs
 var init_shell_keywords = __esm({
   "packages/core/lib/shell-keywords.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
-    init_shell_quotes();
+    init_shell_expansions();
   }
 });
 
@@ -5599,16 +5601,6 @@ var init_shell_prefix = __esm({
   "packages/core/lib/shell-prefix.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
     init_shell_keywords();
-  }
-});
-
-// packages/core/lib/shell-lexer.mjs
-var init_shell_lexer = __esm({
-  "packages/core/lib/shell-lexer.mjs"() {
-    init_define_ADLC_MCP_BUILD_METADATA();
-    init_shell_quotes();
-    init_shell_words();
-    init_shell_prefix();
   }
 });
 

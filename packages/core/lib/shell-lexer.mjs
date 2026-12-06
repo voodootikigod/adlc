@@ -3,12 +3,12 @@
 
 import { scanBacktickSpan, scanDoubleQuotedSubst } from './shell-quotes.mjs';
 import {
-  endsWithOddBackslashes, EXPANSION_DOLLAR_NEXT, hasAnyBraceExpansion, hasClosingBracket,
-  hasUnquotedHeredocExpansion, isWordSeparator, NON_POSIX_WHITESPACE_RE, readLogicalCommandLine,
-  readShellWordAt, stripShellLineContinuations, stripUnquotedLineContinuations,
-  tokenizeCommandWords, tokenizeCommandWordsDetailed, tokenizeShellWords, trimPosix,
+  endsWithOddBackslashes, EXPANSION_DOLLAR_NEXT, hasAnyBraceExpansion, hasAnyVarFdRedirect,
+  hasClosingBracket, hasUnquotedHeredocExpansion, isWordSeparator, NON_POSIX_WHITESPACE_RE,
+  readLogicalCommandLine, readShellWordAt, stripShellLineContinuations,
+  stripUnquotedLineContinuations, tokenizeCommandWords, tokenizeCommandWordsDetailed,
+  tokenizeShellWords, trimPosix,
 } from './shell-words.mjs';
-import { hasAnyVarFdRedirect } from './shell-prefix.mjs';
 
 export {
   NON_POSIX_WHITESPACE_RE, stripShellLineContinuations, trimPosix,
@@ -17,7 +17,7 @@ export {
 
 const FD_DUP_WORD_RE = /^(?:[0-9]+-?|-)$/;
 
-function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
+function scanCommandLine(line, segments, pendingHeredocs, arithStack, caseBreakBeforeSeg) {
   let current = '';
   let quote = null;
   let atWordStart = true;
@@ -43,13 +43,15 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
         const sub = scanDoubleQuotedSubst(line, i, false);
         if (sub) {
           hasExpansion = true;
+          if (sub.opaque) hasOpaqueSyntax = true;
           current += line.slice(i, sub.end);
           if (!sub.closed) { segments.push(current); return finish(true); }
           i = sub.end - 1;
           continue;
         }
         const next = line[i + 1];
-        if (next === '[' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) hasExpansion = true;
+        if (next === '[') { hasExpansion = true; hasOpaqueSyntax = true; }
+        else if (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next)) hasExpansion = true;
       }
       current += c;
       continue;
@@ -72,6 +74,7 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
     }
     if (c === '`') {
       hasExpansion = true;
+      hasOpaqueSyntax = true;
       atWordStart = false;
       const bt = scanBacktickSpan(line, i, false);
       current += line.slice(i, bt.end);
@@ -214,7 +217,15 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       while (line[k] === ' ' || line[k] === '\t') k += 1;
       const { word, nextIndex } = readShellWordAt(line, k);
       if (nextIndex > k) {
-        const quoted = /['"\\]/.test(line.slice(k, nextIndex));
+        const rawDelim = line.slice(k, nextIndex);
+        if (rawDelim.includes("$'") || rawDelim.includes('$"')) {
+          hasExpansion = true;
+          hasOpaqueSyntax = true;
+          current += line.slice(i);
+          segments.push(current);
+          return finish(true);
+        }
+        const quoted = /['"\\]/.test(rawDelim);
         if (word.includes('\r')) hasOpaqueSyntax = true;
         pendingHeredocs.push({ delim: word, stripTabs, quoted });
       }
@@ -227,7 +238,15 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
     if ((c === '&' && line[i + 1] === '&') || (c === '|' && line[i + 1] === '|')) {
       segments.push(current); current = ''; atWordStart = true; i += 1; continue;
     }
-    if (c === ';' || c === '&' || c === '|') {
+    if (arithStack.length === 0 && c === ';' && (line[i + 1] === ';' || line[i + 1] === '&')) {
+      segments.push(current); current = ''; atWordStart = true;
+      const len = line[i + 1] === ';' && line[i + 2] === '&' ? 3 : 2;
+      caseBreakBeforeSeg.add(segments.length);
+      for (let k = 1; k < len; k += 1) segments.push('');
+      i += len - 1;
+      continue;
+    }
+    if (c === ';' || c === '&' || c === '|' || c === '\n') {
       if (c === '|') hasPipe = true;
       segments.push(current); current = ''; atWordStart = true; continue;
     }
@@ -249,6 +268,7 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
 export function scanShellStructure(text) {
   const s = String(text ?? '');
   const segments = [];
+  const caseBreakBeforeSeg = new Set();
   const strippedLines = [];
   let hasFileRedirect = false, hasInputRedirect = false, hasPipe = false, hasProcessSubstitution = false;
   let hasExpansion = false, hasOpaqueSyntax = s.includes('\0'), hadLineContinuation = false;
@@ -258,6 +278,7 @@ export function scanShellStructure(text) {
 
   const makeResult = (unterminated) => ({
     segments: unterminated ? null : segments,
+    caseBreakBeforeSeg: unterminated ? null : caseBreakBeforeSeg,
     stripped: strippedLines.join('\n'),
     unterminated, hasFileRedirect, hasInputRedirect, hasPipe, hasProcessSubstitution,
     hasExpansion, hasOpaqueSyntax, hadLineContinuation, hasNonPosixWhitespace,
@@ -270,7 +291,7 @@ export function scanShellStructure(text) {
     strippedLines.push(logical.line);
 
     const pendingHeredocs = [];
-    const scanned = scanCommandLine(logical.line, segments, pendingHeredocs, arithStack);
+    const scanned = scanCommandLine(logical.line, segments, pendingHeredocs, arithStack, caseBreakBeforeSeg);
     if (scanned.hasFileRedirect) hasFileRedirect = true;
     if (scanned.hasInputRedirect) hasInputRedirect = true;
     if (scanned.hasPipe) hasPipe = true;
