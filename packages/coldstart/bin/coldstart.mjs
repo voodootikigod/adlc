@@ -3,6 +3,7 @@
 // Usage: coldstart <ticket-id> [--tickets path] [--all] [--tier cheap|mid|frontier] [--offline] [--prompt-only] [--json]
 
 import {
+  ADLC_DIR,
   parseArgs,
   opError,
   printJson,
@@ -14,7 +15,7 @@ import {
 
 import { buildPrompt, SYSTEM_PROMPT } from '../lib/prompt.mjs';
 import { checkAll, resolveExpectedModel, checkAllOffline, oversizeGap, cacheLookupState, isMockSeamActive } from '../lib/gate.mjs';
-import { buildRecordPlan } from '../lib/cache.mjs';
+import { buildRecordPlan, resolveCachePublicKey } from '../lib/cache.mjs';
 import { renderReport, buildJsonOutput, allPass } from '../lib/report.mjs';
 import { USAGE, OPTIONS, parseMaxAgeDays, resolveTicketArg } from '../lib/cli-options.mjs';
 import { getKey } from '@adlc/gate-manifest/lib/sign.mjs';
@@ -191,13 +192,22 @@ if (!provider && !everyTargetOversize) {
 
 const key = getKey();
 const expectedModel = resolveExpectedModel(tier);
-if (cacheLookupState({ force, model: expectedModel, key, mockSeamActive: isMockSeamActive() }) === 'no-key') {
+const mockSeamActive = isMockSeamActive();
+let publicKey = null;
+if (!force && !mockSeamActive && expectedModel) {
+  try {
+    publicKey = resolveCachePublicKey(ADLC_DIR);
+  } catch (err) {
+    opError(err.message);
+  }
+}
+if (cacheLookupState({ force, model: expectedModel, key, publicKey, mockSeamActive }) === 'no-key') {
   console.error('coldstart: ADLC_MANIFEST_KEY is not set — cached verdicts are not trusted; re-auditing');
 }
 
 let results;
 try {
-  results = await checkAll(targets, tier, { force, maxAgeMs, dir: undefined, key });
+  results = await checkAll(targets, tier, { force, maxAgeMs, dir: undefined, key, publicKey });
 } catch (err) {
   // Covers provider/network failures AND an unreadable verdict (issue #594 —
   // `coldstart: unreadable executability verdict — …`): both mean the audit

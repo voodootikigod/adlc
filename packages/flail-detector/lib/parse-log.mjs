@@ -130,11 +130,19 @@ function tryParseJson(line) {
  * @param {string} content - Raw file content
  * @returns {{ lines: string[], bytes: number }}
  */
+function appendSplitLines(text, lines) {
+  for (const line of text.split(/\r?\n/)) {
+    if (line.length > 0) lines.push(line);
+  }
+}
+
 function appendEventLines(obj, lines) {
   for (const fp of extractFileTargets(obj)) {
     lines.push(`Writing ${fp}`);
   }
-  lines.push(...extractStrings(obj));
+  for (const text of extractStrings(obj)) {
+    appendSplitLines(text, lines);
+  }
 }
 
 export function parseLog(content) {
@@ -148,14 +156,14 @@ export function parseLog(content) {
         if (item && typeof item === 'object') {
           appendEventLines(item, lines);
         } else if (typeof item === 'string') {
-          lines.push(item);
+          appendSplitLines(item, lines);
         }
       }
       return { lines, bytes };
     }
   }
 
-  const rawLines = content.split('\n');
+  const rawLines = content.split(/\r?\n/);
   const nonEmpty = rawLines.filter((l) => l.trim().length > 0);
 
   // Detect JSONL: try to parse each non-empty line; if majority parse, it's JSONL

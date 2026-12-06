@@ -25,7 +25,7 @@ import { basename } from 'node:path';
  *      description IS the whole line (a prose reviewer can be consumed, but only
  *      weakly — documented as not rigorously calibratable)
  *
- * @param {string} output  combined stdout+stderr from the review command
+ * @param {string} output  stdout from the review command
  * @returns {Array<{file:string, line:number, description:string, evidence:string, repro?:object}>}
  */
 export function parseFindings(output) {

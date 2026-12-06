@@ -127,6 +127,26 @@ query($owner: String!, $name: String!, $first: Int!, $after: String) {
           }
           pageInfo { hasNextPage }
         }
+        reviewThreads(first: 100) {
+          nodes {
+            isResolved
+            isOutdated
+            path
+            line
+            comments(first: 100) {
+              nodes {
+                id
+                body
+                author { login }
+                path
+                line
+                diffHunk
+              }
+              pageInfo { hasNextPage }
+            }
+          }
+          pageInfo { hasNextPage }
+        }
       }
       pageInfo {
         hasNextPage
@@ -136,24 +156,68 @@ query($owner: String!, $name: String!, $first: Int!, $after: String) {
   }
 }`.trim();
 
-function graphqlRepoArgs(repo) {
+function parseOwnerRepo(repo) {
   if (typeof repo === 'string' && repo.includes('/')) {
     const parts = repo.split('/');
     if (parts.length === 2 && parts[0] && parts[1]) {
-      return ['-f', `owner=${parts[0]}`, '-f', `name=${parts[1]}`];
+      return { owner: parts[0], name: parts[1] };
     }
+  }
+  return null;
+}
+
+function graphqlRepoArgs(repo) {
+  const parsed = parseOwnerRepo(repo);
+  if (parsed) {
+    return ['-f', `owner=${parsed.owner}`, '-f', `name=${parsed.name}`];
   }
   return ['-F', 'owner={owner}', '-F', 'name={repo}'];
 }
 
 /**
- * Fetch up to `limit` PRs with their reviews and comments via paginated
- * `gh api graphql` calls (1 call for <=100 PRs instead of 1 + N `gh pr view` spawns).
+ * Fetch inline PR review comments via GitHub REST API (`--paginate --slurp`).
+ * Flattens multi-page slurp responses into a single flat array of comments.
+ *
+ * @param {number} prNumber
+ * @param {function} [ghRunner]
+ * @param {{ repo?: string }} [opts]
+ * @returns {Array<object>}
+ */
+export function fetchPRReviewComments(prNumber, ghRunner = runGh, { repo = process.env.GH_REPO } = {}) {
+  const parsedRepo = parseOwnerRepo(repo);
+  const endpoint = parsedRepo
+    ? `repos/${parsedRepo.owner}/${parsedRepo.name}/pulls/${prNumber}/comments`
+    : `repos/{owner}/{repo}/pulls/${prNumber}/comments`;
+  const raw = ghRunner(['api', '--paginate', '--slurp', endpoint]);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw Object.assign(
+      new Error(`Failed to parse PR review comments for PR #${prNumber}: ${err.message}`),
+      { code: 'GH_PARSE_ERROR' },
+    );
+  }
+  if (!Array.isArray(parsed)) {
+    throw Object.assign(
+      new Error(`Unexpected PR review comments shape for PR #${prNumber}`),
+      { code: 'GH_PARSE_ERROR' },
+    );
+  }
+  if (parsed.length > 0 && Array.isArray(parsed[0])) {
+    return parsed.flat();
+  }
+  return parsed;
+}
+
+/**
+ * Fetch up to `limit` PRs with their reviews, top-level comments, and inline
+ * reviewThreads via paginated `gh api graphql` calls.
  *
  * @param {number} limit
  * @param {function} [ghRunner]
  * @param {{ repo?: string }} [opts]
- * @returns {Array<{ number: number, title: string, reviews: Array, comments: Array }>}
+ * @returns {Array<{ number: number, title: string, reviews: Array, comments: Array, reviewThreads: Array, truncated: boolean, truncatedReviewsOrComments: boolean, truncatedReviewThreads: boolean }>}
  */
 export function fetchPRsGraphQL(limit, ghRunner = runGh, { repo = process.env.GH_REPO } = {}) {
   const maxItems = Math.max(0, Number(limit) || 0);
@@ -179,7 +243,7 @@ export function fetchPRsGraphQL(limit, ghRunner = runGh, { repo = process.env.GH
     } catch (err) {
       throw Object.assign(
         new Error(`Failed to parse GraphQL PR response: ${err.message}`),
-        { code: 'GH_PARSE_ERROR' }
+        { code: 'GH_PARSE_ERROR' },
       );
     }
     if (Array.isArray(parsed?.errors) && parsed.errors.length > 0) {
@@ -190,18 +254,30 @@ export function fetchPRsGraphQL(limit, ghRunner = runGh, { repo = process.env.GH
     if (!conn || !Array.isArray(conn.nodes)) {
       throw Object.assign(
         new Error('Unexpected GraphQL pullRequests response shape'),
-        { code: 'GH_PARSE_ERROR' }
+        { code: 'GH_PARSE_ERROR' },
       );
     }
     for (const node of conn.nodes) {
       if (!node || typeof node.number !== 'number') continue;
-      const truncated = Boolean(node.reviews?.pageInfo?.hasNextPage || node.comments?.pageInfo?.hasNextPage);
+      const reviewThreads = Array.isArray(node.reviewThreads?.nodes) ? node.reviewThreads.nodes : [];
+      const truncatedReviewsOrComments = Boolean(
+        node.reviews?.pageInfo?.hasNextPage || node.comments?.pageInfo?.hasNextPage,
+      );
+      const truncatedReviewThreads = Boolean(
+        node.reviewThreads?.pageInfo?.hasNextPage ||
+        reviewThreads.some((t) => Boolean(t?.comments?.pageInfo?.hasNextPage)),
+      );
+      const truncated = truncatedReviewsOrComments || truncatedReviewThreads;
       prs.push({
         number: node.number,
         title: node.title ?? '',
         reviews: Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : [],
         comments: Array.isArray(node.comments?.nodes) ? node.comments.nodes : [],
+        reviewThreads,
+        ...(Array.isArray(node.reviewComments) ? { reviewComments: node.reviewComments } : {}),
         truncated,
+        truncatedReviewsOrComments,
+        truncatedReviewThreads,
       });
       if (prs.length >= maxItems) break;
     }

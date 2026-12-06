@@ -16,6 +16,7 @@ export const FLAGS = [
   { name: 'out', arg: 'path', help: 'write the groomed set JSON to a file' },
   { name: 'apply', arg: null, help: 'apply gated conclusions to GitHub (writes; off by default)' },
   { name: 'set', arg: 'path', help: 'with --apply: the groomed set JSON to act on' },
+  { name: 'prompt-only', arg: null, help: 'print the review/judgment prompt(s) and exit 0 without calling a model or mutating GitHub' },
   { name: 'help', arg: null, help: 'show this message' },
 ];
 

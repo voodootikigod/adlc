@@ -116,7 +116,7 @@ test('buildSkillStub: returns SKILL.md with frontmatter', () => {
   ];
   const { path, content } = buildSkillStub('async-error-handling', findings, null);
 
-  assert(path.endsWith('.SKILL.md'));
+  assert(path.endsWith('/SKILL.md'));
   assert(content.startsWith('---'));
   assert(content.includes('name:'));
   assert(content.includes('description:'));
@@ -186,7 +186,7 @@ test('planEmissions: skill cluster produces one SKILL.md', () => {
   assert(entry);
   assert.strictEqual(entry.route, 'skill');
   assert.strictEqual(entry.files.length, 1);
-  assert(entry.files[0].path.endsWith('.SKILL.md'));
+  assert(entry.files[0].path.endsWith('/SKILL.md'));
 });
 
 test('planEmissions: spec-gap cluster produces interrogation template entry', () => {
@@ -350,7 +350,7 @@ test('buildCheckScript: prevents shell command injection from $() and backticks 
 
 test('buildSkillStub and buildSpecGapLine neutralize newlines, YAML metacharacters, and path separators', () => {
   const stub = buildSkillStub('inj\nname/sub', [{ desc: 'SECURITY: .adlc/config.json: bad # comment\n---\nevil: true', category: '[flow]\ninjected: yes' }]);
-  assert.strictEqual(stub.path, 'inj name-sub.SKILL.md', 'artifact path must sanitize newlines and path separators');
+  assert.strictEqual(stub.path, 'inj name-sub/SKILL.md', 'artifact path must sanitize newlines and path separators');
   const fmMatch = stub.content.match(/^---\n([\s\S]*?)\n---/);
   assert(fmMatch, 'frontmatter block must stay intact');
   assert(!fmMatch[1].includes('injected: yes\n') || !/^injected:/m.test(fmMatch[1]), 'category must not inject a new YAML key');

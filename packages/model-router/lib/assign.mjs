@@ -24,7 +24,11 @@
  * to CHEAP_TIER_MIN_DENSITY, which no flag moves (#700).
  */
 
-import { railDensity as computeRailDensity, behavioralRailDensity } from './density.mjs';
+import {
+  railDensity as computeRailDensity,
+  behavioralRailDensity,
+  createDensityContext,
+} from './density.mjs';
 import { bestTierFromPriors } from './priors.mjs';
 import { assertFloor, DEFAULT_FLOOR } from './floor.mjs';
 
@@ -37,31 +41,46 @@ export const CHEAP_TIER_MIN_DENSITY = 0.5;
  * Default per-tier token ceilings (ADLC.md D1: model-router emits
  * `{model, mode, budget}`; ADLC.md Principle 8: every loop carries "a token
  * budget"). These are a conservative starting point, NOT measured priors —
- * there is no gate-manifest token-spend history to derive them from yet
- * (see issue #272). Once gate-manifest records real per-phase spend, these
- * should be replaced by empirical per-category/per-tier priors the same way
- * `bestTierFromPriors` already replaces a static tier table for model choice.
+ * once gate-manifest records real per-phase spend, these can be replaced by
+ * empirical per-category/per-tier priors.
  */
-const DEFAULT_TIER_BUDGET = {
+export const DEFAULT_TIER_BUDGET = Object.freeze({
   cheap: 50_000,
   mid: 150_000,
   frontier: 400_000,
-};
+});
+
+/**
+ * Default ladder token ceilings. Ladder starts must stay strictly below
+ * frontier direct (`400_000`) for `cheap` and `mid` starts while covering the
+ * starting rung plus bounded escalation:
+ * - `cheap` ladder: cheap (50k) + mid regeneration (150k) = 200k
+ * - `mid` ladder: mid (150k) + bounded escalation (200k) = 350k (< 400k frontier)
+ */
+export const DEFAULT_LADDER_BUDGET = Object.freeze({
+  cheap: DEFAULT_TIER_BUDGET.cheap + DEFAULT_TIER_BUDGET.mid,
+  mid: 350_000,
+  frontier: DEFAULT_TIER_BUDGET.frontier,
+});
 
 /**
  * Resolve the token budget to emit for a ticket assignment.
  *
- * - An explicit `ticket.budget` (the existing ticket-schema field) always
- *   wins — the ticket author knows their own scope best.
+ * - An explicit positive finite `ticket.budget` always wins.
  * - `direct` mode gets the assigned tier's default ceiling.
- * - `ladder` mode may regenerate up through a higher tier on gate failure
- *   (escalation is a fresh attempt, never a rescue — F8), so its budget
- *   covers the worst case: the starting tier plus one frontier-tier
- *   regeneration, not just the starting tier alone.
+ * - `ladder` mode gets the tier's bounded ladder ceiling, clamped at or below
+ *   `DEFAULT_TIER_BUDGET.frontier`.
  */
 function resolveBudget(ticket, tier, mode) {
-  if (typeof ticket.budget === 'number' && ticket.budget > 0) return ticket.budget;
-  if (mode === 'ladder') return DEFAULT_TIER_BUDGET[tier] + DEFAULT_TIER_BUDGET.frontier;
+  if (typeof ticket.budget === 'number' && Number.isFinite(ticket.budget) && ticket.budget > 0) {
+    return ticket.budget;
+  }
+  if (mode === 'ladder') {
+    return Math.min(
+      DEFAULT_LADDER_BUDGET[tier] ?? DEFAULT_TIER_BUDGET.frontier,
+      DEFAULT_TIER_BUDGET.frontier,
+    );
+  }
   return DEFAULT_TIER_BUDGET[tier];
 }
 
@@ -72,12 +91,13 @@ function resolveBudget(ticket, tier, mode) {
  * @param {number} float - CPM float for this ticket
  * @param {object} priors - { global, byCategory } from buildPriors()
  * @param {number} floor - rail density floor (default 0.2); must be in (0, 1] — see floor.mjs
+ * @param {object} [opts] - optional `{ root, densityContext, repoFiles, assertionCache }`
  * @returns {{ id, tier, mode, railDensity, float, budget, reason }}
  */
 export function assignTicket(ticket, float, priors, floor = DEFAULT_FLOOR, opts = {}) {
   assertFloor(floor);
-  const density = opts?.root
-    ? behavioralRailDensity(ticket, { root: opts.root })
+  const density = opts?.root || opts?.densityContext
+    ? behavioralRailDensity(ticket, opts)
     : computeRailDensity(ticket);
   const id = ticket.id;
 
@@ -135,21 +155,34 @@ export function assignTicket(ticket, float, priors, floor = DEFAULT_FLOOR, opts 
 }
 
 /**
- * Assign routing for all tickets.
+ * Assign routing for all tickets, hoisting repository file discovery and
+ * assertion caching across the batch when `opts.root` is set.
  *
  * @param {Array} tickets
  * @param {{ floats: object }} cpmResult
  * @param {object} priors
  * @param {number} floor
+ * @param {object} [opts]
  * @returns {Array<{ id, tier, mode, railDensity, float, budget, reason }>}
  */
 export function assignAll(tickets, cpmResult, priors, floor = DEFAULT_FLOOR, opts = {}) {
   // Validated here as well as per ticket: an EMPTY ticket list must not let a
   // disabling floor through unnoticed (#697).
   assertFloor(floor);
+  let sharedOpts = opts;
+  if (opts?.root) {
+    const densityContext = opts.densityContext
+      ?? createDensityContext(opts.root, typeof opts.walk === 'function' ? { walk: opts.walk } : undefined);
+    sharedOpts = {
+      ...opts,
+      densityContext,
+      ...(opts.assertionCache instanceof Map ? { assertionCache: opts.assertionCache } : {}),
+      ...(Array.isArray(opts.repoFiles) ? { repoFiles: opts.repoFiles } : {}),
+    };
+  }
   return tickets.map((ticket) => {
     const float = cpmResult.floats[ticket.id] ?? 0;
-    return assignTicket(ticket, float, priors, floor, opts);
+    return assignTicket(ticket, float, priors, floor, sharedOpts);
   });
 }
 

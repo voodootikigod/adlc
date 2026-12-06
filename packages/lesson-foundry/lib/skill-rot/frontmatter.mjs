@@ -19,7 +19,7 @@
  * this for writes (see below), which is what keeps those lines intact on disk.
  */
 export function parseFrontmatter(content) {
-  const lines = content.split('\n');
+  const lines = String(content ?? '').split(/\r?\n/);
   if (lines[0] !== '---') {
     return { frontmatter: {}, body: content, hasFrontmatter: false };
   }

@@ -9,8 +9,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, renameSync, rmSync, utimesSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { applyRun as applyRunAtRevision, revalidateAction } from '../lib/apply.mjs';
@@ -296,61 +296,45 @@ test('a working copy whose policy matches the base proceeds', () => {
 
 // ---- a live run's lock is never taken ----------------------------------------
 
-test('a stale-lock recoverer that loses the race does not take the winner\'s live lock', () => {
-  // Two runs find the same dead holder. A recovers first: claims, clears and
-  // retakes the lock. B's rename then moves A's NEW lock, not the stale one B
-  // examined — and without checking, B clears it and both runs hold "the" lock.
-  const dir = mkdtempSync(join(tmpdir(), 'groom-lock-race-'));
+test('a live run\'s lock is never taken even after staleMs has elapsed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-lock-live-'));
   try {
     const path = join(dir, 'ledger.json.lock');
     mkdirSync(path);
-    writeFileSync(join(path, 'owner.json'), `${JSON.stringify({ pid: 999999, startedAt: 'long ago' })}\n`);
+    writeFileSync(
+      join(path, 'owner.json'),
+      JSON.stringify({
+        pid: process.pid,
+        hostname: hostname(),
+        token: 'live-holder-token',
+        createdAt: Date.now() - STALE_LOCK_MS - 60_000,
+      }),
+    );
 
-    let releaseA = null;
-    const bIo = {
-      pid: 222,
-      alive: () => false,
-      rename: (from, to) => {
-        // A completes its whole recovery in the gap before B's rename lands.
-        if (!releaseA) releaseA = acquireApplyLock(path, { pid: 111, alive: () => false });
-        renameSync(from, to);
-      },
-    };
-
-    assert.throws(() => acquireApplyLock(path, bIo), (err) => err.isOpError === true);
-    assert.ok(releaseA, 'A must have recovered the lock');
-    assert.ok(existsSync(join(path, 'owner.json')), "A's lock must still be in place");
-    assert.equal(JSON.parse(readFileSync(join(path, 'owner.json'), 'utf8')).pid, 111, 'the lock must still be A\'s');
+    assert.throws(
+      () => acquireApplyLock(path, { isPidAlive: () => true }),
+      (err) => err.isOpError === true && err.code === 'EEXIST',
+    );
+    assert.equal(JSON.parse(readFileSync(join(path, 'owner.json'), 'utf8')).token, 'live-holder-token');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('an owner-less recoverer that loses the race does not take a lock whose owner is not written yet', () => {
-  // The winner's fresh lock has no owner file for the instant between its mkdir
-  // and its metadata write, so the owner bytes match the judged (absent) ones.
-  // Only the directory's identity tells the two apart.
-  const path = '/tmp/groom-owner-less.lock';
-  const old = Date.now() - STALE_LOCK_MS - 60_000;
-  const renames = [];
-  const removed = [];
-  let mkdirs = 0;
-  assert.throws(
-    () => acquireApplyLock(path, {
-      pid: 555,
-      mkdir: () => { mkdirs += 1; throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
-      read: () => { throw new Error('ENOENT'); },
-      // The judged lock is old; what sits at the claimed path is a new directory.
-      stat: (p) => (p === path ? { ino: 1, mtimeMs: old } : { ino: 2, mtimeMs: Date.now() }),
-      rename: (from, to) => renames.push([from, to]),
-      rmdir: (p) => removed.push(p),
-    }),
-    (err) => err.isOpError === true && /left in place/.test(err.message)
-  );
-  assert.equal(mkdirs, 1, 'the lock must not be retaken');
-  assert.deepEqual(removed, [], 'the claimed live lock must not be cleared');
-  assert.equal(renames.length, 2, 'claimed, then handed back');
-  assert.deepEqual(renames[1], [renames[0][1], path]);
+test('a fresh owner-less lock directory is refused rather than stolen', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-lock-fresh-empty-'));
+  try {
+    const path = join(dir, 'ledger.json.lock');
+    mkdirSync(path);
+    assert.throws(
+      () => acquireApplyLock(path, { isPidAlive: () => false }),
+      (err) => err.isOpError === true && err.code === 'EEXIST',
+    );
+    assert.equal(existsSync(path), true);
+    assert.equal(existsSync(join(path, 'owner.json')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('an expired owner-less lock is still recovered when nobody else got there first', () => {
@@ -360,8 +344,8 @@ test('an expired owner-less lock is still recovered when nobody else got there f
     mkdirSync(path);
     const old = (Date.now() - STALE_LOCK_MS - 60_000) / 1000;
     utimesSync(path, old, old);
-    const release = acquireApplyLock(path, { pid: 333, alive: () => false });
-    assert.equal(JSON.parse(readFileSync(join(path, 'owner.json'), 'utf8')).pid, 333);
+    const release = acquireApplyLock(path, { alive: () => false });
+    assert.equal(JSON.parse(readFileSync(join(path, 'owner.json'), 'utf8')).pid, process.pid);
     release();
     assert.equal(existsSync(path), false);
   } finally {
@@ -369,15 +353,26 @@ test('an expired owner-less lock is still recovered when nobody else got there f
   }
 });
 
-test('a dead-owner lock is still recovered when nobody else got there first', () => {
+test('a dead-owner lock past staleMs is recovered cleanly when nobody else got there first', () => {
   const dir = mkdtempSync(join(tmpdir(), 'groom-lock-dead-'));
   try {
     const path = join(dir, 'ledger.json.lock');
     mkdirSync(path);
-    writeFileSync(join(path, 'owner.json'), `${JSON.stringify({ pid: 999999, startedAt: 'long ago' })}\n`);
-    const release = acquireApplyLock(path, { pid: 444, alive: () => false });
-    assert.equal(JSON.parse(readFileSync(join(path, 'owner.json'), 'utf8')).pid, 444);
+    writeFileSync(
+      join(path, 'owner.json'),
+      JSON.stringify({
+        pid: 999999,
+        hostname: hostname(),
+        token: 'dead-holder-token',
+        createdAt: Date.now() - STALE_LOCK_MS - 60_000,
+      }),
+    );
+    const release = acquireApplyLock(path, { alive: () => false });
+    const owner = JSON.parse(readFileSync(join(path, 'owner.json'), 'utf8'));
+    assert.equal(owner.pid, process.pid);
+    assert.notEqual(owner.token, 'dead-holder-token');
     release();
+    assert.equal(existsSync(path), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

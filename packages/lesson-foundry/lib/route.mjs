@@ -6,24 +6,118 @@ import { sha256 } from '@adlc/core';
 // Categories that route to SKILL
 const SKILL_CATEGORIES = new Set(['convention', 'pattern', 'architecture', 'style']);
 
-// Regex to detect quoted literals or recognizable marker patterns in desc/evidence
-// Matches "quoted text", 'quoted text', `backtick text`, or common code patterns
-const QUOTED_RE = /["'`][^"'`]{1,80}["'`]/;
 // Recognizable marker patterns: TODO, FIXME, #noqa, eslint-disable, etc.
 const MARKER_RE = /\b(todo|fixme|hack|noqa|eslint-disable|@ts-ignore|suppress|eslint-enable)\b/i;
 
+const WORD_CHAR_RE = /[A-Za-z0-9_]/;
+const MAX_QUOTED_LEN = 80;
+
+/**
+ * Extract the first valid quoted literal from a single string in linear O(N) time.
+ *
+ * Rules:
+ * - Matching quote delimiters only (`"..."`, `'...'`, `` `...` ``).
+ * - Single line only (never spans `\r` or `\n`).
+ * - Handles backslash escapes (`\"`, `\'`, `\\`) and nested different quotes (`"it's ok"`, `` `eval("x")` ``).
+ * - Single quotes require non-word boundaries outside both delimiters so English
+ *   contractions and possessives (`don't`, `user's`, `users'`) never trigger lint routing.
+ * - Multi-backtick runs (`` `` ``, ```` ``` ````) are skipped so fenced code markers
+ *   are never mistaken for inline code literals.
+ * - Inner literal length must be in `1..80`.
+ *
+ * @param {string} text
+ * @returns {string|null}
+ */
+export function extractQuotedLiteral(text) {
+  if (typeof text !== 'string' || text.length < 3) return null;
+  const len = text.length;
+
+  for (let i = 0; i < len; i++) {
+    const ch = text[i];
+
+    if (ch === '"') {
+      let buf = '';
+      for (let j = i + 1; j < len; j++) {
+        const c = text[j];
+        if (c === '\r' || c === '\n') break;
+        if (c === '\\' && j + 1 < len && text[j + 1] !== '\r' && text[j + 1] !== '\n') {
+          const next = text[j + 1];
+          buf += next === '"' || next === '\\' ? next : `\\${next}`;
+          j += 1;
+          if (buf.length > MAX_QUOTED_LEN) break;
+          continue;
+        }
+        if (c === '"') {
+          if (buf.length >= 1 && buf.length <= MAX_QUOTED_LEN) return buf;
+          break;
+        }
+        buf += c;
+        if (buf.length > MAX_QUOTED_LEN) break;
+      }
+      continue;
+    }
+
+    if (ch === "'") {
+      if (i > 0 && WORD_CHAR_RE.test(text[i - 1])) continue;
+      let buf = '';
+      for (let j = i + 1; j < len; j++) {
+        const c = text[j];
+        if (c === '\r' || c === '\n') break;
+        if (c === '\\' && j + 1 < len && text[j + 1] !== '\r' && text[j + 1] !== '\n') {
+          const next = text[j + 1];
+          buf += next === "'" || next === '\\' ? next : `\\${next}`;
+          j += 1;
+          if (buf.length > MAX_QUOTED_LEN) break;
+          continue;
+        }
+        if (c === "'") {
+          if (j + 1 < len && WORD_CHAR_RE.test(text[j + 1])) break;
+          if (buf.length >= 1 && buf.length <= MAX_QUOTED_LEN) return buf;
+          break;
+        }
+        buf += c;
+        if (buf.length > MAX_QUOTED_LEN) break;
+      }
+      continue;
+    }
+
+    if (ch === '`') {
+      if (i + 1 < len && text[i + 1] === '`') {
+        while (i + 1 < len && text[i + 1] === '`') i += 1;
+        continue;
+      }
+      let buf = '';
+      for (let j = i + 1; j < len; j++) {
+        const c = text[j];
+        if (c === '\r' || c === '\n') break;
+        if (c === '`') {
+          if (j + 1 < len && text[j + 1] === '`') break;
+          if (buf.length >= 1 && buf.length <= MAX_QUOTED_LEN) return buf;
+          break;
+        }
+        buf += c;
+        if (buf.length > MAX_QUOTED_LEN) break;
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
  * Determine whether a cluster should route to LINT.
- * A cluster routes to LINT if any member's desc (or evidence field) contains:
+ * A cluster routes to LINT if any member's desc or evidence field contains:
  * - A quoted literal string
  * - A recognizable marker pattern
  *
  * findings: array of finding objects belonging to this cluster.
  */
 export function shouldRouteLint(findings) {
-  for (const f of findings) {
-    const text = (f.desc ?? '') + ' ' + (f.evidence ?? '');
-    if (QUOTED_RE.test(text) || MARKER_RE.test(text)) return true;
+  for (const f of findings ?? []) {
+    for (const field of [f?.desc, f?.evidence]) {
+      if (typeof field !== 'string' || !field) continue;
+      if (extractQuotedLiteral(field) !== null || MARKER_RE.test(field)) return true;
+    }
   }
   return false;
 }
@@ -65,27 +159,7 @@ export function findingHash(finding) {
 }
 
 /**
- * STABLE cluster id: sha256 over the SORTED per-finding hashes. Sorting makes it
- * order-independent (cluster membership is not emitted in a guaranteed order), and
- * deriving it purely from the findings makes it prose-independent — so banking
- * survives both re-clustering that reorders members and a human rewording the
- * scaffolded lesson. This is the durable key the gate credits, distinct from the
- * human-readable clusterName slug (which is derived from the first finding's desc
- * and drifts). Truncated to 64 bits: ample to avoid collision across the handful
- * of clusters a ledger ever holds, short enough to embed in a marker.
- */
-/**
  * The cluster's MEMBER KEYS — the durable banking identity.
- *
- * No key DERIVED from the current member set can be stable, because the set changes in
- * both directions: a recurrence appends a member, and — now that the ledger is tracked
- * in git — a branch merge can introduce a member with an EARLIER timestamp. Keying on
- * the whole set breaks on growth; keying on the earliest member breaks on merge.
- *
- * So banking does not derive a key at all. A lesson records the member keys it was
- * distilled from, and a cluster counts as defended when it still shares a member with
- * that lesson. Overlap survives both growth and out-of-order merges, because neither
- * REMOVES the members the lesson already covers.
  */
 export function clusterMembers(findings) {
   return (findings ?? []).filter(Boolean).map((f) => findingHash(f).slice(0, 12)).sort();
@@ -99,17 +173,6 @@ export function clusterMembers(findings) {
 export function clusterId(findings) {
   const list = (findings ?? []).filter(Boolean);
   if (list.length === 0) return sha256('adlc-cluster-v2\n').slice(0, 16);
-  // Identity is the occurrence that FOUNDED the cluster — deliberately NOT the whole
-  // member set. A recurring pattern accumulates members over time; that is the ledger's
-  // normal lifecycle, not an edge case. Hashing every member meant one more occurrence
-  // of an ALREADY-DEFENDED pattern produced a different id, orphaning the lesson's
-  // marker and reporting the cluster undistilled again — the precise failure this id
-  // exists to prevent. The earliest member is invariant under append.
-  //
-  // Ties on `ts` break on the content hash so the choice is deterministic, and sorting
-  // means input order cannot affect the result. (The ledger is append-only; pruning the
-  // founding occurrence would re-key the cluster, which is why entries are never
-  // removed.)
   const founding = list
     .map((f) => ({ ts: String(f?.ts ?? ''), hash: findingHash(f) }))
     .sort((x, y) => (x.ts < y.ts ? -1 : x.ts > y.ts ? 1 : (x.hash < y.hash ? -1 : x.hash > y.hash ? 1 : 0)))[0];
@@ -135,17 +198,21 @@ export function clusterName(findings) {
  * Priority: quoted literal > marker keyword > null
  */
 export function extractLiteralPattern(findings) {
-  // First try quoted literals
-  for (const f of findings) {
-    const text = (f.desc ?? '') + ' ' + (f.evidence ?? '');
-    const match = text.match(/["'`]([^"'`]{1,80})["'`]/);
-    if (match) return match[1];
+  // First try quoted literals, scanning desc and evidence separately.
+  for (const f of findings ?? []) {
+    for (const field of [f?.desc, f?.evidence]) {
+      if (typeof field !== 'string' || !field) continue;
+      const lit = extractQuotedLiteral(field);
+      if (lit !== null) return lit;
+    }
   }
-  // Fallback: extract recognizable marker keyword
-  for (const f of findings) {
-    const text = (f.desc ?? '') + ' ' + (f.evidence ?? '');
-    const match = text.match(/\b(TODO|FIXME|HACK|noqa|eslint-disable|@ts-ignore|suppress|eslint-enable)\b/i);
-    if (match) return match[1].toUpperCase();
+  // Fallback: extract recognizable marker keyword.
+  for (const f of findings ?? []) {
+    for (const field of [f?.desc, f?.evidence]) {
+      if (typeof field !== 'string' || !field) continue;
+      const match = field.match(MARKER_RE);
+      if (match) return match[1].toUpperCase();
+    }
   }
   return null;
 }

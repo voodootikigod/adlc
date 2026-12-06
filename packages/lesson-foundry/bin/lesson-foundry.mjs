@@ -3,7 +3,7 @@
 // Converts prosecution findings into permanent defenses.
 
 import { existsSync, mkdirSync, appendFileSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   ledgerPath,
   parseArgs,
@@ -19,6 +19,7 @@ import { buildHumanReport, buildJsonResult } from '../lib/report.mjs';
 import { buildAllPrompts, refineClusters } from '../lib/llm.mjs';
 import { hasDefenseContent, readArtifact, writeFileAtomic } from '../lib/artifact-io.mjs';
 import { verifyLintClusters } from '../lib/verify-defense.mjs';
+import { parseTemplateLineMetadata } from '../lib/defense-meta.mjs';
 
 const { values: flags } = parseArgs({
   options: {
@@ -41,8 +42,17 @@ const { values: flags } = parseArgs({
 
 const ledgerName = flags.ledger;
 const minSize    = parseInt(flags.min, 10);
-const outDir     = flags['out-dir'];
 const tier       = flags.tier;
+
+if (typeof flags.root !== 'string' || flags.root.trim() === '') {
+  opError('--root must be a non-empty directory path');
+}
+if (typeof flags['out-dir'] !== 'string' || flags['out-dir'].trim() === '') {
+  opError('--out-dir must be a non-empty directory path');
+}
+const rootDir   = resolve(flags.root);
+const outDir    = resolve(rootDir, flags['out-dir']);
+const ledgerDir = join(rootDir, '.adlc');
 
 let tolerateMalformed = 0;
 if (flags['tolerate-malformed'] !== undefined) {
@@ -63,10 +73,6 @@ if (!VALID_TIERS.includes(tier)) {
   opError(`--tier must be cheap|mid|frontier, got: ${tier}`);
 }
 
-// Resolve ledger directory: look in cwd's .adlc or use the default
-// The ledger name may include a path; core's readEntries uses the dir param.
-// We pass the ledger name as-is and use the default dir (process.cwd() + '/.adlc').
-const ledgerDir = join(process.cwd(), '.adlc');
 const resolvedPath = ledgerPath(ledgerName, ledgerDir);
 
 if (flags.gate && !existsSync(resolvedPath) && !flags['allow-missing-ledger']) {
@@ -85,7 +91,7 @@ try {
 const clusters = buildClusters(findings, minSize);
 
 if (flags['verify-checks']) {
-  verifyLintClusters(clusters, findings, { root: flags.root });
+  verifyLintClusters(clusters, findings, { root: rootDir });
 }
 
 // --prompt-only: print LLM prompts and exit 0 (after enforcing --gate if requested)
@@ -167,6 +173,7 @@ if (flags.write) {
         continue;
       }
       try {
+        mkdirSync(dirname(fullPath), { recursive: true });
         writeFileAtomic(fullPath, file.content);
         if (!flags.json) console.log(`  ${exists && !flags.force ? 'empty (regenerated)' : 'wrote'}: ${fullPath}`);
       } catch (err) {
@@ -207,7 +214,7 @@ if (flags.write) {
           const unbankedIds = new Set(
             unbanked.filter((c) => c.route === 'spec-gap').map((c) => c.id),
           );
-          const lineClusterId = (line) => (line.match(/cluster-id: ([0-9a-f]+)/) || [])[1];
+          const lineClusterId = (line) => parseTemplateLineMetadata(line).id;
           const newLines = file.content
             .split('\n')
             .filter((l) => l.startsWith('- [ ]'))

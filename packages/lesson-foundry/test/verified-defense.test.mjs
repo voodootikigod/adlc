@@ -68,7 +68,7 @@ test('lesson-foundry --verify-checks CLI integration: demotes false-positive lin
     rmSync(repoRootDir, { recursive: true, force: true });
   });
 
-  const dotAdlc = join(cwdDir, '.adlc');
+  const dotAdlc = join(repoRootDir, '.adlc');
   mkdirSync(dotAdlc, { recursive: true });
 
   // Baseline file lives ONLY in repoRootDir (not in cwdDir) so --root is load-bearing
