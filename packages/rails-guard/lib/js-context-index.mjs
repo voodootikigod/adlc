@@ -1,5 +1,6 @@
-// js-context-index.mjs — single-pass O(N) bracket, delimiter, whitespace, and
-// line-terminator index over lexed JS/TS source masks.
+// js-context-index.mjs — single-pass O(N) bracket, delimiter, whitespace,
+// ternary-colon, template-interpolation, and line-terminator index over lexed
+// JS/TS source masks.
 
 function isWsAt(text, idx) {
   const code = text.charCodeAt(idx);
@@ -13,12 +14,24 @@ function isLineTerminatorCode(code) {
   return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
 }
 
+function isHexCharCode(code) {
+  return (code >= 48 && code <= 57)
+    || (code >= 65 && code <= 70)
+    || (code >= 97 && code <= 102);
+}
+
 export function isWordCharCode(code) {
   return (code >= 48 && code <= 57)
     || (code >= 65 && code <= 90)
     || (code >= 97 && code <= 122)
     || code === 95
     || code === 36;
+}
+
+export function isIdentCharCode(mask, idx) {
+  if (idx < 0 || idx >= mask.length) return false;
+  const code = mask.charCodeAt(idx);
+  return isWordCharCode(code) || (code >= 128 && !isWsAt(mask, idx));
 }
 
 function matchesDelimPair(openCode, closeCode) {
@@ -30,18 +43,33 @@ function matchesDelimPair(openCode, closeCode) {
 /**
  * Build an O(N) precomputed token-navigation and memoization index for one
  * lexed JS/TS `codeMask`. Pass `rawSource` (same length as `codeMask`) so line
- * terminators inside block comments also count for ASI checks.
+ * terminators inside block comments count for ASI checks and bracket string
+ * literals can be decoded in O(1).
+ *
+ * @param {string} codeMask
+ * @param {string|null} [rawSource]
+ * @param {{ spans?: Array, isTs?: boolean }|null} [opts]
  */
-export function buildJsMaskIndex(codeMask, rawSource = null) {
+export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
   const mask = String(codeMask ?? '');
   const len = mask.length;
   const lineSrc = typeof rawSource === 'string' && rawSource.length === len ? rawSource : mask;
 
-  const prevNonWs = new Int32Array(len);
+  // 1. Reverse pass first so `nextNonWs[i + 1]` is ready during the forward pass.
   const nextNonWs = new Int32Array(len + 1);
+  let next = len;
+  nextNonWs[len] = len;
+  for (let i = len - 1; i >= 0; i -= 1) {
+    if (!isWsAt(mask, i)) next = i;
+    nextNonWs[i] = next;
+  }
+
+  // 2. Forward pass: prevNonWs, lineTermCount, matchBracket, enclosingDelim, isTernaryColon.
+  const prevNonWs = new Int32Array(len);
   const matchBracket = new Int32Array(len);
   const enclosingDelim = new Int32Array(len);
   const lineTermCount = new Int32Array(len);
+  const isTernaryColon = new Uint8Array(len);
   matchBracket.fill(-1);
   enclosingDelim.fill(-1);
 
@@ -49,11 +77,31 @@ export function buildJsMaskIndex(codeMask, rawSource = null) {
   const parenStack = [];
   const bracketStack = [];
   const delimStack = [];
+  const ternaryStack = [0];
 
   let lastNonWs = -1;
   let lineTerms = 0;
 
   for (let i = 0; i < len; i += 1) {
+    const code = mask.charCodeAt(i);
+    // Keep `\u{HEX}` unicode identifier escape braces out of delimiter stacks.
+    if (code === 92 && i + 3 < len && mask.charCodeAt(i + 1) === 117 && mask.charCodeAt(i + 2) === 123) {
+      let k = i + 3;
+      while (k < len && isHexCharCode(mask.charCodeAt(k))) k += 1;
+      if (k > i + 3 && k < len && mask.charCodeAt(k) === 125) {
+        const enc = delimStack.length > 0 ? delimStack[delimStack.length - 1] : -1;
+        for (let m = i; m <= k; m += 1) {
+          lastNonWs = m;
+          prevNonWs[m] = m;
+          if (isLineTerminatorCode(lineSrc.charCodeAt(m))) lineTerms += 1;
+          lineTermCount[m] = lineTerms;
+          enclosingDelim[m] = enc;
+        }
+        i = k;
+        continue;
+      }
+    }
+
     if (!isWsAt(mask, i)) lastNonWs = i;
     prevNonWs[i] = lastNonWs;
 
@@ -62,10 +110,10 @@ export function buildJsMaskIndex(codeMask, rawSource = null) {
 
     enclosingDelim[i] = delimStack.length > 0 ? delimStack[delimStack.length - 1] : -1;
 
-    const code = mask.charCodeAt(i);
     if (code === 123) {
       braceStack.push(i);
       delimStack.push(i);
+      ternaryStack.push(0);
     } else if (code === 125) {
       if (braceStack.length > 0) {
         const open = braceStack.pop();
@@ -74,10 +122,12 @@ export function buildJsMaskIndex(codeMask, rawSource = null) {
       }
       if (delimStack.length > 0 && matchesDelimPair(mask.charCodeAt(delimStack[delimStack.length - 1]), 125)) {
         delimStack.pop();
+        ternaryStack.pop();
       }
     } else if (code === 40) {
       parenStack.push(i);
       delimStack.push(i);
+      ternaryStack.push(0);
     } else if (code === 41) {
       if (parenStack.length > 0) {
         const open = parenStack.pop();
@@ -86,10 +136,12 @@ export function buildJsMaskIndex(codeMask, rawSource = null) {
       }
       if (delimStack.length > 0 && matchesDelimPair(mask.charCodeAt(delimStack[delimStack.length - 1]), 41)) {
         delimStack.pop();
+        ternaryStack.pop();
       }
     } else if (code === 91) {
       bracketStack.push(i);
       delimStack.push(i);
+      ternaryStack.push(0);
     } else if (code === 93) {
       if (bracketStack.length > 0) {
         const open = bracketStack.pop();
@@ -98,29 +150,72 @@ export function buildJsMaskIndex(codeMask, rawSource = null) {
       }
       if (delimStack.length > 0 && matchesDelimPair(mask.charCodeAt(delimStack[delimStack.length - 1]), 93)) {
         delimStack.pop();
+        ternaryStack.pop();
+      }
+    } else if (code === 59) {
+      ternaryStack[ternaryStack.length - 1] = 0;
+    } else if (code === 63) {
+      const isNullish = (i > 0 && mask.charCodeAt(i - 1) === 63)
+        || (i + 1 < len && mask.charCodeAt(i + 1) === 63);
+      const isOptChain = i + 1 < len && mask.charCodeAt(i + 1) === 46
+        && !(i + 2 < len && mask.charCodeAt(i + 2) >= 48 && mask.charCodeAt(i + 2) <= 57);
+      if (!isNullish && !isOptChain) {
+        const nx = nextNonWs[i + 1];
+        if (nx < len) {
+          const nc = mask.charCodeAt(nx);
+          const isOptionalMod = nc === 58 || nc === 44 || nc === 41
+            || nc === 125 || nc === 93 || nc === 61 || nc === 59;
+          const isJsxClose = nc === 60 && nx + 1 < len && mask.charCodeAt(nx + 1) === 47;
+          if (!isOptionalMod && !isJsxClose) {
+            ternaryStack[ternaryStack.length - 1] += 1;
+          }
+        }
+      }
+    } else if (code === 58) {
+      const top = ternaryStack.length - 1;
+      if (ternaryStack[top] > 0) {
+        ternaryStack[top] -= 1;
+        isTernaryColon[i] = 1;
       }
     }
   }
 
-  let next = len;
-  nextNonWs[len] = len;
-  for (let i = len - 1; i >= 0; i -= 1) {
-    if (!isWsAt(mask, i)) next = i;
-    nextNonWs[i] = next;
+  // 3. Exact lexer `${` bitset from scanJsLexemes spans.
+  let templateInterpOpen = null;
+  if (Array.isArray(opts?.spans)) {
+    templateInterpOpen = new Uint8Array(len);
+    for (let i = 0; i < opts.spans.length; i += 1) {
+      const sp = opts.spans[i];
+      if (sp.kind === 'code' && sp.text === '${' && sp.start + 1 < len) {
+        const prev = i > 0 ? opts.spans[i - 1] : null;
+        if (prev && (prev.kind === 'template' || (prev.kind === 'code' && prev.text.endsWith('}')))) {
+          templateInterpOpen[sp.start + 1] = 1;
+        }
+      }
+    }
   }
 
   return {
     mask,
+    raw: lineSrc,
     len,
+    isTs: opts?.isTs ?? true,
     prevNonWs,
     nextNonWs,
     matchBracket,
     enclosingDelim,
     lineTermCount,
+    isTernaryColon,
+    templateInterpOpen,
+    declBodyCache: new Int8Array(len),
+    destructuringCache: new Int8Array(len),
+    exprBraceCache: new Int8Array(len),
     objLiteralCache: new Int8Array(len),
-    classBodyCache: new Int8Array(len),
     paramParenCache: new Int8Array(len),
     nodeTestParenCache: new Int8Array(len),
+    tsReturnTypeCache: new Map(),
+    longWordEndCache: new Map(),
+    longWordStartCache: new Map(),
   };
 }
 
@@ -157,12 +252,22 @@ export function nextWordAt(mask, startIdx, maxLen = 32) {
   return mask.slice(startIdx, end + 1);
 }
 
-export function callParenIndex(ctx, fromIdx) {
-  let idx = nextNonWsIdx(ctx, fromIdx);
-  if (idx < ctx.len && ctx.mask[idx] === '?' && ctx.mask[idx + 1] === '.') {
-    idx = nextNonWsIdx(ctx, idx + 2);
-  }
-  return idx < ctx.len && ctx.mask[idx] === '(' ? idx : -1;
+export function scanWordEnd(ctx, start) {
+  const cached = ctx.longWordEndCache.get(start);
+  if (cached !== undefined) return cached;
+  let end = start;
+  while (end + 1 < ctx.len && isIdentCharCode(ctx.mask, end + 1)) end += 1;
+  if (end - start >= 64) ctx.longWordEndCache.set(start, end);
+  return end;
+}
+
+export function scanWordStart(ctx, end) {
+  const cached = ctx.longWordStartCache.get(end);
+  if (cached !== undefined) return cached;
+  let start = end;
+  while (start > 0 && isIdentCharCode(ctx.mask, start - 1)) start -= 1;
+  if (end - start >= 64) ctx.longWordStartCache.set(end, start);
+  return start;
 }
 
 export function enclosingBraceOpen(ctx, offset) {

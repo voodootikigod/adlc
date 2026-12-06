@@ -132,12 +132,31 @@ function isStaticLiteralSpan(span) {
     && span.text[span.text.length - 1] === '`';
 }
 
-/** Decode a static literal span iff it matches one of `optionKeys` (all 4-char keys). */
+const keyBoundsCache = new WeakMap();
+
+function getKeyLengthBounds(optionKeys) {
+  let bounds = keyBoundsCache.get(optionKeys);
+  if (!bounds) {
+    let minLen = Infinity;
+    let maxLen = 0;
+    for (const k of optionKeys) {
+      if (k.length < minLen) minLen = k.length;
+      if (k.length > maxLen) maxLen = k.length;
+    }
+    bounds = { minLen, maxLen };
+    keyBoundsCache.set(optionKeys, bounds);
+  }
+  return bounds;
+}
+
+/** Decode a static literal span iff it matches one of `optionKeys`. */
 export function decodeSuppressionLiteral(span, optionKeys) {
   if (!isStaticLiteralSpan(span)) return null;
   if (!span.text.includes('\\')) {
-    if (span.text.length !== 6) return null;
-    const inner = span.text.slice(1, 5);
+    const innerLen = span.text.length - 2;
+    const { minLen, maxLen } = getKeyLengthBounds(optionKeys);
+    if (innerLen < minLen || innerLen > maxLen) return null;
+    const inner = span.text.slice(1, -1);
     return optionKeys.has(inner) ? inner : null;
   }
   const decoded = decodeJsLiteral(span.text);
@@ -147,13 +166,18 @@ export function decodeSuppressionLiteral(span, optionKeys) {
 /**
  * Decode each static literal span ONCE per file and attach only spans matching
  * `optionKeys`, preventing quadratic re-decoding on large multi-line templates.
+ * Returns `{ byLine, byEnd }` sharing the same cached entry objects.
  */
 export function indexSuppressionLiterals(spans, optionKeys) {
   const byLine = new Map();
+  const byEnd = new Map();
   for (const span of spans) {
     const decoded = decodeSuppressionLiteral(span, optionKeys);
     if (!decoded) continue;
     const entry = { span, decoded, cachedMatch: undefined };
+    if (typeof span.end === 'number' && span.end > 0) {
+      byEnd.set(span.end - 1, entry);
+    }
     const endLine = span.endLine ?? span.startLine;
     for (let line = span.startLine; line <= endLine; line += 1) {
       let list = byLine.get(line);
@@ -164,5 +188,5 @@ export function indexSuppressionLiterals(spans, optionKeys) {
       list.push(entry);
     }
   }
-  return byLine;
+  return { byLine, byEnd };
 }

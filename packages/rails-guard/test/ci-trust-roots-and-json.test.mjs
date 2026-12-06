@@ -10,10 +10,12 @@ import { DEFAULT_IMMUTABLE_TRUST_ROOTS, resolveImmutableTrustRoots } from '../li
 
 const CI_BIN = fileURLToPath(new URL('../bin/rails-guard-ci.mjs', import.meta.url));
 
-function runCi(args, { cwd, env = {} } = {}) {
+function runCi(args, { cwd, env = {}, maxBuffer, timeout } = {}) {
   return spawnSync(process.execPath, [CI_BIN, ...args], {
     cwd,
     encoding: 'utf8',
+    ...(maxBuffer !== undefined ? { maxBuffer } : {}),
+    ...(timeout !== undefined ? { timeout } : {}),
     env: {
       ...process.env,
       RAILS_BASE: '',
@@ -140,5 +142,34 @@ describe('F10.1 & F10.3 canonical trust roots and rails-guard-ci --json', () => 
     assert.equal(childOpJson.exitCode, 1);
     assert.equal(childOpJson.railsGuard, null);
     assert.match(childOpJson.error, /--rails/);
+  });
+
+  it('rails-guard-ci --json drains >= 8,000 piped violations without stdout truncation or child ENOBUFS', (t) => {
+    const K_SKIP = 'sk' + 'ip';
+    const root = makeBootstrappedRepo(t);
+    const count = 8000;
+    const lines = ['import test from "node:test";'];
+    for (let i = 0; i < count; i += 1) {
+      lines.push(`test('v${i}', { ${K_SKIP}: true }, () => {});`);
+    }
+    writeFileSync(join(root, 'test', 'big.test.mjs'), `${lines.join('\n')}\n`);
+    execFileSync('git', ['add', 'test/big.test.mjs'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'add large suppression fixture'], { cwd: root });
+
+    const res = runCi(['--base', 'main', '--json'], {
+      cwd: root,
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: 30_000,
+    });
+    assert.equal(res.error, undefined, res.error?.message);
+    assert.equal(res.status, 2, res.stderr || res.stdout.slice(0, 500));
+    assert.ok(Buffer.byteLength(res.stdout, 'utf8') > 1024 * 1024, 'expected > 1 MiB piped JSON stdout');
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.tool, 'rails-guard-ci');
+    assert.equal(parsed.passed, false);
+    assert.equal(parsed.exitCode, 2);
+    assert.equal(parsed.error, undefined);
+    assert.equal(parsed.violations.length, count);
+    assert.equal(parsed.railsGuard.violations.length, count);
   });
 });

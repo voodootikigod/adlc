@@ -39,6 +39,7 @@ import { assertArraySuperset, assertExistingSignersUnchanged, rejectNewSigners, 
 import { resolveImmutableTrustRoots } from './trust-roots.mjs';
 
 const RAILS_GUARD_TIMEOUT_MS = 120_000;
+const RAILS_GUARD_MAX_BUFFER = 64 * 1024 * 1024;
 
 // Paths a verified legacy-to-directory migration is allowed to touch. Anything else in
 // the same diff means the migration is carrying a payload, and the ceremony is void.
@@ -185,8 +186,8 @@ export function runRailFreezeGate({ cwd, base, env, additionalTrustRoots = [], s
   ];
   const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'rails-guard.mjs');
   const spawnOpts = json
-    ? { cwd, stdio: 'pipe', encoding: 'utf8', timeout: RAILS_GUARD_TIMEOUT_MS }
-    : { cwd, stdio, timeout: RAILS_GUARD_TIMEOUT_MS };
+    ? { cwd, stdio: 'pipe', encoding: 'utf8', timeout: RAILS_GUARD_TIMEOUT_MS, maxBuffer: RAILS_GUARD_MAX_BUFFER }
+    : { cwd, stdio, timeout: RAILS_GUARD_TIMEOUT_MS, maxBuffer: RAILS_GUARD_MAX_BUFFER };
   const result = spawnSync(process.execPath, [bin, ...argv], spawnOpts);
   if (result.error) fail(`could not run rails-guard: ${result.error.message}`);
   if (result.signal) fail(`rails-guard timed out or was killed by ${result.signal}`);

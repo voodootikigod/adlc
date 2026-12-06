@@ -21,6 +21,7 @@ function statNoFollow(target) {
 
 const SAFE_LENS_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}\.md$/i;
 const SAFE_LENS_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const SAFE_LENS_PATH_RE = /^[a-zA-Z0-9._/-]+$/;
 
 function assertSafeLensFilename(filename) {
   if (typeof filename !== 'string' || !SAFE_LENS_FILENAME_RE.test(filename) || filename.includes('..')) {
@@ -101,8 +102,9 @@ export function formatCustomLensesSection(lenses) {
       throw new Error(`invalid custom lens name ${JSON.stringify(lens?.name)}`);
     }
     const safePath = typeof lens.path === 'string'
-      && lens.path.trim().length > 0
-      && !/[\x00-\x1f\x7f\u2028\u2029<>()]/.test(lens.path)
+      && SAFE_LENS_PATH_RE.test(lens.path)
+      && !lens.path.startsWith('/')
+      && !lens.path.includes('..')
       ? lens.path
       : `${ADLC_DIR}/lenses/${lens.name}.md`;
     return `### Lens: ${lens.name} (${safePath})\n${lens.fenced}`;

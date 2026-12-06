@@ -280,7 +280,4 @@ if (values.json) {
 // Exit
 // ---------------------------------------------------------------------------
 
-if (operationalError) {
-  process.exit(1);
-}
-process.exit(0);
+process.exitCode = operationalError ? 1 : 0;

@@ -197,4 +197,4 @@ if (values.json) {
   }
 }
 
-process.exit(result.ok ? 0 : 2);
+process.exitCode = result.ok ? 0 : 2;

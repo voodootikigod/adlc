@@ -96,4 +96,4 @@ function main(argv, { env, cwd }) {
   }
 }
 
-process.exit(main(process.argv.slice(2), { env: process.env, cwd: process.cwd() }));
+process.exitCode = main(process.argv.slice(2), { env: process.env, cwd: process.cwd() });

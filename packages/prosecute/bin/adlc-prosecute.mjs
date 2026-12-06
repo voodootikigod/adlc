@@ -237,4 +237,4 @@ if (values.json) {
   if (result.errors) console.error(result.errors.join('\n'));
 }
 
-process.exit(result.exitCode);
+process.exitCode = result.exitCode;

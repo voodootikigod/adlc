@@ -1,223 +1,241 @@
-// js-context-classify.mjs — memoized O(1)-amortized JS/TS syntactic context
-// classifiers (object literal vs block/destructuring, class body, method
-// container, TS return types, and node:test call ancestry).
+// js-context-classify.mjs — iterative O(N) ancestor warmer and fail-closed
+// positive-allowlist classifiers for method-name position, parameter parens,
+// object literals, method containers, and node:test call ancestry.
 
 import {
   enclosingBraceOpen,
   enclosingParenOpen,
   hasLineTerminatorBetween,
-  isWordCharCode,
+  isIdentCharCode,
   nextNonWsIdx,
-  nextWordAt,
   prevNonWsIdx,
   prevWordAt,
+  scanWordStart,
 } from './js-context-index.mjs';
+import { prevDecodedIdentAt } from './js-ident-decode.mjs';
+import {
+  getDeclBodyKind,
+  isMemberBefore,
+  isTemplateInterpOpen,
+} from './js-decl-headers.mjs';
+import {
+  isTsTypeLiteralBrace,
+  scanTsReturnTypeEnd,
+  skipTypeArgsBack,
+} from './js-ts-types.mjs';
+import {
+  computeBraceDestructuring,
+  computeBracketDestructuring,
+  computeExpressionPositionBrace,
+  isSimpleAssignAt,
+  isStatementBlockOpen,
+} from './js-brace-classify.mjs';
 
 const NODE_TEST_CALL_NAMES = new Set(['test', 'it', 'describe', 'suite']);
-const NON_OBJECT_BRACE_WORDS = new Set([
-  'const', 'let', 'var', 'import', 'export', 'type', 'interface', 'enum',
-  'if', 'else', 'try', 'catch', 'finally', 'do', 'while', 'for', 'switch',
-  'class', 'namespace', 'static',
+const CONTROL_FLOW_WORDS = new Set(['if', 'while', 'for', 'switch', 'with', 'catch', 'function']);
+const METHOD_MODIFIERS = new Set([
+  'async', 'static', 'get', 'set',
+  'public', 'private', 'protected', 'override', 'abstract', 'readonly', 'declare',
 ]);
-const NON_OBJECT_AFTER_WORDS = new Set(['from', 'of', 'in']);
-const CLASS_HEADER_STOP_WORDS = new Set([
-  'return', 'if', 'else', 'while', 'for', 'switch', 'case', 'default',
-  'try', 'catch', 'finally', 'do', 'function', 'import', 'export',
-  'const', 'let', 'var', 'throw', 'break', 'continue', 'debugger',
-  'interface', 'type', 'enum', 'namespace',
+const EXPR_CONT_KEYWORDS = new Set([
+  'return', 'throw', 'yield', 'await', 'typeof', 'void', 'delete', 'new', 'in', 'instanceof', 'case', 'of',
 ]);
+const ARROW_PREDECESSOR_WORDS = new Set(['return', 'throw', 'yield', 'await', 'case']);
 
-export function isClassBodyOpen(ctx, openBraceIdx) {
-  if (openBraceIdx < 0 || ctx.mask[openBraceIdx] !== '{') return false;
-  const cached = ctx.classBodyCache[openBraceIdx];
-  if (cached !== 0) return cached === 1;
+function isArrowPredecessor(ctx, idx) {
+  if (idx < 0) return true;
+  const { mask } = ctx;
+  const ch = mask[idx];
+  if (ch === '(' || ch === '[' || ch === ',' || ch === ':' || ch === '?'
+    || ch === ';' || ch === '{' || ch === '}') {
+    return true;
+  }
+  if (isSimpleAssignAt(mask, idx)) return true;
+  if (ch === '>' && idx > 0 && mask[idx - 1] === '=') return true;
+  if ((ch === '&' && idx > 0 && mask[idx - 1] === '&')
+    || (ch === '|' && idx > 0 && mask[idx - 1] === '|')) {
+    return true;
+  }
+  const word = prevWordAt(mask, idx, 16);
+  if (word !== '' && ARROW_PREDECESSOR_WORDS.has(word)) {
+    return !isMemberBefore(ctx, idx - word.length + 1);
+  }
+  if (word === 'default') {
+    const beforeDef = prevNonWsIdx(ctx, idx - 7);
+    return prevWordAt(mask, beforeDef, 16) === 'export' && !isMemberBefore(ctx, beforeDef - 5);
+  }
+  return false;
+}
 
+function resolveMethodNameStart(ctx, effIdx, hasWord, wordStart, beforeWord) {
+  if (hasWord && !CONTROL_FLOW_WORDS.has(beforeWord)) return wordStart;
+  if (effIdx < 0) return -1;
+  const ch = ctx.mask[effIdx];
+  if (ch === ']') return ctx.matchBracket[effIdx];
+  if (ch === '\'' || ch === '"') {
+    const openQ = prevNonWsIdx(ctx, effIdx - 1);
+    return openQ >= 0 && openQ < effIdx && ctx.mask[openQ] === ch ? openQ : -1;
+  }
+  return -1;
+}
+
+/**
+ * Positive-allowlist check: true ONLY when `nameStart` sits in valid method
+ * declaration position inside `containerBrace` (or a single-line diff snippet).
+ */
+export function isMethodNamePosition(ctx, nameStart, containerBrace) {
   const { mask, matchBracket } = ctx;
-  let p = prevNonWsIdx(ctx, openBraceIdx - 1);
-  let result = -1;
-  let angleDepth = 0;
+  let modStart = nameStart;
+  let sawStar = false;
   let steps = 0;
+  let p = prevNonWsIdx(ctx, nameStart - 1);
 
-  while (p >= 0 && steps < 64) {
+  while (p >= 0 && steps < 12) {
     steps += 1;
-    const ch = mask[p];
-    if (ch === ';' || ch === '{' || ch === '}' || ch === '=' || ch === '?' || ch === ':') break;
-    if (ch === ')' || ch === ']') {
-      const open = matchBracket[p];
-      if (open < 0) break;
-      p = prevNonWsIdx(ctx, open - 1);
-      continue;
-    }
-    if (ch === '>') {
-      if (p > 0 && mask[p - 1] === '=') break;
-      angleDepth += 1;
+    if (mask[p] === '*') {
+      sawStar = true;
+      modStart = p;
       p = prevNonWsIdx(ctx, p - 1);
       continue;
     }
-    if (ch === '<') {
-      if (angleDepth === 0) break;
-      angleDepth -= 1;
-      p = prevNonWsIdx(ctx, p - 1);
-      continue;
-    }
-    if (ch === '.' || ch === ',' || ch === '&' || ch === '|') {
-      p = prevNonWsIdx(ctx, p - 1);
-      continue;
-    }
-    if (isWordCharCode(mask.charCodeAt(p))) {
-      let start = p;
-      while (start > 0 && isWordCharCode(mask.charCodeAt(start - 1))) start -= 1;
-      const word = p - start + 1 <= 16 ? mask.slice(start, p + 1) : '';
-      if (angleDepth === 0) {
-        if (word === 'class') {
-          const beforeClass = prevNonWsIdx(ctx, start - 1);
-          if (beforeClass < 0 || mask[beforeClass] !== '.') result = 1;
-          break;
-        }
-        if (CLASS_HEADER_STOP_WORDS.has(word)) break;
-      }
-      p = prevNonWsIdx(ctx, start - 1);
+    const word = prevWordAt(mask, p, 16);
+    if (word !== '' && METHOD_MODIFIERS.has(word)) {
+      const wStart = p - word.length + 1;
+      if (isMemberBefore(ctx, wStart)) return false;
+      modStart = wStart;
+      p = prevNonWsIdx(ctx, wStart - 1);
       continue;
     }
     break;
   }
 
-  ctx.classBodyCache[openBraceIdx] = result;
-  return result === 1;
-}
+  if (containerBrace < 0) {
+    return p < 0 || mask[p] === ';' || mask[p] === '}' || mask[p] === ',';
+  }
+  if (p === containerBrace) return true;
+  if (p < containerBrace) return false;
 
-function scanTsReturnTypeEnd(ctx, colonIdx) {
-  const { mask, len, matchBracket } = ctx;
-  let p = nextNonWsIdx(ctx, colonIdx + 1);
-  if (p >= len) return null;
-
-  if (mask[p] === '{') {
-    const close = matchBracket[p];
-    if (close < 0) return null;
-    const afterObj = nextNonWsIdx(ctx, close + 1);
-    if (afterObj >= len) return null;
-    if (mask[afterObj] === '=' && mask[afterObj + 1] === '>') return { kind: 'arrow', idx: afterObj };
-    if (mask[afterObj] === '{') return { kind: 'brace', idx: afterObj };
-    return null;
+  const declKind = getDeclBodyKind(ctx, containerBrace);
+  if (declKind === 1 || declKind === 2 || (ctx.isTs && isTsTypeLiteralBrace(ctx, containerBrace))) {
+    if (mask[p] === ';' && ctx.enclosingDelim[p] === containerBrace) return true;
+    if (declKind !== 1 && mask[p] === ',' && ctx.enclosingDelim[p] === containerBrace) return true;
+    if (mask[p] === '}') {
+      if (!sawStar && hasLineTerminatorBetween(ctx, p, modStart)) return true;
+      const open = matchBracket[p];
+      if (open < 0 || ctx.enclosingDelim[open] !== containerBrace) return false;
+      if (ctx.exprBraceCache[open] === 0) {
+        warmAncestors(ctx, containerBrace);
+        computeBraceDestructuring(ctx, open);
+        computeExpressionPositionBrace(ctx, open);
+      }
+      return ctx.exprBraceCache[open] !== 1;
+    }
+    if (!sawStar && hasLineTerminatorBetween(ctx, p, modStart)) {
+      const ch = mask[p];
+      if (isIdentCharCode(mask, p)) {
+        const w = prevWordAt(mask, p, 16);
+        return w === '' || !EXPR_CONT_KEYWORDS.has(w);
+      }
+      return ch === '\'' || ch === '"' || ch === '`' || ch === ']' || ch === ')';
+    }
+    return false;
   }
 
-  let sawTypeToken = false;
-  let angleDepth = 0;
-  let steps = 0;
-  let justJumpedParen = false;
-
-  while (p < len && steps < 64) {
-    steps += 1;
-    const ch = mask[p];
-    if (ch === '=' && mask[p + 1] === '>') {
-      if (angleDepth === 0 && sawTypeToken && !justJumpedParen) return { kind: 'arrow', idx: p };
-      sawTypeToken = false;
-      justJumpedParen = false;
-      p = nextNonWsIdx(ctx, p + 2);
-      continue;
-    }
-    if (ch === '{') {
-      if (angleDepth === 0 && sawTypeToken) return { kind: 'brace', idx: p };
-      const close = matchBracket[p];
-      if (close < 0) return null;
-      sawTypeToken = true;
-      justJumpedParen = false;
-      p = nextNonWsIdx(ctx, close + 1);
-      continue;
-    }
-    if (ch === ';' || ch === ')' || ch === '}' || ch === '=') return null;
-    if (ch === ',' && angleDepth === 0) return null;
-    if (ch === '(' || ch === '[') {
-      const close = matchBracket[p];
-      if (close < 0) return null;
-      justJumpedParen = ch === '(' && !sawTypeToken;
-      sawTypeToken = true;
-      p = nextNonWsIdx(ctx, close + 1);
-      continue;
-    }
-    if (ch === '<') {
-      angleDepth += 1;
-      justJumpedParen = false;
-      p = nextNonWsIdx(ctx, p + 1);
-      continue;
-    }
-    if (ch === '>') {
-      if (angleDepth === 0) return null;
-      angleDepth -= 1;
-      justJumpedParen = false;
-      p = nextNonWsIdx(ctx, p + 1);
-      continue;
-    }
-    if (ch === '.' || ch === '|' || ch === '&' || ch === '?' || ch === ':' || ch === ',') {
-      justJumpedParen = false;
-      p = nextNonWsIdx(ctx, p + 1);
-      continue;
-    }
-    if (isWordCharCode(mask.charCodeAt(p))) {
-      let end = p;
-      while (end + 1 < len && isWordCharCode(mask.charCodeAt(end + 1))) end += 1;
-      sawTypeToken = true;
-      justJumpedParen = false;
-      p = nextNonWsIdx(ctx, end + 1);
-      continue;
-    }
-    return null;
-  }
-  return null;
+  return mask[p] === ',' && ctx.enclosingDelim[p] === containerBrace;
 }
 
-export function isTsReturnTypeBeforeBrace(ctx, colonIdx) {
-  const end = scanTsReturnTypeEnd(ctx, colonIdx);
-  return end !== null && end.kind === 'brace';
-}
-
-function isParamParen(ctx, openParenIdx) {
-  if (openParenIdx < 0 || ctx.mask[openParenIdx] !== '(') return false;
-  const cached = ctx.paramParenCache[openParenIdx];
-  if (cached !== 0) return cached === 1;
-
+function computeParamParen(ctx, openParenIdx) {
   const { mask, len, matchBracket } = ctx;
   let result = -1;
   const beforeParenIdx = prevNonWsIdx(ctx, openParenIdx - 1);
-  const beforeParenWord = prevWordAt(mask, beforeParenIdx, 16);
+  let effIdx = beforeParenIdx;
+  let hadTypeArgs = false;
 
-  if (beforeParenWord === 'function' || beforeParenWord === 'catch') {
+  if (ctx.isTs && beforeParenIdx >= 0 && mask[beforeParenIdx] === '>') {
+    const openAngle = skipTypeArgsBack(ctx, beforeParenIdx);
+    if (openAngle >= 0) {
+      effIdx = prevNonWsIdx(ctx, openAngle - 1);
+      hadTypeArgs = true;
+    }
+  }
+
+  const hasWord = effIdx >= 0 && isIdentCharCode(mask, effIdx);
+  const wordStart = hasWord ? scanWordStart(ctx, effIdx) : -1;
+  const beforeWord = hasWord && (effIdx - wordStart + 1 <= 16) ? mask.slice(wordStart, effIdx + 1) : '';
+
+  // Rule P1: function / function* / catch parameter lists
+  if (beforeWord === 'catch' && !hadTypeArgs && !isMemberBefore(ctx, wordStart)) {
     result = 1;
-  } else if (beforeParenWord) {
-    const kwIdx = prevNonWsIdx(ctx, beforeParenIdx - beforeParenWord.length);
-    const starOrKw = kwIdx >= 0 && mask[kwIdx] === '*' ? prevNonWsIdx(ctx, kwIdx - 1) : kwIdx;
-    if (prevWordAt(mask, starOrKw, 16) === 'function') result = 1;
+  } else if (beforeWord === 'function' && !isMemberBefore(ctx, wordStart)) {
+    result = 1;
+  } else if (effIdx >= 0 && mask[effIdx] === '*') {
+    const fnEnd = prevNonWsIdx(ctx, effIdx - 1);
+    if (prevWordAt(mask, fnEnd, 16) === 'function' && !isMemberBefore(ctx, fnEnd - 7)) result = 1;
+  } else if (hasWord) {
+    const kwIdx = prevNonWsIdx(ctx, wordStart - 1);
+    const fnEnd = kwIdx >= 0 && mask[kwIdx] === '*' ? prevNonWsIdx(ctx, kwIdx - 1) : kwIdx;
+    if (prevWordAt(mask, fnEnd, 16) === 'function' && !isMemberBefore(ctx, fnEnd - 7)) result = 1;
   }
 
   if (result !== 1) {
     const closeParenIdx = matchBracket[openParenIdx];
-    if (closeParenIdx >= 0) {
-      const afterParenIdx = nextNonWsIdx(ctx, closeParenIdx + 1);
-      if (afterParenIdx < len) {
-        const afterCh = mask[afterParenIdx];
-        if (afterCh === '=' && mask[afterParenIdx + 1] === '>') {
-          result = 1;
-        } else if (afterCh === '{') {
-          if (
-            !hasLineTerminatorBetween(ctx, closeParenIdx, afterParenIdx)
-            || isMethodContainerBrace(ctx, enclosingBraceOpen(ctx, openParenIdx))
-          ) {
-            result = 1;
+    const afterParenIdx = closeParenIdx >= 0 ? nextNonWsIdx(ctx, closeParenIdx + 1) : len;
+    if (afterParenIdx < len) {
+      const afterCh = mask[afterParenIdx];
+      if (afterCh === '=' && mask[afterParenIdx + 1] === '>') {
+        if (!hasWord || beforeWord === 'async') {
+          const beforeArrow = beforeWord === 'async' ? prevNonWsIdx(ctx, wordStart - 1) : effIdx;
+          if (isArrowPredecessor(ctx, beforeArrow)) result = 1;
+        }
+      } else if (afterCh === '{') {
+        const nameStart = resolveMethodNameStart(ctx, effIdx, hasWord, wordStart, beforeWord);
+        if (nameStart >= 0) {
+          const container = enclosingBraceOpen(ctx, openParenIdx);
+          if (isMethodNamePosition(ctx, nameStart, container)) {
+            if (container >= 0) {
+              if (getDeclBodyKind(ctx, container) === 1 || ctx.exprBraceCache[container] === 1) result = 1;
+            } else if (!hasLineTerminatorBetween(ctx, closeParenIdx, afterParenIdx)) {
+              result = 1;
+            }
           }
-        } else if (afterCh === ':') {
-          const beforeParenChar = beforeParenIdx >= 0 ? mask[beforeParenIdx] : '';
-          if (beforeParenChar !== '?' && beforeParenChar !== '&' && beforeParenChar !== '|') {
-            const retEnd = scanTsReturnTypeEnd(ctx, afterParenIdx);
-            if (retEnd?.kind === 'arrow') {
-              result = 1;
-            } else if (
-              retEnd?.kind === 'brace'
-              && (
-                !hasLineTerminatorBetween(ctx, closeParenIdx, retEnd.idx)
-                || isMethodContainerBrace(ctx, enclosingBraceOpen(ctx, openParenIdx))
-              )
-            ) {
-              result = 1;
+        }
+      } else if (afterCh === ':' && ctx.isTs && !ctx.isTernaryColon[afterParenIdx]) {
+        const retEnd = scanTsReturnTypeEnd(ctx, afterParenIdx);
+        if (retEnd !== null) {
+          if (retEnd.kind === 'arrow') {
+            if (!hasWord || beforeWord === 'async') {
+              const beforeArrow = beforeWord === 'async' ? prevNonWsIdx(ctx, wordStart - 1) : effIdx;
+              if (isArrowPredecessor(ctx, beforeArrow)) result = 1;
+            }
+          } else if (retEnd.kind === 'brace') {
+            const nameStart = resolveMethodNameStart(ctx, effIdx, hasWord, wordStart, beforeWord);
+            if (nameStart >= 0) {
+              const container = enclosingBraceOpen(ctx, openParenIdx);
+              if (isMethodNamePosition(ctx, nameStart, container)) {
+                if (container >= 0) {
+                  if (getDeclBodyKind(ctx, container) === 1 || ctx.exprBraceCache[container] === 1) result = 1;
+                } else if (!hasLineTerminatorBetween(ctx, closeParenIdx, retEnd.idx)) {
+                  result = 1;
+                }
+              }
+            }
+          } else {
+            const container = enclosingBraceOpen(ctx, openParenIdx);
+            if (container >= 0) {
+              const declKind = getDeclBodyKind(ctx, container);
+              const isTypeLit = declKind < 0 && isTsTypeLiteralBrace(ctx, container);
+              const allowed = declKind === 2 || isTypeLit || (declKind === 1 && retEnd.kind !== 'comma');
+              if (allowed) {
+                const nameStart = resolveMethodNameStart(ctx, effIdx, hasWord, wordStart, beforeWord);
+                if (nameStart >= 0) {
+                  if (isMethodNamePosition(ctx, nameStart, container)) result = 1;
+                } else if (declKind === 2 || isTypeLit) {
+                  if (effIdx === container || mask[effIdx] === ';' || mask[effIdx] === ','
+                    || beforeWord === 'new') {
+                    result = 1;
+                  }
+                }
+              }
             }
           }
         }
@@ -226,86 +244,52 @@ function isParamParen(ctx, openParenIdx) {
   }
 
   ctx.paramParenCache[openParenIdx] = result;
-  return result === 1;
 }
 
-function isBraceNonObject(ctx, openBraceIdx) {
-  const { mask, len, matchBracket } = ctx;
-  if (openBraceIdx > 0 && mask[openBraceIdx - 1] === '$') return true;
-  const beforeBraceIdx = prevNonWsIdx(ctx, openBraceIdx - 1);
-  let beforeChar = '';
-  if (beforeBraceIdx >= 0) {
-    beforeChar = mask[beforeBraceIdx];
-    if (beforeChar === ')') return true;
-    if (beforeChar === '>' && beforeBraceIdx > 0 && mask[beforeBraceIdx - 1] === '=') return true;
-    if (NON_OBJECT_BRACE_WORDS.has(prevWordAt(mask, beforeBraceIdx, 16))) return true;
+function warmAncestors(ctx, startIdx) {
+  const stack = [];
+  let d = startIdx;
+  while (d >= 0) {
+    const ch = ctx.mask[d];
+    if (ch === '(') {
+      if (ctx.paramParenCache[d] !== 0) break;
+      stack.push(d);
+    } else if (ch === '{') {
+      if (ctx.destructuringCache[d] !== 0 && ctx.exprBraceCache[d] !== 0) break;
+      stack.push(d);
+    } else if (ch === '[') {
+      if (ctx.destructuringCache[d] !== 0) break;
+      stack.push(d);
+    }
+    d = ctx.enclosingDelim[d];
   }
-  if (isClassBodyOpen(ctx, openBraceIdx)) return true;
-
-  const closeBraceIdx = matchBracket[openBraceIdx];
-  let afterChar = '';
-  if (closeBraceIdx >= 0) {
-    const afterBraceIdx = nextNonWsIdx(ctx, closeBraceIdx + 1);
-    if (afterBraceIdx < len) {
-      afterChar = mask[afterBraceIdx];
-      if (afterChar === '=' && mask[afterBraceIdx + 1] !== '=' && mask[afterBraceIdx + 1] !== '>') {
-        return true;
-      }
-      if (NON_OBJECT_AFTER_WORDS.has(nextWordAt(mask, afterBraceIdx, 16))) return true;
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    const idx = stack[i];
+    const ch = ctx.mask[idx];
+    if (ch === '(') {
+      computeParamParen(ctx, idx);
+    } else if (ch === '[') {
+      computeBracketDestructuring(ctx, idx);
+    } else {
+      computeBraceDestructuring(ctx, idx);
+      computeExpressionPositionBrace(ctx, idx);
     }
   }
-
-  if (beforeChar === '(' || beforeChar === ',') {
-    const openParenIdx = enclosingParenOpen(ctx, openBraceIdx);
-    if (openParenIdx >= 0) {
-      if (isParamParen(ctx, openParenIdx)) return true;
-      if (afterChar === ':') {
-        const closeParenIdx = matchBracket[openParenIdx];
-        if (closeParenIdx >= 0) {
-          const afterParenIdx = nextNonWsIdx(ctx, closeParenIdx + 1);
-          if (afterParenIdx < len && mask[afterParenIdx] === ':' && scanTsReturnTypeEnd(ctx, afterParenIdx) !== null) {
-            return true;
-          }
-        }
-      }
-    }
-  }
-  return false;
 }
 
-/** Memoized O(1)-amortized check: true when `startBraceIdx` opens an object literal. */
-export function isBraceObjectLiteral(ctx, startBraceIdx) {
-  if (startBraceIdx < 0 || ctx.mask[startBraceIdx] !== '{') return false;
-  const cache = ctx.objLiteralCache;
-  const cached = cache[startBraceIdx];
+/** Fail-closed memoized check: true unless `braceIdx` positively matches a non-object construct. */
+export function isBraceObjectLiteral(ctx, braceIdx) {
+  if (braceIdx < 0 || ctx.mask[braceIdx] !== '{') return false;
+  const cached = ctx.objLiteralCache[braceIdx];
   if (cached !== 0) return cached === 1;
-
-  const chain = [];
-  let braceIdx = startBraceIdx;
-  let result = 1;
-  while (braceIdx >= 0) {
-    const c = cache[braceIdx];
-    if (c !== 0) {
-      result = c;
-      break;
-    }
-    chain.push(braceIdx);
-    if (isBraceNonObject(ctx, braceIdx)) {
-      result = -1;
-      break;
-    }
-    const beforeIdx = prevNonWsIdx(ctx, braceIdx - 1);
-    if (beforeIdx < 0 || ctx.mask[beforeIdx] !== ':') {
-      result = 1;
-      break;
-    }
-    const parent = ctx.enclosingDelim[braceIdx];
-    braceIdx = parent >= 0 && ctx.mask[parent] === '{' ? parent : -1;
-  }
-  for (let i = 0; i < chain.length; i += 1) {
-    cache[chain[i]] = result;
-  }
-  return result === 1;
+  warmAncestors(ctx, braceIdx);
+  const nonObj = isTemplateInterpOpen(ctx, braceIdx)
+    || getDeclBodyKind(ctx, braceIdx) > 0
+    || isStatementBlockOpen(ctx, braceIdx)
+    || ctx.destructuringCache[braceIdx] === 1
+    || (ctx.isTs && isTsTypeLiteralBrace(ctx, braceIdx));
+  ctx.objLiteralCache[braceIdx] = nonObj ? -1 : 1;
+  return !nonObj;
 }
 
 /** True when `keyOffset` sits inside an object literal (not destructuring/import/export/block). */
@@ -314,34 +298,12 @@ export function isObjectLiteralContext(ctx, keyOffset) {
   return braceIdx >= 0 && isBraceObjectLiteral(ctx, braceIdx);
 }
 
-/**
- * True ONLY when `braceIdx` opens a class body or an unambiguous object literal
- * where shorthand method syntax (`fit(x) { ... }`) is legal — never a bare or
- * labeled statement block, arrow body, function body, or control-flow block.
- */
+/** True ONLY when `braceIdx` opens a class body or an expression-position object literal. */
 export function isMethodContainerBrace(ctx, braceIdx) {
   if (braceIdx < 0 || ctx.mask[braceIdx] !== '{') return false;
-  if (isClassBodyOpen(ctx, braceIdx)) return true;
-
-  const beforeIdx = prevNonWsIdx(ctx, braceIdx - 1);
-  if (beforeIdx < 0) return false;
-  const beforeChar = ctx.mask[beforeIdx];
-  if (beforeChar === ';' || beforeChar === '}') return false;
-  if (beforeChar === '{' && !(beforeIdx > 0 && ctx.mask[beforeIdx - 1] === '$')) return false;
-  if (beforeChar === ':') {
-    const parent = enclosingBraceOpen(ctx, braceIdx);
-    if (parent >= 0) return isBraceObjectLiteral(ctx, parent);
-    const labelEnd = prevNonWsIdx(ctx, beforeIdx - 1);
-    const labelWord = prevWordAt(ctx.mask, labelEnd, 32);
-    if (labelWord === 'default') return false;
-    if (labelWord) {
-      const beforeLabel = prevNonWsIdx(ctx, labelEnd - labelWord.length);
-      if (beforeLabel < 0) return false;
-      const ch = ctx.mask[beforeLabel];
-      if (ch === ';' || ch === '{' || ch === '}' || ch === ':') return false;
-    }
-  }
-  return isBraceObjectLiteral(ctx, braceIdx);
+  if (getDeclBodyKind(ctx, braceIdx) === 1) return true;
+  warmAncestors(ctx, braceIdx);
+  return ctx.exprBraceCache[braceIdx] === 1;
 }
 
 function isParenInsideNodeTestCall(ctx, startParenIdx) {
@@ -359,14 +321,17 @@ function isParenInsideNodeTestCall(ctx, startParenIdx) {
       break;
     }
     chain.push(parenIdx);
-    const endIdent = prevNonWsIdx(ctx, parenIdx - 1);
-    if (endIdent >= 0 && NODE_TEST_CALL_NAMES.has(prevWordAt(ctx.mask, endIdent, 16))) {
+    let endIdent = prevNonWsIdx(ctx, parenIdx - 1);
+    if (endIdent >= 1 && ctx.mask[endIdent] === '.' && ctx.mask[endIdent - 1] === '?') {
+      endIdent = prevNonWsIdx(ctx, endIdent - 2);
+    }
+    const ident = endIdent >= 0 ? prevDecodedIdentAt(ctx.mask, endIdent, 16) : null;
+    if (ident && NODE_TEST_CALL_NAMES.has(ident.word)) {
       result = 1;
       break;
     }
-    const prevWord = endIdent >= 0 ? prevWordAt(ctx.mask, endIdent, 16) : '';
     const prevCh = endIdent >= 0 ? ctx.mask[endIdent] : '';
-    if (prevWord !== '' || prevCh === ')' || prevCh === ']') break;
+    if (ident !== null || prevCh === ')' || prevCh === ']') break;
     parenIdx = enclosingParenOpen(ctx, parenIdx);
   }
   for (let i = 0; i < chain.length; i += 1) {

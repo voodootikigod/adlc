@@ -254,11 +254,9 @@ function appendUniqueSpec(specs, spec) {
   return [...specs, spec];
 }
 
-function mergeOpenFinding(openFindings, identity, finding, { preserveFinding = false, extraSpec = null } = {}) {
+function mergeOpenFinding(openFindings, identity, finding, { preserveFinding = false } = {}) {
   const existing = openFindings.get(identity);
-  let specs = existing ? existing.specs : [];
-  specs = appendUniqueSpec(specs, extractReproSpec(finding));
-  specs = appendUniqueSpec(specs, extraSpec);
+  const specs = appendUniqueSpec(existing ? existing.specs : [], extractReproSpec(finding));
   openFindings.set(identity, {
     finding: preserveFinding && existing ? existing.finding : finding,
     specs,
@@ -300,15 +298,19 @@ function seedOpenFindingsFromManifest(dir, ticket, revision, cwd) {
     if (type === 'p5-finding-verified' || type === 'p5-finding-needs-human') {
       mergeOpenFinding(openFindings, identity, entry.finding);
     } else if (type === 'p5-finding-kill-refuted') {
-      const existing = openFindings.get(identity);
+      mergeOpenFinding(openFindings, identity, entry.finding, { preserveFinding: true });
+      const merged = openFindings.get(identity);
       const rv = entry.reproVerification;
-      const hasRvSpec = rv && existing?.specs.some(
+      const hasRvSpec = rv && merged?.specs.some(
         (s) => s.cmd === rv.cmd && s.expectFail === Boolean(rv.expectFail),
       );
-      const refutedSpec = !hasRvSpec && rv && typeof rv.cmd === 'string' && rv.cmd.length > 0 && rv.reproduced === true
-        ? { cmd: rv.cmd, expectFail: Boolean(rv.expectFail), timeoutMs: undefined }
-        : null;
-      mergeOpenFinding(openFindings, identity, entry.finding, { preserveFinding: true, extraSpec: refutedSpec });
+      if (!hasRvSpec && rv && typeof rv.cmd === 'string' && rv.cmd.length > 0 && rv.reproduced === true) {
+        merged.specs = appendUniqueSpec(merged.specs, {
+          cmd: rv.cmd,
+          expectFail: Boolean(rv.expectFail),
+          timeoutMs: undefined,
+        });
+      }
     } else if (type === 'p5-finding-killed') {
       openFindings.delete(identity);
     } else if (type === 'p5-finding-deferred') {
