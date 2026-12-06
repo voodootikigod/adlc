@@ -14,4 +14,4 @@ export * from './lib/flail-transcript.mjs';
 export * from './lib/command-verify.mjs';
 export * from './lib/session-tracker.mjs';
 export * from './lib/gemini-guard.mjs';
-export { dispatchGeminiHook, main as runGeminiHookCli } from './lib/cli-gemini.mjs';
+export { dispatchGeminiHook, runGeminiHookCli } from './lib/gemini-dispatch.mjs';

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,7 @@ import { handleFileEdited, createWatcherState } from '../lib/watcher.mjs';
 import { checkCommandOrder } from '../lib/command-gate.mjs';
 import { checkPreflight, auditGateManifest, auditAdversarialReview } from '../lib/session-hooks.mjs';
 import { runGate } from '../lib/gate-tool.mjs';
-import { captureDiff } from '../lib/prosecute-tool.mjs';
+import { buildProsecuteTool, captureDiff } from '../lib/prosecute-tool.mjs';
 
 function makeTmp(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -224,4 +225,138 @@ test('OpenCode session-hooks, gate-tool, and prosecute-tool refuse untrusted adl
   assert.equal(diffOpts.env.ADLC_ADMIN_KEY, undefined);
   assert.equal(diffOpts.env.ADLC_SIGNING_KEY, undefined);
   assert.equal(diffOpts.killSignal, 'SIGKILL');
+});
+
+test('OpenCode Iteration 2: ** shell non-overblock, normal-mode symlink watcher restore + git scrub, prosecute-tool env forwarding, and XWT symlink-dir & parent-worktree deletion', async (t) => {
+  // 1. M3-DEF-11: ** shell non-overblock + directory deletion / chmod ancestor checks
+  const repo = makeTmp(t, 'adlc-oc-glob2-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src', 'sub'), { recursive: true });
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['**/secret.mjs', 'src/**/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  const env = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' };
+
+  assert.equal(checkToolCall({ tool: 'bash', args: { command: 'echo x > src/app.mjs' }, root: repo, env }).decision, 'allow');
+  assert.equal(checkToolCall({ tool: 'bash', args: { command: 'echo x > src/sub/frozen.mjs' }, root: repo, env }).decision, 'deny');
+  assert.equal(checkToolCall({ tool: 'bash', args: { command: 'rm -rf src' }, root: repo, env }).decision, 'deny');
+  assert.equal(checkToolCall({ tool: 'bash', args: { command: 'chmod -R 000 src' }, root: repo, env }).decision, 'deny');
+  assert.equal(checkToolCall({ tool: 'bash', args: { command: 'chmod 000 src' }, root: repo, env }).decision, 'deny');
+
+  // 2. M3-DEF-15: watcher normal-mode symlink restore + git env secret scrub
+  const watchRepo = makeTmp(t, 'adlc-oc-watch2-');
+  initGitRepo(watchRepo);
+  mkdirSync(join(watchRepo, '.adlc'), { recursive: true });
+  mkdirSync(join(watchRepo, 'test'), { recursive: true });
+  writeFileSync(join(watchRepo, 'test', 'x.mjs'), 'export const orig = true;\n');
+  writeFileSync(join(watchRepo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['test/x.mjs'] }],
+  }));
+  writeFileSync(join(watchRepo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'A',
+    GIT_AUTHOR_EMAIL: 'a@b',
+    GIT_COMMITTER_NAME: 'A',
+    GIT_COMMITTER_EMAIL: 'a@b',
+  };
+  spawnSync('git', ['add', '-f', 'test/x.mjs', '.adlc/tickets.json', '.adlc/current-ticket.json'], { cwd: watchRepo, env: gitEnv });
+  spawnSync('git', ['commit', '-m', 'freeze rail'], { cwd: watchRepo, env: gitEnv });
+
+  symlinkSync(join(watchRepo, 'test', 'x.mjs'), join(watchRepo, 'alias-frozen.mjs'));
+  writeFileSync(join(watchRepo, 'alias-frozen.mjs'), 'export const orig = false;\n');
+  const watchRes = handleFileEdited({
+    file: join(watchRepo, 'alias-frozen.mjs'),
+    root: watchRepo,
+    env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' },
+    state: createWatcherState(),
+  });
+  assert.equal(watchRes.actions.length, 1);
+  assert.equal(watchRes.actions[0].action, 'restored');
+  assert.equal(readFileSync(join(watchRepo, 'test', 'x.mjs'), 'utf8'), 'export const orig = true;\n');
+
+  // Spy exec verifies all 4 ADLC secrets scrubbed from git env
+  const seenEnvs = [];
+  handleFileEdited({
+    file: join(watchRepo, 'alias-frozen.mjs'),
+    root: watchRepo,
+    env: {
+      ADLC_P4_ENFORCEMENT: '1',
+      ADLC_TICKET: 'T1',
+      ADLC_MANIFEST_KEY: 's1',
+      ADLC_MANIFEST_PRIVATE_KEY: 's2',
+      ADLC_ADMIN_KEY: 's3',
+      ADLC_SIGNING_KEY: 's4',
+    },
+    exec: (_bin, _args, opts) => {
+      seenEnvs.push(opts.env);
+      return { status: 0, stdout: '', stderr: '' };
+    },
+    state: createWatcherState(),
+  });
+  assert.ok(seenEnvs.length > 0);
+  for (const e of seenEnvs) {
+    assert.equal(e.ADLC_MANIFEST_KEY, undefined);
+    assert.equal(e.ADLC_MANIFEST_PRIVATE_KEY, undefined);
+    assert.equal(e.ADLC_ADMIN_KEY, undefined);
+    assert.equal(e.ADLC_SIGNING_KEY, undefined);
+  }
+
+  // 3. M3-DEF-15: buildProsecuteTool forwards explicit env to diffImpl
+  const customEnv = { PATH: '/usr/bin', ADLC_CUSTOM: 'yes' };
+  const diffCalls = [];
+  const tool = buildProsecuteTool({
+    root: watchRepo,
+    env: customEnv,
+    pkgRoot: watchRepo,
+    session: {
+      async create() { return { id: 's1' }; },
+      async prompt() { return { id: 'inb' }; },
+      async wait() {},
+      async context() { return []; },
+    },
+    diffImpl: (opts) => {
+      diffCalls.push(opts);
+      return { diff: '', error: null };
+    },
+  });
+  await tool.execute({ base: 'main' }, {});
+  assert.equal(diffCalls.length, 1);
+  assert.equal(diffCalls[0].env, customEnv);
+
+  // 4. XWT symlink-dir & parent-worktree deletion
+  const primary = makeTmp(t, 'adlc-oc-xwt2-');
+  initGitRepo(primary);
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'oc-wt2', wtDir], { cwd: primary, encoding: 'utf8' }).status, 0);
+
+  mkdirSync(join(wtDir, '.adlc'), { recursive: true });
+  mkdirSync(join(wtDir, 'src'), { recursive: true });
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(wtDir, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'WT1', title: 'wt', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(wtDir, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'WT1' }));
+  symlinkSync(join(wtDir, 'src'), join(primary, 'sym_xwt_src'));
+
+  for (const cmd of [
+    'echo pwn > sym_xwt_src/frozen.mjs',
+    'rm sym_xwt_src/frozen.mjs',
+    'rm -rf sym_xwt_src/',
+    'rm -rf .worktrees',
+    'mv .worktrees .worktrees_bak',
+    'rm -rf .',
+  ]) {
+    assert.equal(
+      checkShellCall({ command: cmd, root: primary, env: {} }).decision,
+      'deny',
+      `OpenCode XWT must deny: ${cmd}`,
+    );
+  }
+  assert.equal(
+    checkToolCall({ tool: 'write', args: { filePath: join(primary, 'sym_xwt_src', 'frozen.mjs') }, root: primary, env: {} }).decision,
+    'deny',
+  );
 });

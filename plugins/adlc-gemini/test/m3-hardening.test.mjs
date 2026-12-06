@@ -64,17 +64,60 @@ test('adlc-gemini compiled bundle blocks .gitattributes, rg --pre / git -c reado
   );
   assert.equal(denyRail.decision, 'deny');
 
-  // Unsafe readonly-masquerading commands (rg --pre, git -c, printf -v, ls $(...)) are NOT auto-allowed in headless/enforced mode
+  // Unsafe readonly-masquerading commands MUST hard-deny under real ADLC_HEADLESS=1
   for (const cmd of [
     'rg --pre sh pattern src/',
+    'rg -0f/etc/passwd foo',
+    'rg -.f/etc/passwd foo',
+    'rg -0f patterns.txt foo',
+    'rg -.f patterns.txt foo',
     'git -ccore.pager=sh status',
+    'git branch --edit-description',
+    'git --no-pager branch --edit-description',
+    'git branch --create-reflog',
+    'git branch --track',
+    'git branch --no-track',
+    'git branch -vD',
     'printf -v x hello',
     'ls $(./evil.sh)',
   ]) {
     const v = runShim(
       { tool_name: 'run_command', tool_input: { CommandLine: cmd }, cwd: repo },
-      { cwd: repo, env: { ...env, ADLC_GEMINI_HEADLESS: '1' } },
+      { cwd: repo, env: { ...env, ADLC_HEADLESS: '1' } },
     );
-    assert.notEqual(v.decision, 'pass', `unsafe cmd must not be auto-allowed: ${cmd}`);
+    assert.equal(v.decision, 'deny', `unsafe cmd must hard-deny under ADLC_HEADLESS=1: ${cmd}`);
+    assert.equal(v.allow_tool, false, `unsafe cmd must set allow_tool=false: ${cmd}`);
   }
+
+  // Positive read-only controls remain allowed
+  for (const safeCmd of ['rg -F pattern src/', 'git branch --show-current', 'cat .gitattributes']) {
+    const v = runShim(
+      { tool_name: 'run_command', tool_input: { CommandLine: safeCmd }, cwd: repo },
+      { cwd: repo, env: { ...env, ADLC_HEADLESS: '1' } },
+    );
+    assert.equal(v.decision, 'pass', `safe readonly cmd must pass: ${safeCmd}`);
+  }
+
+  // Quote/backslash-obfuscated .gitattributes mutations hard-deny in BOTH non-enforcing and enforcing modes (never force_ask)
+  for (const obfCmd of [
+    'echo "* -diff" > .git""attributes',
+    "echo '* -diff' > .git''attributes",
+    'echo "* -diff" > .git\\attributes',
+  ]) {
+    for (const testEnv of [{}, env]) {
+      const v = runShim(
+        { tool_name: 'run_command', tool_input: { CommandLine: obfCmd }, cwd: repo },
+        { cwd: repo, env: testEnv },
+      );
+      assert.equal(v.decision, 'deny', `obfuscated .gitattributes must hard-deny (${JSON.stringify(testEnv)}): ${obfCmd}`);
+      assert.equal(v.allow_tool, false);
+    }
+  }
+
+  // Uppercase FILE:// URI on write_to_file must deny frozen rail
+  const upperUriDeny = runShim(
+    { tool_name: 'write_to_file', tool_input: { uri: `FILE://${join(repo, 'src', 'auth.test.mjs')}` }, cwd: repo },
+    { cwd: repo, env },
+  );
+  assert.equal(upperUriDeny.decision, 'deny');
 });

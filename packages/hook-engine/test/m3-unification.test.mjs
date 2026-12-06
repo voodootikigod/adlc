@@ -20,10 +20,12 @@ import {
   evaluatePreTool,
   evaluateStop,
   filterVerifiedPassingEntries,
+  hasGitattributesShellAccess,
   hasManifestEvidence,
   isDirectEntry,
   isReadonlyCommand,
   resolveTrustedAdlcCommand,
+  spawnTrustedAdlc,
   decide,
 } from '../index.mjs';
 
@@ -341,4 +343,197 @@ test('entry.mjs isDirectEntry resolves symlinks/spaces and resolveTrustedAdlcCom
   assert.equal(resolveTrustedAdlcCommand({ env: { PATH: badBinDir } }), null);
   assert.equal(resolveTrustedAdlcCommand({ env: { PATH: '' } }), null);
   assert.equal(resolveTrustedAdlcCommand({ env: { ADLC_CLI_COMMAND: '/custom/adlc', PATH: '' } }), '/custom/adlc');
+});
+
+test('Iteration 2: verdict nested status/decision objects, strict null/empty objects, promptOnly fail prefixes, and gate-wide unscoped revocation', () => {
+  for (const failing of [
+    { data: { status: { ok: false } } },
+    { data: { decision: { pass: false } } },
+    { data: { state: { approved: false } } },
+    { data: { verdict: null } },
+    { data: { verdict: undefined } },
+    { data: { verdict: {} } },
+    { data: { decision: {} } },
+    { data: { verdict: { note: 'no-positive-signal' } } },
+    { data: { promptOnly: true, verdict: 'FAIL: critical defect found' } },
+    { data: { promptOnly: true, verdict: 'NO-SHIP — missing rail guard' } },
+    { data: { promptOnly: true, verdict: 'needs-attention: broken build' } },
+    { data: { promptOnly: true, verdict: 'REJECTED — insufficient tests' } },
+    { data: { promptOnly: true, verdict: 'Verdict: fail' } },
+  ]) {
+    assert.equal(classifyManifestEntryVerdict(failing), 'fail', `expected fail for ${JSON.stringify(failing)}`);
+  }
+
+  assert.equal(classifyManifestEntryVerdict({ data: { promptOnly: true, verdict: 'PASS: looks good.' } }), 'pass');
+  assert.equal(classifyManifestEntryVerdict({ data: { promptOnly: true, verdict: 'Reviewed spec, no issues found' } }), 'pass');
+  assert.equal(classifyManifestEntryVerdict({ data: { verdict: { pass: true } } }), 'pass');
+  assert.equal(classifyManifestEntryVerdict({ data: { status: {} } }), 'unapproved');
+
+  // Gate-wide unscoped revocation (no ticket, no revision) revokes ticket-scoped approval when ticketId is queried
+  const gateWide = filterVerifiedPassingEntries([
+    { gate: 'prosecute', ticket: 'T1', ts: '2026-07-01T00:00:01Z', data: { revision: 'rev-1', verdict: 'approve' } },
+    { gate: 'prosecute', ts: '2026-07-01T00:00:02Z', data: { verdict: 'revoked' } },
+  ], { gate: 'prosecute', ticketId: 'T1' });
+  assert.equal(gateWide.passingEntries.length, 0);
+  assert.equal(gateWide.revoked, true);
+  assert.equal(gateWide.failedEntries.length, 1);
+});
+
+test('Iteration 2: pretool unbound UI smuggling guard, zero-rail unbound repo, uppercase FILE:// URIs, and keyed spawnTrustedAdlc scrub', (t) => {
+  // Unbound repo with backlog rails: clean UI tool allows; smuggled UI tool denies
+  const backlogRepo = makeTmp(t, 'adlc-he-ui-smuggle-');
+  writeStore(backlogRepo, [{ id: 'T-BACKLOG', title: 'backlog', rails: ['src/frozen.mjs'] }]);
+  assert.equal(
+    evaluatePreTool({ toolName: 'update_steps', toolInput: {}, cwd: backlogRepo, env: {} }).decision,
+    'allow',
+  );
+  for (const smuggled of [
+    { file_path: 'src/frozen.mjs' },
+    { uri: `FILE://${join(backlogRepo, 'src', 'frozen.mjs')}` },
+    { workdir: backlogRepo },
+    { command: 'rm -rf src' },
+    { patch: '*** Update File: src/frozen.mjs\n' },
+  ]) {
+    assert.equal(
+      evaluatePreTool({ toolName: 'update_steps', toolInput: smuggled, cwd: backlogRepo, env: {} }).decision,
+      'deny',
+      `smuggled UI payload must deny: ${JSON.stringify(smuggled)}`,
+    );
+  }
+
+  // Freshly initialized unbound repo with 0 tickets/rails allows benign shell
+  const emptyRepo = makeTmp(t, 'adlc-he-empty-');
+  writeStore(emptyRepo, []);
+  assert.equal(
+    evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'node build.mjs' }, cwd: emptyRepo, env: {} }).decision,
+    'allow',
+  );
+
+  // Uppercase FILE:// URI denied on Edit
+  const activeRepo = makeTmp(t, 'adlc-he-upper-uri-');
+  writeStore(activeRepo, [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'] }], 'T1');
+  assert.equal(
+    evaluatePreTool({ toolName: 'Edit', toolInput: { uri: `FILE://${join(activeRepo, 'src', 'frozen.mjs')}` }, cwd: activeRepo, env: {} }).decision,
+    'deny',
+  );
+
+  // spawnTrustedAdlc keyed: true forwards ONLY ADLC_MANIFEST_KEY (never other 3 secrets)
+  let capturedEnv = null;
+  spawnTrustedAdlc(['gate-manifest', 'verify'], {
+    keyed: true,
+    env: {
+      PATH: '/usr/bin',
+      ADLC_MANIFEST_KEY: 'hmac-secret',
+      ADLC_MANIFEST_PRIVATE_KEY: 'ed25519-secret',
+      ADLC_ADMIN_KEY: 'admin-secret',
+      ADLC_SIGNING_KEY: 'signing-secret',
+    },
+    spawnImpl: (_bin, _args, opts) => {
+      capturedEnv = opts.env;
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(capturedEnv.ADLC_MANIFEST_KEY, 'hmac-secret');
+  assert.equal(capturedEnv.ADLC_MANIFEST_PRIVATE_KEY, undefined);
+  assert.equal(capturedEnv.ADLC_ADMIN_KEY, undefined);
+  assert.equal(capturedEnv.ADLC_SIGNING_KEY, undefined);
+});
+
+test('Iteration 2: command-flags bundled short flags, git branch allowlist, and deobfuscated .gitattributes', (t) => {
+  const repo = makeTmp(t, 'adlc-he-flags2-');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  for (const cmd of [
+    'rg -0f/etc/passwd foo',
+    'rg -.f/etc/passwd foo',
+    'rg -0f patterns.txt foo',
+    'rg -.f patterns.txt foo',
+    'git branch --edit-description',
+    'git --no-pager branch --edit-description',
+    'git branch --create-reflog',
+    'git branch --track',
+    'git branch --no-track',
+    'git branch -vD',
+  ]) {
+    assert.equal(isReadonlyCommand(cmd, { root: repo, cwd: repo, env: {} }), false, `must reject: ${cmd}`);
+  }
+  assert.equal(isReadonlyCommand('rg -F pattern src/', { root: repo, cwd: repo, env: {} }), true);
+  assert.equal(isReadonlyCommand('git branch --show-current', { root: repo, cwd: repo, env: {} }), true);
+  assert.equal(hasGitattributesShellAccess('echo "* -diff" > .git""attributes'), true);
+  assert.equal(hasGitattributesShellAccess("echo '* -diff' > .git''attributes"), true);
+  assert.equal(hasGitattributesShellAccess('echo "* -diff" > .git\\attributes'), true);
+});
+
+test('Iteration 2: unified XWT symlink-dir, parent-worktree deletion, and nested selfRoot exemption', (t) => {
+  const primary = makeTmp(t, 'adlc-he-xwt2-');
+  initGitRepo(primary);
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'wt-xwt2', wtDir], { cwd: primary, encoding: 'utf8' }).status, 0);
+
+  mkdirSync(join(wtDir, 'src'), { recursive: true });
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(wtDir, 'src', 'ok.mjs'), 'export const ok = 1;\n');
+  writeStore(wtDir, [{ id: 'WT1', title: 'wt', rails: ['src/frozen.mjs'] }], 'WT1');
+
+  mkdirSync(join(primary, 'src', 'ok_dir'), { recursive: true });
+  symlinkSync(join(wtDir, 'src'), join(primary, 'sym_xwt_src'));
+  symlinkSync(join(primary, '.worktrees'), join(primary, 'sym_wts'));
+
+  // Parent-worktree deletion/move -> DENY
+  for (const cmd of [
+    'rm -rf .worktrees',
+    'mv .worktrees .worktrees_bak',
+    'rm -rf .',
+    'rm -rf sym_wts/',
+  ]) {
+    assert.equal(
+      evaluatePreTool({ toolName: 'Bash', toolInput: { command: cmd }, cwd: primary, env: {} }).decision,
+      'deny',
+      `XWT parent-worktree mutation must deny: ${cmd}`,
+    );
+  }
+  assert.equal(
+    evaluatePreTool({ toolName: 'delete_file', toolInput: { file_path: '.worktrees' }, cwd: primary, env: {} }).decision,
+    'deny',
+  );
+  assert.equal(
+    evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'rm -rf src/ok_dir' }, cwd: primary, env: {} }).decision,
+    'allow',
+  );
+
+  // Symlink-dir XWT attacks (including kernel-order symlink + `..`) -> DENY
+  for (const cmd of [
+    'echo pwn > sym_xwt_src/frozen.mjs',
+    'rm sym_xwt_src/frozen.mjs',
+    'rm -rf sym_xwt_src/',
+    'echo pwn > sym_xwt_src/../.adlc/admin.pub',
+  ]) {
+    assert.equal(
+      evaluatePreTool({ toolName: 'Bash', toolInput: { command: cmd }, cwd: primary, env: {} }).decision,
+      'deny',
+      `XWT symlink-dir attack must deny: ${cmd}`,
+    );
+  }
+  assert.equal(
+    evaluatePreTool({ toolName: 'Write', toolInput: { file_path: 'sym_xwt_src/frozen.mjs' }, cwd: primary, env: {} }).decision,
+    'deny',
+  );
+
+  // Nested-worktree selfRoot exemption: primary has **/*.mjs rail, running inside W allows W/src/ok.mjs, denies P/src/frozen.mjs and `rm -rf ..`
+  writeStore(primary, [{ id: 'P1', title: 'primary', rails: ['**/*.mjs'] }], 'P1');
+  mkdirSync(join(primary, 'src'), { recursive: true });
+  writeFileSync(join(primary, 'src', 'frozen.mjs'), 'export const p = 1;\n');
+  assert.equal(
+    evaluatePreTool({ toolName: 'Write', toolInput: { file_path: join(wtDir, 'src', 'ok.mjs') }, cwd: wtDir, env: {} }).decision,
+    'allow',
+    'editing benign file inside nested worktree W must NOT be blocked by outer primary **/*.mjs rail',
+  );
+  assert.equal(
+    evaluatePreTool({ toolName: 'Write', toolInput: { file_path: join(primary, 'src', 'frozen.mjs') }, cwd: wtDir, env: {} }).decision,
+    'deny',
+  );
+  assert.equal(
+    evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'rm -rf ..' }, cwd: wtDir, env: {} }).decision,
+    'deny',
+  );
 });

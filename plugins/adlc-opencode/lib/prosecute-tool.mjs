@@ -110,7 +110,7 @@ export function captureDiff({ base = 'main', cwd = process.cwd(), env = process.
   }
 }
 
-export function buildProsecuteTool({ root = process.cwd(), env = process.env, pkgRoot, session, agent, diffImpl, sessionLookupTimeoutMs = SESSION_LOOKUP_TIMEOUT_MS } = {}) {
+export function buildProsecuteTool({ root = process.cwd(), env, pkgRoot, session, agent, diffImpl, sessionLookupTimeoutMs = SESSION_LOOKUP_TIMEOUT_MS } = {}) {
   return {
     name: 'adlc_prosecute',
     description:
@@ -158,7 +158,8 @@ export function buildProsecuteTool({ root = process.cwd(), env = process.env, pk
           metadata: { error: 'no-session-api', deterministic: false },
         });
       }
-      const captured = (diffImpl ?? captureDiff)({ base, cwd: root });
+      const diffOpts = env !== undefined ? { base, cwd: root, env } : { base, cwd: root };
+      const captured = (diffImpl ?? captureDiff)(diffOpts);
       // Normalize: diffImpl (tests) may return a bare string; captureDiff returns {diff,error}.
       const { diff, error } = typeof captured === 'string' ? { diff: captured, error: null } : captured;
       if (error) {

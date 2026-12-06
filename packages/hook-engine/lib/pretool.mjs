@@ -7,13 +7,11 @@
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  canonicalizePath,
   collectPatchPaths,
   extractToolWorkdir,
   findInnermostCheckoutRoot,
   hasConflictingToolWorkdirs,
   isAncestorDirOfRail,
-  isPathInside,
   preferInnermostCheckout,
   resolveRailPath,
 } from '@adlc/core';
@@ -22,9 +20,11 @@ import {
   resolveActiveTicketId as resolveCanonicalActiveTicketId,
 } from '@adlc/tickets';
 import {
+  checkLinkedWorktreeTarget,
   findCrossWorktreeActiveRoots,
   matchRailPath,
   mergeTrustRootRails,
+  resolveTargetPathCandidates,
 } from './rail-policy.mjs';
 import {
   evaluateShellCommandPolicy,
@@ -89,11 +89,12 @@ function denyVerdict(reason, root, matchedRail = null, resolvedPath = null) {
 
 export function decodeFileUriOrPath(raw) {
   const trimmed = String(raw ?? '').trim();
-  if (!trimmed.startsWith('file://')) return trimmed;
+  if (!/^file:\/\//i.test(trimmed)) return trimmed;
+  const normalized = `file://${trimmed.slice(7)}`;
   try {
-    return fileURLToPath(trimmed);
+    return fileURLToPath(normalized);
   } catch {
-    const stripped = trimmed.replace(/^file:\/\/(?:localhost)?/i, '');
+    const stripped = normalized.replace(/^file:\/\/(?:localhost)?/i, '');
     try {
       return decodeURIComponent(stripped);
     } catch {
@@ -123,22 +124,23 @@ export function railHit(filePath, root, rails = [], opts = {}) {
     return { hit: false, rail: null, resolvedPath: raw, ancestorDir: false };
   }
   const decoded = decodeFileUriOrPath(raw);
-  const absCandidate = isAbsolute(decoded) ? decoded : resolve(baseDir, decoded);
-  const rel = resolveRailPath(absCandidate, root);
-  if (isOutsideRoot(rel)) {
-    return { hit: false, rail: null, resolvedPath: rel, ancestorDir: false };
-  }
-
-  for (const rail of rails) {
-    if (typeof rail !== 'string' || !rail.trim()) continue;
-    if (matchRailPath(rail, rel, { checkAncestorDir: false })) {
-      return { hit: true, rail, resolvedPath: rel, ancestorDir: false };
+  const { candidates } = resolveTargetPathCandidates(decoded, baseDir);
+  let lastRel = decoded;
+  for (const cand of candidates) {
+    const rel = resolveRailPath(cand, root);
+    lastRel = rel;
+    if (isOutsideRoot(rel)) continue;
+    for (const rail of rails) {
+      if (typeof rail !== 'string' || !rail.trim()) continue;
+      if (matchRailPath(rail, rel, { checkAncestorDir: false })) {
+        return { hit: true, rail, resolvedPath: rel, ancestorDir: false };
+      }
+      if (checkAncestorDir && isAncestorDirOfRail(rel, rail)) {
+        return { hit: true, rail, resolvedPath: rel, ancestorDir: true };
+      }
     }
-    if (checkAncestorDir && isAncestorDirOfRail(rel, rail)) {
-      return { hit: true, rail, resolvedPath: rel, ancestorDir: true };
-    }
   }
-  return { hit: false, rail: null, resolvedPath: rel, ancestorDir: false };
+  return { hit: false, rail: null, resolvedPath: lastRel, ancestorDir: false };
 }
 
 /**
@@ -182,7 +184,7 @@ export function extractFilePathsFromInput(toolInput) {
     const raw = toolInput[uriKey];
     if (typeof raw === 'string' && raw.trim()) {
       const trimmed = raw.trim();
-      if (trimmed.startsWith('file://') || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+      if (/^file:\/\//i.test(trimmed) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
         out.push(decodeFileUriOrPath(trimmed));
       }
     }
@@ -198,29 +200,31 @@ export function extractFilePathsFromInput(toolInput) {
   return out;
 }
 
+const UI_DISQUALIFYING_KEY_RE = /^(command|commandline|command_line|cmd|exec|shell|terminal|script|code|eval|program|patch|diff|edits|changes|operations)$/i;
+
+function hasDisqualifyingUiField(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 4) return false;
+  if (Array.isArray(obj)) return obj.some((el) => hasDisqualifyingUiField(el, depth + 1));
+  for (const [k, v] of Object.entries(obj)) {
+    if (UI_DISQUALIFYING_KEY_RE.test(k) && ((typeof v === 'string' && v.trim().length > 0) || (Array.isArray(v) && v.length > 0))) {
+      return true;
+    }
+    if (v && typeof v === 'object' && hasDisqualifyingUiField(v, depth + 1)) return true;
+  }
+  return false;
+}
+
 function checkTargetPathAcrossWorktrees(p, { checkRoot, effectiveRails, linkedActiveRoots, checkAncestorDir, baseDir }) {
   const decoded = decodeFileUriOrPath(p);
-  const abs = isAbsolute(decoded) ? decoded : resolve(baseDir, decoded);
-  const canon = canonicalizePath(abs);
-
-  for (const wt of linkedActiveRoots) {
-    if (!wt?.root) continue;
-    if (isPathInside(abs, wt.root) || isPathInside(canon, wt.root)) {
-      if (!wt.loaded?.ok) {
-        return {
-          hit: true,
-          rail: null,
-          resolvedPath: decoded,
-          ancestorDir: false,
-          error: `linked worktree "${wt.root}" trust-state error (failing closed): ${wt.loaded?.error ?? 'unreadable'}`,
-        };
-      }
-      const wtRails = mergeTrustRootRails(wt.loaded.rails ?? []);
-      const wtHit = railHit(decoded, wt.root, wtRails, { checkAncestorDir, baseDir });
-      if (wtHit.hit) {
-        return { ...wtHit, linkedWorktree: true };
-      }
-    }
+  const wtHit = checkLinkedWorktreeTarget(decoded, {
+    baseDir,
+    currentRoot: checkRoot,
+    checkAncestorDir,
+    linkedActiveRoots,
+    railHitFn: railHit,
+  });
+  if (wtHit.hit) {
+    return { ...wtHit, linkedWorktree: true };
   }
 
   if (effectiveRails.length > 0 && checkRoot) {
@@ -262,7 +266,9 @@ export function evaluatePreTool({
       if (READ_ONLY_TOOL_NAMES.has(normalizedTool)) return allowVerdict(root);
       return denyVerdict(`ADLC trust-state error (failing closed): ${loaded.error}`, root);
     }
-    effectiveRails = mergeTrustRootRails(loaded.rails);
+    effectiveRails = (loaded.rails.length > 0 || loaded.boundTicket)
+      ? mergeTrustRootRails(loaded.rails)
+      : [];
     isBoundTicket = boundTicket !== undefined ? boundTicket : loaded.boundTicket;
   } else {
     effectiveRails = [];
@@ -272,7 +278,13 @@ export function evaluatePreTool({
   if ((effectiveRails.length === 0 && linkedActiveRoots.length === 0) || READ_ONLY_TOOL_NAMES.has(normalizedTool)) {
     return allowVerdict(root);
   }
-  if (NON_FS_UI_TOOL_NAMES.has(normalizedTool) && isBoundTicket === false) {
+  if (
+    NON_FS_UI_TOOL_NAMES.has(normalizedTool) &&
+    isBoundTicket === false &&
+    extractFilePathsFromInput(toolInput).length === 0 &&
+    !extractToolWorkdir(toolInput) &&
+    !hasDisqualifyingUiField(toolInput)
+  ) {
     return allowVerdict(root);
   }
   if (toolInput?.__unparseable === true) {
@@ -332,7 +344,11 @@ export function evaluatePreTool({
       });
       if (hit.hit) {
         if (hit.error) return denyVerdict(hit.error, root, null, hit.resolvedPath);
-        const kind = hit.ancestorDir ? 'ancestor directory of frozen rail' : 'frozen rail';
+        const kind = hit.worktreeAncestor
+          ? 'ancestor directory of linked worktree with active frozen rails'
+          : hit.ancestorDir
+            ? 'ancestor directory of frozen rail'
+            : 'frozen rail';
         const suffix = hit.linkedWorktree ? ' in linked worktree' : '';
         return denyVerdict(`${toolName} targets ${kind} "${hit.rail}"${suffix} via "${hit.resolvedPath}"`, root, hit.rail, hit.resolvedPath);
       }

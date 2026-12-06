@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runHerdr, runHerdrJson, paneInfoArgs } from '../lib/herdr.mjs';
-import { resolveRepoRoot, resolveOnPath } from '../lib/repo-root.mjs';
+import { resolveRepoRoot } from '../lib/repo-root.mjs';
 import { isDirectEntry, readActiveTicket, resolveTrustedBinary, scrubHookSecrets } from '../lib/adlc-state.mjs';
 import { parseContext, resolveTarget, planAction, gateNotification, notifyArgs } from '../lib/actions.mjs';
 
@@ -68,12 +68,24 @@ async function main() {
     return;
   }
   if (plan.kind === 'spawn-pane') {
-    if (plan.requiresBin && !resolveOnPath(plan.requiresBin, process.env.PATH ?? '')) {
-      await notify('ADLC', `cannot run ${actionId}: ${plan.requiresBin} not on PATH (${plan.echo})`);
-      return;
+    let herdrArgs = plan.herdrArgs;
+    if (plan.requiresBin) {
+      const resolved = resolveTrustedBinary(plan.requiresBin, process.env.PATH);
+      if (!resolved) {
+        await notify('ADLC', `cannot run ${actionId}: ${plan.requiresBin} not on PATH (${plan.echo})`);
+        return;
+      }
+      const sepIdx = herdrArgs.indexOf('--');
+      if (sepIdx !== -1 && herdrArgs[sepIdx + 1] === plan.requiresBin) {
+        herdrArgs = [
+          ...herdrArgs.slice(0, sepIdx + 1),
+          resolved,
+          ...herdrArgs.slice(sepIdx + 2),
+        ];
+      }
     }
     await notify('ADLC', `starting ${actionId} — ${plan.echo}`, 'done'); // echo before acting
-    await runHerdr(plan.herdrArgs, { timeoutMs: 15_000 });
+    await runHerdr(herdrArgs, { timeoutMs: 15_000 });
     return;
   }
   await notify('ADLC', 'internal error: unhandled action plan');

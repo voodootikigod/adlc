@@ -14,11 +14,38 @@ export const PASSING_VERDICT_VALUES = Object.freeze(new Set([
   'complete', 'completed',
 ]));
 
-const STRICT_VERDICT_KEYS = ['verdict', 'decision'];
+const STRICT_VERDICT_KEYS = ['verdict', 'decision', 'gateDecision', 'reviewVerdict'];
 const STATUS_KEYS = ['status', 'outcome', 'state'];
+const NESTED_OBJECT_KEYS = [
+  'result', 'review', 'outcome', 'verdict', 'status',
+  'decision', 'state', 'gateDecision', 'reviewVerdict',
+];
+const PROMPT_ONLY_FAIL_PREFIX_RE = /^(?:(?:final\s+)?(?:verdict|decision|status|outcome)\s*[:=-]\s*)?(?:fail(?:ed|ing)?|needs[-_\s]+attention|no[-_\s]+ship|not[-_\s]+approved|do[-_\s]+not[-_\s]+ship|cannot[-_\s]+ship|reject(?:ed)?|revok(?:ed|e)|block(?:ed)?|den(?:y|ied)|error(?:ed)?|incomplete|abort(?:ed)?|cancel(?:led|ed)?|pending|unverified|unknown)(?:$|[\s:;,.!?(\[\-\u2013\u2014])/i;
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function collectNestedObjects(entry, maxDepth = 3) {
+  const objects = [];
+  const seen = new Set();
+  const queue = [{ obj: entry, depth: 0 }];
+  if (isRecord(entry.data)) {
+    queue.push({ obj: entry.data, depth: 0 });
+  }
+  while (queue.length > 0) {
+    const { obj, depth } = queue.shift();
+    if (!isRecord(obj) || seen.has(obj)) continue;
+    seen.add(obj);
+    objects.push(obj);
+    if (depth >= maxDepth) continue;
+    for (const key of NESTED_OBJECT_KEYS) {
+      if (isRecord(obj[key]) && !seen.has(obj[key])) {
+        queue.push({ obj: obj[key], depth: depth + 1 });
+      }
+    }
+  }
+  return objects;
 }
 
 /**
@@ -42,18 +69,12 @@ export function classifyManifestEntryVerdict(entry) {
     if (PASSING_VERDICT_VALUES.has(norm)) return 'pass';
   }
 
-  const objects = [entry];
-  if (isRecord(entry.data)) {
-    objects.push(entry.data);
-    for (const nestedKey of ['result', 'review', 'outcome', 'verdict']) {
-      if (isRecord(entry.data[nestedKey])) objects.push(entry.data[nestedKey]);
-    }
-  }
-  if (isRecord(entry.result)) objects.push(entry.result);
-
+  const objects = collectNestedObjects(entry, 3);
   const isPromptOnly = isRecord(entry.data) && entry.data.promptOnly === true;
   let hasPositive = false;
   let hasUnknownStatus = false;
+  let sawStrictObjectKey = false;
+  let sawStatusObjectKey = false;
 
   for (const obj of objects) {
     if (
@@ -67,7 +88,12 @@ export function classifyManifestEntryVerdict(entry) {
     for (const key of STRICT_VERDICT_KEYS) {
       if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
       const val = obj[key];
-      if (val === undefined || val === null || isRecord(val)) continue;
+      if (val === undefined || val === null) return 'fail';
+      if (isRecord(val)) {
+        if (Object.keys(val).length === 0) return 'fail';
+        sawStrictObjectKey = true;
+        continue;
+      }
       if (typeof val !== 'string') return 'fail';
       const norm = val.trim().toLowerCase();
       if (!norm || FAILING_VERDICT_VALUES.has(norm)) return 'fail';
@@ -77,6 +103,7 @@ export function classifyManifestEntryVerdict(entry) {
         // recordPromptOnlyVerdict records free-form operator prose under
         // `data.verdict` with `data.promptOnly === true` (e.g. premortem /
         // parallax `--record-verdict`). Non-empty non-failing prose is accepted.
+        if (PROMPT_ONLY_FAIL_PREFIX_RE.test(norm)) return 'fail';
         hasPositive = true;
       } else {
         return 'fail';
@@ -86,7 +113,18 @@ export function classifyManifestEntryVerdict(entry) {
     for (const key of STATUS_KEYS) {
       if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
       const val = obj[key];
-      if (val === undefined || val === null || isRecord(val)) continue;
+      if (val === undefined || val === null) {
+        hasUnknownStatus = true;
+        continue;
+      }
+      if (isRecord(val)) {
+        if (Object.keys(val).length === 0) {
+          hasUnknownStatus = true;
+        } else {
+          sawStatusObjectKey = true;
+        }
+        continue;
+      }
       if (typeof val !== 'string') return 'fail';
       const norm = val.trim().toLowerCase();
       if (!norm || FAILING_VERDICT_VALUES.has(norm)) return 'fail';
@@ -105,7 +143,8 @@ export function classifyManifestEntryVerdict(entry) {
     }
   }
 
-  if (hasUnknownStatus && !hasPositive) return 'unapproved';
+  if (sawStrictObjectKey && !hasPositive) return 'fail';
+  if ((hasUnknownStatus || sawStatusObjectKey) && !hasPositive) return 'unapproved';
   return hasPositive ? 'pass' : 'implicit-pass';
 }
 
@@ -124,6 +163,16 @@ function parseTsMs(ts) {
   return Number.isFinite(ms) ? ms : null;
 }
 
+function recordMaxTs(map, key, ts) {
+  const revTs = parseTsMs(ts);
+  const prevTs = map.get(key);
+  if (revTs === null || prevTs === Infinity) {
+    map.set(key, Infinity);
+  } else if (prevTs === undefined || revTs > prevTs) {
+    map.set(key, revTs);
+  }
+}
+
 /**
  * Filter verified, non-telemetry manifest entries to passing evidence while
  * enforcing order-independent terminal revocation across the manifest forest.
@@ -131,7 +180,8 @@ function parseTsMs(ts) {
  * - Exact-revision revocations (`rev !== ''`) terminally revoke that exact
  *   `(gate, ticket, rev)` regardless of segment order or timestamp.
  * - Unscoped revocations (`rev === ''`) terminally revoke unscoped approvals
- *   for `(gate, ticket)` and any revision-scoped approval not strictly newer.
+ *   for `(gate, ticket)` (and gate-wide when `entry.ticket` is omitted) and
+ *   any revision-scoped approval not strictly newer.
  *
  * @param {object[]} entries
  * @param {{ gate?: string | null, ticketId?: string | null, revision?: string | null, ticketHash?: string | null }} [query]
@@ -145,6 +195,7 @@ export function filterVerifiedPassingEntries(
   const revokedRevisions = new Set();
   const revokedGateRevisions = new Set();
   const revokedUnscoped = new Map();
+  const revokedGateUnscoped = new Map();
   const failedEntries = [];
 
   for (const entry of list) {
@@ -159,21 +210,17 @@ export function filterVerifiedPassingEntries(
     if (kind !== 'fail') continue;
 
     const eRev = entryRevision(entry);
-    const scopeKey = `${entry.gate ?? ''}\u0000${entry.ticket ?? ''}`;
+    const gateKey = entry.gate ?? '';
+    const scopeKey = `${gateKey}\u0000${entry.ticket ?? ''}`;
     if (eRev !== '') {
       revokedRevisions.add(`${scopeKey}\u0000${eRev}`);
-      if (!entry.ticket) revokedGateRevisions.add(`${entry.gate ?? ''}\u0000${eRev}`);
-    } else if (!ticketId || entry.ticket === ticketId) {
-      const revTs = parseTsMs(entry.ts);
-      const prevTs = revokedUnscoped.get(scopeKey);
-      if (revTs === null || prevTs === Infinity) {
-        revokedUnscoped.set(scopeKey, Infinity);
-      } else if (prevTs === undefined || revTs > prevTs) {
-        revokedUnscoped.set(scopeKey, revTs);
-      }
+      if (!entry.ticket) revokedGateRevisions.add(`${gateKey}\u0000${eRev}`);
+    } else {
+      if (!entry.ticket) recordMaxTs(revokedGateUnscoped, gateKey, entry.ts);
+      if (!ticketId || entry.ticket === ticketId) recordMaxTs(revokedUnscoped, scopeKey, entry.ts);
     }
 
-    const matchesQueryTicket = !ticketId || entry.ticket === ticketId;
+    const matchesQueryTicket = !ticketId || !entry.ticket || entry.ticket === ticketId;
     const matchesQueryRev = !revision || eRev === '' || eRev === revision;
     if (matchesQueryTicket && matchesQueryRev) {
       failedEntries.push(entry);
@@ -198,13 +245,19 @@ export function filterVerifiedPassingEntries(
     }
     if (kind !== 'pass' && kind !== 'implicit-pass') continue;
 
-    const scopeKey = `${entry.gate ?? ''}\u0000${entry.ticket ?? ''}`;
-    if (eRev !== '' && (revokedRevisions.has(`${scopeKey}\u0000${eRev}`) || revokedGateRevisions.has(`${entry.gate ?? ''}\u0000${eRev}`))) {
+    const gateKey = entry.gate ?? '';
+    const scopeKey = `${gateKey}\u0000${entry.ticket ?? ''}`;
+    if (eRev !== '' && (revokedRevisions.has(`${scopeKey}\u0000${eRev}`) || revokedGateRevisions.has(`${gateKey}\u0000${eRev}`))) {
       revoked = true;
       continue;
     }
-    if (revokedUnscoped.has(scopeKey)) {
-      const maxRevTs = revokedUnscoped.get(scopeKey);
+    const scopeRevTs = revokedUnscoped.get(scopeKey);
+    const gateRevTs = revokedGateUnscoped.get(gateKey);
+    const maxRevTs =
+      scopeRevTs !== undefined && gateRevTs !== undefined
+        ? Math.max(scopeRevTs, gateRevTs)
+        : (scopeRevTs ?? gateRevTs);
+    if (maxRevTs !== undefined) {
       if (eRev === '') {
         revoked = true;
         continue;

@@ -32,9 +32,12 @@ import {
 } from '@adlc/tickets';
 import {
   CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
   envForLinkedWorktree,
+  isDirectoryDeletionCommand,
   isUnsafeShellClassification,
+  resolveTargetPathCandidates,
 } from '@adlc/hook-engine';
 
 // Re-exported for API stability: sibling adapters and tests may import the
@@ -829,7 +832,7 @@ export function envForSecondaryCheckout(checkoutRoot, primaryRoot, env, baseCwd 
   return next;
 }
 
-export function resolveOwningCheckoutRoot(absTarget, primaryRoot, env) {
+function resolveOwningCheckoutForPath(absTarget, primaryRoot, env) {
   const storeOverride = env?.ADLC_TICKET_STORE ?? env?.ADLC_TICKETS ?? null;
   if (isPathInside(absTarget, primaryRoot)) {
     const innerOverride =
@@ -858,6 +861,38 @@ export function resolveOwningCheckoutRoot(absTarget, primaryRoot, env) {
     requireStore: true,
     preserveSpelling: true,
   });
+}
+
+export function resolveOwningCheckoutRoot(absTarget, primaryRoot, env) {
+  const lexical = resolveOwningCheckoutForPath(absTarget, primaryRoot, env);
+  const canonPrimary = canonicalizeWorkspacePath(resolve(primaryRoot));
+  if (lexical && canonicalizeWorkspacePath(resolve(lexical)) !== canonPrimary) {
+    return lexical;
+  }
+  const resolvedTarget = resolve(absTarget);
+  const canonTarget = canonicalizeWorkspacePath(resolvedTarget);
+  if (canonTarget && canonTarget !== resolvedTarget) {
+    const canonical = resolveOwningCheckoutForPath(canonTarget, primaryRoot, env);
+    if (canonical && canonicalizeWorkspacePath(resolve(canonical)) !== canonPrimary) {
+      return canonical;
+    }
+  }
+  return lexical;
+}
+
+function collectLinkedActiveWorktrees(root, env) {
+  if (env?.ADLC_P4_ENFORCEMENT === '0') return [];
+  const wtEnv = envForLinkedWorktree(env);
+  const out = [];
+  for (const wt of discoverLinkedWorktrees(root)) {
+    const st = resolveRailsInForce(wt, wtEnv);
+    if (st.conflict) {
+      out.push({ root: wt, error: st.reason, ticketId: st.ticketId ?? null, rails: [] });
+    } else if (st.active) {
+      out.push({ root: wt, error: null, ticketId: st.ticketId ?? null, rails: st.rails ?? [] });
+    }
+  }
+  return out;
 }
 
 export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, env = process.env }) {
@@ -1129,8 +1164,8 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
       ...explicitWorkdirs.map((wd) => resolve(baseCwd, wd)),
       ...targets.flatMap((t) =>
         explicitWorkdirs.length > 0
-          ? explicitWorkdirs.map((wd) => resolve(resolve(baseCwd, wd), t))
-          : [isAbsolute(t) ? resolve(t) : resolve(effectiveCwd, t)]
+          ? explicitWorkdirs.flatMap((wd) => resolveTargetPathCandidates(t, resolve(baseCwd, wd)).candidates)
+          : resolveTargetPathCandidates(t, effectiveCwd).candidates
       ),
     ];
     for (const abs of probeAbs) {
@@ -1146,6 +1181,30 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
   }
   const activeSecondary = [...secondaryStates.values()].filter((s) => s.force.active && !s.force.conflict);
   const conflictedSecondary = [...secondaryStates.values()].filter((s) => s.force.conflict);
+  const singleFile = MUTATING_TOOLS.includes(name);
+  const linkedActiveWorktrees =
+    !singleFile && targets.length > 0 && env?.ADLC_P4_ENFORCEMENT !== '0'
+      ? collectLinkedActiveWorktrees(root, env)
+      : [];
+
+  if (!singleFile && linkedActiveWorktrees.length > 0) {
+    for (const target of targets) {
+      const wtHit = checkLinkedWorktreeTarget(target, {
+        baseDir: effectiveCwd,
+        currentRoot: root,
+        checkAncestorDir: true,
+        linkedActiveRoots: linkedActiveWorktrees,
+      });
+      if (wtHit.hit) {
+        return {
+          decision: 'deny',
+          reason: wtHit.error ?? (wtHit.worktreeAncestor
+            ? `ancestor directory of linked worktree with frozen rails (active ticket ${wtHit.ticketId})`
+            : `frozen rail "${wtHit.rail}" (active ticket ${wtHit.ticketId})`),
+        };
+      }
+    }
+  }
 
   if (!force.active && activeSecondary.length === 0 && conflictedSecondary.length === 0) {
     if (NON_FS_UI_TOOLS.has(name) && targets.length === 0) {
@@ -1174,19 +1233,22 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
   // Known structured mutators write a single concrete file — ancestor-directory
   // detection would over-block (e.g. `write src/index.mjs` under an interior-**
   // rail). Unknown tools stay fail-closed with ancestor detection on.
-  const singleFile = MUTATING_TOOLS.includes(name);
   for (const target of targets) {
     const absTarget = isAbsolute(target) ? resolve(target) : resolve(effectiveCwd, target);
-    const owning = resolveOwningCheckoutRoot(absTarget, root, env);
-    const canonOwning = owning ? canonicalizeWorkspacePath(resolve(owning)) : null;
-    const secondary = canonOwning ? secondaryStates.get(canonOwning) : null;
-    if (secondary?.force.active) {
-      const secondaryHit = railHit(absTarget, secondary.force.rails, secondary.root, { ancestors: !singleFile });
-      if (secondaryHit) {
-        return { decision: 'deny', reason: `frozen rail "${secondaryHit}" (active ticket ${secondary.force.ticketId})` };
+    let handledSecondary = false;
+    for (const cand of resolveTargetPathCandidates(target, effectiveCwd).candidates) {
+      const owning = resolveOwningCheckoutRoot(cand, root, env);
+      const canonOwning = owning ? canonicalizeWorkspacePath(resolve(owning)) : null;
+      const secondary = canonOwning ? secondaryStates.get(canonOwning) : null;
+      if (secondary?.force.active) {
+        const secondaryHit = railHit(cand, secondary.force.rails, secondary.root, { ancestors: !singleFile });
+        if (secondaryHit) {
+          return { decision: 'deny', reason: `frozen rail "${secondaryHit}" (active ticket ${secondary.force.ticketId})` };
+        }
+        handledSecondary = true;
       }
-      continue;
     }
+    if (handledSecondary) continue;
     if (force.active) {
       if (!isPathInside(absTarget, root)) {
         return {
@@ -1232,14 +1294,18 @@ export function checkShellCall({ command, workdir, workdirs, root = process.cwd(
       ? [workdir]
       : [];
 
-  let anySecondaryActive = false;
-  if (!force.active && env?.ADLC_P4_ENFORCEMENT !== '0') {
+  const linkedActiveWorktrees = collectLinkedActiveWorktrees(root, env);
+  const conflictedLinked = linkedActiveWorktrees.find((wt) => wt.error);
+  if (conflictedLinked) return { decision: 'deny', reason: conflictedLinked.error };
+
+  let anySecondaryActive = linkedActiveWorktrees.length > 0;
+  if (!force.active && !anySecondaryActive && env?.ADLC_P4_ENFORCEMENT !== '0') {
     const shellProbes = [
       ...candidateDirs.map((w) => resolve(root, w)),
       ...c.paths.flatMap((p) =>
         candidateDirs.length > 0
-          ? candidateDirs.map((w) => resolve(resolve(root, w), p))
-          : [isAbsolute(p) ? resolve(p) : resolve(root, p)]
+          ? candidateDirs.flatMap((w) => resolveTargetPathCandidates(p, resolve(root, w)).candidates)
+          : resolveTargetPathCandidates(p, root).candidates
       ),
     ];
     for (const abs of shellProbes) {
@@ -1248,17 +1314,6 @@ export function checkShellCall({ command, workdir, workdirs, root = process.cwd(
       const st = resolveRailsInForce(owning, envForSecondaryCheckout(owning, root, env));
       if (st.conflict) return { decision: 'deny', reason: st.reason };
       if (st.active) anySecondaryActive = true;
-    }
-    if (!anySecondaryActive) {
-      const wtEnv = envForLinkedWorktree(env);
-      for (const wt of discoverLinkedWorktrees(root)) {
-        const st = resolveRailsInForce(wt, wtEnv);
-        if (st.conflict) return { decision: 'deny', reason: st.reason };
-        if (st.active) {
-          anySecondaryActive = true;
-          break;
-        }
-      }
     }
   }
   if (!force.active && !anySecondaryActive) return { decision: 'allow', reason: force.reason };
@@ -1296,23 +1351,48 @@ export function checkShellCall({ command, workdir, workdirs, root = process.cwd(
   if (c.paths.length === 0) {
     return { decision: 'deny', reason: 'mutating shell command carries no literal target paths — failing closed while rails are in force' };
   }
+  const checkAncestorDir =
+    isDirectoryDeletionCommand(command) ||
+    /(?:^|[\s;&|()])(?:(?:command|env|sudo|busybox)\s+)*(?:[A-Za-z0-9_./-]+\/)?(?:chmod|chown)\b/.test(
+      String(command ?? ''),
+    );
   for (const target of c.paths) {
     const absTarget = isAbsolute(target) ? resolve(target) : resolve(root, target);
     if (absTarget !== '/dev/null') {
-      const owning = resolveOwningCheckoutRoot(absTarget, root, env);
-      if (owning && canonicalizeWorkspacePath(resolve(owning)) !== canonicalRoot) {
-        const secondaryForce = resolveRailsInForce(owning, envForSecondaryCheckout(owning, root, env));
-        if (secondaryForce.conflict) return { decision: 'deny', reason: secondaryForce.reason };
-        if (secondaryForce.active) {
-          const secondaryHit = railHit(absTarget, secondaryForce.rails, owning);
-          if (secondaryHit) {
-            return { decision: 'deny', reason: `shell mutation targets frozen rail "${secondaryHit}" (active ticket ${secondaryForce.ticketId})` };
-          }
-          if (isPathInside(owning, root) || !force.active) {
-            continue;
+      if (linkedActiveWorktrees.length > 0) {
+        const wtHit = checkLinkedWorktreeTarget(target, {
+          baseDir: root,
+          currentRoot: root,
+          checkAncestorDir,
+          linkedActiveRoots: linkedActiveWorktrees,
+        });
+        if (wtHit.hit) {
+          return {
+            decision: 'deny',
+            reason: wtHit.error ?? (wtHit.worktreeAncestor
+              ? `shell mutation targets ancestor directory of linked worktree with frozen rails (active ticket ${wtHit.ticketId})`
+              : `shell mutation targets frozen rail "${wtHit.rail}" (active ticket ${wtHit.ticketId})`),
+          };
+        }
+      }
+      let handledSecondary = false;
+      for (const cand of resolveTargetPathCandidates(target, root).candidates) {
+        const owning = resolveOwningCheckoutRoot(cand, root, env);
+        if (owning && canonicalizeWorkspacePath(resolve(owning)) !== canonicalRoot) {
+          const secondaryForce = resolveRailsInForce(owning, envForSecondaryCheckout(owning, root, env));
+          if (secondaryForce.conflict) return { decision: 'deny', reason: secondaryForce.reason };
+          if (secondaryForce.active) {
+            const secondaryHit = railHit(cand, secondaryForce.rails, owning, { ancestors: checkAncestorDir });
+            if (secondaryHit) {
+              return { decision: 'deny', reason: `shell mutation targets frozen rail "${secondaryHit}" (active ticket ${secondaryForce.ticketId})` };
+            }
+            if (isPathInside(owning, root) || !force.active) {
+              handledSecondary = true;
+            }
           }
         }
       }
+      if (handledSecondary) continue;
       if (force.active && !isPathInside(absTarget, root)) {
         return {
           decision: 'deny',
@@ -1321,7 +1401,7 @@ export function checkShellCall({ command, workdir, workdirs, root = process.cwd(
       }
     }
     if (force.active) {
-      const hit = railHit(target, force.rails, root);
+      const hit = railHit(target, force.rails, root, { ancestors: checkAncestorDir });
       if (hit) {
         return { decision: 'deny', reason: `shell mutation targets frozen rail "${hit}" (active ticket ${force.ticketId})` };
       }

@@ -146,6 +146,10 @@ export function syncMirror({ repoRoot, targetDir }) {
   // schedule), a lateral-movement path into the mirror repo. The mirror is a
   // read-only artifact: it must carry none of its own CI. Strip it unconditionally.
   rmSync(join(targetDir, '.github'), { recursive: true, force: true });
+  // Strip monorepo-only source tree (`lib/src/`): it imports `../../../../packages/...`
+  // which cannot resolve outside the monorepo; the self-contained compiled bundle
+  // `lib/adlc-state.mjs` is the runtime artifact that ships.
+  rmSync(join(targetDir, 'lib', 'src'), { recursive: true, force: true });
   // Carry the monorepo LICENSE over (the plugin dir has none of its own).
   const license = join(repoRoot, 'LICENSE');
   if (existsSync(license)) cpSync(license, join(targetDir, 'LICENSE'));

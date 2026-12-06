@@ -4,6 +4,7 @@
 // Enter so the content doesn't vanish when the process exits.
 import { execFileSync } from 'node:child_process';
 import { sanitize } from '../lib/sanitize.mjs';
+import { resolveTrustedBinary, scrubHookSecrets } from '../lib/adlc-state.mjs';
 
 const [repoRoot, ticketId] = process.argv.slice(2);
 // Reject a leading hyphen: `adlc` does not honor a `--` end-of-options
@@ -15,19 +16,28 @@ if (!repoRoot || !/^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(ticketId ?? '')) {
 }
 
 let output = '';
-try {
-  output = execFileSync('adlc', ['ticket', 'show', ticketId], {
-    cwd: repoRoot, encoding: 'utf8', timeout: 15_000, shell: false,
-  });
-} catch (error) {
-  // Surface the CLI's own stderr/stdout — execFileSync's error.message is only
-  // a generic "Command failed", so the real reason (e.g. a malformed store)
-  // would otherwise be discarded.
-  const detail = [error?.stderr, error?.stdout, error?.message]
-    .map((part) => (part == null ? '' : String(part).trim()))
-    .filter(Boolean)
-    .join(' — ');
-  output = `could not read ticket ${ticketId}: ${detail || 'unknown error'}`;
+const adlcBin = resolveTrustedBinary('adlc', process.env.PATH);
+if (!adlcBin) {
+  output = `could not read ticket ${ticketId}: trusted adlc binary not found on PATH`;
+} else {
+  try {
+    output = execFileSync(adlcBin, ['ticket', 'show', ticketId], {
+      cwd: repoRoot,
+      env: scrubHookSecrets(process.env),
+      encoding: 'utf8',
+      timeout: 15_000,
+      shell: false,
+    });
+  } catch (error) {
+    // Surface the CLI's own stderr/stdout — execFileSync's error.message is only
+    // a generic "Command failed", so the real reason (e.g. a malformed store)
+    // would otherwise be discarded.
+    const detail = [error?.stderr, error?.stdout, error?.message]
+      .map((part) => (part == null ? '' : String(part).trim()))
+      .filter(Boolean)
+      .join(' — ');
+    output = `could not read ticket ${ticketId}: ${detail || 'unknown error'}`;
+  }
 }
 
 process.stdout.write(`${sanitize(output)}\n\n— press Enter to close —\n`);

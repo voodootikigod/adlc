@@ -97,8 +97,12 @@ import {
 import { isDirectEntry as isDirectEntryShared } from '../../../../packages/hook-engine/lib/entry.mjs';
 import {
   CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  checkLinkedWorktreeTarget,
+  discoverLinkedWorktrees,
+  envForLinkedWorktree,
   findCrossWorktreeActiveRoots,
   matchRailPath,
+  resolveTargetPathCandidates,
 } from '../../../../packages/hook-engine/lib/rail-policy.mjs';
 import {
   isDirectoryDeletionCommand,
@@ -330,7 +334,14 @@ const ADLC_CLI_TIMEOUT_MS = 5000;
 function runAdlc(args, { keyed = false, cwd = undefined } = {}) {
   const candidate = resolveTrustedBinary('adlc', process.env.PATH);
   if (!candidate) return null;
-  const env = keyed ? process.env : withoutHookSecrets(process.env);
+  const env = withoutHookSecrets(process.env);
+  if (
+    keyed &&
+    typeof process.env.ADLC_MANIFEST_KEY === 'string' &&
+    process.env.ADLC_MANIFEST_KEY.length > 0
+  ) {
+    env.ADLC_MANIFEST_KEY = process.env.ADLC_MANIFEST_KEY;
+  }
   const options = {
     encoding: 'utf8',
     timeout: ADLC_CLI_TIMEOUT_MS,
@@ -957,6 +968,7 @@ function gitChangedPaths() {
   const startMs = Date.now();
   const runGit = (args) => spawnSync('git', args, {
     encoding: 'utf8',
+    env: withoutHookSecrets(process.env),
     timeout: Math.max(MIN_GIT_CALL_MS, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs)),
     killSignal: 'SIGKILL',
   });
@@ -1380,100 +1392,155 @@ function rails(input) {
     return denyRail(denyReason);
   };
 
+  // Helper: discover linked git worktrees with active (uncompleted) rails or
+  // unreadable/corrupt trust state using Claude Code's own store semantics and
+  // envForLinkedWorktree (preventing outer ADLC_TICKET/store bleed).
+  const collectClaudeLinkedWorktrees = (cwd) => {
+    const wtEnv = envForLinkedWorktree(process.env);
+    const out = [];
+    for (const wt of discoverLinkedWorktrees(cwd)) {
+      if (!existsSync(join(wt, '.adlc')) || !ticketStoreExists(wt, wtEnv)) continue;
+      let snap;
+      try {
+        snap = loadTicketStoreReadOnly({ root: wt, env: wtEnv });
+      } catch (e) {
+        out.push({ root: wt, error: e.message, ticketId: null, rails: [] });
+        continue;
+      }
+      const activeRails = [];
+      let firstTicketId = null;
+      let malformed = null;
+      for (const t of snap?.tickets ?? []) {
+        if (!t || typeof t !== 'object' || Array.isArray(t)) { malformed = 'non-object ticket entry'; break; }
+        if (t.rails !== undefined && !Array.isArray(t.rails)) { malformed = 'non-array rails field'; break; }
+        const expired = t.completed === true;
+        for (const r of t.rails ?? []) {
+          if (typeof r !== 'string') { malformed = 'non-string rail entry'; break; }
+          if (expired) continue;
+          if (!firstTicketId && typeof t.id === 'string') firstTicketId = t.id;
+          activeRails.push(r.split('\\').join('/'));
+        }
+        if (malformed) break;
+      }
+      if (malformed) {
+        out.push({ root: wt, error: malformed, ticketId: null, rails: [] });
+        continue;
+      }
+      if (activeRails.length === 0 && !existsSync(join(wt, '.adlc', 'current-ticket.json'))) continue;
+      const merged = [
+        ...new Set([
+          ...activeRails,
+          ...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+          snap.backend === 'directory' ? '.adlc/tickets/**' : '.adlc/tickets.json',
+        ]),
+      ];
+      out.push({ root: wt, error: null, ticketId: firstTicketId, rails: merged });
+    }
+    return out;
+  };
+
   // Enforce rails of any verified nested linked worktree targeted in a mixed edit
+  // (including symlinked parent directories and kernel-order symlink+`..` paths)
   // even when process.cwd() stayed in the outer repository.
   if (fps.length > 0) {
     const currentRoot = realOrSelf(process.cwd());
     const storeOverride = process.env.ADLC_TICKET_STORE || process.env.ADLC_TICKETS || null;
     const homeDir = realOrSelf(process.env.HOME || homedir());
     for (const fp of fps) {
-      const absTarget = resolve(baseDir ?? process.cwd(), fp);
-      const owningRoot = findInnermostCheckoutRoot(absTarget, {
-        storeOverride: storeOverrideForNestedProbe(storeOverride, currentRoot),
-        homeDir,
-        allowFileStart: true,
-        preserveSpelling: true,
-      });
-      if (!owningRoot || realOrSelf(owningRoot) === currentRoot) continue;
-      if (isInside(absTarget, currentRoot) && isInside(currentRoot, realOrSelf(owningRoot))) {
-        continue;
-      }
-      if (
-        isInside(realOrSelf(owningRoot), currentRoot) &&
-        existsSync(join(currentRoot, '.adlc')) &&
-        inspectGitCheckout(realOrSelf(owningRoot))?.kind !== 'worktree'
-      ) {
-        continue;
-      }
-      const owningEnv = envForCheckoutRoot(owningRoot, initialOuterDir);
-      if (!existsSync(join(owningRoot, '.adlc')) || !ticketStoreExists(owningRoot, owningEnv)) continue;
-      const relLex = relative(owningRoot, absTarget).split('\\').join('/');
-      const relReal = relative(realOrSelf(owningRoot), realResolve(absTarget)).split('\\').join('/');
-      let nestedSnap;
-      try {
-        nestedSnap = loadTicketStoreReadOnly({ root: owningRoot, env: owningEnv });
-      } catch (e) {
-        bypassOrDeny(
-          'unparseable-tickets-bypass',
-          `cannot read ticket store in target checkout ${owningRoot} (${e.message}); rails cannot be verified, so edits are blocked.`,
-          { auditCwd: owningRoot, targetOverride: [relReal] }
-        );
-        continue;
-      }
-      const nestedDecls = [];
-      let nestedAny = false;
-      let nestedMalformed = null;
-      for (const t of nestedSnap?.tickets ?? []) {
-        if (!t || typeof t !== 'object' || Array.isArray(t)) {
-          nestedMalformed = { tag: 'invalid-ticket-entry-bypass', reason: `ticket store in ${owningRoot} has a ticket entry that is not an object;` };
-          break;
+      const { candidates } = resolveTargetPathCandidates(fp, baseDir ?? process.cwd());
+      const checkedOwning = new Set();
+      for (const absTarget of candidates) {
+        const owningRoot = findInnermostCheckoutRoot(absTarget, {
+          storeOverride: storeOverrideForNestedProbe(storeOverride, currentRoot),
+          homeDir,
+          allowFileStart: true,
+          preserveSpelling: true,
+        });
+        if (!owningRoot) continue;
+        const realOwning = realOrSelf(owningRoot);
+        if (realOwning === currentRoot || checkedOwning.has(`${realOwning}\0${absTarget}`)) continue;
+        checkedOwning.add(`${realOwning}\0${absTarget}`);
+        if (isInside(absTarget, currentRoot) && isInside(currentRoot, realOwning)) {
+          continue;
         }
-        if (t.rails !== undefined && !Array.isArray(t.rails)) {
-          nestedMalformed = { tag: 'invalid-rails-field-bypass', reason: `a ticket in ${owningRoot} has a non-array "rails" field;` };
-          break;
+        if (
+          isInside(realOwning, currentRoot) &&
+          existsSync(join(currentRoot, '.adlc')) &&
+          inspectGitCheckout(realOwning)?.kind !== 'worktree'
+        ) {
+          continue;
         }
-        const expired = t.completed === true;
-        for (const r of t.rails ?? []) {
-          if (typeof r !== 'string') {
-            nestedMalformed = { tag: 'invalid-rail-entry-bypass', reason: `a ticket in ${owningRoot} has a non-string rail entry;` };
+        const owningEnv = envForCheckoutRoot(owningRoot, initialOuterDir);
+        if (!existsSync(join(owningRoot, '.adlc')) || !ticketStoreExists(owningRoot, owningEnv)) continue;
+        const relLex = relative(owningRoot, absTarget).split('\\').join('/');
+        const relReal = relative(realOwning, realResolve(absTarget)).split('\\').join('/');
+        let nestedSnap;
+        try {
+          nestedSnap = loadTicketStoreReadOnly({ root: owningRoot, env: owningEnv });
+        } catch (e) {
+          bypassOrDeny(
+            'unparseable-tickets-bypass',
+            `cannot read ticket store in target checkout ${owningRoot} (${e.message}); rails cannot be verified, so edits are blocked.`,
+            { auditCwd: owningRoot, targetOverride: [relReal] }
+          );
+          continue;
+        }
+        const nestedDecls = [];
+        let nestedAny = false;
+        let nestedMalformed = null;
+        for (const t of nestedSnap?.tickets ?? []) {
+          if (!t || typeof t !== 'object' || Array.isArray(t)) {
+            nestedMalformed = { tag: 'invalid-ticket-entry-bypass', reason: `ticket store in ${owningRoot} has a ticket entry that is not an object;` };
             break;
           }
-          nestedAny = true;
-          if (expired) continue;
-          nestedDecls.push({ glob: r.split('\\').join('/'), ticket: typeof t.id === 'string' ? t.id : '?' });
+          if (t.rails !== undefined && !Array.isArray(t.rails)) {
+            nestedMalformed = { tag: 'invalid-rails-field-bypass', reason: `a ticket in ${owningRoot} has a non-array "rails" field;` };
+            break;
+          }
+          const expired = t.completed === true;
+          for (const r of t.rails ?? []) {
+            if (typeof r !== 'string') {
+              nestedMalformed = { tag: 'invalid-rail-entry-bypass', reason: `a ticket in ${owningRoot} has a non-string rail entry;` };
+              break;
+            }
+            nestedAny = true;
+            if (expired) continue;
+            nestedDecls.push({ glob: r.split('\\').join('/'), ticket: typeof t.id === 'string' ? t.id : '?' });
+          }
+          if (nestedMalformed) break;
         }
-        if (nestedMalformed) break;
-      }
-      if (nestedMalformed) {
-        bypassOrDeny(
-          nestedMalformed.tag,
-          `${nestedMalformed.reason} rails cannot be verified, so edits are blocked.`,
-          { auditCwd: owningRoot, targetOverride: [relReal] }
-        );
-        continue;
-      }
-      if (!nestedAny) continue;
-      for (const g of CANONICAL_IN_SESSION_TRUST_ROOT_RAILS) {
-        nestedDecls.push({ glob: g, ticket: '(rail trust root)' });
-      }
-      nestedDecls.push({
-        glob: nestedSnap.backend === 'directory' ? '.adlc/tickets/**' : '.adlc/tickets.json',
-        ticket: '(rail trust root)',
-      });
-      const hit = nestedDecls.find((r) => matchesRailGlob(r.glob, relLex, { checkAncestorDir }) || matchesRailGlob(r.glob, relReal, { checkAncestorDir }));
-      if (hit) {
-        bypassOrDeny(
-          `rail ${hit.glob} (ticket ${hit.ticket})`,
-          `${relReal} is a frozen rail declared by ticket ${hit.ticket} in checkout ${owningRoot} (rails: "${hit.glob}"). Edits to frozen rails are blocked during build.`,
-          { auditCwd: owningRoot, targetOverride: [relReal] }
-        );
+        if (nestedMalformed) {
+          bypassOrDeny(
+            nestedMalformed.tag,
+            `${nestedMalformed.reason} rails cannot be verified, so edits are blocked.`,
+            { auditCwd: owningRoot, targetOverride: [relReal] }
+          );
+          continue;
+        }
+        if (!nestedAny) continue;
+        for (const g of CANONICAL_IN_SESSION_TRUST_ROOT_RAILS) {
+          nestedDecls.push({ glob: g, ticket: '(rail trust root)' });
+        }
+        nestedDecls.push({
+          glob: nestedSnap.backend === 'directory' ? '.adlc/tickets/**' : '.adlc/tickets.json',
+          ticket: '(rail trust root)',
+        });
+        const hit = nestedDecls.find((r) => matchesRailGlob(r.glob, relLex, { checkAncestorDir }) || matchesRailGlob(r.glob, relReal, { checkAncestorDir }));
+        if (hit) {
+          bypassOrDeny(
+            `rail ${hit.glob} (ticket ${hit.ticket})`,
+            `${relReal} is a frozen rail declared by ticket ${hit.ticket} in checkout ${owningRoot} (rails: "${hit.glob}"). Edits to frozen rails are blocked during build.`,
+            { auditCwd: owningRoot, targetOverride: [relReal] }
+          );
+        }
       }
     }
   }
 
-  // Cross-worktree fail-closed guard: when any linked worktree holds an active
-  // railed ticket, unverifiable/unsafe Bash commands must not bypass rails from
-  // an inactive primary checkout.
+  // Cross-worktree fail-closed guard: when any linked worktree holds active
+  // frozen rails, block unverifiable/unsafe Bash commands, symlink-dir XWT
+  // edits, and deletion/move of any ancestor directory containing a linked worktree.
+  const linkedActive = (isBashTool || fps.length > 0) ? collectClaudeLinkedWorktrees(process.cwd()) : [];
   if (isBashTool) {
     const c = bashClassification;
     const bashUnverifiable =
@@ -1482,11 +1549,35 @@ function rails(input) {
       isUnsafeShellClassification(c) ||
       (!c.readOnly && (!c.mutating || c.paths.length === 0 || bashCommand.includes('\\')));
     if (bashUnverifiable) {
-      const xwtActive = findCrossWorktreeActiveRoots(process.cwd(), { env: process.env });
-      if (xwtActive.length > 0) {
+      if (linkedActive.length > 0 || findCrossWorktreeActiveRoots(process.cwd(), { env: process.env }).length > 0) {
         return bypassOrDeny(
           'bash-xwt-unverifiable-bypass',
           'Bash command cannot be verified against frozen rails in linked worktree(s); rails cannot be verified, so edits are blocked. Fix .adlc/tickets.json, or set ADLC_RAILS_BYPASS=1 to override (the bypass is recorded).'
+        );
+      }
+    }
+  }
+  if (linkedActive.length > 0 && fps.length > 0) {
+    for (const fp of fps) {
+      const wtHit = checkLinkedWorktreeTarget(fp, {
+        baseDir: baseDir ?? process.cwd(),
+        currentRoot: process.cwd(),
+        checkAncestorDir,
+        linkedActiveRoots: linkedActive,
+      });
+      if (wtHit.hit) {
+        const tag = wtHit.worktreeAncestor
+          ? `linked-worktree-ancestor (${wtHit.linkedWorktree})`
+          : `rail ${wtHit.rail ?? '(trust-state error)'} (ticket ${wtHit.ticketId ?? '?'})`;
+        const reason = wtHit.error
+          ? `${wtHit.error}; rails cannot be verified, so edits are blocked.`
+          : wtHit.worktreeAncestor
+            ? `${wtHit.resolvedPath} targets ancestor directory of linked worktree ${wtHit.linkedWorktree} with active frozen rails. Deleting or moving an active linked worktree is blocked during build.`
+            : `${wtHit.resolvedPath} is a frozen rail declared by ticket ${wtHit.ticketId ?? '?'} in checkout ${wtHit.linkedWorktree} (rails: "${wtHit.rail}"). Edits to frozen rails are blocked during build.`;
+        bypassOrDeny(
+          tag,
+          reason,
+          { auditCwd: wtHit.linkedWorktree ?? process.cwd(), targetOverride: [wtHit.resolvedPath] }
         );
       }
     }
@@ -2015,19 +2106,20 @@ function buildgate(input) {
   const homeDir = realOrSelf(process.env.HOME || homedir());
   for (const fp of candidatePaths) {
     if (typeof fp !== 'string' || !fp.trim()) continue;
-    const absTarget = resolve(baseDir ?? process.cwd(), fp.trim());
-    const owningRoot = findInnermostCheckoutRoot(absTarget, {
-      storeOverride: storeOverrideForNestedProbe(storeOverride, process.cwd()),
-      homeDir,
-      allowFileStart: true,
-      preserveSpelling: true,
-    });
-    if (!owningRoot) continue;
-    const realOwning = realOrSelf(owningRoot);
-    if (seenReal.has(realOwning)) continue;
-    if (isInside(absTarget, process.cwd()) && isInside(process.cwd(), realOwning)) continue;
-    seenReal.add(realOwning);
-    roots.push(owningRoot);
+    for (const absTarget of resolveTargetPathCandidates(fp.trim(), baseDir ?? process.cwd()).candidates) {
+      const owningRoot = findInnermostCheckoutRoot(absTarget, {
+        storeOverride: storeOverrideForNestedProbe(storeOverride, process.cwd()),
+        homeDir,
+        allowFileStart: true,
+        preserveSpelling: true,
+      });
+      if (!owningRoot) continue;
+      const realOwning = realOrSelf(owningRoot);
+      if (seenReal.has(realOwning)) continue;
+      if (isInside(absTarget, process.cwd()) && isInside(process.cwd(), realOwning)) continue;
+      seenReal.add(realOwning);
+      roots.push(owningRoot);
+    }
   }
   if (bashUnsafe) {
     for (const wt of findCrossWorktreeActiveRoots(process.cwd(), { env: process.env })) {
@@ -2166,6 +2258,7 @@ const HANDOFF_TAIL_READ_WORKER_PATH = join(dirname(fileURLToPath(import.meta.url
  */
 export function boundedHandoffRead(path, { maxBytes, deadlineMs }) {
   const result = spawnSync(process.execPath, [HANDOFF_TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
+    env: withoutHookSecrets(process.env),
     timeout: deadlineMs,
     killSignal: 'SIGKILL',
     maxBuffer: maxBytes + 4096,

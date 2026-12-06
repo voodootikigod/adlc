@@ -12,11 +12,11 @@ import {
   closeSync as closeSync12,
   mkdtempSync as mkdtempSync2,
   mkdirSync as mkdirSync6,
-  lstatSync as lstatSync15,
+  lstatSync as lstatSync16,
   chmodSync,
   rmSync as rmSync4,
-  realpathSync as realpathSync5,
-  readlinkSync as readlinkSync2,
+  realpathSync as realpathSync6,
+  readlinkSync as readlinkSync3,
   opendirSync as opendirSync2
 } from "node:fs";
 import { join as join23, relative as relative5, resolve as resolve10, dirname as dirname16, basename as basename5, isAbsolute as isAbsolute9 } from "node:path";
@@ -5784,7 +5784,7 @@ function decideAdversarialReviewNotice({
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync10, openSync as openSync10, readSync as readSync6, realpathSync as realpathSync3 } from "node:fs";
+import { closeSync as closeSync10, openSync as openSync10, readSync as readSync6, realpathSync as realpathSync4 } from "node:fs";
 import { resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -10643,8 +10643,97 @@ var VERIFIER = { key: "verifier", agent: "prosecutor-verifier", focus: "reproduc
 var ALL_AGENTS = [...LENSES.map((l) => l.agent), VERIFIER.agent];
 
 // packages/core/lib/railpath.mjs
+import { lstatSync as lstatSync14, readlinkSync as readlinkSync2, realpathSync as realpathSync3 } from "node:fs";
 import { isAbsolute as isAbsolute7, join as join19, parse, relative as relative4, sep as sep2 } from "node:path";
+var MAX_SYMLINK_HOPS = 40;
 var IS_WIN322 = process.platform === "win32";
+function realpathOr(p) {
+  try {
+    return realpathSync3(p);
+  } catch {
+    return p;
+  }
+}
+function segmentsOf(p) {
+  return p.replace(/^[A-Za-z]:[\\/]?/, "").split(/[\\/]+/).filter(Boolean);
+}
+function nativeSegmentsOf(p) {
+  return IS_WIN322 ? segmentsOf(p) : p.split("/").filter(Boolean);
+}
+function lstatOrNull(p) {
+  try {
+    return lstatSync14(p);
+  } catch {
+    return null;
+  }
+}
+function readlinkOrNull(p) {
+  try {
+    return readlinkSync2(p);
+  } catch {
+    return null;
+  }
+}
+function walk(start, segments) {
+  const stack = [];
+  for (let i = segments.length - 1; i >= 0; i -= 1) stack.push(segments[i]);
+  let rootPrefix = parse(start).root;
+  const curParts = nativeSegmentsOf(start);
+  let missingDepth = 0;
+  let hops = 0;
+  const curPathAt = (len) => len === 0 ? rootPrefix : join19(rootPrefix, curParts.slice(0, len).join(sep2));
+  const curPath = () => curParts.length === 0 ? rootPrefix : join19(rootPrefix, curParts.join(sep2));
+  while (stack.length > 0) {
+    const seg = stack.pop();
+    if (seg === ".") continue;
+    if (seg === "..") {
+      if (curParts.length > 0) curParts.pop();
+      if (missingDepth > 0) missingDepth -= 1;
+      continue;
+    }
+    curParts.push(seg);
+    if (missingDepth > 0) {
+      missingDepth += 1;
+      continue;
+    }
+    const next = curPath();
+    const st = lstatOrNull(next);
+    if (st === null) {
+      missingDepth = 1;
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      const target = ++hops > MAX_SYMLINK_HOPS ? null : readlinkOrNull(next);
+      if (target === null) return null;
+      curParts.pop();
+      if (isAbsolute7(target)) {
+        rootPrefix = parse(target).root;
+        curParts.length = 0;
+      }
+      const targetSegs = nativeSegmentsOf(target);
+      for (let i = targetSegs.length - 1; i >= 0; i -= 1) stack.push(targetSegs[i]);
+    }
+  }
+  const existingPath = missingDepth === 0 ? curPath() : curPathAt(curParts.length - missingDepth);
+  return { path: curPath(), existingPath };
+}
+function resolveRailPath(filePath, root) {
+  const realRoot = realpathOr(root);
+  const start = isAbsolute7(filePath) ? parse(filePath).root : realRoot;
+  const walked = walk(start, nativeSegmentsOf(filePath));
+  const final = walked?.path ?? (isAbsolute7(filePath) ? filePath : join19(realRoot, filePath));
+  const rel = relative4(realRoot, final);
+  if (IS_WIN322) return rel.split("\\").join("/");
+  if (!rel.includes("\\")) return rel;
+  const backedByDisk = walked !== null ? relative4(realRoot, walked.existingPath).includes("\\") : lstatOrNull(final) !== null;
+  if (!backedByDisk && !rel.includes("/")) {
+    const winSegs = rel.split("\\");
+    if (!winSegs.some((s) => s === "" || s === "." || s === "..") && lstatOrNull(join19(realRoot, ...winSegs)) !== null) {
+      return winSegs.join("/");
+    }
+  }
+  return rel;
+}
 function normalizeRailInput(p, { convertBackslashes = IS_WIN322 } = {}) {
   let raw = String(p ?? "").trim();
   if (convertBackslashes) raw = raw.replace(/\\/g, "/");
@@ -10684,6 +10773,20 @@ function matchAncestorDirNormalized(normDir, normRail) {
   const ddIdx = normRail.indexOf("**");
   if (ddIdx !== -1 && globMatch3(normRail.slice(0, ddIdx + 2), normDir)) {
     return true;
+  }
+  return false;
+}
+function isAncestorDirOfRail(targetPath, rail) {
+  const rawTarget = String(targetPath ?? "");
+  const rawRail = String(rail ?? "");
+  if (matchAncestorDirNormalized(normalizeRailInput(rawTarget), normalizeRailInput(rawRail))) {
+    return true;
+  }
+  if (!IS_WIN322 && (rawTarget.includes("\\") || rawRail.includes("\\"))) {
+    return matchAncestorDirNormalized(
+      normalizeRailInput(rawTarget, { convertBackslashes: true }),
+      normalizeRailInput(rawRail, { convertBackslashes: true })
+    );
   }
   return false;
 }
@@ -11175,7 +11278,7 @@ var SHAPE_RULES = SECRET_PATTERNS.filter(([pattern]) => pattern !== INLINE_ASSIG
 var MASK_RULES = [...ASSIGNMENT_RULES, ...SHAPE_RULES];
 
 // packages/hook-engine/lib/entry.mjs
-function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) {
+function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) {
   const effectiveArgv1 = arguments.length >= 2 ? argv1 : process.argv[1];
   if (!importMetaUrl || !effectiveArgv1 || typeof effectiveArgv1 !== "string") return false;
   let selfPath;
@@ -11198,7 +11301,7 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) 
 }
 
 // packages/hook-engine/lib/rail-policy.mjs
-import { existsSync as existsSync14, lstatSync as lstatSync14, readdirSync as readdirSync6, readFileSync as readFileSync13 } from "node:fs";
+import { existsSync as existsSync14, lstatSync as lstatSync15, readdirSync as readdirSync6, readFileSync as readFileSync13 } from "node:fs";
 import { dirname as dirname14, isAbsolute as isAbsolute8, join as join20, resolve as resolve9 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
@@ -11209,12 +11312,15 @@ var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
     ".adlc/active-ticket"
   ])
 ]);
+function mergeTrustRootRails(rails2 = [], extra = []) {
+  return [.../* @__PURE__ */ new Set([...Array.isArray(rails2) ? rails2 : [], ...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS, ...Array.isArray(extra) ? extra : []])];
+}
 function matchRailPath(rail, relPath, { checkAncestorDir = false } = {}) {
   return isRailMatch(rail, relPath, { checkAncestorDir });
 }
 function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
   try {
-    const st = lstatSync14(filePath);
+    const st = lstatSync15(filePath);
     if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > maxBytes) return null;
     return readFileSync13(filePath, "utf8");
   } catch {
@@ -11224,7 +11330,7 @@ function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
 function scanDotWorktreesDir(baseDir2, addCandidate, maxEntries) {
   const wtBase = join20(baseDir2, ".worktrees");
   try {
-    const st = lstatSync14(wtBase);
+    const st = lstatSync15(wtBase);
     if (!st.isDirectory() || st.isSymbolicLink()) return;
   } catch {
     return;
@@ -11275,7 +11381,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     addCandidate(mainRoot);
     const worktreesMetaDir = join20(info.commonGitDir, "worktrees");
     try {
-      const wtSt = lstatSync14(worktreesMetaDir);
+      const wtSt = lstatSync15(worktreesMetaDir);
       if (wtSt.isDirectory() && !wtSt.isSymbolicLink()) {
         const entries = readdirSync6(worktreesMetaDir, { withFileTypes: true });
         let seen = 0;
@@ -11325,6 +11431,132 @@ function findCrossWorktreeActiveRoots(root, { env = process.env, maxEntries = 25
     }
   }
   return active;
+}
+function resolveTargetPathCandidates(rawPath, baseDir2 = process.cwd()) {
+  const raw = String(rawPath ?? "").trim();
+  if (!raw) return { abs: "", canon: "", kernelAbs: "", candidates: [] };
+  const anchor = typeof baseDir2 === "string" && baseDir2.trim() ? baseDir2 : process.cwd();
+  const abs = isAbsolute8(raw) ? resolve9(raw) : resolve9(anchor, raw);
+  const canon = canonicalizePath(abs);
+  let kernelAbs = canon;
+  try {
+    const realBase = canonicalizePath(resolve9(anchor));
+    const kernelRel = resolveRailPath(raw, realBase);
+    kernelAbs = isAbsolute8(kernelRel) ? kernelRel : resolve9(realBase, kernelRel);
+  } catch {
+    kernelAbs = canon;
+  }
+  const candidates = [...new Set([abs, canon, kernelAbs].filter(Boolean))];
+  return { abs, canon, kernelAbs, candidates };
+}
+function checkLinkedWorktreeTarget(rawPath, {
+  baseDir: baseDir2 = process.cwd(),
+  currentRoot = null,
+  checkAncestorDir = false,
+  linkedActiveRoots = [],
+  railHitFn = null
+} = {}) {
+  const raw = String(rawPath ?? "");
+  const noHit = {
+    hit: false,
+    rail: null,
+    resolvedPath: raw,
+    ancestorDir: false,
+    worktreeAncestor: false,
+    linkedWorktree: null,
+    ticketId: null,
+    error: null
+  };
+  if (!Array.isArray(linkedActiveRoots) || linkedActiveRoots.length === 0) return noHit;
+  const { candidates } = resolveTargetPathCandidates(raw, baseDir2);
+  if (candidates.length === 0) return noHit;
+  const selfRoot = currentRoot ? canonicalizePath(resolve9(currentRoot)) : null;
+  for (const wt of linkedActiveRoots) {
+    if (!wt?.root) continue;
+    const wtRoot = canonicalizePath(resolve9(wt.root));
+    const wtError = wt.error ?? (wt.loaded && !wt.loaded.ok ? wt.loaded.error ?? "unreadable" : null);
+    const wtTicketId = wt.ticketId ?? wt.loaded?.activeTicket?.id ?? null;
+    if (checkAncestorDir && candidates.some((c) => isPathInside(wtRoot, c))) {
+      return {
+        hit: true,
+        rail: wtRoot,
+        resolvedPath: raw,
+        ancestorDir: true,
+        worktreeAncestor: true,
+        linkedWorktree: wtRoot,
+        ticketId: wtTicketId,
+        error: wtError ? `linked worktree "${wtRoot}" trust-state error (failing closed): ${wtError}` : null
+      };
+    }
+    const nestedInsideWt = selfRoot !== null && selfRoot !== wtRoot && isPathInside(selfRoot, wtRoot);
+    const insideCandidates = candidates.filter((c) => {
+      if (!isPathInside(c, wtRoot)) return false;
+      if (nestedInsideWt && isPathInside(c, selfRoot)) return false;
+      return true;
+    });
+    if (insideCandidates.length === 0) continue;
+    if (wtError) {
+      return {
+        hit: true,
+        rail: null,
+        resolvedPath: raw,
+        ancestorDir: false,
+        worktreeAncestor: false,
+        linkedWorktree: wtRoot,
+        ticketId: wtTicketId,
+        error: `linked worktree "${wtRoot}" trust-state error (failing closed): ${wtError}`
+      };
+    }
+    const wtRails = Array.isArray(wt.rails) ? wt.rails : mergeTrustRootRails(wt.loaded?.rails ?? []);
+    for (const cand of insideCandidates) {
+      if (typeof railHitFn === "function") {
+        const res = railHitFn(cand, wtRoot, wtRails, { checkAncestorDir, baseDir: wtRoot });
+        if (res?.hit) {
+          return {
+            hit: true,
+            rail: res.rail,
+            resolvedPath: res.resolvedPath ?? cand,
+            ancestorDir: Boolean(res.ancestorDir),
+            worktreeAncestor: false,
+            linkedWorktree: wtRoot,
+            ticketId: wtTicketId,
+            error: null
+          };
+        }
+        continue;
+      }
+      const rel = resolveRailPath(cand, wtRoot);
+      if (rel === ".." || rel.startsWith("../") || isAbsolute8(rel)) continue;
+      for (const rail of wtRails) {
+        if (typeof rail !== "string" || !rail.trim()) continue;
+        if (matchRailPath(rail, rel, { checkAncestorDir: false })) {
+          return {
+            hit: true,
+            rail,
+            resolvedPath: rel,
+            ancestorDir: false,
+            worktreeAncestor: false,
+            linkedWorktree: wtRoot,
+            ticketId: wtTicketId,
+            error: null
+          };
+        }
+        if (checkAncestorDir && isAncestorDirOfRail(rel, rail)) {
+          return {
+            hit: true,
+            rail,
+            resolvedPath: rel,
+            ancestorDir: true,
+            worktreeAncestor: false,
+            linkedWorktree: wtRoot,
+            ticketId: wtTicketId,
+            error: null
+          };
+        }
+      }
+    }
+  }
+  return noHit;
 }
 
 // packages/hook-engine/lib/shell-policy.mjs
@@ -11458,7 +11690,7 @@ async function loadContextHandoff(opts = {}) {
 
 // plugins/adlc-claude-code/hooks/handoff-gate.mjs
 import { basename as basename4, extname, join as join22 } from "node:path";
-import { readFileSync as readFileSync14, realpathSync as realpathSync4, openSync as openSync11, fstatSync as fstatSync5, closeSync as closeSync11, constants as constants2 } from "node:fs";
+import { readFileSync as readFileSync14, realpathSync as realpathSync5, openSync as openSync11, fstatSync as fstatSync5, closeSync as closeSync11, constants as constants2 } from "node:fs";
 import { createHmac as createHmac4, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 function resolveSessionId(input, { isSafeSessionId: isSafeSessionId2 }) {
   const candidates = [];
@@ -11615,7 +11847,7 @@ var WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
 function isAbsoluteCandidatePath(p) {
   return typeof p === "string" && (p.startsWith("/") || WINDOWS_DRIVE_ABS_RE.test(p));
 }
-function identityMatches(candidatePath, expectedPath, realpath = realpathSync4) {
+function identityMatches(candidatePath, expectedPath, realpath = realpathSync5) {
   if (!isAbsoluteCandidatePath(candidatePath)) return false;
   try {
     return realpath(candidatePath) === realpath(expectedPath);
@@ -11623,7 +11855,7 @@ function identityMatches(candidatePath, expectedPath, realpath = realpathSync4) 
     return false;
   }
 }
-function matchRecoveryCommand(commandText, { interpreterPath, scriptPath, sessionId, realpath = realpathSync4 } = {}) {
+function matchRecoveryCommand(commandText, { interpreterPath, scriptPath, sessionId, realpath = realpathSync5 } = {}) {
   const NO_MATCH = { matched: false };
   const tokens = tokenize(commandText);
   if (!tokens || tokens.length < 3) return NO_MATCH;
@@ -11700,7 +11932,7 @@ function isSafeSessionId(sessionId) {
 var MODE = process.argv[2];
 function realOrSelf(p) {
   try {
-    return realpathSync5(p);
+    return realpathSync6(p);
   } catch {
     return p;
   }
@@ -11802,7 +12034,10 @@ var ADLC_CLI_TIMEOUT_MS = 5e3;
 function runAdlc(args, { keyed = false, cwd = void 0 } = {}) {
   const candidate = resolveTrustedBinary("adlc", process.env.PATH);
   if (!candidate) return null;
-  const env = keyed ? process.env : withoutHookSecrets(process.env);
+  const env = withoutHookSecrets(process.env);
+  if (keyed && typeof process.env.ADLC_MANIFEST_KEY === "string" && process.env.ADLC_MANIFEST_KEY.length > 0) {
+    env.ADLC_MANIFEST_KEY = process.env.ADLC_MANIFEST_KEY;
+  }
   const options = {
     encoding: "utf8",
     timeout: ADLC_CLI_TIMEOUT_MS,
@@ -11818,7 +12053,7 @@ function runAdlc(args, { keyed = false, cwd = void 0 } = {}) {
 function nodeScriptPath(bin) {
   let real = bin;
   try {
-    real = realpathSync5(bin);
+    real = realpathSync6(bin);
   } catch {
   }
   if (/\.[cm]?js$/.test(real)) return real;
@@ -12024,7 +12259,7 @@ function privateStateDir() {
     } catch (e) {
       if (e.code !== "EEXIST") return null;
     }
-    const st = lstatSync15(dir);
+    const st = lstatSync16(dir);
     if (!st.isDirectory()) return null;
     if (typeof process.getuid === "function" && st.uid !== process.getuid()) return null;
     if ((st.mode & 63) !== 0) {
@@ -12224,6 +12459,7 @@ function gitChangedPaths() {
   const startMs = Date.now();
   const runGit = (args) => spawnSync("git", args, {
     encoding: "utf8",
+    env: withoutHookSecrets(process.env),
     timeout: Math.max(MIN_GIT_CALL_MS, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs)),
     killSignal: "SIGKILL"
   });
@@ -12317,13 +12553,13 @@ function realResolve(abs) {
   const seen = /* @__PURE__ */ new Set();
   for (let guard = 0; guard < 64; guard++) {
     try {
-      return tail.length ? join23(realpathSync5(cur), ...tail) : realpathSync5(cur);
+      return tail.length ? join23(realpathSync6(cur), ...tail) : realpathSync6(cur);
     } catch {
       if (seen.has(cur)) throw new Error("symlink loop in rail path resolution");
       seen.add(cur);
       try {
-        if (lstatSync15(cur).isSymbolicLink()) {
-          cur = resolve10(dirname16(cur), readlinkSync2(cur));
+        if (lstatSync16(cur).isSymbolicLink()) {
+          cur = resolve10(dirname16(cur), readlinkSync3(cur));
           continue;
         }
       } catch {
@@ -12339,7 +12575,7 @@ function realResolve(abs) {
 function toRepoRelative(fp) {
   let root;
   try {
-    root = realpathSync5(process.cwd());
+    root = realpathSync6(process.cwd());
   } catch {
     root = process.cwd();
   }
@@ -12351,7 +12587,7 @@ function toRepoRelativeLexical(fp) {
 }
 function repoRoot() {
   try {
-    return realpathSync5(process.cwd());
+    return realpathSync6(process.cwd());
   } catch {
     return process.cwd();
   }
@@ -12455,99 +12691,176 @@ function rails(input) {
     }
     return denyRail(denyReason);
   };
-  if (fps.length > 0) {
-    const currentRoot = realOrSelf(process.cwd());
-    const storeOverride = process.env.ADLC_TICKET_STORE || process.env.ADLC_TICKETS || null;
-    const homeDir = realOrSelf(process.env.HOME || homedir2());
-    for (const fp of fps) {
-      const absTarget = resolve10(baseDir ?? process.cwd(), fp);
-      const owningRoot = findInnermostCheckoutRoot(absTarget, {
-        storeOverride: storeOverrideForNestedProbe(storeOverride, currentRoot),
-        homeDir,
-        allowFileStart: true,
-        preserveSpelling: true
-      });
-      if (!owningRoot || realOrSelf(owningRoot) === currentRoot) continue;
-      if (isInside(absTarget, currentRoot) && isInside(currentRoot, realOrSelf(owningRoot))) {
-        continue;
-      }
-      if (isInside(realOrSelf(owningRoot), currentRoot) && existsSync16(join23(currentRoot, ".adlc")) && inspectGitCheckout(realOrSelf(owningRoot))?.kind !== "worktree") {
-        continue;
-      }
-      const owningEnv = envForCheckoutRoot(owningRoot, initialOuterDir);
-      if (!existsSync16(join23(owningRoot, ".adlc")) || !ticketStoreExists(owningRoot, owningEnv)) continue;
-      const relLex = relative5(owningRoot, absTarget).split("\\").join("/");
-      const relReal = relative5(realOrSelf(owningRoot), realResolve(absTarget)).split("\\").join("/");
-      let nestedSnap;
+  const collectClaudeLinkedWorktrees = (cwd) => {
+    const wtEnv = envForLinkedWorktree(process.env);
+    const out = [];
+    for (const wt of discoverLinkedWorktrees(cwd)) {
+      if (!existsSync16(join23(wt, ".adlc")) || !ticketStoreExists(wt, wtEnv)) continue;
+      let snap;
       try {
-        nestedSnap = loadTicketStoreReadOnly({ root: owningRoot, env: owningEnv });
+        snap = loadTicketStoreReadOnly({ root: wt, env: wtEnv });
       } catch (e) {
-        bypassOrDeny(
-          "unparseable-tickets-bypass",
-          `cannot read ticket store in target checkout ${owningRoot} (${e.message}); rails cannot be verified, so edits are blocked.`,
-          { auditCwd: owningRoot, targetOverride: [relReal] }
-        );
+        out.push({ root: wt, error: e.message, ticketId: null, rails: [] });
         continue;
       }
-      const nestedDecls = [];
-      let nestedAny = false;
-      let nestedMalformed = null;
-      for (const t of nestedSnap?.tickets ?? []) {
+      const activeRails = [];
+      let firstTicketId = null;
+      let malformed = null;
+      for (const t of snap?.tickets ?? []) {
         if (!t || typeof t !== "object" || Array.isArray(t)) {
-          nestedMalformed = { tag: "invalid-ticket-entry-bypass", reason: `ticket store in ${owningRoot} has a ticket entry that is not an object;` };
+          malformed = "non-object ticket entry";
           break;
         }
         if (t.rails !== void 0 && !Array.isArray(t.rails)) {
-          nestedMalformed = { tag: "invalid-rails-field-bypass", reason: `a ticket in ${owningRoot} has a non-array "rails" field;` };
+          malformed = "non-array rails field";
           break;
         }
         const expired = t.completed === true;
         for (const r of t.rails ?? []) {
           if (typeof r !== "string") {
-            nestedMalformed = { tag: "invalid-rail-entry-bypass", reason: `a ticket in ${owningRoot} has a non-string rail entry;` };
+            malformed = "non-string rail entry";
             break;
           }
-          nestedAny = true;
           if (expired) continue;
-          nestedDecls.push({ glob: r.split("\\").join("/"), ticket: typeof t.id === "string" ? t.id : "?" });
+          if (!firstTicketId && typeof t.id === "string") firstTicketId = t.id;
+          activeRails.push(r.split("\\").join("/"));
         }
-        if (nestedMalformed) break;
+        if (malformed) break;
       }
-      if (nestedMalformed) {
-        bypassOrDeny(
-          nestedMalformed.tag,
-          `${nestedMalformed.reason} rails cannot be verified, so edits are blocked.`,
-          { auditCwd: owningRoot, targetOverride: [relReal] }
-        );
+      if (malformed) {
+        out.push({ root: wt, error: malformed, ticketId: null, rails: [] });
         continue;
       }
-      if (!nestedAny) continue;
-      for (const g of CANONICAL_IN_SESSION_TRUST_ROOT_RAILS) {
-        nestedDecls.push({ glob: g, ticket: "(rail trust root)" });
-      }
-      nestedDecls.push({
-        glob: nestedSnap.backend === "directory" ? ".adlc/tickets/**" : ".adlc/tickets.json",
-        ticket: "(rail trust root)"
-      });
-      const hit = nestedDecls.find((r) => matchesRailGlob(r.glob, relLex, { checkAncestorDir }) || matchesRailGlob(r.glob, relReal, { checkAncestorDir }));
-      if (hit) {
-        bypassOrDeny(
-          `rail ${hit.glob} (ticket ${hit.ticket})`,
-          `${relReal} is a frozen rail declared by ticket ${hit.ticket} in checkout ${owningRoot} (rails: "${hit.glob}"). Edits to frozen rails are blocked during build.`,
-          { auditCwd: owningRoot, targetOverride: [relReal] }
-        );
+      if (activeRails.length === 0 && !existsSync16(join23(wt, ".adlc", "current-ticket.json"))) continue;
+      const merged = [
+        .../* @__PURE__ */ new Set([
+          ...activeRails,
+          ...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+          snap.backend === "directory" ? ".adlc/tickets/**" : ".adlc/tickets.json"
+        ])
+      ];
+      out.push({ root: wt, error: null, ticketId: firstTicketId, rails: merged });
+    }
+    return out;
+  };
+  if (fps.length > 0) {
+    const currentRoot = realOrSelf(process.cwd());
+    const storeOverride = process.env.ADLC_TICKET_STORE || process.env.ADLC_TICKETS || null;
+    const homeDir = realOrSelf(process.env.HOME || homedir2());
+    for (const fp of fps) {
+      const { candidates } = resolveTargetPathCandidates(fp, baseDir ?? process.cwd());
+      const checkedOwning = /* @__PURE__ */ new Set();
+      for (const absTarget of candidates) {
+        const owningRoot = findInnermostCheckoutRoot(absTarget, {
+          storeOverride: storeOverrideForNestedProbe(storeOverride, currentRoot),
+          homeDir,
+          allowFileStart: true,
+          preserveSpelling: true
+        });
+        if (!owningRoot) continue;
+        const realOwning = realOrSelf(owningRoot);
+        if (realOwning === currentRoot || checkedOwning.has(`${realOwning}\0${absTarget}`)) continue;
+        checkedOwning.add(`${realOwning}\0${absTarget}`);
+        if (isInside(absTarget, currentRoot) && isInside(currentRoot, realOwning)) {
+          continue;
+        }
+        if (isInside(realOwning, currentRoot) && existsSync16(join23(currentRoot, ".adlc")) && inspectGitCheckout(realOwning)?.kind !== "worktree") {
+          continue;
+        }
+        const owningEnv = envForCheckoutRoot(owningRoot, initialOuterDir);
+        if (!existsSync16(join23(owningRoot, ".adlc")) || !ticketStoreExists(owningRoot, owningEnv)) continue;
+        const relLex = relative5(owningRoot, absTarget).split("\\").join("/");
+        const relReal = relative5(realOwning, realResolve(absTarget)).split("\\").join("/");
+        let nestedSnap;
+        try {
+          nestedSnap = loadTicketStoreReadOnly({ root: owningRoot, env: owningEnv });
+        } catch (e) {
+          bypassOrDeny(
+            "unparseable-tickets-bypass",
+            `cannot read ticket store in target checkout ${owningRoot} (${e.message}); rails cannot be verified, so edits are blocked.`,
+            { auditCwd: owningRoot, targetOverride: [relReal] }
+          );
+          continue;
+        }
+        const nestedDecls = [];
+        let nestedAny = false;
+        let nestedMalformed = null;
+        for (const t of nestedSnap?.tickets ?? []) {
+          if (!t || typeof t !== "object" || Array.isArray(t)) {
+            nestedMalformed = { tag: "invalid-ticket-entry-bypass", reason: `ticket store in ${owningRoot} has a ticket entry that is not an object;` };
+            break;
+          }
+          if (t.rails !== void 0 && !Array.isArray(t.rails)) {
+            nestedMalformed = { tag: "invalid-rails-field-bypass", reason: `a ticket in ${owningRoot} has a non-array "rails" field;` };
+            break;
+          }
+          const expired = t.completed === true;
+          for (const r of t.rails ?? []) {
+            if (typeof r !== "string") {
+              nestedMalformed = { tag: "invalid-rail-entry-bypass", reason: `a ticket in ${owningRoot} has a non-string rail entry;` };
+              break;
+            }
+            nestedAny = true;
+            if (expired) continue;
+            nestedDecls.push({ glob: r.split("\\").join("/"), ticket: typeof t.id === "string" ? t.id : "?" });
+          }
+          if (nestedMalformed) break;
+        }
+        if (nestedMalformed) {
+          bypassOrDeny(
+            nestedMalformed.tag,
+            `${nestedMalformed.reason} rails cannot be verified, so edits are blocked.`,
+            { auditCwd: owningRoot, targetOverride: [relReal] }
+          );
+          continue;
+        }
+        if (!nestedAny) continue;
+        for (const g of CANONICAL_IN_SESSION_TRUST_ROOT_RAILS) {
+          nestedDecls.push({ glob: g, ticket: "(rail trust root)" });
+        }
+        nestedDecls.push({
+          glob: nestedSnap.backend === "directory" ? ".adlc/tickets/**" : ".adlc/tickets.json",
+          ticket: "(rail trust root)"
+        });
+        const hit = nestedDecls.find((r) => matchesRailGlob(r.glob, relLex, { checkAncestorDir }) || matchesRailGlob(r.glob, relReal, { checkAncestorDir }));
+        if (hit) {
+          bypassOrDeny(
+            `rail ${hit.glob} (ticket ${hit.ticket})`,
+            `${relReal} is a frozen rail declared by ticket ${hit.ticket} in checkout ${owningRoot} (rails: "${hit.glob}"). Edits to frozen rails are blocked during build.`,
+            { auditCwd: owningRoot, targetOverride: [relReal] }
+          );
+        }
       }
     }
   }
+  const linkedActive = isBashTool || fps.length > 0 ? collectClaudeLinkedWorktrees(process.cwd()) : [];
   if (isBashTool) {
     const c = bashClassification;
     const bashUnverifiable = typeof bashCommand !== "string" || bashCommand.trim() === "" || isUnsafeShellClassification(c) || !c.readOnly && (!c.mutating || c.paths.length === 0 || bashCommand.includes("\\"));
     if (bashUnverifiable) {
-      const xwtActive = findCrossWorktreeActiveRoots(process.cwd(), { env: process.env });
-      if (xwtActive.length > 0) {
+      if (linkedActive.length > 0 || findCrossWorktreeActiveRoots(process.cwd(), { env: process.env }).length > 0) {
         return bypassOrDeny(
           "bash-xwt-unverifiable-bypass",
           "Bash command cannot be verified against frozen rails in linked worktree(s); rails cannot be verified, so edits are blocked. Fix .adlc/tickets.json, or set ADLC_RAILS_BYPASS=1 to override (the bypass is recorded)."
+        );
+      }
+    }
+  }
+  if (linkedActive.length > 0 && fps.length > 0) {
+    for (const fp of fps) {
+      const wtHit = checkLinkedWorktreeTarget(fp, {
+        baseDir: baseDir ?? process.cwd(),
+        currentRoot: process.cwd(),
+        checkAncestorDir,
+        linkedActiveRoots: linkedActive
+      });
+      if (wtHit.hit) {
+        const tag = wtHit.worktreeAncestor ? `linked-worktree-ancestor (${wtHit.linkedWorktree})` : `rail ${wtHit.rail ?? "(trust-state error)"} (ticket ${wtHit.ticketId ?? "?"})`;
+        const reason = wtHit.error ? `${wtHit.error}; rails cannot be verified, so edits are blocked.` : wtHit.worktreeAncestor ? `${wtHit.resolvedPath} targets ancestor directory of linked worktree ${wtHit.linkedWorktree} with active frozen rails. Deleting or moving an active linked worktree is blocked during build.` : `${wtHit.resolvedPath} is a frozen rail declared by ticket ${wtHit.ticketId ?? "?"} in checkout ${wtHit.linkedWorktree} (rails: "${wtHit.rail}"). Edits to frozen rails are blocked during build.`;
+        bypassOrDeny(
+          tag,
+          reason,
+          { auditCwd: wtHit.linkedWorktree ?? process.cwd(), targetOverride: [wtHit.resolvedPath] }
         );
       }
     }
@@ -12850,19 +13163,20 @@ function buildgate(input) {
   const homeDir = realOrSelf(process.env.HOME || homedir2());
   for (const fp of candidatePaths) {
     if (typeof fp !== "string" || !fp.trim()) continue;
-    const absTarget = resolve10(baseDir ?? process.cwd(), fp.trim());
-    const owningRoot = findInnermostCheckoutRoot(absTarget, {
-      storeOverride: storeOverrideForNestedProbe(storeOverride, process.cwd()),
-      homeDir,
-      allowFileStart: true,
-      preserveSpelling: true
-    });
-    if (!owningRoot) continue;
-    const realOwning = realOrSelf(owningRoot);
-    if (seenReal.has(realOwning)) continue;
-    if (isInside(absTarget, process.cwd()) && isInside(process.cwd(), realOwning)) continue;
-    seenReal.add(realOwning);
-    roots.push(owningRoot);
+    for (const absTarget of resolveTargetPathCandidates(fp.trim(), baseDir ?? process.cwd()).candidates) {
+      const owningRoot = findInnermostCheckoutRoot(absTarget, {
+        storeOverride: storeOverrideForNestedProbe(storeOverride, process.cwd()),
+        homeDir,
+        allowFileStart: true,
+        preserveSpelling: true
+      });
+      if (!owningRoot) continue;
+      const realOwning = realOrSelf(owningRoot);
+      if (seenReal.has(realOwning)) continue;
+      if (isInside(absTarget, process.cwd()) && isInside(process.cwd(), realOwning)) continue;
+      seenReal.add(realOwning);
+      roots.push(owningRoot);
+    }
   }
   if (bashUnsafe) {
     for (const wt of findCrossWorktreeActiveRoots(process.cwd(), { env: process.env })) {
@@ -12909,6 +13223,7 @@ function observeHandoffSignals(input, { maxActiveContextBytes, maxScanWallMs, re
 var HANDOFF_TAIL_READ_WORKER_PATH = join23(dirname16(fileURLToPath4(import.meta.url)), "tail-read-worker.mjs");
 function boundedHandoffRead(path, { maxBytes, deadlineMs }) {
   const result = spawnSync(process.execPath, [HANDOFF_TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
+    env: withoutHookSecrets(process.env),
     timeout: deadlineMs,
     killSignal: "SIGKILL",
     maxBuffer: maxBytes + 4096
@@ -13005,7 +13320,7 @@ function repoManifestChainIsSigned(repoRoot2) {
     if (existsSync16(segDir)) {
       let segDirStat;
       try {
-        segDirStat = lstatSync15(segDir);
+        segDirStat = lstatSync16(segDir);
       } catch {
         return true;
       }
@@ -13040,7 +13355,7 @@ function repoManifestChainIsSigned(repoRoot2) {
     if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
     let st;
     try {
-      st = lstatSync15(file);
+      st = lstatSync16(file);
     } catch {
       return true;
     }
@@ -13295,11 +13610,11 @@ function recoveryDiagnostic(sessionId, { resolveEntry = resolveContextHandoffEnt
     let interpreterPath = process.execPath;
     let scriptPath = trustedRecoveryCliPath;
     try {
-      interpreterPath = realpathSync5(interpreterPath);
+      interpreterPath = realpathSync6(interpreterPath);
     } catch {
     }
     try {
-      scriptPath = realpathSync5(scriptPath);
+      scriptPath = realpathSync6(scriptPath);
     } catch {
     }
     return formatRecoveryCommand({ interpreterPath, scriptPath, sessionId });

@@ -36,9 +36,10 @@ import { findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout 
 import {
   decodeFileUriOrPath,
   discoverLinkedWorktrees,
+  envForLinkedWorktree,
   EXTENDED_FILE_PATH_KEYS,
   isDirectEntry,
-} from '@adlc/hook-engine';
+} from '../lib/hook-engine-bridge.mjs';
 
 /** Best-effort realpath; falls back to the lexical path (a write may create it). */
 function realOr(p) {
@@ -124,7 +125,7 @@ export function extractFilePaths(payload) {
   const addUri = (raw) => {
     if (typeof raw !== 'string' || !raw.trim()) return;
     const trimmed = raw.trim();
-    if (trimmed.startsWith('file://') || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    if (/^file:\/\//i.test(trimmed) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
       out.add(decodeFileUriOrPath(trimmed));
     }
   };
@@ -370,7 +371,7 @@ export function resolveOwningInternal(payload, filePath, fallback, env = process
     const upgradeWorktree = (chosen) => {
       const climbed = climbIfCwdOnly(chosen);
       return (
-        preferInnermostCheckout(climbed, [absFile], {
+        preferInnermostCheckout(climbed, [absFile, realpathDeepest(absFile)], {
           storeOverride: storeOverrideForNestedProbe(rawStoreOverride, climbed),
           allowFileStart: true,
           preserveSpelling: true,
@@ -533,7 +534,7 @@ export function decide(payload, { root, env = process.env } = {}) {
     if (classifyTool(tool) === 'readonly' && !NON_FS_UI_TOOL_NAMES.has(normTool)) {
       return { permission: 'allow' };
     }
-    const checkAncestorDir = isDeleteOrMoveTool(tool);
+    const checkAncestorDir = isDeleteOrMoveTool(tool) || NON_FS_UI_TOOL_NAMES.has(normTool);
     const owners = filePaths.map((filePath) => ({
       filePath,
       owned: root != null ? { root, absFile: undefined, outerRoot: root } : resolveOwningInternal(payload, filePath, undefined, env),
@@ -557,6 +558,27 @@ export function decide(payload, { root, env = process.env } = {}) {
             `Do not edit it during the active build. If the rail must change, update the ticket spec ` +
             `and re-freeze — do not work around the guard.`,
         };
+      }
+      if (checkAncestorDir) {
+        const absTarget = owned.absFile ?? (isAbsolute(filePath) ? resolve(filePath) : resolve(owned.root, filePath));
+        const wtEnv = envForLinkedWorktree(env);
+        for (const wt of discoverLinkedWorktrees(owned.root)) {
+          if (contains(absTarget, wt)) {
+            const wtPre = railPreconditions({ root: wt, env: wtEnv });
+            if (wtPre.state !== 'inactive') {
+              const reason = wtPre.state === 'deny'
+                ? wtPre.reason
+                : `ancestor directory of linked worktree "${wt}" with active frozen rails (active ticket ${wtPre.activeId})`;
+              return {
+                permission: 'deny',
+                user_message: `ADLC rails-guard: blocked edit to ${reason}`,
+                agent_message:
+                  `This path targets an ancestor directory of an active linked worktree: ${reason}. ` +
+                  `Do not delete or move a worktree holding active frozen rails.`,
+              };
+            }
+          }
+        }
       }
     }
     return { permission: 'allow' };

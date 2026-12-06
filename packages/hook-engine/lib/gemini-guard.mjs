@@ -11,7 +11,7 @@ import { detectTicketStore } from '@adlc/tickets';
 import { decodeFileUriOrPath, resolveActiveTicketId } from './pretool.mjs';
 import { flailMessage, resolveTranscriptPath, parseTranscriptSteps, parseTranscriptRecords } from './flail-transcript.mjs';
 import { TRUST_ROOT_RAILS, classifyTool, isNonFsUiTool, isShellTool, hasCommandLineArgs, hasCodeExecutionArgs, extractCommandString, isCaseInsensitiveFs, isSecretStatePath, isTrustRootOrSecretPath, isUnauthorizedWorkspaceEscape, isTrustRootSecretAccess, hasShellTrustRootSecretAccess, hasShellSymlinkOrSecretEscape, isReadonlyCommand, isVerificationCommand, resolveUserHome } from './command-verify.mjs';
-import { GITATTRIBUTES_PATH_RE, GITATTRIBUTES_SHELL_RE } from './command-flags.mjs';
+import { GITATTRIBUTES_PATH_RE, hasGitattributesShellAccess } from './command-flags.mjs';
 import { checkBuildGate, checkFlail, createPersistentTracker, resolveSessionId, getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey } from './session-tracker.mjs';
 import { evaluateGeminiStop, sanitizeField, sanitizeGlobList } from './gemini-stop-verify.mjs';
 
@@ -48,7 +48,7 @@ export function extractFilePaths(payload) {
     for (const [k, v] of Object.entries(obj)) {
       if (IGNORED_SCAN_KEYS.has(k)) continue;
       const kl = k.toLowerCase(); const isPath = PATH_KEYS.has(kl) || (pk && PATH_KEYS.has(pk.toLowerCase()));
-      if (typeof v === 'string' && v.trim()) { const t = v.trim(); if (isPath || (kl === 'uri' && (t.startsWith('file://') || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t)))) out.add(decodeFileUriOrPath(t)); }
+      if (typeof v === 'string' && v.trim()) { const t = v.trim(); if (isPath || (kl === 'uri' && (/^file:\/\//i.test(t) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t)))) out.add(decodeFileUriOrPath(t)); }
       else if (Array.isArray(v)) { for (const e of v) { if (typeof e === 'string' && isPath && e.trim()) out.add(decodeFileUriOrPath(e.trim())); else if (e && typeof e === 'object') scan(e, k, d + 1); } }
       else if (v && typeof v === 'object') scan(v, k, d + 1);
     }
@@ -262,7 +262,7 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
       const ec = (cw ? (isAbsolute(cw) ? cw : (b ? resolve(b, cw) : null)) : null) ?? wsRoot ?? process.cwd();
       if (cmd) {
         const ro = isReadonlyCommand(cmd, { root: b ?? ec, cwd: ec, env });
-        if ((isTrustRootSecretAccess(cmd, ovRe) || GITATTRIBUTES_SHELL_RE.test(cmd)) && !ro) return deny('shell modification of ticket store or trust-root rails is strictly prohibited');
+        if ((isTrustRootSecretAccess(cmd, ovRe) || hasGitattributesShellAccess(cmd)) && !ro) return deny('shell modification of ticket store or trust-root rails is strictly prohibited');
         if (hasShellTrustRootSecretAccess(cmd, { root: b ?? ec, cwd: ec, env }) || hasShellSymlinkOrSecretEscape(cmd, { root: b ?? ec, cwd: ec, env })) return deny('shell access to master key, trust-root secrets, or escaping symlink is strictly prohibited');
         if (enforcing && isUnauthorizedWorkspaceEscape(cmd, { root: b, cwd: ec })) return forceAsk('shell command accesses filesystem paths outside workspace', env);
         if (enforcing) {

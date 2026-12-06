@@ -15,7 +15,7 @@ import {
   isTrustRootSecretAccess, hasShellTrustRootSecretAccess, hasShellSymlinkOrSecretEscape,
   isReadonlyCommand, isVerificationCommand, resolveUserHome,
 } from './command-verify.mjs';
-import { GITATTRIBUTES_PATH_RE, GITATTRIBUTES_SHELL_RE } from './command-flags.mjs';
+import { GITATTRIBUTES_PATH_RE, hasGitattributesShellAccess } from './command-flags.mjs';
 import {
   createPersistentTracker, resolveSessionId, computePrefixHash, hasDiscoverableTests,
   getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey, verifyPreExistingTestFiles,
@@ -277,7 +277,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
           const allowImplicit = hasUnambiguousWorkspaceCwd(payload, env, root);
           const ro = isReadonlyCommand(cmd, { root: callTargetsOuterOnly ? outerWs : root, cwd: actualCwd, env });
           if (
-            (!ro && (isTrustRootSecretAccess(cmd, overrideEscaped) || GITATTRIBUTES_SHELL_RE.test(cmd))) ||
+            (!ro && (isTrustRootSecretAccess(cmd, overrideEscaped) || hasGitattributesShellAccess(cmd))) ||
             hasShellTrustRootSecretAccess(cmd, { root, cwd: actualCwd, env }) ||
             hasShellSymlinkOrSecretEscape(cmd, { root, cwd: actualCwd, env }) ||
             (!ro && /(^|[\s=;,"'/$.()[\]])transcript.*\.jsonl/i.test(normCmd))

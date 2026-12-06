@@ -18,8 +18,9 @@
 import { isAbsolute, resolve } from 'node:path';
 import { railPreconditions, TRUST_ROOT_RAILS } from '../rails-checker.mjs';
 import { envForCheckoutRoot, resolveOwning } from './adlc-rails-guard.mjs';
-import { canonicalizePath, isPathInside, resolveRailPath, ticketStoreExists } from '@adlc/core';
+import { resolveRailPath, ticketStoreExists } from '@adlc/core';
 import {
+  checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
   envForLinkedWorktree,
   evaluateShellCommandSafety,
@@ -131,19 +132,17 @@ export function adviseShell(payload, { root, env = process.env } = {}) {
     const hits = [];
     if (safety.verdict === 'check-paths') {
       for (const p of safety.paths) {
-        const abs = isAbsolute(p) ? p : resolve(owningRoot, p);
-        const canon = canonicalizePath(abs);
-        for (const wt of linkedActive) {
-          if (isPathInside(abs, wt.root) || isPathInside(canon, wt.root)) {
-            const wtRel = resolveRailPath(abs, wt.root);
-            for (const rail of wt.rails) {
-              if (matchRailPath(rail, wtRel, { checkAncestorDir: safety.checkAncestorDir })) {
-                hits.push(rail);
-              }
-            }
-          }
+        const wtHit = checkLinkedWorktreeTarget(p, {
+          baseDir: owningRoot,
+          currentRoot: owningRoot,
+          checkAncestorDir: safety.checkAncestorDir,
+          linkedActiveRoots: linkedActive,
+        });
+        if (wtHit.hit) {
+          hits.push(wtHit.worktreeAncestor ? `linked worktree ${wtHit.linkedWorktree}` : (wtHit.rail ?? `linked worktree ${wtHit.linkedWorktree}`));
         }
         if (rails.length > 0) {
+          const abs = isAbsolute(p) ? p : resolve(owningRoot, p);
           const rel = resolveRailPath(abs, owningRoot);
           for (const rail of rails) {
             if (matchRailPath(rail, rel, { checkAncestorDir: safety.checkAncestorDir })) {

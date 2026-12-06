@@ -5,7 +5,7 @@ import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { canonicalizePath as canonPath, classifyShellCommand, extractToolWorkdir, hasConflictingToolWorkdirs, isPathInside, shellTokens, TRUST_ROOTS } from '@adlc/core';
-import { extractFlagPathArgs, hasUnsafeSafeBinFlags, isReadonlyGit } from './command-flags.mjs';
+import { extractAttachedShortFlagPath, extractFlagPathArgs, hasUnsafeSafeBinFlags, isReadonlyGit } from './command-flags.mjs';
 
 export const TRUST_ROOT_RAILS = TRUST_ROOTS.inSessionTrustRoots;
 export const MUTATING_TOOL_HINTS = ['write', 'edit', 'replace', 'patch', 'create', 'delete', 'remove', 'rename', 'move', 'apply', 'insert', 'append', 'modify'];
@@ -183,7 +183,8 @@ function collectShellCandidateTokens(cmd) {
     }
     const hadFlag = /^--?[a-zA-Z0-9_-]+=/.test(raw);
     const cleaned = unquote(raw.replace(/^[0-9]*[><]+/, '').replace(/^--?[a-zA-Z0-9_-]+=/, '').trim());
-    if (!cleaned || cleaned.startsWith('-')) continue;
+    if (!cleaned) continue;
+    if (cleaned.startsWith('-')) { const att = extractAttachedShortFlagPath(cleaned); if (att) items.push({ rawToken: att, isOutRedirect: false, isCommandToken: false }); continue; }
     const isCommandToken = expectingCmd && !outRedir && !hadFlag;
     if (isCommandToken) expectingCmd = false;
     items.push({ rawToken: cleaned, isOutRedirect: outRedir, isCommandToken });

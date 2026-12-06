@@ -10,7 +10,7 @@
 
 import { isAbsolute, join, relative } from 'node:path';
 import { extractAllToolWorkdirs, isRailMatch, resolveRailPath } from '@adlc/core';
-import { CANONICAL_IN_SESSION_TRUST_ROOT_RAILS } from '@adlc/hook-engine';
+import { CANONICAL_IN_SESSION_TRUST_ROOT_RAILS } from './lib/hook-engine-bridge.mjs';
 import {
   detectTicketStore,
   resolveActiveTicketAgainst,
@@ -105,7 +105,7 @@ const DELETE_OR_MOVE_TOOL_NAMES = new Set([
   'deletefile', 'removefile', 'renamefile', 'movefile', 'unlink',
 ]);
 
-const UI_CMD_OR_CODE_KEY_RE = /^(command|cmd|commandline|command_line|exec|shell|terminal|script|code|eval|program)$/i;
+const UI_CMD_OR_CODE_KEY_RE = /^(command|cmd|commandline|command_line|exec|shell|terminal|script|code|eval|program|patch|diff)$/i;
 
 function hasCommandOrCodeArg(obj, depth = 0) {
   if (!obj || typeof obj !== 'object' || depth > 4) return false;

@@ -200,3 +200,98 @@ test('Claude Code review mode checks segmented .adlc/manifest.d/ when root manif
   assert.equal(res.status, 0);
   assert.equal(res.stdout.trim(), '', 'segmented manifest.d adversarial-review record must silence review warning');
 });
+
+test('Claude Code Iteration 2: XWT symlink-dir, parent-worktree deletion, keyed manifest scrub, and review runGit scrub', (t) => {
+  // 1. XWT symlink-dir and parent-worktree deletion
+  const primary = makeTmp(t, 'adlc-cc-xwt2-');
+  initGitRepo(primary);
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'cc-wt2', wtDir], { cwd: primary, encoding: 'utf8' }).status, 0);
+
+  mkdirSync(join(wtDir, '.adlc'), { recursive: true });
+  mkdirSync(join(wtDir, 'src'), { recursive: true });
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(wtDir, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'WT1', title: 'wt', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(wtDir, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'WT1' }));
+
+  mkdirSync(join(primary, 'src', 'ok_dir'), { recursive: true });
+  symlinkSync(join(wtDir, 'src'), join(primary, 'sym_xwt_src'));
+
+  for (const cmd of [
+    'echo pwn > sym_xwt_src/frozen.mjs',
+    'rm sym_xwt_src/frozen.mjs',
+    'rm -rf sym_xwt_src/',
+    'rm -rf .worktrees',
+    'mv .worktrees .worktrees_bak',
+    'rm -rf .',
+  ]) {
+    assert.equal(
+      runCcHook('rails', { tool_name: 'Bash', tool_input: { command: cmd } }, { cwd: primary }).status,
+      2,
+      `Claude Code XWT must deny: ${cmd}`,
+    );
+  }
+  assert.equal(
+    runCcHook('rails', { tool_name: 'Write', tool_input: { file_path: join(primary, 'sym_xwt_src/frozen.mjs') } }, { cwd: primary }).status,
+    2,
+  );
+  assert.equal(
+    runCcHook('rails', { tool_name: 'Bash', tool_input: { command: 'rm -rf src/ok_dir' } }, { cwd: primary }).status,
+    0,
+  );
+
+  // 2. manifest mode (keyed: true) forwards ONLY ADLC_MANIFEST_KEY (never ADMIN/PRIVATE/SIGNING keys)
+  const manifestRepo = makeTmp(t, 'adlc-cc-keyed-');
+  mkdirSync(join(manifestRepo, '.adlc'), { recursive: true });
+  writeFileSync(join(manifestRepo, '.adlc', 'manifest.jsonl'), '{"gate":"p"}\n');
+  const binDir = makeTmp(t, 'adlc-cc-recbin-');
+  const envLog = join(binDir, 'adlc-env.txt');
+  writeFileSync(
+    join(binDir, 'adlc'),
+    `#!/bin/sh\nprintf 'K=%s|P=%s|A=%s|S=%s\\n' "$ADLC_MANIFEST_KEY" "$ADLC_MANIFEST_PRIVATE_KEY" "$ADLC_ADMIN_KEY" "$ADLC_SIGNING_KEY" > "${envLog}"\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  const manifestRes = runCcHook('manifest', {}, {
+    cwd: manifestRepo,
+    env: {
+      PATH: `${binDir}:${process.env.PATH}`,
+      ADLC_MANIFEST_KEY: 'hmac-only',
+      ADLC_MANIFEST_PRIVATE_KEY: 'priv-secret',
+      ADLC_ADMIN_KEY: 'admin-secret',
+      ADLC_SIGNING_KEY: 'sign-secret',
+    },
+  });
+  assert.equal(manifestRes.status, 0);
+  const adlcSeen = readFileSync(envLog, 'utf8').trim();
+  assert.equal(adlcSeen, 'K=hmac-only|P=|A=|S=', `manifest keyed spawn leaked non-HMAC secrets: ${adlcSeen}`);
+
+  // 3. review mode runGit scrubs ALL 4 secrets before invoking git
+  const gitRepo = makeTmp(t, 'adlc-cc-gitscrub-');
+  mkdirSync(join(gitRepo, '.adlc'), { recursive: true });
+  const gitBinDir = makeTmp(t, 'adlc-cc-gitbin-');
+  const gitEnvLog = join(gitBinDir, 'git-env.txt');
+  writeFileSync(
+    join(gitBinDir, 'git'),
+    `#!/bin/sh\nprintf 'K=%s|P=%s|A=%s|S=%s\\n' "$ADLC_MANIFEST_KEY" "$ADLC_MANIFEST_PRIVATE_KEY" "$ADLC_ADMIN_KEY" "$ADLC_SIGNING_KEY" >> "${gitEnvLog}"\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  const revRes = runCcHook('review', {}, {
+    cwd: gitRepo,
+    env: {
+      PATH: `${gitBinDir}:${process.env.PATH}`,
+      ADLC_MANIFEST_KEY: 's1',
+      ADLC_MANIFEST_PRIVATE_KEY: 's2',
+      ADLC_ADMIN_KEY: 's3',
+      ADLC_SIGNING_KEY: 's4',
+    },
+  });
+  assert.equal(revRes.status, 0);
+  const gitLines = readFileSync(gitEnvLog, 'utf8').trim().split('\n');
+  assert.ok(gitLines.length > 0);
+  for (const line of gitLines) {
+    assert.equal(line, 'K=|P=|A=|S=', `review runGit leaked secrets: ${line}`);
+  }
+});

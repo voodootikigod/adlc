@@ -180,3 +180,107 @@ test('Codex adlc-lifecycle stopReview supports manifest.d, scrubs secrets, refus
     assert.equal(call.env?.ADLC_SIGNING_KEY, undefined);
   }
 });
+
+test('Codex Iteration 2: empty write_stdin polling, XWT symlink-dir, parent-worktree deletion, and ADLC_TICKET bleed fix', (t) => {
+  const primary = makeTmp(t, 'adlc-cx-iter2-');
+  initGitRepo(primary);
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'cx-wt2', wtDir], { cwd: primary, encoding: 'utf8' }).status, 0);
+
+  mkdirSync(join(wtDir, '.adlc'), { recursive: true });
+  mkdirSync(join(wtDir, 'src'), { recursive: true });
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(wtDir, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'WT1', title: 'wt', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(wtDir, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'WT1' }));
+
+  mkdirSync(join(primary, 'src', 'ok_dir'), { recursive: true });
+  symlinkSync(join(wtDir, 'src'), join(primary, 'sym_xwt_src'));
+
+  // 1. write_stdin polling during active P4 (in wtDir)
+  assert.equal(
+    runGuard({ tool_name: 'functions.write_stdin', tool_input: { chars: '' } }, { cwd: wtDir }).status,
+    0,
+    'empty write_stdin poll must allow during active P4',
+  );
+  assert.equal(
+    runGuard({ tool_name: 'functions.write_stdin', tool_input: { chars: '\n' } }, { cwd: wtDir }).status,
+    2,
+    'newline write_stdin (Enter injection) must deny',
+  );
+  assert.equal(
+    runGuard({ tool_name: 'functions.write_stdin', tool_input: { chars: 'echo hi' } }, { cwd: wtDir }).status,
+    2,
+  );
+  assert.equal(
+    runGuard({ tool_name: 'bash', tool_input: { command: '' } }, { cwd: wtDir }).status,
+    2,
+  );
+
+  // 2. XWT symlink-dir & parent-worktree deletion from inactive primary -> DENY
+  for (const cmd of [
+    'echo pwn > sym_xwt_src/frozen.mjs',
+    'rm sym_xwt_src/frozen.mjs',
+    'rm -rf sym_xwt_src/',
+    'rm -rf .worktrees',
+    'mv .worktrees .worktrees_bak',
+    'rm -rf .',
+  ]) {
+    assert.equal(
+      runGuard({ tool_name: 'bash', tool_input: { command: cmd } }, { cwd: primary }).status,
+      2,
+      `Codex XWT (inactive primary) must deny: ${cmd}`,
+    );
+  }
+  assert.equal(
+    runGuard({ tool_name: 'write_file', tool_input: { file_path: join(primary, 'sym_xwt_src/frozen.mjs') } }, { cwd: primary }).status,
+    2,
+  );
+  assert.equal(
+    runGuard({ tool_name: 'bash', tool_input: { command: 'rm -rf src/ok_dir' } }, { cwd: primary }).status,
+    0,
+  );
+
+  // 3. Parent-worktree deletion ALSO denies when primary has its own unrelated active ticket
+  mkdirSync(join(primary, '.adlc'), { recursive: true });
+  writeFileSync(join(primary, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'P1', title: 'primary', rails: ['docs/locked.md'] }],
+  }));
+  writeFileSync(join(primary, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'P1' }));
+  assert.equal(
+    runGuard({ tool_name: 'bash', tool_input: { command: 'rm -rf .worktrees' } }, { cwd: primary }).status,
+    2,
+    'Codex XWT must deny rm -rf .worktrees even when primary has an active ticket',
+  );
+
+  // 4. ADLC_TICKET bleed regression: inactive nested worktree (no current-ticket.json, committed tickets.json)
+  // MUST NOT inherit primary ADLC_TICKET and false-deny primary edits
+  const bleedRepo = makeTmp(t, 'adlc-cx-bleed-');
+  initGitRepo(bleedRepo);
+  mkdirSync(join(bleedRepo, '.adlc'), { recursive: true });
+  writeFileSync(join(bleedRepo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [
+      { id: 'T-NO-RAILS', title: 'no rails', rails: [] },
+      { id: 'T-WT', title: 'wt', rails: ['src/frozen.mjs'] },
+    ],
+  }));
+  spawnSync('git', ['add', '.adlc/tickets.json'], { cwd: bleedRepo });
+  spawnSync('git', ['commit', '-m', 'tickets'], {
+    cwd: bleedRepo,
+    env: { ...process.env, GIT_AUTHOR_NAME: 'A', GIT_AUTHOR_EMAIL: 'a@b', GIT_COMMITTER_NAME: 'A', GIT_COMMITTER_EMAIL: 'a@b' },
+  });
+  const inactiveWt = join(bleedRepo, '.worktrees', 'inactive');
+  mkdirSync(join(bleedRepo, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'cx-inactive', inactiveWt], { cwd: bleedRepo, encoding: 'utf8' }).status, 0);
+  // Note: inactiveWt has NO .adlc/current-ticket.json!
+  assert.equal(
+    runGuard(
+      { tool_name: 'bash', tool_input: { command: 'rm src/ok.mjs' } },
+      { cwd: bleedRepo, env: { ADLC_TICKET: 'T-NO-RAILS' } },
+    ).status,
+    0,
+    'outer ADLC_TICKET must not bleed into inactive nested worktree',
+  );
+});

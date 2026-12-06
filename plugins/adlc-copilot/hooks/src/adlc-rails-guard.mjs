@@ -38,7 +38,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { isRailMatch, resolveRailPath } from '../../../../packages/core/lib/railpath.mjs';
 import { isDirectEntry as checkDirectEntry } from '../../../../packages/hook-engine/lib/entry.mjs';
-import { CANONICAL_IN_SESSION_TRUST_ROOT_RAILS, discoverLinkedWorktrees } from '../../../../packages/hook-engine/lib/rail-policy.mjs';
+import {
+  CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  checkLinkedWorktreeTarget,
+  discoverLinkedWorktrees,
+  envForLinkedWorktree,
+  resolveTargetPathCandidates,
+} from '../../../../packages/hook-engine/lib/rail-policy.mjs';
 import { evaluateShellCommandSafety, isDirectoryDeletionCommand } from '../../../../packages/hook-engine/lib/shell-policy.mjs';
 import {
   canonicalizePath,
@@ -282,6 +288,14 @@ const NON_FS_UI_TOOL_NAMES = new Set(['update_steps', 'todo_write', 'task_bounda
 
 function isShellToolName(name) {
   return /(^|\.)(bash|shell|exec|exec_command|run_command|run_shell_command|run_terminal_cmd|write_stdin)$/i.test(String(name));
+}
+
+function isWriteStdinToolName(name) {
+  return /(^|\.)write_stdin$/i.test(String(name ?? ''));
+}
+
+function isEmptyWriteStdinPoll(name, commandText) {
+  return isWriteStdinToolName(name) && commandText === '';
 }
 
 function collectShellInvocations(value, out = [], rootPayload = value) {
@@ -607,7 +621,7 @@ function loadCheckoutRails(checkoutRoot) {
 
 function probeLinkedWorktreeState(checkoutRoot) {
   if (!existsSync(join(checkoutRoot, '.adlc'))) return { active: false };
-  const checkoutEnv = envForCheckout(checkoutRoot);
+  const checkoutEnv = envForLinkedWorktree(process.env);
   const resolved = resolveActiveTicketIdCanonical({ root: checkoutRoot, env: checkoutEnv });
   if (!resolved.ok) return { active: true, error: resolved.message };
   const ticketId = resolved.value?.id ?? null;
@@ -625,7 +639,18 @@ function probeLinkedWorktreeState(checkoutRoot) {
   if (explicitEnforcement !== '1' && ticket.completed === true) return { active: false };
   const declaredRails = ticket.rails ?? [];
   if (declaredRails.length === 0) return { active: false };
-  return { active: true, ticketId };
+  const ticketsPath =
+    checkoutEnv.ADLC_TICKET_STORE ??
+    checkoutEnv.ADLC_TICKETS ??
+    (snapshot.backend === 'directory' ? join(checkoutRoot, '.adlc', 'tickets') : join(checkoutRoot, '.adlc', 'tickets.json'));
+  const rails = [
+    ...new Set([
+      ...declaredRails,
+      ...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+      snapshot.backend === 'directory' ? '.adlc/tickets/**' : normalizePath(ticketsPath, checkoutRoot, checkoutRoot),
+    ]),
+  ];
+  return { active: true, ticketId, rails };
 }
 
 const primaryState = loadCheckoutRails(root);
@@ -637,14 +662,24 @@ for (const { commandText, workdirs } of shellInvocations) {
   for (const wd of candidateWorkdirs) {
     const shellBase = wd ? resolve(toolCwd, wd) : toolCwd;
     shellProbePaths.push(shellBase);
-    for (const p of sp) shellProbePaths.push(resolve(shellBase, p));
+    for (const p of sp) {
+      for (const cand of resolveTargetPathCandidates(p, shellBase).candidates) {
+        shellProbePaths.push(cand);
+      }
+    }
   }
 }
+const structuredProbePaths = structuredTargets.flatMap((t) => [
+  ...t.probeAbs,
+  ...resolveTargetPathCandidates(t.raw, t.base).candidates,
+  ...t.probeAbs.flatMap((ap) => resolveTargetPathCandidates(ap, t.base).candidates),
+]);
 const absProbeTargets = [
-  ...structuredTargets.flatMap((t) => t.probeAbs),
+  ...structuredProbePaths,
   ...allPayloadWorkdirs,
   ...shellProbePaths,
 ];
+const canonPrimaryRoot = canonicalizePath(resolve(root));
 const nestedRoots = new Set();
 for (const absTarget of absProbeTargets) {
   const candidateRoot = isPathInside(absTarget, root)
@@ -659,7 +694,9 @@ for (const absTarget of absProbeTargets) {
         requireStore: true,
         preserveSpelling: true,
       });
-  if (candidateRoot && candidateRoot !== root) nestedRoots.add(candidateRoot);
+  if (candidateRoot && canonicalizePath(resolve(candidateRoot)) !== canonPrimaryRoot) {
+    nestedRoots.add(candidateRoot);
+  }
 }
 const allNestedStates = new Map();
 const nestedStates = new Map();
@@ -669,24 +706,61 @@ for (const nr of nestedRoots) {
   if (st.active) nestedStates.set(nr, st);
 }
 
+const structuredCheckAncestorDir = DELETE_OR_MOVE_TOOLS.has(String(toolName(payload)).trim().toLowerCase());
 const linkedActiveWorktrees = [];
-if (shellTool && !primaryState.active && nestedStates.size === 0) {
+if (shellTool || structuredCheckAncestorDir || structuredTargets.length > 0) {
   for (const wt of discoverLinkedWorktrees(root)) {
     const st = probeLinkedWorktreeState(wt);
-    if (st.active) linkedActiveWorktrees.push({ root: wt, state: st });
+    if (st.active) {
+      linkedActiveWorktrees.push({
+        root: wt,
+        ticketId: st.ticketId ?? null,
+        rails: st.rails ?? [],
+        error: st.error ?? null,
+      });
+    }
   }
 }
 
 if (!primaryState.active && nestedStates.size === 0) {
-  if (shellTool && linkedActiveWorktrees.length > 0) {
-    for (const { commandText, name } of shellInvocations) {
-      if (/(^|\.)write_stdin$/i.test(name)) {
-        if (commandText.trim() === '') continue;
-        fail('interactive shell stdin payload cannot be verified while linked worktree has active P4 rails');
+  if (linkedActiveWorktrees.length > 0) {
+    if (shellTool) {
+      for (const { commandText, workdir, name } of shellInvocations) {
+        if (isWriteStdinToolName(name)) {
+          if (isEmptyWriteStdinPoll(name, commandText)) continue;
+          fail('interactive shell stdin payload cannot be verified while linked worktree has active P4 rails');
+        }
+        const safety = evaluateShellCommandSafety(commandText);
+        if (safety.verdict !== 'allow-readonly' && safety.verdict !== 'check-paths') {
+          fail(`${safety.reason} (linked worktree has active rails)`);
+        }
+        if (safety.verdict === 'check-paths') {
+          const firstVerb = shellTokens(commandText)[0] ?? '';
+          const shellBaseCwd = workdir ? resolve(toolCwd, workdir) : toolCwd;
+          for (const p of safety.paths) {
+            if (p === '/dev/null' || (p === firstVerb && !looksPathLike(p))) continue;
+            const wtHit = checkLinkedWorktreeTarget(p, {
+              baseDir: shellBaseCwd,
+              currentRoot: root,
+              checkAncestorDir: safety.checkAncestorDir,
+              linkedActiveRoots: linkedActiveWorktrees,
+            });
+            if (wtHit.hit) {
+              fail(wtHit.error ?? `blocked rail edit for ${wtHit.ticketId ?? 'linked worktree'}: ${wtHit.resolvedPath}`);
+            }
+          }
+        }
       }
-      const safety = evaluateShellCommandSafety(commandText);
-      if (safety.verdict !== 'allow-readonly' && safety.verdict !== 'check-paths') {
-        fail(`${safety.reason} (linked worktree has active rails)`);
+    }
+    for (const entry of structuredTargets) {
+      const wtHit = checkLinkedWorktreeTarget(entry.raw, {
+        baseDir: entry.base,
+        currentRoot: root,
+        checkAncestorDir: structuredCheckAncestorDir,
+        linkedActiveRoots: linkedActiveWorktrees,
+      });
+      if (wtHit.hit) {
+        fail(wtHit.error ?? `blocked rail edit for ${wtHit.ticketId ?? 'linked worktree'}: ${wtHit.resolvedPath}`);
       }
     }
   }
@@ -724,7 +798,6 @@ if (hasShellWorkdirConflict(payload, toolCwd)) {
   fail('shell payload specifies conflicting working directories');
 }
 
-const structuredCheckAncestorDir = DELETE_OR_MOVE_TOOLS.has(String(toolName(payload)).trim().toLowerCase());
 const seenStructured = new Set();
 const resolvedTargets = [];
 for (const entry of structuredTargets) {
@@ -735,6 +808,7 @@ for (const entry of structuredTargets) {
     raw: entry.raw,
     base: entry.base,
     abs: entry.abs,
+    candidates: resolveTargetPathCandidates(entry.raw, entry.base).candidates,
     isShellVerb: false,
     checkAncestorDir: structuredCheckAncestorDir,
   });
@@ -742,8 +816,8 @@ for (const entry of structuredTargets) {
 let shellMutating = false;
 if (shellTool) {
   for (const { commandText, workdir, name } of shellInvocations) {
-    if (/(^|\.)write_stdin$/i.test(name)) {
-      if (commandText.trim() === '') continue;
+    if (isWriteStdinToolName(name)) {
+      if (isEmptyWriteStdinPoll(name, commandText)) continue;
       fail('interactive shell stdin payload cannot be verified during active P4');
     }
     const safety = evaluateShellCommandSafety(commandText);
@@ -778,6 +852,7 @@ if (shellTool) {
         raw: path,
         base: shellBaseCwd,
         abs: resolve(shellBaseCwd, path),
+        candidates: resolveTargetPathCandidates(path, shellBaseCwd).candidates,
         isShellVerb: path === firstVerb && !looksPathLike(path),
         checkAncestorDir: cmdAncestorDir,
       });
@@ -790,7 +865,11 @@ if (resolvedTargets.length === 0) {
     shellTool &&
     !shellMutating &&
     shellInvocations.length > 0 &&
-    shellInvocations.every(({ commandText }) => evaluateShellCommandSafety(commandText).verdict === 'allow-readonly')
+    shellInvocations.every(
+      ({ name, commandText }) =>
+        isEmptyWriteStdinPoll(name, commandText) ||
+        evaluateShellCommandSafety(commandText).verdict === 'allow-readonly',
+    )
   ) {
     notice('shell command has no editable rail targets');
     process.exit(0);
@@ -802,10 +881,27 @@ if (resolvedTargets.length === 0) {
   fail(shellTool ? 'shell payload did not include literal editable paths or a known read-only command' : 'active hook payload did not include any editable paths');
 }
 
+if (linkedActiveWorktrees.length > 0) {
+  for (const target of resolvedTargets) {
+    if (target.isShellVerb || target.raw === '/dev/null') continue;
+    const wtHit = checkLinkedWorktreeTarget(target.raw, {
+      baseDir: target.base,
+      currentRoot: root,
+      checkAncestorDir: target.checkAncestorDir,
+      linkedActiveRoots: linkedActiveWorktrees,
+    });
+    if (wtHit.hit) {
+      fail(wtHit.error ?? `blocked rail edit for ${wtHit.ticketId ?? 'linked worktree'}: ${wtHit.resolvedPath}`);
+    }
+  }
+}
+
+const targetInsideRoot = (target, dir) =>
+  (target.candidates ?? [target.abs]).some((c) => isPathInside(c, dir));
 const delegatedRoots = Array.from(nestedRoots).filter(
   (nr) => isPathInside(nr, root) || nestedStates.has(nr)
 );
-const primaryTargets = resolvedTargets.filter(({ abs }) => !delegatedRoots.some((nr) => isPathInside(abs, nr)));
+const primaryTargets = resolvedTargets.filter((t) => !delegatedRoots.some((nr) => targetInsideRoot(t, nr)));
 if (primaryState.active) {
   const blocked = [];
   for (const target of primaryTargets) {
@@ -817,14 +913,24 @@ if (primaryState.active) {
   if (blocked.length > 0) fail(`blocked rail edit for ${primaryState.ticketId}: ${blocked.join(', ')}`);
 }
 for (const [nr, st] of allNestedStates.entries()) {
-  const nestedTargets = resolvedTargets.filter(({ abs }) => isPathInside(abs, nr));
+  const nestedTargets = resolvedTargets.filter((t) => targetInsideRoot(t, nr));
   if (nestedTargets.length === 0) continue;
   if (st.active) {
     const blocked = [];
     for (const target of nestedTargets) {
-      const path = normalizePath(target.raw, target.base, nr);
-      if (st.rails.some((rail) => railMatchesPath(rail, path, { checkAncestorDir: target.checkAncestorDir }))) {
-        blocked.push(path);
+      const pathsToCheck = new Set();
+      if (isPathInside(target.abs, nr)) {
+        pathsToCheck.add(normalizePath(target.raw, target.base, nr));
+      }
+      for (const c of target.candidates ?? []) {
+        if (isPathInside(c, nr)) {
+          pathsToCheck.add(resolveRailPath(c, nr));
+        }
+      }
+      for (const path of pathsToCheck) {
+        if (st.rails.some((rail) => railMatchesPath(rail, path, { checkAncestorDir: target.checkAncestorDir }))) {
+          blocked.push(path);
+        }
       }
     }
     if (blocked.length > 0) fail(`blocked rail edit for ${st.ticketId}: ${blocked.join(', ')}`);

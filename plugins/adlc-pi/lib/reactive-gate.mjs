@@ -9,7 +9,7 @@
 // attributed to the agent. No git intent-to-add staging side effects —
 // untracked files are seen via `git status --porcelain`.
 
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { sha256, isRailMatch, computeFencedLines } from '@adlc/core';
 import { findSuppressions, isMarkerAllowed, isDocFile, isMdxFile, stripInlineCode } from '@adlc/rails-guard/lib/suppressions.mjs';
@@ -236,6 +236,81 @@ export function fileStamp(root, path) {
   try { return sha256(readFileSync(abs)); } catch { return "unreadable"; }
 }
 
+const MAX_WALK_FILES = 4096;
+
+function walkRegularFiles(root, relDir, out, { recursive = true } = {}) {
+  const stack = [relDir];
+  while (stack.length > 0 && out.length < MAX_WALK_FILES) {
+    const curRel = stack.pop();
+    const curAbs = curRel === '' || curRel === '.' ? root : absPath(root, curRel);
+    let entries;
+    try {
+      entries = readdirSync(curAbs, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (out.length >= MAX_WALK_FILES) break;
+      if (entry.name === '.git' || entry.isSymbolicLink()) continue;
+      const nextRel = curRel === '' || curRel === '.' ? entry.name : `${curRel}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (recursive) stack.push(nextRel);
+      } else if (entry.isFile()) {
+        out.push(nextRel);
+      }
+    }
+  }
+}
+
+function expandPorcelainFiles(root, rawPaths) {
+  const expanded = [];
+  for (const p of rawPaths) {
+    const trimmed = String(p ?? '').replace(/\/+$/, '');
+    if (!trimmed) continue;
+    const abs = absPath(root, trimmed);
+    let isDir = false;
+    try {
+      isDir = lstatSync(abs).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (isDir) {
+      walkRegularFiles(root, canonicalizePath(trimmed, root), expanded, { recursive: true });
+    } else {
+      expanded.push(trimmed);
+    }
+  }
+  return expanded;
+}
+
+function enumerateGlobTrustRootFiles(root, trustRoot, matched) {
+  const firstGlob = trustRoot.search(/[*?[\]]/);
+  if (firstGlob === -1) return;
+  const prefix = trustRoot.slice(0, firstGlob);
+  const recursive = trustRoot.includes('**');
+  let baseDir = '';
+  if (prefix.endsWith('/')) {
+    baseDir = prefix.slice(0, -1);
+  } else {
+    const slash = prefix.lastIndexOf('/');
+    baseDir = slash === -1 ? '' : prefix.slice(0, slash);
+  }
+  const absBase = baseDir ? absPath(root, baseDir) : root;
+  try {
+    if (!lstatSync(absBase).isDirectory()) return;
+  } catch {
+    return;
+  }
+  const found = [];
+  walkRegularFiles(root, baseDir, found, { recursive });
+  for (const rel of found) {
+    const canonical = canonicalizePath(rel, root);
+    if (isRailMatch(trustRoot, canonical, { checkAncestorDir: false })) {
+      matched.add(canonical);
+    }
+  }
+}
+
 /**
  * Enumerate working-tree files that belong to the frozen rail set (trust roots
  * + the ticket's rail globs), from `git ls-files` + `git status --porcelain`
@@ -244,7 +319,7 @@ export function fileStamp(root, path) {
 export function listRailFiles(root, ticket, lsFilesOut, statusOut) {
   const candidates = new Set([
     ...String(lsFilesOut ?? "").split(/\r?\n/).map((s) => unquoteGitPath(s.trim())).filter(Boolean),
-    ...parsePorcelain(statusOut),
+    ...expandPorcelainFiles(root, parsePorcelain(statusOut)),
   ]);
   const rails = ticket?.rails ?? [];
   const matched = new Set();
@@ -266,7 +341,11 @@ export function listRailFiles(root, ticket, lsFilesOut, statusOut) {
     }
   }
   for (const trustRoot of TRUST_ROOT_RAILS) {
-    if (!/[*?[\]]/.test(trustRoot) && isConcreteFile(trustRoot)) matched.add(trustRoot);
+    if (!/[*?[\]]/.test(trustRoot)) {
+      if (isConcreteFile(trustRoot)) matched.add(trustRoot);
+    } else {
+      enumerateGlobTrustRootFiles(root, trustRoot, matched);
+    }
   }
   return [...matched];
 }
@@ -287,7 +366,7 @@ export function snapshotForBash(root, ticket, lsFilesOut, statusOut) {
     railFiles.set(path, snap);
   }
   const preStamps = new Map();
-  for (const path of parsePorcelain(statusOut)) {
+  for (const path of expandPorcelainFiles(root, parsePorcelain(statusOut))) {
     preStamps.set(path, fileStamp(root, path));
   }
   return { kind: 'bash', railFiles, preStamps, degraded };
@@ -296,7 +375,7 @@ export function snapshotForBash(root, ticket, lsFilesOut, statusOut) {
 /** Files that changed during the call: new/changed vs the pre-call stamps. */
 export function touchedSince(root, preStamps, postStatusOut) {
   const touched = [];
-  for (const path of parsePorcelain(postStatusOut)) {
+  for (const path of expandPorcelainFiles(root, parsePorcelain(postStatusOut))) {
     const now = fileStamp(root, path);
     if (!preStamps.has(path) || preStamps.get(path) !== now) touched.push(path);
   }

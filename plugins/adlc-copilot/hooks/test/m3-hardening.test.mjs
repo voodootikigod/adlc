@@ -180,3 +180,75 @@ test('Copilot adlc-lifecycle emits { additionalContext } (never systemMessage) a
     assert.equal(call.env?.ADLC_SIGNING_KEY, undefined);
   }
 });
+
+test('Copilot Iteration 2: empty write_stdin polling, XWT symlink-dir, parent-worktree deletion, and ADLC_TICKET bleed fix', (t) => {
+  const primary = makeTmp(t, 'adlc-cp-iter2-');
+  initGitRepo(primary);
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'cp-wt2', wtDir], { cwd: primary, encoding: 'utf8' }).status, 0);
+
+  mkdirSync(join(wtDir, '.adlc'), { recursive: true });
+  mkdirSync(join(wtDir, 'src'), { recursive: true });
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(wtDir, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'WT1', title: 'wt', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(wtDir, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'WT1' }));
+
+  mkdirSync(join(primary, 'src', 'ok_dir'), { recursive: true });
+  symlinkSync(join(wtDir, 'src'), join(primary, 'sym_xwt_src'));
+
+  // 1. write_stdin polling during active P4
+  assert.equal(runCopilotGuard('functions.write_stdin', { chars: '' }, { cwd: wtDir }), null);
+  assert.ok(runCopilotGuard('functions.write_stdin', { chars: '\n' }, { cwd: wtDir })?.reason);
+  assert.ok(runCopilotGuard('functions.write_stdin', { chars: 'echo hi' }, { cwd: wtDir })?.reason);
+  assert.ok(runCopilotGuard('bash', { command: '' }, { cwd: wtDir })?.reason);
+
+  // 2. XWT symlink-dir & parent-worktree deletion from inactive primary -> DENY
+  for (const cmd of [
+    'echo pwn > sym_xwt_src/frozen.mjs',
+    'rm sym_xwt_src/frozen.mjs',
+    'rm -rf sym_xwt_src/',
+    'rm -rf .worktrees',
+    'mv .worktrees .worktrees_bak',
+    'rm -rf .',
+  ]) {
+    const res = runCopilotGuard('bash', { command: cmd }, { cwd: primary });
+    assert.ok(res && typeof res.reason === 'string', `Copilot XWT (inactive primary) must deny: ${cmd}`);
+  }
+  assert.ok(runCopilotGuard('edit', { file_path: join(primary, 'sym_xwt_src/frozen.mjs') }, { cwd: primary })?.reason);
+  assert.equal(runCopilotGuard('bash', { command: 'rm -rf src/ok_dir' }, { cwd: primary }), null);
+
+  // 3. Parent-worktree deletion ALSO denies when primary has its own unrelated active ticket
+  mkdirSync(join(primary, '.adlc'), { recursive: true });
+  writeFileSync(join(primary, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'P1', title: 'primary', rails: ['docs/locked.md'] }],
+  }));
+  writeFileSync(join(primary, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'P1' }));
+  assert.ok(runCopilotGuard('bash', { command: 'rm -rf .worktrees' }, { cwd: primary })?.reason);
+
+  // 4. ADLC_TICKET bleed regression
+  const bleedRepo = makeTmp(t, 'adlc-cp-bleed-');
+  initGitRepo(bleedRepo);
+  mkdirSync(join(bleedRepo, '.adlc'), { recursive: true });
+  writeFileSync(join(bleedRepo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [
+      { id: 'T-NO-RAILS', title: 'no rails', rails: [] },
+      { id: 'T-WT', title: 'wt', rails: ['src/frozen.mjs'] },
+    ],
+  }));
+  spawnSync('git', ['add', '.adlc/tickets.json'], { cwd: bleedRepo });
+  spawnSync('git', ['commit', '-m', 'tickets'], {
+    cwd: bleedRepo,
+    env: { ...process.env, GIT_AUTHOR_NAME: 'A', GIT_AUTHOR_EMAIL: 'a@b', GIT_COMMITTER_NAME: 'A', GIT_COMMITTER_EMAIL: 'a@b' },
+  });
+  const inactiveWt = join(bleedRepo, '.worktrees', 'inactive');
+  mkdirSync(join(bleedRepo, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'cp-inactive', inactiveWt], { cwd: bleedRepo, encoding: 'utf8' }).status, 0);
+  assert.equal(
+    runCopilotGuard('bash', { command: 'rm src/ok.mjs' }, { cwd: bleedRepo, env: { ADLC_TICKET: 'T-NO-RAILS' } }),
+    null,
+    'outer ADLC_TICKET must not bleed into inactive nested worktree',
+  );
+});

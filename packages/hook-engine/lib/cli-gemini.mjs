@@ -2,17 +2,11 @@
 // cli-gemini.mjs — standalone CLI & bundle entrypoint for plugins/adlc-gemini
 // (Antigravity agy / JetSki). Re-exports the full Gemini hook runtime surface.
 
+import { realpathSync } from 'node:fs';
+import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from './entry.mjs';
-import {
-  decide,
-  preInvocation,
-  postToolUse,
-  onStop,
-  runFromStdin,
-  printStatus,
-  printDoctor,
-} from './gemini-guard.mjs';
-import { normalizeHookInput } from './protocol-adapters.mjs';
+import { dispatchGeminiHook, runGeminiHookCli as main } from './gemini-dispatch.mjs';
 
 export * from './gemini-guard.mjs';
 export * from './flail-transcript.mjs';
@@ -34,49 +28,25 @@ export {
   normalizeHookInput,
   formatHookOutput,
 } from './protocol-adapters.mjs';
+export { dispatchGeminiHook, main };
 
-async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf8');
-}
+const GEMINI_ENTRY_BASENAMES = new Set([
+  'cli-gemini.mjs',
+  'adlc-rails-guard.bundle.mjs',
+  'adlc-rails-guard.bundle.cjs',
+]);
 
-export function dispatchGeminiHook(raw, env = process.env) {
-  let parsed = null;
+function isGeminiEntryFile(importMetaUrl) {
   try {
-    parsed = raw && raw.trim() ? JSON.parse(raw) : null;
+    const p = fileURLToPath(importMetaUrl);
+    let real = p;
+    try { real = realpathSync(p); } catch {}
+    return GEMINI_ENTRY_BASENAMES.has(basename(real));
   } catch {
-    return runFromStdin(raw, env);
+    return false;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return runFromStdin(raw, env);
-  }
-  const hasEvent = Boolean(parsed.hook_event_name ?? parsed.hookEventName ?? parsed.event ?? parsed.type);
-  if (!hasEvent) {
-    return runFromStdin(raw, env);
-  }
-  const norm = normalizeHookInput('gemini', parsed);
-  if (norm.event === 'session-start') return preInvocation(parsed, { env });
-  if (norm.event === 'posttool') return postToolUse(parsed, { env });
-  if (norm.event === 'stop') return onStop(parsed, { env });
-  return runFromStdin(raw, env);
 }
 
-export async function main(argv = process.argv.slice(2), env = process.env) {
-  const subcmd = argv[0];
-  if (subcmd === 'status') {
-    printStatus(process.cwd(), env);
-    return;
-  }
-  if (subcmd === 'doctor') {
-    printDoctor(process.cwd(), env);
-    return;
-  }
-  const raw = await readStdin();
-  const result = dispatchGeminiHook(raw, env);
-  process.stdout.write(JSON.stringify(result));
-}
-
-if (isDirectEntry(import.meta.url, process.argv[1])) {
+if (isDirectEntry(import.meta.url, process.argv[1]) && isGeminiEntryFile(import.meta.url)) {
   main();
 }

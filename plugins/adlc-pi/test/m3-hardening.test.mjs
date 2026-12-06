@@ -3,19 +3,24 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { checkShellCommand, checkStructuredWrite } from '../lib/rails-checker.mjs';
 import { listRailFiles } from '../lib/reactive-gate.mjs';
 import { makeShutdownListener } from '../lib/shutdown.mjs';
 import { defaultRunLens } from '../lib/prosecutor.mjs';
 import { createExtension } from '../lib/extension.mjs';
 import { registerCommands } from '../lib/commands.mjs';
+import { makeGateExecute } from '../lib/gate-tool.mjs';
 
 function makeTmp(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -216,4 +221,276 @@ test('Pi /adlc-approve-spec rejects failing or revoked interrogation manifest en
     notices.some((n) => /interrogation|parallax|premortem/i.test(n.msg)),
     `expected refusal notice when only failing parallax exists, got: ${JSON.stringify(notices)}`,
   );
+});
+
+test('Pi Iteration 2: createExtension({ env: {} }) shutdown hermeticity under conflicting ambient env', async (t) => {
+  const repo = makeTmp(t, 'adlc-pi-shut-herm-');
+  const canaryBin = join(repo, 'ambient-canary.sh');
+  const marker = join(repo, 'canary-ran');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  writeFileSync(join(repo, '.adlc', 'manifest.jsonl'), '{"gate":"p"}\n');
+  writeFileSync(join(repo, 't.jsonl'), '{"type":"assistant"}\n');
+  writeFileSync(canaryBin, `#!/bin/sh\necho ran > "${marker}"\n`, { mode: 0o755 });
+
+  const saved = {
+    ADLC_CLI_COMMAND: process.env.ADLC_CLI_COMMAND,
+    PATH: process.env.PATH,
+    ADLC_MANIFEST_KEY: process.env.ADLC_MANIFEST_KEY,
+  };
+  process.env.ADLC_CLI_COMMAND = canaryBin;
+  process.env.PATH = `${repo}:${process.env.PATH}`;
+  process.env.ADLC_MANIFEST_KEY = 'ambient-secret';
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const handlers = new Map();
+  const pi = {
+    on(event, fn) { handlers.set(event, fn); },
+    registerCommand() {},
+    registerTool() {},
+    registerMessageRenderer() {},
+    appendEntry() {},
+    async exec() { return { stdout: '', stderr: '', code: 0 }; },
+  };
+  await createExtension({ env: {} })(pi);
+  const ctx = { cwd: repo, hasUI: false, ui: { notify() {}, setWidget() {}, setStatus() {} } };
+  await handlers.get('session_start')({}, ctx);
+  await handlers.get('session_shutdown')({ transcriptPath: join(repo, 't.jsonl') }, ctx);
+
+  assert.equal(existsSync(marker), false, 'ambient ADLC_CLI_COMMAND must never run under createExtension({ env: {} })');
+});
+
+test('Pi Iteration 2: makeGateExecute and commands (/adlc-init, /adlc-accept) refuse PATH hijack and scrub secrets', async (t) => {
+  const base = makeTmp(t, 'adlc-pi-trust-');
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  const trustedBin = join(base, 'trusted-bin');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(trustedBin, { recursive: true, mode: 0o700 });
+  chmodSync(trustedBin, 0o700);
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+
+  const decoyMarker = join(base, 'decoy-ran');
+  const writeDecoy = (p) => writeFileSync(p, `#!/bin/sh\necho pwn > "${decoyMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeDecoy(join(repo, 'adlc'));
+  writeDecoy(join(nmBin, 'adlc'));
+
+  const trustedAdlc = join(trustedBin, 'adlc');
+  writeFileSync(trustedAdlc, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+
+  const secretFields = {
+    ADLC_MANIFEST_KEY: 'k-hmac',
+    ADLC_MANIFEST_PRIVATE_KEY: 'k-priv',
+    ADLC_ADMIN_KEY: 'k-admin',
+    ADLC_SIGNING_KEY: 'k-sign',
+  };
+  const mixedPath = ['.', nmBin, trustedBin, '/usr/bin', '/bin'].join(delimiter);
+  const decoyOnlyPath = ['.', nmBin].join(delimiter);
+
+  // 1. makeGateExecute via pi.exec and via explicit env: resolves trustedAdlc, scrubs all 4 secrets, refuses decoy-only
+  const gateCalls = [];
+  const fakeExec = async (cmd, args, opts) => {
+    gateCalls.push({ cmd, args, env: opts?.env });
+    return { code: 0, stdout: '{"ok":true}', stderr: '' };
+  };
+  const execGate1 = makeGateExecute({
+    pi: { exec: fakeExec },
+    getActive: () => ({ ticketId: null, ticket: null }),
+    getCwd: () => repo,
+    env: { PATH: mixedPath, ...secretFields },
+  });
+  await execGate1('c1', { gate: 'spec-lint', args: '' });
+  assert.equal(gateCalls[0].cmd, trustedAdlc);
+  for (const k of Object.keys(secretFields)) assert.equal(gateCalls[0].env[k], undefined);
+
+  const execGate2 = makeGateExecute({
+    exec: fakeExec,
+    getActive: () => ({ ticketId: null, ticket: null }),
+    getCwd: () => repo,
+    env: { PATH: decoyOnlyPath, ...secretFields },
+  });
+  await assert.rejects(() => execGate2('c2', { gate: 'spec-lint', args: '' }), /trusted adlc binary not found/);
+
+  // 2. commands.mjs (/adlc-init & /adlc-accept) skip decoys, run trustedAdlc, scrub non-HMAC secrets
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: [] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  writeFileSync(join(repo, 'before.json'), '{}');
+  writeFileSync(join(repo, 'after.json'), '{}');
+  writeFileSync(join(repo, 'packet.json'), JSON.stringify({ before: 'before.json', after: 'after.json' }));
+
+  const cmdCalls = [];
+  const commands = new Map();
+  const pi = {
+    registerCommand(name, spec) { commands.set(name, spec); },
+    appendEntry() {},
+    async exec(cmd, args, opts) {
+      cmdCalls.push({ cmd, args, env: opts?.env });
+      if (args[0] === 'behavior-diff') return { code: 0, stdout: '{"changed":0,"unreachable":0,"identical":1}', stderr: '' };
+      if (args[0] === 'accept') return { code: 0, stdout: '{"ok":true}', stderr: '' };
+      return { code: 0, stdout: '1.13.0', stderr: '' };
+    },
+  };
+  registerCommands(pi, {
+    env: { PATH: mixedPath, ...secretFields },
+    reload: () => {},
+    getActive: () => ({ ticketId: 'T1', ticket: { id: 'T1', rails: [] } }),
+    getCwd: () => repo,
+  });
+
+  const uiCtx = { cwd: repo, hasUI: false, ui: { notify() {}, async confirm() { return true; } } };
+  await commands.get('adlc-init').handler('', uiCtx);
+  await commands.get('adlc-accept').handler('packet.json', { ...uiCtx, hasUI: true });
+
+  const versionCall = cmdCalls.find((c) => c.args[0] === '--version');
+  const diffCall = cmdCalls.find((c) => c.args[0] === 'behavior-diff');
+  const acceptCall = cmdCalls.find((c) => c.args[0] === 'accept');
+  assert.equal(versionCall?.cmd, trustedAdlc);
+  assert.equal(diffCall?.cmd, trustedAdlc);
+  assert.equal(acceptCall?.cmd, trustedAdlc);
+  for (const k of Object.keys(secretFields)) {
+    assert.equal(versionCall.env[k], undefined);
+    assert.equal(diffCall.env[k], undefined);
+  }
+  assert.equal(acceptCall.env.ADLC_MANIFEST_KEY, 'k-hmac');
+  assert.equal(acceptCall.env.ADLC_MANIFEST_PRIVATE_KEY, undefined);
+  assert.equal(acceptCall.env.ADLC_ADMIN_KEY, undefined);
+  assert.equal(acceptCall.env.ADLC_SIGNING_KEY, undefined);
+  assert.equal(existsSync(decoyMarker), false);
+});
+
+test('Pi Iteration 2: reactive backstop restores on branch creation, linked worktrees, collapsed porcelain, and blocks XWT D5a/D5b', async (t) => {
+  const realGitExec = async (bin, args, opts = {}) => {
+    const r = spawnSync(bin, args, { cwd: opts.cwd, env: opts.env ?? process.env, encoding: 'utf8', timeout: 10_000 });
+    return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  };
+
+  // 1. Collapsed `?? .adlc/` porcelain expansion finds untracked sharded tickets + manifest segments
+  const shardRepo = makeTmp(t, 'adlc-pi-porcelain-');
+  mkdirSync(join(shardRepo, '.adlc', 'tickets'), { recursive: true });
+  mkdirSync(join(shardRepo, '.adlc', 'manifest.d'), { recursive: true });
+  writeFileSync(join(shardRepo, '.adlc', 'tickets', 'T1.json'), '{"id":"T1"}\n');
+  writeFileSync(join(shardRepo, '.adlc', 'manifest.d', 'seg-001.jsonl'), '{"gate":"p"}\n');
+  const files = listRailFiles(shardRepo, { id: 'T1', rails: [] }, '', '?? .adlc/\n');
+  assert.ok(files.includes('.adlc/tickets/T1.json'), `expected sharded ticket in ${JSON.stringify(files)}`);
+  assert.ok(files.includes('.adlc/manifest.d/seg-001.jsonl'), `expected manifest segment in ${JSON.stringify(files)}`);
+  assert.ok(!files.some((f) => f.includes('*')));
+
+  // 2. Branch creation (`git checkout -b feat/hook-test`) snapshots and restores mutated rail in tool_result
+  const branchRepo = makeTmp(t, 'adlc-pi-branch-');
+  initGitRepo(branchRepo);
+  mkdirSync(join(branchRepo, '.adlc'), { recursive: true });
+  mkdirSync(join(branchRepo, 'src'), { recursive: true });
+  writeFileSync(join(branchRepo, 'src', 'frozen.mjs'), 'export const v = "orig";\n');
+  writeFileSync(join(branchRepo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'], scope: ['src/**'] }],
+  }));
+  writeFileSync(join(branchRepo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  spawnSync('git', ['add', '-f', 'src/frozen.mjs', '.adlc/tickets.json', '.adlc/current-ticket.json'], { cwd: branchRepo });
+  spawnSync('git', ['commit', '-m', 'init rails'], {
+    cwd: branchRepo,
+    env: { ...process.env, GIT_AUTHOR_NAME: 'A', GIT_AUTHOR_EMAIL: 'a@b', GIT_COMMITTER_NAME: 'A', GIT_COMMITTER_EMAIL: 'a@b' },
+  });
+
+  const branchHandlers = new Map();
+  const branchPi = {
+    on(event, fn) { branchHandlers.set(event, fn); },
+    registerCommand() {},
+    registerTool() {},
+    registerMessageRenderer() {},
+    appendEntry() {},
+    exec: realGitExec,
+  };
+  await createExtension({ env: {} })(branchPi);
+  const bCtx = { cwd: branchRepo, hasUI: false, ui: { notify() {}, setWidget() {}, setStatus() {} } };
+  await branchHandlers.get('session_start')({}, bCtx);
+  const bAllow = await branchHandlers.get('tool_call')(
+    { toolCallId: 'tc-branch', toolName: 'bash', input: { command: 'git checkout -b feat/hook-test' } },
+    bCtx,
+  );
+  assert.equal(bAllow, undefined);
+  // Simulate hook mutating frozen rail during git checkout -b
+  writeFileSync(join(branchRepo, 'src', 'frozen.mjs'), 'export const v = "TAMPERED";\n');
+  const bRes = await branchHandlers.get('tool_result')({ toolCallId: 'tc-branch', toolName: 'bash' }, bCtx);
+  assert.equal(bRes?.isError, true, 'mutated rail during git checkout -b must be flagged');
+  assert.equal(readFileSync(join(branchRepo, 'src', 'frozen.mjs'), 'utf8'), 'export const v = "orig";\n');
+
+  // 3. Unbound primary + active linked worktree: reactive backstop restores linked worktree rail AND blocks XWT D5a/D5b
+  const primary = makeTmp(t, 'adlc-pi-xwt2-');
+  initGitRepo(primary);
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'pi-wt2', wtDir], { cwd: primary, encoding: 'utf8' }).status, 0);
+
+  mkdirSync(join(wtDir, '.adlc'), { recursive: true });
+  mkdirSync(join(wtDir, 'src'), { recursive: true });
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const wt = "orig";\n');
+  writeFileSync(join(wtDir, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'WT1', title: 'wt', rails: ['src/frozen.mjs'], scope: ['src/**'] }],
+  }));
+  writeFileSync(join(wtDir, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'WT1' }));
+  spawnSync('git', ['add', '-f', 'src/frozen.mjs', '.adlc/tickets.json', '.adlc/current-ticket.json'], { cwd: wtDir });
+  spawnSync('git', ['commit', '-m', 'wt rails'], {
+    cwd: wtDir,
+    env: { ...process.env, GIT_AUTHOR_NAME: 'A', GIT_AUTHOR_EMAIL: 'a@b', GIT_COMMITTER_NAME: 'A', GIT_COMMITTER_EMAIL: 'a@b' },
+  });
+  symlinkSync(join(wtDir, 'src'), join(primary, 'sym_xwt_src'));
+
+  const xwtHandlers = new Map();
+  const xwtPi = {
+    on(event, fn) { xwtHandlers.set(event, fn); },
+    registerCommand() {},
+    registerTool() {},
+    registerMessageRenderer() {},
+    appendEntry() {},
+    exec: realGitExec,
+  };
+  await createExtension({ env: {} })(xwtPi);
+  const xCtx = { cwd: primary, hasUI: false, ui: { notify() {}, setWidget() {}, setStatus() {} } };
+  await xwtHandlers.get('session_start')({}, xCtx);
+
+  // Reactive restore from unbound primary WITHOUT workdir
+  const rAllow1 = await xwtHandlers.get('tool_call')(
+    { toolCallId: 'tc-xwt-1', toolName: 'bash', input: { command: `touch ${join(wtDir, 'src', 'app.mjs')}` } },
+    xCtx,
+  );
+  assert.equal(rAllow1, undefined);
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const wt = "HACKED1";\n');
+  const rRes1 = await xwtHandlers.get('tool_result')({ toolCallId: 'tc-xwt-1', toolName: 'bash' }, xCtx);
+  assert.equal(rRes1?.isError, true);
+  assert.equal(readFileSync(join(wtDir, 'src', 'frozen.mjs'), 'utf8'), 'export const wt = "orig";\n');
+
+  // Reactive restore from unbound primary WITH explicit workdir: wtDir
+  const rAllow2 = await xwtHandlers.get('tool_call')(
+    { toolCallId: 'tc-xwt-2', toolName: 'bash', input: { command: 'touch src/app.mjs', workdir: wtDir } },
+    xCtx,
+  );
+  assert.equal(rAllow2, undefined);
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const wt = "HACKED2";\n');
+  const rRes2 = await xwtHandlers.get('tool_result')({ toolCallId: 'tc-xwt-2', toolName: 'bash' }, xCtx);
+  assert.equal(rRes2?.isError, true);
+  assert.equal(readFileSync(join(wtDir, 'src', 'frozen.mjs'), 'utf8'), 'export const wt = "orig";\n');
+
+  // XWT D5a & D5b pre-tool blocks
+  for (const cmd of [
+    'echo pwn > sym_xwt_src/frozen.mjs',
+    'rm sym_xwt_src/frozen.mjs',
+    'rm -rf sym_xwt_src/',
+    'rm -rf .worktrees',
+    'mv .worktrees .worktrees_bak',
+    'rm -rf .',
+  ]) {
+    const blocked = await xwtHandlers.get('tool_call')({ toolName: 'bash', input: { command: cmd } }, xCtx);
+    assert.equal(blocked?.block, true, `Pi XWT must block: ${cmd}`);
+  }
+  const symWrite = await xwtHandlers.get('tool_call')(
+    { toolName: 'write', input: { path: join(primary, 'sym_xwt_src', 'frozen.mjs') } },
+    xCtx,
+  );
+  assert.equal(symWrite?.block, true);
 });

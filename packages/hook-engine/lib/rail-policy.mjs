@@ -11,7 +11,10 @@ import {
   canonicalizePath,
   hasTicketStoreAt,
   inspectGitCheckout,
+  isAncestorDirOfRail,
+  isPathInside,
   isRailMatch,
+  resolveRailPath,
 } from '@adlc/core';
 import { readActiveRailIndex } from '@adlc/tickets';
 
@@ -209,4 +212,159 @@ export function findCrossWorktreeActiveRoots(root, { env = process.env, maxEntri
     }
   }
   return active;
+}
+
+/**
+ * Resolve a tool/shell target path into all security-relevant absolute forms:
+ *   - `abs`: lexical resolution against `baseDir`
+ *   - `canon`: symlink-resolved form via `canonicalizePath(abs)`
+ *   - `kernelAbs`: kernel-order segment walk via `resolveRailPath(raw, realBase)`
+ * Returns deduplicated `candidates` covering all three forms. Never throws.
+ *
+ * @param {string} rawPath
+ * @param {string} [baseDir]
+ * @returns {{ abs: string, canon: string, kernelAbs: string, candidates: string[] }}
+ */
+export function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
+  const raw = String(rawPath ?? '').trim();
+  if (!raw) return { abs: '', canon: '', kernelAbs: '', candidates: [] };
+  const anchor = typeof baseDir === 'string' && baseDir.trim() ? baseDir : process.cwd();
+  const abs = isAbsolute(raw) ? resolve(raw) : resolve(anchor, raw);
+  const canon = canonicalizePath(abs);
+  let kernelAbs = canon;
+  try {
+    const realBase = canonicalizePath(resolve(anchor));
+    const kernelRel = resolveRailPath(raw, realBase);
+    kernelAbs = isAbsolute(kernelRel) ? kernelRel : resolve(realBase, kernelRel);
+  } catch {
+    kernelAbs = canon;
+  }
+  const candidates = [...new Set([abs, canon, kernelAbs].filter(Boolean))];
+  return { abs, canon, kernelAbs, candidates };
+}
+
+/**
+ * Unified cross-worktree (XWT) target check shared across @adlc/hook-engine
+ * and all ADLC harness plugins. Handles reverse ancestor containment on
+ * directory deletion/move (`rm -rf .worktrees`, `mv .worktrees bak`, `rm -rf .`),
+ * forward containment across lexical, symlink-canonical, and kernel-order
+ * symlink+`..` candidates, and self-containment exemption for nested worktrees.
+ *
+ * @param {string} rawPath
+ * @param {{
+ *   baseDir?: string,
+ *   currentRoot?: string | null,
+ *   checkAncestorDir?: boolean,
+ *   linkedActiveRoots?: Array<object>,
+ *   railHitFn?: Function | null,
+ * }} [opts]
+ */
+export function checkLinkedWorktreeTarget(rawPath, {
+  baseDir = process.cwd(),
+  currentRoot = null,
+  checkAncestorDir = false,
+  linkedActiveRoots = [],
+  railHitFn = null,
+} = {}) {
+  const raw = String(rawPath ?? '');
+  const noHit = {
+    hit: false, rail: null, resolvedPath: raw, ancestorDir: false,
+    worktreeAncestor: false, linkedWorktree: null, ticketId: null, error: null,
+  };
+  if (!Array.isArray(linkedActiveRoots) || linkedActiveRoots.length === 0) return noHit;
+  const { candidates } = resolveTargetPathCandidates(raw, baseDir);
+  if (candidates.length === 0) return noHit;
+  const selfRoot = currentRoot ? canonicalizePath(resolve(currentRoot)) : null;
+
+  for (const wt of linkedActiveRoots) {
+    if (!wt?.root) continue;
+    const wtRoot = canonicalizePath(resolve(wt.root));
+    const wtError = wt.error ?? (wt.loaded && !wt.loaded.ok ? (wt.loaded.error ?? 'unreadable') : null);
+    const wtTicketId = wt.ticketId ?? wt.loaded?.activeTicket?.id ?? null;
+
+    if (checkAncestorDir && candidates.some((c) => isPathInside(wtRoot, c))) {
+      return {
+        hit: true,
+        rail: wtRoot,
+        resolvedPath: raw,
+        ancestorDir: true,
+        worktreeAncestor: true,
+        linkedWorktree: wtRoot,
+        ticketId: wtTicketId,
+        error: wtError ? `linked worktree "${wtRoot}" trust-state error (failing closed): ${wtError}` : null,
+      };
+    }
+
+    const nestedInsideWt = selfRoot !== null && selfRoot !== wtRoot && isPathInside(selfRoot, wtRoot);
+    const insideCandidates = candidates.filter((c) => {
+      if (!isPathInside(c, wtRoot)) return false;
+      if (nestedInsideWt && isPathInside(c, selfRoot)) return false;
+      return true;
+    });
+    if (insideCandidates.length === 0) continue;
+
+    if (wtError) {
+      return {
+        hit: true,
+        rail: null,
+        resolvedPath: raw,
+        ancestorDir: false,
+        worktreeAncestor: false,
+        linkedWorktree: wtRoot,
+        ticketId: wtTicketId,
+        error: `linked worktree "${wtRoot}" trust-state error (failing closed): ${wtError}`,
+      };
+    }
+
+    const wtRails = Array.isArray(wt.rails) ? wt.rails : mergeTrustRootRails(wt.loaded?.rails ?? []);
+    for (const cand of insideCandidates) {
+      if (typeof railHitFn === 'function') {
+        const res = railHitFn(cand, wtRoot, wtRails, { checkAncestorDir, baseDir: wtRoot });
+        if (res?.hit) {
+          return {
+            hit: true,
+            rail: res.rail,
+            resolvedPath: res.resolvedPath ?? cand,
+            ancestorDir: Boolean(res.ancestorDir),
+            worktreeAncestor: false,
+            linkedWorktree: wtRoot,
+            ticketId: wtTicketId,
+            error: null,
+          };
+        }
+        continue;
+      }
+      const rel = resolveRailPath(cand, wtRoot);
+      if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) continue;
+      for (const rail of wtRails) {
+        if (typeof rail !== 'string' || !rail.trim()) continue;
+        if (matchRailPath(rail, rel, { checkAncestorDir: false })) {
+          return {
+            hit: true,
+            rail,
+            resolvedPath: rel,
+            ancestorDir: false,
+            worktreeAncestor: false,
+            linkedWorktree: wtRoot,
+            ticketId: wtTicketId,
+            error: null,
+          };
+        }
+        if (checkAncestorDir && isAncestorDirOfRail(rel, rail)) {
+          return {
+            hit: true,
+            rail,
+            resolvedPath: rel,
+            ancestorDir: true,
+            worktreeAncestor: false,
+            linkedWorktree: wtRoot,
+            ticketId: wtTicketId,
+            error: null,
+          };
+        }
+      }
+    }
+  }
+
+  return noHit;
 }

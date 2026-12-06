@@ -3,9 +3,8 @@
 // (`opaque || expands || changesCwd || writeOption || unterminated`) strictly
 // BEFORE `readOnly` and BEFORE `!mutating`, both in-session and cross-worktree.
 
-import { isAbsolute, resolve } from 'node:path';
-import { canonicalizePath, classifyShellCommand, isPathInside } from '@adlc/core';
-import { mergeTrustRootRails } from './rail-policy.mjs';
+import { classifyShellCommand } from '@adlc/core';
+import { checkLinkedWorktreeTarget } from './rail-policy.mjs';
 
 export const DIR_DELETE_CMD_RE = /(?:^|[\s;&|()])(?:(?:command|env|sudo|busybox)\s+)*(?:[A-Za-z0-9_./-]+\/)?(?:(?:rm|rmdir|mv|unlink)\b|git\s+(?:rm|clean)\b|find\b[^\n;|&]*\s-delete\b)/;
 
@@ -149,34 +148,29 @@ export function evaluateShellCommandPolicy(command, {
   }
 
   for (const p of safety.paths) {
-    const abs = isAbsolute(p) ? p : resolve(baseDir, p);
-    const canon = canonicalizePath(abs);
-
-    for (const wt of linkedActiveRoots) {
-      if (!wt?.root) continue;
-      if (isPathInside(abs, wt.root) || isPathInside(canon, wt.root)) {
-        if (!wt.loaded?.ok) {
-          return {
-            decision: 'deny',
-            reason: `linked worktree "${wt.root}" trust-state error (failing closed): ${wt.loaded?.error ?? 'unreadable'}`,
-            matchedRail: null,
-            resolvedPath: p,
-            cls: safety.cls,
-          };
-        }
-        const wtRails = mergeTrustRootRails(wt.loaded.rails ?? []);
-        const wtHit = railHitFn(p, wt.root, wtRails, { checkAncestorDir: safety.checkAncestorDir, baseDir });
-        if (wtHit.hit) {
-          const kind = wtHit.ancestorDir ? 'ancestor directory of frozen rail' : 'frozen rail';
-          return {
-            decision: 'deny',
-            reason: `shell command targets ${kind} "${wtHit.rail}" in linked worktree via "${wtHit.resolvedPath}"`,
-            matchedRail: wtHit.rail,
-            resolvedPath: wtHit.resolvedPath,
-            cls: safety.cls,
-          };
-        }
+    const wtHit = checkLinkedWorktreeTarget(p, {
+      baseDir,
+      currentRoot: checkRoot,
+      checkAncestorDir: safety.checkAncestorDir,
+      linkedActiveRoots,
+      railHitFn,
+    });
+    if (wtHit.hit) {
+      if (wtHit.error) {
+        return { decision: 'deny', reason: wtHit.error, matchedRail: null, resolvedPath: p, cls: safety.cls };
       }
+      const kind = wtHit.worktreeAncestor
+        ? 'ancestor directory of linked worktree with active frozen rails'
+        : wtHit.ancestorDir
+          ? 'ancestor directory of frozen rail'
+          : 'frozen rail';
+      return {
+        decision: 'deny',
+        reason: `shell command targets ${kind} "${wtHit.rail}" in linked worktree via "${wtHit.resolvedPath}"`,
+        matchedRail: wtHit.rail,
+        resolvedPath: wtHit.resolvedPath,
+        cls: safety.cls,
+      };
     }
 
     if (rails.length > 0 && checkRoot) {

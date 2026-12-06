@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, delimiter, dirname, resolve } from 'node:path';
+import { scrubHookSecrets } from './adlc-state.mjs';
 
 const cache = new Map(); // dir -> { root, at }
 
@@ -89,7 +90,10 @@ export function resolveRepoRoot(dir, now = Date.now) {
   let root = null;
   try {
     root = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
-      encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'],
+      encoding: 'utf8',
+      env: scrubHookSecrets(process.env),
+      timeout: 5_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
     }).trim() || null;
   } catch {
     root = null;

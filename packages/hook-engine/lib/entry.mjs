@@ -121,7 +121,10 @@ export function spawnTrustedAdlc(args, {
   });
   if (!bin) return null;
 
-  const childEnv = keyed ? { ...env } : scrubHookSecrets(env);
+  const childEnv = scrubHookSecrets(env);
+  if (keyed && typeof env?.ADLC_MANIFEST_KEY === 'string' && env.ADLC_MANIFEST_KEY.length > 0) {
+    childEnv.ADLC_MANIFEST_KEY = env.ADLC_MANIFEST_KEY;
+  }
   const spawnOpts = {
     ...(cwd !== undefined ? { cwd } : {}),
     encoding,
