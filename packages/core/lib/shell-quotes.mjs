@@ -8,12 +8,19 @@ const F_SQ = 0, F_ANSIC = 1, F_BT = 2, F_DQ = 3, F_PARAM = 4, F_CMDSUB = 5, F_PA
 const KIND_MASK = 7;
 const B_WORD_START = 1 << 3;
 const B_DQ_PARAM = 1 << 4;
+const B_SUBSHELL = 1 << 5;
+const B_EXTGLOB = 1 << 6;
+const B_AMBIG_BANG = 1 << 7;
 
 export function isWordSeparator(ch) {
   return (
     ch === ' ' || ch === '\t' || ch === '\n' || ch === ';' || ch === '&' ||
     ch === '|' || ch === '<' || ch === '>' || ch === '(' || ch === ')'
   );
+}
+
+export function isCommentBoundary(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === ';' || ch === '&' || ch === '|';
 }
 
 const isIdentChar = (ch) =>
@@ -139,21 +146,124 @@ export function scanDoubleQuotedSubst(s, start, stripContinuations = false) {
       i += 1; continue;
     }
     if (c === '<' && s[i + 1] === '<') {
-      if (s[i + 2] === '<') { frames[topIdx] = f | B_WORD_START; i += 3; continue; }
+      if (s[i + 2] === '<') { frames[topIdx] = f & ~B_WORD_START; i += 3; continue; }
       return buildResult(s.length, false);
     }
-    if (c === '(') { frames[topIdx] = f & ~B_WORD_START; frames.push(F_PAREN | B_WORD_START); i += 1; continue; }
+    if (c === '(') {
+      const prev = s[i - 1];
+      frames[topIdx] = f & ~B_WORD_START;
+      if (prev === '!') {
+        if (s[i + 1] === '#') return buildResult(s.length, false);
+        frames.push(F_PAREN | B_AMBIG_BANG);
+      } else if (prev === '@' || prev === '+' || prev === '*' || prev === '?' || (f & B_EXTGLOB) !== 0) {
+        frames.push(F_PAREN | B_EXTGLOB);
+      } else if (prev === '<' || prev === '>' || prev === '=' || prev === '$') {
+        frames.push(F_PAREN | B_WORD_START);
+      } else {
+        frames.push(F_PAREN | B_SUBSHELL | B_WORD_START);
+      }
+      i += 1; continue;
+    }
     if (c === ')') {
-      frames.pop();
-      if (frames.length > 0 && ((frames[frames.length - 1] & KIND_MASK) === F_CMDSUB || (frames[frames.length - 1] & KIND_MASK) === F_PAREN)) {
-        frames[frames.length - 1] |= B_WORD_START;
+      const popped = frames.pop();
+      if (((popped & B_SUBSHELL) !== 0 || (popped & B_AMBIG_BANG) !== 0) && s[i + 1] === '#') {
+        return buildResult(s.length, false);
+      }
+      const pIdx = frames.length - 1;
+      if (pIdx >= 0) {
+        const pKind = frames[pIdx] & KIND_MASK;
+        if (pKind === F_CMDSUB || pKind === F_PAREN) {
+          if ((popped & B_SUBSHELL) !== 0 && (frames[pIdx] & B_EXTGLOB) === 0) frames[pIdx] |= B_WORD_START;
+          else frames[pIdx] &= ~B_WORD_START;
+        }
       }
       i += 1; continue;
     }
     if (c === 'c' && !isIdentChar(s[i - 1]) && s.startsWith('case', i) && !isIdentChar(s[i + 4])) return buildResult(s.length, false);
-    frames[topIdx] = isWordSeparator(c) ? (f | B_WORD_START) : (f & ~B_WORD_START);
+    frames[topIdx] = ((f & B_EXTGLOB) === 0 && isCommentBoundary(c)) ? (f | B_WORD_START) : (f & ~B_WORD_START);
     i += 1;
   }
 
   return buildResult(i, frames.length === 0);
+}
+
+const P_WORD_PAREN = 0, P_SUBSHELL = 1, P_EXTGLOB = 2, P_AMBIG_BANG = 3;
+const BANG_PRECEDERS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time', '-p', '--', '!', '{']);
+
+/** Create an O(1)-per-char paren/comment boundary state for top-level shell scanners. */
+export function createCommentState() {
+  return { atWordStart: true, cmdPos: true, cmdWord: '', prevChar: '', prevBangCmdPos: false, sawCaseInParen: false, stack: [] };
+}
+
+export function resetCommentLine(st) {
+  st.atWordStart = true; st.cmdPos = true; st.cmdWord = ''; st.prevChar = '\n'; st.prevBangCmdPos = false;
+}
+
+export function markCommentWordChar(st, ch = 'a') {
+  st.atWordStart = false; st.cmdPos = false; st.cmdWord = ''; st.prevChar = ch; st.prevBangCmdPos = false;
+}
+
+export function markCommentWord(st, s, start, end) {
+  const len = end - start;
+  if (len <= 0) return;
+  if (st.stack.length > 0 && len === 4 && s.startsWith('case', start)) st.sawCaseInParen = true;
+  const last = s[end - 1];
+  if (len === 1 && last === '!') {
+    st.prevBangCmdPos = st.atWordStart && st.cmdPos;
+    st.atWordStart = false; st.cmdWord = ''; st.prevChar = '!';
+    return;
+  }
+  if (st.cmdPos && !BANG_PRECEDERS.has(len <= 8 ? s.slice(start, end) : '')) st.cmdPos = false;
+  st.atWordStart = false; st.cmdWord = ''; st.prevChar = last; st.prevBangCmdPos = false;
+}
+
+export function stepCommentChar(st, c, s, i) {
+  const top = st.stack.length > 0 ? st.stack[st.stack.length - 1] : -1;
+  if (c === '(') {
+    let kind = P_SUBSHELL, insideStart = true, insideCmd = true;
+    if (st.prevChar === '$' || st.prevChar === '<' || st.prevChar === '>' || st.prevChar === '=') {
+      kind = P_WORD_PAREN;
+    } else if (st.prevChar === '@' || st.prevChar === '+' || st.prevChar === '*' || st.prevChar === '?' || top === P_EXTGLOB) {
+      kind = P_EXTGLOB; insideStart = false; insideCmd = false;
+    } else if (st.prevChar === '!') {
+      kind = st.prevBangCmdPos ? P_AMBIG_BANG : P_EXTGLOB;
+      insideStart = false; insideCmd = kind === P_AMBIG_BANG;
+    }
+    st.stack.push(kind);
+    st.atWordStart = insideStart; st.cmdPos = insideCmd; st.cmdWord = ''; st.prevChar = '('; st.prevBangCmdPos = false;
+    if (kind === P_AMBIG_BANG && s[skipLineContinuations(s, i + 1)] === '#') return 'fail-closed';
+    return 'ok';
+  }
+  if (c === ')') {
+    const popped = st.stack.length > 0 ? st.stack.pop() : P_SUBSHELL;
+    const nextHash = s[skipLineContinuations(s, i + 1)] === '#';
+    if (nextHash && (popped === P_AMBIG_BANG || (popped === P_SUBSHELL && st.sawCaseInParen))) return 'fail-closed';
+    const parentTop = st.stack.length > 0 ? st.stack[st.stack.length - 1] : -1;
+    const isSub = popped === P_SUBSHELL || popped === P_AMBIG_BANG;
+    st.atWordStart = parentTop === P_EXTGLOB ? false : isSub;
+    st.cmdPos = parentTop === P_EXTGLOB ? false : isSub;
+    st.cmdWord = ''; st.prevChar = ')'; st.prevBangCmdPos = false;
+    return 'ok';
+  }
+  if (c === ' ' || c === '\t') {
+    if (st.cmdPos && st.cmdWord.length > 0) {
+      if (!BANG_PRECEDERS.has(st.cmdWord)) st.cmdPos = false;
+      st.cmdWord = '';
+    }
+    st.atWordStart = top !== P_EXTGLOB; st.prevChar = c; st.prevBangCmdPos = false;
+    return 'ok';
+  }
+  if (c === '\n') { resetCommentLine(st); return 'ok'; }
+  if (c === ';' || c === '&' || c === '|') {
+    const inExtPipe = top === P_EXTGLOB && c === '|';
+    st.atWordStart = !inExtPipe; st.cmdPos = !inExtPipe; st.cmdWord = ''; st.prevChar = c; st.prevBangCmdPos = false;
+    return 'ok';
+  }
+  if (st.stack.length > 0 && st.atWordStart && c === 'c' && s.startsWith('case', i) && !isIdentChar(s[i + 4])) {
+    st.sawCaseInParen = true;
+  }
+  st.prevBangCmdPos = c === '!' && st.atWordStart && st.cmdPos;
+  if (st.cmdPos && st.cmdWord.length <= 8) st.cmdWord += c;
+  st.atWordStart = false; st.prevChar = c;
+  return 'ok';
 }

@@ -66,6 +66,20 @@ function findDoubleBracketEnd(words, openIdx, isObf) {
   return -1;
 }
 
+function canPrecedeInnerCase(words, k, isObf) {
+  if (k === 0 || (!isObf(k - 1) && INNER_CASE_PRECEDERS.has(words[k - 1]))) return true;
+  if (k >= 2 && !isObf(k - 2) && (k === 2 || (!isObf(k - 3) && INNER_CASE_PRECEDERS.has(words[k - 3])))) {
+    const w2 = words[k - 2], w1 = words[k - 1];
+    if (w2 === 'time' && !isObf(k - 1) && (w1 === '-p' || w1 === '--')) return true;
+    if ((w2 === 'coproc' || w2 === 'function') && SHELL_IDENT_RE.test(w1)) return true;
+  }
+  return (
+    k >= 3 && !isObf(k - 3) && !isObf(k - 2) && !isObf(k - 1) &&
+    (k === 3 || (!isObf(k - 4) && INNER_CASE_PRECEDERS.has(words[k - 4]))) &&
+    words[k - 3] === 'time' && words[k - 2] === '-p' && words[k - 1] === '--'
+  );
+}
+
 function stepCaseDepth(words, k, isObf, baseCaseDepth, st) {
   const w = words[k];
   if (w === '((' || w === '(') {
@@ -74,7 +88,7 @@ function stepCaseDepth(words, k, isObf, baseCaseDepth, st) {
     else st.depth = Math.min(st.depth + inc, MAX_ARITH_DEPTH);
     return 0;
   }
-  if (st.depth > baseCaseDepth && w === 'case' && (k === 0 || (!isObf(k - 1) && INNER_CASE_PRECEDERS.has(words[k - 1])))) {
+  if (st.depth > baseCaseDepth && w === 'case' && canPrecedeInnerCase(words, k, isObf)) {
     st.innerCase = Math.min(st.innerCase + 1, MAX_ARITH_DEPTH);
     return 0;
   }
@@ -243,7 +257,7 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
     state.innerCaseDepth = depth > 0 ? innerCase : 0;
     state.innerParenDepth = depth > 0 ? innerParen : 0;
     state.checkedCaseSubject = true;
-    if (depth > 0) return { action: 'break', opaque: true };
+    return { action: 'break', opaque: true };
   }
 
   // Single-shot continuation for `|`-split `case` arms carrying bounded paren depth.

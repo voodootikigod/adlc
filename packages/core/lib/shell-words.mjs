@@ -2,10 +2,15 @@
 // Internal helper module importing pure leaf quote scanners from shell-quotes.mjs.
 
 import {
+  createCommentState,
   isWordSeparator,
+  markCommentWord,
+  markCommentWordChar,
+  resetCommentLine,
   scanBacktickSpan,
   scanDoubleQuotedSubst,
   skipLineContinuations,
+  stepCommentChar,
 } from './shell-quotes.mjs';
 
 export { isWordSeparator };
@@ -26,8 +31,8 @@ export function trimPosix(text) {
  * Read one POSIX shell word starting at `start`, returning the unquoted word,
  * the next character index, and whether quote or backslash syntax was present.
  */
-export function readShellWordAt(s, start) {
-  if (start < s.length && s[start] === '#') return { word: '', nextIndex: start, obfuscated: false };
+export function readShellWordAt(s, start, { allowLeadingHash = false } = {}) {
+  if (!allowLeadingHash && start < s.length && s[start] === '#') return { word: '', nextIndex: start, obfuscated: false };
   let j = start;
   let chunkStart = start;
   let word = '';
@@ -136,7 +141,7 @@ export function stripShellLineContinuations(text) {
   if (!s.includes('\\\n')) return s;
   let out = '';
   let quote = null;
-  let atWordStart = true;
+  const cs = createCommentState();
   for (let i = 0; i < s.length; i += 1) {
     const c = s[i];
     if (quote === "'") { if (c === "'") quote = null; out += c; continue; }
@@ -161,34 +166,34 @@ export function stripShellLineContinuations(text) {
       out += c;
       continue;
     }
-    if (c === '#' && atWordStart) {
+    if (c === '#' && cs.atWordStart) {
       const nl = s.indexOf('\n', i + 1);
       const end = nl === -1 ? s.length : nl + 1;
       out += s.slice(i, end);
       i = end - 1;
-      atWordStart = true;
+      resetCommentLine(cs);
       continue;
     }
     if (c === '\\') {
       if (s[i + 1] === '\n') { i += 1; continue; }
-      atWordStart = false;
+      markCommentWordChar(cs, s[i + 1] ?? '\\');
       out += c + (s[i + 1] ?? '');
       i += 1;
       continue;
     }
     if (c === '$') {
       const p = skipLineContinuations(s, i + 1);
-      if (s[p] === "'") { atWordStart = false; quote = "$'"; out += "$'"; i = p; continue; }
+      if (s[p] === "'") { markCommentWordChar(cs, "'"); quote = "$'"; out += "$'"; i = p; continue; }
     }
     if (c === '`') {
-      atWordStart = false;
+      markCommentWordChar(cs, '`');
       const bt = scanBacktickSpan(s, i, true);
       out += bt.text;
       i = bt.end - 1;
       continue;
     }
-    if (c === "'" || c === '"') { atWordStart = false; quote = c; out += c; continue; }
-    atWordStart = isWordSeparator(c);
+    if (c === "'" || c === '"') { markCommentWordChar(cs, c); quote = c; out += c; continue; }
+    stepCommentChar(cs, c, s, i);
     out += c;
   }
   return out;
@@ -200,11 +205,12 @@ export function stripShellLineContinuations(text) {
  * - Drops `#` comments starting at word boundaries through the physical newline.
  * - Keeps newlines inside `'...'`, `$'...'`, `"..."`, and `` `...` `` on the logical line.
  */
-export function readLogicalCommandLine(s, start) {
+export function readLogicalCommandLine(s, start, commentState = null) {
   let out = '';
   let chunkStart = start;
   let quote = null;
-  let atWordStart = true;
+  const cs = commentState ?? createCommentState();
+  resetCommentLine(cs);
   let hadLineContinuation = false;
   let i = start;
   while (i < s.length) {
@@ -241,7 +247,7 @@ export function readLogicalCommandLine(s, start) {
       i += 1;
       continue;
     }
-    if (c === '#' && atWordStart) {
+    if (c === '#' && cs.atWordStart) {
       const line = out + s.slice(chunkStart, i);
       const nl = s.indexOf('\n', i + 1);
       if (nl === -1) return { line, nextIndex: s.length, endedWithNewline: false, unterminatedQuote: false, hadLineContinuation };
@@ -249,7 +255,7 @@ export function readLogicalCommandLine(s, start) {
     }
     if (c === '\\') {
       if (s[i + 1] === '\n') { out += s.slice(chunkStart, i); hadLineContinuation = true; i += 2; chunkStart = i; continue; }
-      atWordStart = false;
+      markCommentWordChar(cs, s[i + 1] ?? '\\');
       i += 2;
       continue;
     }
@@ -257,14 +263,14 @@ export function readLogicalCommandLine(s, start) {
       const p = skipLineContinuations(s, i + 1);
       if (s[p] === "'") {
         if (p > i + 1) { out += s.slice(chunkStart, i + 1); hadLineContinuation = true; chunkStart = p; }
-        atWordStart = false;
+        markCommentWordChar(cs, "'");
         quote = "$'";
         i = p + 1;
         continue;
       }
     }
     if (c === '`') {
-      atWordStart = false;
+      markCommentWordChar(cs, '`');
       const bt = scanBacktickSpan(s, i, true);
       if (bt.hadLineContinuation) {
         out += s.slice(chunkStart, i) + bt.text;
@@ -277,11 +283,13 @@ export function readLogicalCommandLine(s, start) {
       }
       continue;
     }
-    if (c === "'" || c === '"') { atWordStart = false; quote = c; i += 1; continue; }
+    if (c === "'" || c === '"') { markCommentWordChar(cs, c); quote = c; i += 1; continue; }
     if (c === '\n') {
       return { line: out + s.slice(chunkStart, i), nextIndex: i + 1, endedWithNewline: true, unterminatedQuote: false, hadLineContinuation };
     }
-    atWordStart = isWordSeparator(c);
+    if (stepCommentChar(cs, c, s, i) === 'fail-closed') {
+      return { line: out + s.slice(chunkStart, s.length), nextIndex: s.length, endedWithNewline: false, unterminatedQuote: true, hadLineContinuation };
+    }
     i += 1;
   }
   return { line: out + s.slice(chunkStart, s.length), nextIndex: s.length, endedWithNewline: false, unterminatedQuote: quote !== null, hadLineContinuation };
@@ -299,14 +307,16 @@ function commentEnd(s, hashIdx) {
 export function tokenizeShellWords(text, { keepEmpty = false } = {}) {
   const s = stripShellLineContinuations(text);
   const words = [];
+  const cs = createCommentState();
   for (let i = 0; i < s.length;) {
-    while (i < s.length && isWordSeparator(s[i]) && s[i] !== '(' && s[i] !== ')') i += 1;
+    while (i < s.length && isWordSeparator(s[i]) && s[i] !== '(' && s[i] !== ')') { stepCommentChar(cs, s[i], s, i); i += 1; }
     if (i >= s.length) break;
-    if (s[i] === '#') { i = commentEnd(s, i) + 1; continue; }
-    if (s[i] === '(' || s[i] === ')') { words.push(s[i]); i += 1; continue; }
-    const { word, nextIndex } = readShellWordAt(s, i);
-    if (nextIndex === i) { i += 1; continue; }
+    if (s[i] === '#' && cs.atWordStart) { i = commentEnd(s, i) + 1; resetCommentLine(cs); continue; }
+    if (s[i] === '(' || s[i] === ')') { stepCommentChar(cs, s[i], s, i); words.push(s[i]); i += 1; continue; }
+    const { word, nextIndex } = readShellWordAt(s, i, { allowLeadingHash: !cs.atWordStart });
+    if (nextIndex === i) { stepCommentChar(cs, s[i], s, i); i += 1; continue; }
     if (keepEmpty || word.length > 0) words.push(word);
+    markCommentWord(cs, s, i, nextIndex);
     i = nextIndex;
   }
   return words;
@@ -331,27 +341,36 @@ function redirectOpLength(s, pos) {
 export function tokenizeCommandWordsDetailed(text, { keepEmpty = false } = {}) {
   const s = stripShellLineContinuations(text);
   const words = [];
+  const cs = createCommentState();
   for (let i = 0; i < s.length;) {
-    while (i < s.length && (s[i] === ' ' || s[i] === '\t' || s[i] === '\n' || s[i] === ';' || s[i] === '|')) i += 1;
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t' || s[i] === '\n' || s[i] === ';' || s[i] === '|')) { stepCommentChar(cs, s[i], s, i); i += 1; }
     if (i >= s.length) break;
-    if (s[i] === '#') { i = commentEnd(s, i) + 1; continue; }
-    if (s[i] === '(' && s[i + 1] === '(') { words.push({ word: '((', obfuscated: false }); i += 2; continue; }
-    if (s[i] === '(' || s[i] === ')') { words.push({ word: s[i], obfuscated: false }); i += 1; continue; }
+    if (s[i] === '#' && cs.atWordStart) { i = commentEnd(s, i) + 1; resetCommentLine(cs); continue; }
+    if (s[i] === '(' && s[i + 1] === '(') {
+      stepCommentChar(cs, '(', s, i); stepCommentChar(cs, '(', s, i + 1);
+      words.push({ word: '((', obfuscated: false }); i += 2; continue;
+    }
+    if (s[i] === '(' || s[i] === ')') { stepCommentChar(cs, s[i], s, i); words.push({ word: s[i], obfuscated: false }); i += 1; continue; }
     let r = i;
     while (r < s.length && s[r] >= '0' && s[r] <= '9') r += 1;
     const opPos = r === i && s[i] === '&' && s[i + 1] === '>' ? i : r;
     const opLen = (opPos === i && s[i] === '&') || s[r] === '>' || s[r] === '<' ? redirectOpLength(s, opPos) : 0;
     if (opLen > 0) {
       let targetPos = opPos + opLen;
+      const hadSpace = s[targetPos] === ' ' || s[targetPos] === '\t';
       while (s[targetPos] === ' ' || s[targetPos] === '\t') targetPos += 1;
-      const { nextIndex } = readShellWordAt(s, targetPos);
+      const { nextIndex } = readShellWordAt(s, targetPos, { allowLeadingHash: !hadSpace });
+      if (nextIndex > targetPos) markCommentWordChar(cs, s[nextIndex - 1]);
+      else if (hadSpace) stepCommentChar(cs, ' ', s, targetPos - 1);
+      else markCommentWordChar(cs, s[opPos + opLen - 1]);
       i = nextIndex > targetPos ? nextIndex : targetPos;
       continue;
     }
-    if (s[i] === '&' || s[i] === '<' || s[i] === '>') { i += 1; continue; }
-    const { word, nextIndex, obfuscated } = readShellWordAt(s, i);
-    if (nextIndex === i) { i += 1; continue; }
+    if (s[i] === '&' || s[i] === '<' || s[i] === '>') { stepCommentChar(cs, s[i], s, i); i += 1; continue; }
+    const { word, nextIndex, obfuscated } = readShellWordAt(s, i, { allowLeadingHash: !cs.atWordStart });
+    if (nextIndex === i) { stepCommentChar(cs, s[i], s, i); i += 1; continue; }
     if (keepEmpty || word.length > 0) words.push({ word, obfuscated });
+    markCommentWord(cs, s, i, nextIndex);
     i = nextIndex;
   }
   return words;
@@ -370,4 +389,5 @@ export {
   hasBraceExpansion,
   hasClosingBracket,
   hasUnquotedHeredocExpansion,
+  isUnsafeHeredocDelim,
 } from './shell-expansions.mjs';

@@ -2345,6 +2345,11 @@ test('path extraction and compound keyword scanners stay strictly O(N) CPU and <
     ['50KB pipe-split case subject storm', `case $(echo a ${'| cat '.repeat(8_000)}) in a) rm ${target} ;; esac`, 500, true],
     ['400KB case body bang-subshell storm', `( ( case x in a) ${'! ( echo a | cat ) ; '.repeat(19_000)};; esac; rm ${target} ) )`, 2500, true],
     ['400KB double-quoted cmdsub fail-closed case', `echo "$(${'echo a; '.repeat(50_000)}case x in a) echo '"';; esac)"`, 2500, false],
+    ['50KB word-paren hash chain', `${'echo $(echo a)#; '.repeat(2_900)}rm ${target}`, 500, true],
+    ['400KB extglob hash chain', `ls ${'@(a)# '.repeat(66_000)}; rm ${target}`, 2500, true],
+    ['400KB param bracket storm before heredoc', `${'echo ${a[0]}; '.repeat(28_000)}rm ${target}`, 2500, true],
+    ['400KB nested subshell double-paren storm', `${'((echo hi) ); '.repeat(28_000)}rm ${target}`, 2500, true],
+    ['50KB multiline pipe-split case subject', `case $(echo a ${'| cat '.repeat(8_000)})\nin\n  a) rm ${target} ;;\nesac`, 500, true],
   ];
 
   for (const [label, cmd, maxMs, expectTarget] of cases) {
@@ -2364,3 +2369,167 @@ test('path extraction and compound keyword scanners stay strictly O(N) CPU and <
     }
   }
 });
+
+test('unquoted Bash extglob expansion, mid-word paren-hash boundaries, and unsafe/phantom heredocs fail closed cleanly', () => {
+  const target = '.worktrees/lane1/src/frozen.mjs';
+
+  // Unquoted Bash extglob openers (@(, +(, !() set expands=true and readOnly=false
+  for (const cmd of [
+    'rm src/@(f)rozen.mjs',
+    'rm src/+(f)rozen.mjs',
+    'rm src/!(other.mjs)',
+    'rm !(safe.txt)',
+    'cp safe.txt src/@(f)rozen.mjs',
+    'mv safe.txt src/+(f)rozen.mjs',
+    'echo PWN | tee src/@(f)rozen.mjs >/dev/null',
+    'truncate -s 0 src/+(f)rozen.mjs',
+    'echo PWN > src/@(f)rozen.mjs',
+    'ls @(a)#; rm src/frozen.mjs',
+    'ls +(a)#; rm src/frozen.mjs',
+    'ls !(a)#; rm src/frozen.mjs',
+    'ls @(#); rm src/frozen.mjs',
+    'ls !(#); rm src/frozen.mjs',
+    'cat @(a)# ; echo pwn > src/frozen.mjs',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
+    assert.equal(c.expands, true, `expected expands=true for: ${cmd}`);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${cmd}`);
+  }
+  // Space-separated negation and quoted extglob text do not trigger expansion
+  assert.equal(classifyShellCommand('! ( ls )').expands, false);
+  assert.equal(classifyShellCommand("ls '@(a)'").readOnly, true);
+  assert.equal(classifyShellCommand("ls '@(a)'").expands, false);
+
+  // Mid-word '#' after word-level ')' or '(' preserves trailing commands at top level and inside "$(...)"
+  for (const [cmd, exp] of [
+    [`echo $(echo hi)# ; rm ${target}`, { mut: true, opq: true, path: target }],
+    [`echo $(echo hi)# ; sh -c "rm ${target}"`, { mut: false, opq: true, path: 'sh' }],
+    [`echo $(echo hi)# ; echo pwn > ${target}`, { mut: true, opq: true, redir: true, path: target }],
+    [`echo $(echo hi)# ; env -C .worktrees/lane1 rm src/frozen.mjs`, { mut: true, opq: true, cwd: true, path: '.worktrees/lane1' }],
+    [`echo $(echo hi)# ; cat <(rm ${target})`, { mut: false, opq: true, psub: true, path: target }],
+    [`echo $(echo a)# > ${target}`, { mut: true, opq: true, redir: true, path: target }],
+    [`echo $((1))# ; rm ${target}`, { mut: true, opq: true, path: target }],
+    [`CI=(1 2)#; rm ${target}`, { mut: true, opq: true, path: target }],
+    [`CI+=(1 2)#; rm ${target}`, { mut: true, opq: true, path: target }],
+    [`declare a=(1 2)#; rm ${target}`, { mut: true, opq: true, path: target }],
+    [`cat <(echo hi)#; rm ${target}`, { mut: true, opq: true, psub: true, path: target }],
+    [`echo hi >(cat)#; rm ${target}`, { mut: true, opq: true, psub: true, path: target }],
+    [`echo $(\necho hi)#; rm ${target}`, { mut: true, opq: true, path: target }],
+    [`CI=(\n1 2)#; rm ${target}`, { mut: true, opq: true, path: target }],
+    [`echo $(# '\necho hi)\nrm ${target}\n# '`, { mut: true, opq: true, path: target }],
+    [`a=(# '\nfoo)\nrm ${target}\n# '`, { mut: true, opq: true, path: target }],
+    [`(echo hi)# '\nrm ${target}\n# '`, { mut: true, path: target }],
+    [`case x in x)# '\nrm ${target}\n# '\nesac`, { mut: true, opq: true, path: target }],
+    [`f()# '\n{ rm ${target}; }\nf\n# '`, { mut: true, opq: true, path: target }],
+    [`(echo "$(echo $(echo hi)#)"\nrm ${target}\n)\n# `, { mut: true, opq: true, path: target }],
+    [`(echo "$(echo $(echo hi)#)"\necho pwn > ${target}\n)\n# `, { mut: true, opq: true, redir: true, path: target }],
+    [`(echo "$(echo $(echo hi)#)"\nenv -C .worktrees/lane1 rm src/frozen.mjs\n)\n# `, { mut: true, opq: true, cwd: true, path: '.worktrees/lane1' }],
+    [`(echo "$(echo $(echo hi)#)"\ncat <(rm ${target})\n)\n# `, { mut: false, opq: true, psub: true, path: target }],
+    [`(echo "$(echo $((1))#)"\nrm ${target}\n)\n# `, { mut: true, opq: true, path: target }],
+    [`(echo "$(cat <(echo hi)#)"\nrm ${target}\n)\n# `, { mut: true, opq: true, path: target }],
+    [`(echo "$(echo hi >(cat)#)"\nrm ${target}\n)\n# `, { mut: true, opq: true, path: target }],
+    [`(echo "$(a=(1)#)"\nrm ${target}\n)\n# `, { mut: true, opq: true, path: target }],
+    [`echo "$(echo $(echo hi)#)" ; rm ${target} ; echo '\n)"\\'`, { mut: true, opq: true, path: target }],
+    [`echo "\${x:-$(echo $(echo hi)#)}" ; rm ${target} ; echo '\n)}"\\'`, { mut: true, opq: true, path: target }],
+    [`echo "$( (echo hi) # comment\n)"; rm ${target}; echo \\'`, { mut: true, opq: true, path: target }],
+  ]) {
+    const scan = scanShellStructure(cmd);
+    const c = classifyShellCommand(cmd);
+    assert.equal(scan.unterminated, false, `expected balanced scan for: ${cmd}`);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, exp.mut, `expected mutating=${exp.mut} for: ${cmd}`);
+    if (exp.opq !== undefined) assert.equal(c.opaque, exp.opq, `expected opaque=${exp.opq} for: ${cmd}`);
+    if (exp.redir !== undefined) assert.equal(hasUnquotedFileRedirect(cmd), exp.redir, cmd);
+    if (exp.cwd !== undefined) assert.equal(c.changesCwd, exp.cwd, cmd);
+    if (exp.psub !== undefined) assert.equal(shellHasProcessSubstitution(cmd), exp.psub, cmd);
+    assert.ok(c.paths.includes(exp.path), `expected ${exp.path} in ${JSON.stringify(c.paths)} for: ${cmd}`);
+  }
+  assert.equal(hasUnquotedFileRedirect('echo x >#foo'), true);
+  assert.deepEqual(extractRedirectTargets('echo x >#foo'), ['#foo']);
+
+  // Ambiguous subshell/bang parens followed by '#', unsafe heredoc delimiters, and phantom '<<' inside ${...}/$[...]/a[...] fail closed
+  for (const fc of [
+    `echo "$( (echo hi)# '\n)"; rm ${target}; echo \\'`,
+    `echo "$(f()# '\n{ echo hi; }\nf)"; rm ${target}; echo \\'`,
+    `echo "$(!(# '\necho hi))"; rm ${target}; echo \\'`,
+    `!(# '\necho hi)\nrm ${target}\n# '`,
+    `!(echo hi)# '\nrm ${target}\n# '`,
+    `time !(echo hi)# '\nrm ${target}\n# '`,
+    `echo $(case x in x) echo a;; esac)#; rm ${target}`,
+    'cat <<$(echo EOF)\n$(echo EOF)\nsh -c "touch pwned.txt"; exit 0\n$',
+    'cat <<a$(echo b)\na$(echo b)\nsh -c "touch pwned.txt"; exit 0\na$',
+    'cat <<${a:-b c}\n${a:-b c}\nsh -c "touch pwned.txt"; exit 0\n${a:-b',
+    'cat <<$[1 + 2]\n$[1 + 2]\nsh -c "touch pwned.txt"; exit 0\n$[1',
+    'cat <<"$(echo \\"a\\")"\n$(echo "a")\nsh -c "touch pwned.txt"; exit 0\n$(echo \\"a\\")',
+    'cat <<"${a:-\\"b\\"}"\n${a:-"b"}\nsh -c "touch pwned.txt"; exit 0\n${a:-\\"b\\"}',
+    'cat <<"`echo \\"a\\"`"\n`echo "a"`\nsh -c "touch pwned.txt"; exit 0\n`echo \\"a\\"`',
+    `cat <<"$(echo "a")"\n$(echo "a")\necho '\n$(echo a)\nrm ${target}\n# '`,
+    `cat <<"\${x:-"a"}"\n\${x:-"a"}\necho '\n\${x:-a}\nrm ${target}\n# '`,
+    `cat <<"\`echo "a"\`"\n\`echo "a"\`\necho '\n\`echo a\`\nrm ${target}\n# '`,
+    'cat <<>(echo a)\n>(echo a)\nsh -c "touch pwned.txt"; exit 0\n',
+    'cat <<a>(cat)\na>(cat)\nsh -c "touch pwned.txt"; exit 0\na',
+    'shopt -s extglob\ncat <<@(a|b)\n@(a|b)\nsh -c "touch pwned.txt"; exit 0\n@',
+    'echo ${x:-<<EOF }\nsh -c "touch pwned.txt"; exit 0\nEOF',
+    'echo ${x:-<<EOF}\nsh -c "touch pwned.txt"; exit 0\nEOF}',
+    'echo ${x#<<EOF }\nsh -c "touch pwned.txt"; exit 0\nEOF',
+    'echo ${x/a/<<EOF }\nsh -c "touch pwned.txt"; exit 0\nEOF',
+    'echo ${x:1 << 2 }\nsh -c "touch pwned.txt"; exit 0\n2',
+    'echo ${a[1 << 2 ]}\nsh -c "touch pwned.txt"; exit 0\n2',
+    'echo $[ 1 << 2 ]\nsh -c "touch pwned.txt"; exit 0\n2',
+    'a[1<<2]=0\nsh -c "touch pwned.txt"; exit 0\n2]=0',
+    'echo ${x:-a\n<<EOF }\nsh -c "touch pwned.txt"; exit 0\nEOF',
+    'echo $[ 1 +\n1 << 2 ]\nsh -c "touch pwned.txt"; exit 0\n2',
+    'a[1 +\n1 << 2]=0\nsh -c "touch pwned.txt"; exit 0\n2]=0',
+  ]) {
+    const scan = scanShellStructure(fc);
+    const c = classifyShellCommand(fc);
+    assert.equal(scan.unterminated, true, `expected unterminated=true for: ${fc}`);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${fc}`);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${fc}`);
+    assert.equal(c.expands, true, `expected expands=true for: ${fc}`);
+  }
+
+  // Top-level unquoted $(...) and $[...] classify as opaque=true while simple parameter expansions stay opaque=false
+  for (const cmd of [
+    "echo $(perl -e 'print 1')",
+    "echo $(awk 'BEGIN{print 1}')",
+    'echo $(touch pwned.txt)',
+    'ls $(./evil.sh)',
+    'echo ${x:-$(touch pwned.txt)}',
+    'echo $[ 1 + 1 ]',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+    assert.equal(c.expands, true, `expected expands=true for: ${cmd}`);
+  }
+  for (const simple of ['echo $FOO', 'echo ${FOO}', 'echo "$FOO"', 'echo "${FOO}"', 'echo "${FOO:-bar}"']) {
+    const c = classifyShellCommand(simple);
+    assert.equal(c.readOnly, false, simple);
+    assert.equal(c.expands, true, simple);
+    assert.equal(c.opaque, false, `expected opaque=false for simple expansion: ${simple}`);
+  }
+
+  // Multiline pipe-split case subjects, nested subshells ((cmd) ), and multi-token inner case prefixes unwrap cleanly
+  for (const cmd of [
+    `case $(echo a | cat)\nin\n  a) rm ${target} ;;\nesac`,
+    `case $(echo a | cat)\nin a) rm ${target} ;;\nesac`,
+    `case b in a) ((echo hi) ) ;; b) rm ${target} ;; esac`,
+    `((echo hi) )\ncat <<'EOF'\n'\nEOF\nrm ${target}\n# '`,
+    `((echo a); cat <<'EOF'\n'\nEOF\nrm ${target}\n)\n# '`,
+    `case "a" in $(time -p case x in x) echo a;; esac)) rm ${target} ;; esac`,
+    `case "a" in $(time -- case x in x) echo a;; esac)) rm ${target} ;; esac`,
+    `case "a" in $(time -p -- case x in x) echo a;; esac)) rm ${target} ;; esac`,
+    `case "" in $(coproc MYP case x in x) :;; esac; wait)) rm ${target} ;; esac`,
+    `case "a" in $(function f case x in x) echo a;; esac; f)) rm ${target} ;; esac`,
+    `case "a" in x) :;; $(time -p case y in y) echo a;; esac)) rm ${target} ;; esac`,
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${cmd}`);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+    assert.ok(c.paths.includes(target), `expected ${target} in ${JSON.stringify(c.paths)} for: ${cmd}`);
+  }
+});
+

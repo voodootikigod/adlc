@@ -619,6 +619,9 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
 // packages/core/lib/shell-quotes.mjs
 var B_WORD_START = 1 << 3;
 var B_DQ_PARAM = 1 << 4;
+var B_SUBSHELL = 1 << 5;
+var B_EXTGLOB = 1 << 6;
+var B_AMBIG_BANG = 1 << 7;
 
 // packages/core/lib/shell-targets.mjs
 var IS_WIN32 = process.platform === "win32";

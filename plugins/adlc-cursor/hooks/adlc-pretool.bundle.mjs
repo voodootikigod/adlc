@@ -5795,12 +5795,15 @@ var init_markdown = __esm({
 });
 
 // packages/core/lib/shell-quotes.mjs
-var B_WORD_START, B_DQ_PARAM;
+var B_WORD_START, B_DQ_PARAM, B_SUBSHELL, B_EXTGLOB, B_AMBIG_BANG;
 var init_shell_quotes = __esm({
   "packages/core/lib/shell-quotes.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
     B_WORD_START = 1 << 3;
     B_DQ_PARAM = 1 << 4;
+    B_SUBSHELL = 1 << 5;
+    B_EXTGLOB = 1 << 6;
+    B_AMBIG_BANG = 1 << 7;
   }
 });
 

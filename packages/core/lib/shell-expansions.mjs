@@ -157,3 +157,21 @@ export function hasAnyVarFdRedirect(line, startIdx = 0) {
   return false;
 }
 
+/**
+ * Return true when a top-level heredoc delimiter is missing, truncated at a
+ * word-level paren/process-substitution boundary, or contains quoting/expansion
+ * forms whose delimiter quote-removal differs from readShellWordAt.
+ */
+export function isUnsafeHeredocDelim(rawDelim, line, nextIndex) {
+  if (rawDelim.length === 0) return true;
+  const nextCh = line[nextIndex];
+  if (nextCh === '(' || ((nextCh === '<' || nextCh === '>') && line[nextIndex + 1] === '(')) return true;
+  return (
+    rawDelim.includes("$'") ||
+    rawDelim.includes('$"') ||
+    rawDelim.includes('$(') ||
+    rawDelim.includes('${') ||
+    rawDelim.includes('$[') ||
+    rawDelim.includes('`')
+  );
+}

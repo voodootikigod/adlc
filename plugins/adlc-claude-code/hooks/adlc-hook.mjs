@@ -614,8 +614,14 @@ var F_PAREN = 6;
 var KIND_MASK = 7;
 var B_WORD_START = 1 << 3;
 var B_DQ_PARAM = 1 << 4;
+var B_SUBSHELL = 1 << 5;
+var B_EXTGLOB = 1 << 6;
+var B_AMBIG_BANG = 1 << 7;
 function isWordSeparator(ch) {
   return ch === " " || ch === "	" || ch === "\n" || ch === ";" || ch === "&" || ch === "|" || ch === "<" || ch === ">" || ch === "(" || ch === ")";
+}
+function isCommentBoundary(ch) {
+  return ch === " " || ch === "	" || ch === "\n" || ch === ";" || ch === "&" || ch === "|";
 }
 var isIdentChar = (ch) => ch >= "a" && ch <= "z" || ch >= "A" && ch <= "Z" || ch >= "0" && ch <= "9" || ch === "_";
 var isLineCont = (s, i) => s[i + 1] === "\n" || s[i + 1] === "\r" && s[i + 2] === "\n";
@@ -815,31 +821,158 @@ function scanDoubleQuotedSubst(s, start, stripContinuations = false) {
     }
     if (c === "<" && s[i + 1] === "<") {
       if (s[i + 2] === "<") {
-        frames[topIdx] = f | B_WORD_START;
+        frames[topIdx] = f & ~B_WORD_START;
         i += 3;
         continue;
       }
       return buildResult(s.length, false);
     }
     if (c === "(") {
+      const prev = s[i - 1];
       frames[topIdx] = f & ~B_WORD_START;
-      frames.push(F_PAREN | B_WORD_START);
+      if (prev === "!") {
+        if (s[i + 1] === "#") return buildResult(s.length, false);
+        frames.push(F_PAREN | B_AMBIG_BANG);
+      } else if (prev === "@" || prev === "+" || prev === "*" || prev === "?" || (f & B_EXTGLOB) !== 0) {
+        frames.push(F_PAREN | B_EXTGLOB);
+      } else if (prev === "<" || prev === ">" || prev === "=" || prev === "$") {
+        frames.push(F_PAREN | B_WORD_START);
+      } else {
+        frames.push(F_PAREN | B_SUBSHELL | B_WORD_START);
+      }
       i += 1;
       continue;
     }
     if (c === ")") {
-      frames.pop();
-      if (frames.length > 0 && ((frames[frames.length - 1] & KIND_MASK) === F_CMDSUB || (frames[frames.length - 1] & KIND_MASK) === F_PAREN)) {
-        frames[frames.length - 1] |= B_WORD_START;
+      const popped = frames.pop();
+      if (((popped & B_SUBSHELL) !== 0 || (popped & B_AMBIG_BANG) !== 0) && s[i + 1] === "#") {
+        return buildResult(s.length, false);
+      }
+      const pIdx = frames.length - 1;
+      if (pIdx >= 0) {
+        const pKind = frames[pIdx] & KIND_MASK;
+        if (pKind === F_CMDSUB || pKind === F_PAREN) {
+          if ((popped & B_SUBSHELL) !== 0 && (frames[pIdx] & B_EXTGLOB) === 0) frames[pIdx] |= B_WORD_START;
+          else frames[pIdx] &= ~B_WORD_START;
+        }
       }
       i += 1;
       continue;
     }
     if (c === "c" && !isIdentChar(s[i - 1]) && s.startsWith("case", i) && !isIdentChar(s[i + 4])) return buildResult(s.length, false);
-    frames[topIdx] = isWordSeparator(c) ? f | B_WORD_START : f & ~B_WORD_START;
+    frames[topIdx] = (f & B_EXTGLOB) === 0 && isCommentBoundary(c) ? f | B_WORD_START : f & ~B_WORD_START;
     i += 1;
   }
   return buildResult(i, frames.length === 0);
+}
+var P_WORD_PAREN = 0;
+var P_SUBSHELL = 1;
+var P_EXTGLOB = 2;
+var P_AMBIG_BANG = 3;
+var BANG_PRECEDERS = /* @__PURE__ */ new Set(["if", "then", "elif", "else", "while", "until", "do", "time", "-p", "--", "!", "{"]);
+function createCommentState() {
+  return { atWordStart: true, cmdPos: true, cmdWord: "", prevChar: "", prevBangCmdPos: false, sawCaseInParen: false, stack: [] };
+}
+function resetCommentLine(st) {
+  st.atWordStart = true;
+  st.cmdPos = true;
+  st.cmdWord = "";
+  st.prevChar = "\n";
+  st.prevBangCmdPos = false;
+}
+function markCommentWordChar(st, ch = "a") {
+  st.atWordStart = false;
+  st.cmdPos = false;
+  st.cmdWord = "";
+  st.prevChar = ch;
+  st.prevBangCmdPos = false;
+}
+function markCommentWord(st, s, start, end) {
+  const len = end - start;
+  if (len <= 0) return;
+  if (st.stack.length > 0 && len === 4 && s.startsWith("case", start)) st.sawCaseInParen = true;
+  const last = s[end - 1];
+  if (len === 1 && last === "!") {
+    st.prevBangCmdPos = st.atWordStart && st.cmdPos;
+    st.atWordStart = false;
+    st.cmdWord = "";
+    st.prevChar = "!";
+    return;
+  }
+  if (st.cmdPos && !BANG_PRECEDERS.has(len <= 8 ? s.slice(start, end) : "")) st.cmdPos = false;
+  st.atWordStart = false;
+  st.cmdWord = "";
+  st.prevChar = last;
+  st.prevBangCmdPos = false;
+}
+function stepCommentChar(st, c, s, i) {
+  const top = st.stack.length > 0 ? st.stack[st.stack.length - 1] : -1;
+  if (c === "(") {
+    let kind = P_SUBSHELL, insideStart = true, insideCmd = true;
+    if (st.prevChar === "$" || st.prevChar === "<" || st.prevChar === ">" || st.prevChar === "=") {
+      kind = P_WORD_PAREN;
+    } else if (st.prevChar === "@" || st.prevChar === "+" || st.prevChar === "*" || st.prevChar === "?" || top === P_EXTGLOB) {
+      kind = P_EXTGLOB;
+      insideStart = false;
+      insideCmd = false;
+    } else if (st.prevChar === "!") {
+      kind = st.prevBangCmdPos ? P_AMBIG_BANG : P_EXTGLOB;
+      insideStart = false;
+      insideCmd = kind === P_AMBIG_BANG;
+    }
+    st.stack.push(kind);
+    st.atWordStart = insideStart;
+    st.cmdPos = insideCmd;
+    st.cmdWord = "";
+    st.prevChar = "(";
+    st.prevBangCmdPos = false;
+    if (kind === P_AMBIG_BANG && s[skipLineContinuations(s, i + 1)] === "#") return "fail-closed";
+    return "ok";
+  }
+  if (c === ")") {
+    const popped = st.stack.length > 0 ? st.stack.pop() : P_SUBSHELL;
+    const nextHash = s[skipLineContinuations(s, i + 1)] === "#";
+    if (nextHash && (popped === P_AMBIG_BANG || popped === P_SUBSHELL && st.sawCaseInParen)) return "fail-closed";
+    const parentTop = st.stack.length > 0 ? st.stack[st.stack.length - 1] : -1;
+    const isSub = popped === P_SUBSHELL || popped === P_AMBIG_BANG;
+    st.atWordStart = parentTop === P_EXTGLOB ? false : isSub;
+    st.cmdPos = parentTop === P_EXTGLOB ? false : isSub;
+    st.cmdWord = "";
+    st.prevChar = ")";
+    st.prevBangCmdPos = false;
+    return "ok";
+  }
+  if (c === " " || c === "	") {
+    if (st.cmdPos && st.cmdWord.length > 0) {
+      if (!BANG_PRECEDERS.has(st.cmdWord)) st.cmdPos = false;
+      st.cmdWord = "";
+    }
+    st.atWordStart = top !== P_EXTGLOB;
+    st.prevChar = c;
+    st.prevBangCmdPos = false;
+    return "ok";
+  }
+  if (c === "\n") {
+    resetCommentLine(st);
+    return "ok";
+  }
+  if (c === ";" || c === "&" || c === "|") {
+    const inExtPipe = top === P_EXTGLOB && c === "|";
+    st.atWordStart = !inExtPipe;
+    st.cmdPos = !inExtPipe;
+    st.cmdWord = "";
+    st.prevChar = c;
+    st.prevBangCmdPos = false;
+    return "ok";
+  }
+  if (st.stack.length > 0 && st.atWordStart && c === "c" && s.startsWith("case", i) && !isIdentChar(s[i + 4])) {
+    st.sawCaseInParen = true;
+  }
+  st.prevBangCmdPos = c === "!" && st.atWordStart && st.cmdPos;
+  if (st.cmdPos && st.cmdWord.length <= 8) st.cmdWord += c;
+  st.atWordStart = false;
+  st.prevChar = c;
+  return "ok";
 }
 
 // packages/core/lib/shell-expansions.mjs
@@ -1043,6 +1176,12 @@ function hasAnyVarFdRedirect(line, startIdx = 0) {
   }
   return false;
 }
+function isUnsafeHeredocDelim(rawDelim, line, nextIndex) {
+  if (rawDelim.length === 0) return true;
+  const nextCh = line[nextIndex];
+  if (nextCh === "(" || (nextCh === "<" || nextCh === ">") && line[nextIndex + 1] === "(") return true;
+  return rawDelim.includes("$'") || rawDelim.includes('$"') || rawDelim.includes("$(") || rawDelim.includes("${") || rawDelim.includes("$[") || rawDelim.includes("`");
+}
 
 // packages/core/lib/shell-words.mjs
 var NON_POSIX_WHITESPACE_RE = /[\r\v\f\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]/;
@@ -1054,8 +1193,8 @@ function trimPosix(text) {
   while (end > start && (s[end - 1] === " " || s[end - 1] === "	" || s[end - 1] === "\n")) end -= 1;
   return start === 0 && end === s.length ? s : s.slice(start, end);
 }
-function readShellWordAt(s, start) {
-  if (start < s.length && s[start] === "#") return { word: "", nextIndex: start, obfuscated: false };
+function readShellWordAt(s, start, { allowLeadingHash = false } = {}) {
+  if (!allowLeadingHash && start < s.length && s[start] === "#") return { word: "", nextIndex: start, obfuscated: false };
   let j = start;
   let chunkStart = start;
   let word = "";
@@ -1171,7 +1310,7 @@ function stripShellLineContinuations(text) {
   if (!s.includes("\\\n")) return s;
   let out = "";
   let quote = null;
-  let atWordStart = true;
+  const cs = createCommentState();
   for (let i = 0; i < s.length; i += 1) {
     const c = s[i];
     if (quote === "'") {
@@ -1211,12 +1350,12 @@ function stripShellLineContinuations(text) {
       out += c;
       continue;
     }
-    if (c === "#" && atWordStart) {
+    if (c === "#" && cs.atWordStart) {
       const nl = s.indexOf("\n", i + 1);
       const end = nl === -1 ? s.length : nl + 1;
       out += s.slice(i, end);
       i = end - 1;
-      atWordStart = true;
+      resetCommentLine(cs);
       continue;
     }
     if (c === "\\") {
@@ -1224,7 +1363,7 @@ function stripShellLineContinuations(text) {
         i += 1;
         continue;
       }
-      atWordStart = false;
+      markCommentWordChar(cs, s[i + 1] ?? "\\");
       out += c + (s[i + 1] ?? "");
       i += 1;
       continue;
@@ -1232,7 +1371,7 @@ function stripShellLineContinuations(text) {
     if (c === "$") {
       const p = skipLineContinuations(s, i + 1);
       if (s[p] === "'") {
-        atWordStart = false;
+        markCommentWordChar(cs, "'");
         quote = "$'";
         out += "$'";
         i = p;
@@ -1240,28 +1379,29 @@ function stripShellLineContinuations(text) {
       }
     }
     if (c === "`") {
-      atWordStart = false;
+      markCommentWordChar(cs, "`");
       const bt = scanBacktickSpan(s, i, true);
       out += bt.text;
       i = bt.end - 1;
       continue;
     }
     if (c === "'" || c === '"') {
-      atWordStart = false;
+      markCommentWordChar(cs, c);
       quote = c;
       out += c;
       continue;
     }
-    atWordStart = isWordSeparator(c);
+    stepCommentChar(cs, c, s, i);
     out += c;
   }
   return out;
 }
-function readLogicalCommandLine(s, start) {
+function readLogicalCommandLine(s, start, commentState = null) {
   let out = "";
   let chunkStart = start;
   let quote = null;
-  let atWordStart = true;
+  const cs = commentState ?? createCommentState();
+  resetCommentLine(cs);
   let hadLineContinuation = false;
   let i = start;
   while (i < s.length) {
@@ -1311,7 +1451,7 @@ function readLogicalCommandLine(s, start) {
       i += 1;
       continue;
     }
-    if (c === "#" && atWordStart) {
+    if (c === "#" && cs.atWordStart) {
       const line = out + s.slice(chunkStart, i);
       const nl = s.indexOf("\n", i + 1);
       if (nl === -1) return { line, nextIndex: s.length, endedWithNewline: false, unterminatedQuote: false, hadLineContinuation };
@@ -1325,7 +1465,7 @@ function readLogicalCommandLine(s, start) {
         chunkStart = i;
         continue;
       }
-      atWordStart = false;
+      markCommentWordChar(cs, s[i + 1] ?? "\\");
       i += 2;
       continue;
     }
@@ -1337,14 +1477,14 @@ function readLogicalCommandLine(s, start) {
           hadLineContinuation = true;
           chunkStart = p;
         }
-        atWordStart = false;
+        markCommentWordChar(cs, "'");
         quote = "$'";
         i = p + 1;
         continue;
       }
     }
     if (c === "`") {
-      atWordStart = false;
+      markCommentWordChar(cs, "`");
       const bt = scanBacktickSpan(s, i, true);
       if (bt.hadLineContinuation) {
         out += s.slice(chunkStart, i) + bt.text;
@@ -1358,7 +1498,7 @@ function readLogicalCommandLine(s, start) {
       continue;
     }
     if (c === "'" || c === '"') {
-      atWordStart = false;
+      markCommentWordChar(cs, c);
       quote = c;
       i += 1;
       continue;
@@ -1366,7 +1506,9 @@ function readLogicalCommandLine(s, start) {
     if (c === "\n") {
       return { line: out + s.slice(chunkStart, i), nextIndex: i + 1, endedWithNewline: true, unterminatedQuote: false, hadLineContinuation };
     }
-    atWordStart = isWordSeparator(c);
+    if (stepCommentChar(cs, c, s, i) === "fail-closed") {
+      return { line: out + s.slice(chunkStart, s.length), nextIndex: s.length, endedWithNewline: false, unterminatedQuote: true, hadLineContinuation };
+    }
     i += 1;
   }
   return { line: out + s.slice(chunkStart, s.length), nextIndex: s.length, endedWithNewline: false, unterminatedQuote: quote !== null, hadLineContinuation };
@@ -1378,24 +1520,32 @@ function commentEnd(s, hashIdx) {
 function tokenizeShellWords(text, { keepEmpty = false } = {}) {
   const s = stripShellLineContinuations(text);
   const words = [];
+  const cs = createCommentState();
   for (let i = 0; i < s.length; ) {
-    while (i < s.length && isWordSeparator(s[i]) && s[i] !== "(" && s[i] !== ")") i += 1;
+    while (i < s.length && isWordSeparator(s[i]) && s[i] !== "(" && s[i] !== ")") {
+      stepCommentChar(cs, s[i], s, i);
+      i += 1;
+    }
     if (i >= s.length) break;
-    if (s[i] === "#") {
+    if (s[i] === "#" && cs.atWordStart) {
       i = commentEnd(s, i) + 1;
+      resetCommentLine(cs);
       continue;
     }
     if (s[i] === "(" || s[i] === ")") {
+      stepCommentChar(cs, s[i], s, i);
       words.push(s[i]);
       i += 1;
       continue;
     }
-    const { word, nextIndex } = readShellWordAt(s, i);
+    const { word, nextIndex } = readShellWordAt(s, i, { allowLeadingHash: !cs.atWordStart });
     if (nextIndex === i) {
+      stepCommentChar(cs, s[i], s, i);
       i += 1;
       continue;
     }
     if (keepEmpty || word.length > 0) words.push(word);
+    markCommentWord(cs, s, i, nextIndex);
     i = nextIndex;
   }
   return words;
@@ -1414,19 +1564,27 @@ function redirectOpLength(s, pos) {
 function tokenizeCommandWordsDetailed(text, { keepEmpty = false } = {}) {
   const s = stripShellLineContinuations(text);
   const words = [];
+  const cs = createCommentState();
   for (let i = 0; i < s.length; ) {
-    while (i < s.length && (s[i] === " " || s[i] === "	" || s[i] === "\n" || s[i] === ";" || s[i] === "|")) i += 1;
+    while (i < s.length && (s[i] === " " || s[i] === "	" || s[i] === "\n" || s[i] === ";" || s[i] === "|")) {
+      stepCommentChar(cs, s[i], s, i);
+      i += 1;
+    }
     if (i >= s.length) break;
-    if (s[i] === "#") {
+    if (s[i] === "#" && cs.atWordStart) {
       i = commentEnd(s, i) + 1;
+      resetCommentLine(cs);
       continue;
     }
     if (s[i] === "(" && s[i + 1] === "(") {
+      stepCommentChar(cs, "(", s, i);
+      stepCommentChar(cs, "(", s, i + 1);
       words.push({ word: "((", obfuscated: false });
       i += 2;
       continue;
     }
     if (s[i] === "(" || s[i] === ")") {
+      stepCommentChar(cs, s[i], s, i);
       words.push({ word: s[i], obfuscated: false });
       i += 1;
       continue;
@@ -1437,21 +1595,28 @@ function tokenizeCommandWordsDetailed(text, { keepEmpty = false } = {}) {
     const opLen = opPos === i && s[i] === "&" || s[r] === ">" || s[r] === "<" ? redirectOpLength(s, opPos) : 0;
     if (opLen > 0) {
       let targetPos = opPos + opLen;
+      const hadSpace = s[targetPos] === " " || s[targetPos] === "	";
       while (s[targetPos] === " " || s[targetPos] === "	") targetPos += 1;
-      const { nextIndex: nextIndex2 } = readShellWordAt(s, targetPos);
+      const { nextIndex: nextIndex2 } = readShellWordAt(s, targetPos, { allowLeadingHash: !hadSpace });
+      if (nextIndex2 > targetPos) markCommentWordChar(cs, s[nextIndex2 - 1]);
+      else if (hadSpace) stepCommentChar(cs, " ", s, targetPos - 1);
+      else markCommentWordChar(cs, s[opPos + opLen - 1]);
       i = nextIndex2 > targetPos ? nextIndex2 : targetPos;
       continue;
     }
     if (s[i] === "&" || s[i] === "<" || s[i] === ">") {
+      stepCommentChar(cs, s[i], s, i);
       i += 1;
       continue;
     }
-    const { word, nextIndex, obfuscated } = readShellWordAt(s, i);
+    const { word, nextIndex, obfuscated } = readShellWordAt(s, i, { allowLeadingHash: !cs.atWordStart });
     if (nextIndex === i) {
+      stepCommentChar(cs, s[i], s, i);
       i += 1;
       continue;
     }
     if (keepEmpty || word.length > 0) words.push({ word, obfuscated });
+    markCommentWord(cs, s, i, nextIndex);
     i = nextIndex;
   }
   return words;
@@ -1462,16 +1627,11 @@ function tokenizeCommandWords(text, { keepEmpty = false } = {}) {
 
 // packages/core/lib/shell-lexer.mjs
 var FD_DUP_WORD_RE = /^(?:[0-9]+-?|-)$/;
-function scanCommandLine(line, segments, pendingHeredocs, arithStack, caseBreakBeforeSeg) {
-  let current = "";
-  let quote = null;
-  let atWordStart = true;
-  let hasFileRedirect = false;
-  let hasInputRedirect = false;
-  let hasPipe = false;
-  let hasProcessSubstitution = false;
-  let hasExpansion = false;
-  let hasOpaqueSyntax = false;
+function scanCommandLine(line, segments, pendingHeredocs, state, caseBreakBeforeSeg) {
+  const { arithStack } = state;
+  let current = "", quote = null, atWordStart = true;
+  let hasFileRedirect = false, hasInputRedirect = false, hasPipe = false, hasProcessSubstitution = false;
+  let hasExpansion = false, hasOpaqueSyntax = false;
   const memo = { noCloseBracketUntil: -1, checkedVarFd: false, checkedBraces: false };
   const finish = (unterminated) => ({
     unterminated,
@@ -1482,6 +1642,13 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack, caseBreakB
     hasExpansion,
     hasOpaqueSyntax
   });
+  const failClosedFrom = (pos) => {
+    hasExpansion = true;
+    hasOpaqueSyntax = true;
+    current += line.slice(pos);
+    segments.push(current);
+    return finish(true);
+  };
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i];
     if (quote === "'") {
@@ -1603,30 +1770,34 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack, caseBreakB
           current += c;
           continue;
         }
+        arithStack.pop();
+        atWordStart = true;
         if (line[i + 1] === ")") {
-          arithStack.pop();
-          atWordStart = true;
           current += "))";
           i += 1;
           continue;
         }
+        current += c;
+        continue;
       }
     }
     if (c === "&" && line[i + 1] === ">") {
       const append = line[i + 2] === ">";
-      let j = append ? i + 3 : i + 2;
+      const opEnd = append ? i + 3 : i + 2;
+      let j = opEnd;
       while (line[j] === " " || line[j] === "	") j += 1;
-      if (line[j] !== void 0 && line[j] !== "&" && line[j] !== "#") hasFileRedirect = true;
+      if (line[j] !== void 0 && line[j] !== "&" && (line[j] !== "#" || j === opEnd)) hasFileRedirect = true;
       atWordStart = true;
       current += append ? "&>>" : "&>";
-      i = append ? i + 2 : i + 1;
+      i = opEnd - 1;
       continue;
     }
     if (c === ">") {
       if (line[i + 1] === "&") {
-        let j2 = i + 2;
+        const opEnd2 = i + 2;
+        let j2 = opEnd2;
         while (line[j2] === " " || line[j2] === "	") j2 += 1;
-        const { word, obfuscated } = readShellWordAt(line, j2);
+        const { word, obfuscated } = readShellWordAt(line, j2, { allowLeadingHash: j2 === opEnd2 });
         if (word.length > 0 && (obfuscated || !FD_DUP_WORD_RE.test(word))) hasFileRedirect = true;
         atWordStart = true;
         current += ">&";
@@ -1634,11 +1805,12 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack, caseBreakB
         continue;
       }
       const twoChar = line[i + 1] === ">" || line[i + 1] === "|";
-      let j = twoChar ? i + 2 : i + 1;
+      const opEnd = twoChar ? i + 2 : i + 1;
+      let j = opEnd;
       while (line[j] === " " || line[j] === "	") j += 1;
-      if (line[j] !== void 0 && line[j] !== "&" && line[j] !== "#") hasFileRedirect = true;
+      if (line[j] !== void 0 && line[j] !== "&" && (line[j] !== "#" || j === opEnd)) hasFileRedirect = true;
       atWordStart = true;
-      current += twoChar ? line.slice(i, i + 2) : ">";
+      current += twoChar ? line.slice(i, opEnd) : ">";
       if (twoChar) i += 1;
       continue;
     }
@@ -1646,6 +1818,14 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack, caseBreakB
       const next = line[i + 1];
       if (next === "(" || next === "{" || next === "[" || next === "'" || next === '"' || next !== void 0 && EXPANSION_DOLLAR_NEXT.test(next)) {
         hasExpansion = true;
+        if (next === "(" || next === "[") hasOpaqueSyntax = true;
+        if (next === "{") {
+          state.paramDepth += 1;
+          atWordStart = false;
+          current += "${";
+          i += 1;
+          continue;
+        }
       }
       atWordStart = false;
       current += c;
@@ -1657,18 +1837,21 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack, caseBreakB
       current += c;
       continue;
     }
-    if (c === "*" || c === "?") {
+    if (c === "*" || c === "?" || arithStack.length === 0 && (c === "@" || c === "+" || c === "!") && line[i + 1] === "(") {
       hasExpansion = true;
       atWordStart = false;
       current += c;
       continue;
     }
-    if (c === "[" && !hasExpansion && hasClosingBracket(line, i, memo)) {
-      hasExpansion = true;
+    if (c === "[") {
+      state.bracketDepth += 1;
+      if (!hasExpansion && hasClosingBracket(line, i, memo)) hasExpansion = true;
       atWordStart = false;
       current += c;
       continue;
     }
+    if (c === "]" && state.bracketDepth > 0) state.bracketDepth -= 1;
+    if (c === "}" && state.paramDepth > 0) state.paramDepth -= 1;
     if (c === "{") {
       if ((!hasOpaqueSyntax || !hasExpansion) && !memo.checkedVarFd) {
         memo.checkedVarFd = true;
@@ -1704,25 +1887,18 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack, caseBreakB
         i += 1;
         continue;
       }
+      if (state.paramDepth > 0 || state.bracketDepth > 0) return failClosedFrom(i);
       hasInputRedirect = true;
       let k = i + 2;
       const stripTabs = line[k] === "-";
       if (stripTabs) k += 1;
       while (line[k] === " " || line[k] === "	") k += 1;
       const { word, nextIndex } = readShellWordAt(line, k);
-      if (nextIndex > k) {
-        const rawDelim = line.slice(k, nextIndex);
-        if (rawDelim.includes("$'") || rawDelim.includes('$"')) {
-          hasExpansion = true;
-          hasOpaqueSyntax = true;
-          current += line.slice(i);
-          segments.push(current);
-          return finish(true);
-        }
-        const quoted = /['"\\]/.test(rawDelim);
-        if (word.includes("\r")) hasOpaqueSyntax = true;
-        pendingHeredocs.push({ delim: word, stripTabs, quoted });
-      }
+      const rawDelim = line.slice(k, nextIndex);
+      if (isUnsafeHeredocDelim(rawDelim, line, nextIndex)) return failClosedFrom(i);
+      const quoted = /['"\\]/.test(rawDelim);
+      if (word.includes("\r")) hasOpaqueSyntax = true;
+      pendingHeredocs.push({ delim: word, stripTabs, quoted });
       atWordStart = true;
       current += "<<";
       i += 1;
@@ -1767,7 +1943,8 @@ function scanShellStructure(text) {
   let hasFileRedirect = false, hasInputRedirect = false, hasPipe = false, hasProcessSubstitution = false;
   let hasExpansion = false, hasOpaqueSyntax = s.includes("\0"), hadLineContinuation = false;
   const hasNonPosixWhitespace = NON_POSIX_WHITESPACE_RE.test(s);
-  const arithStack = [];
+  const scanState = { arithStack: [], paramDepth: 0, bracketDepth: 0 };
+  const commentState = createCommentState();
   let idx = 0;
   const makeResult = (unterminated) => ({
     segments: unterminated ? null : segments,
@@ -1784,12 +1961,12 @@ function scanShellStructure(text) {
     hasNonPosixWhitespace
   });
   while (idx < s.length) {
-    const logical = readLogicalCommandLine(s, idx);
+    const logical = readLogicalCommandLine(s, idx, commentState);
     idx = logical.nextIndex;
     if (logical.hadLineContinuation) hadLineContinuation = true;
     strippedLines.push(logical.line);
     const pendingHeredocs = [];
-    const scanned = scanCommandLine(logical.line, segments, pendingHeredocs, arithStack, caseBreakBeforeSeg);
+    const scanned = scanCommandLine(logical.line, segments, pendingHeredocs, scanState, caseBreakBeforeSeg);
     if (scanned.hasFileRedirect) hasFileRedirect = true;
     if (scanned.hasInputRedirect) hasInputRedirect = true;
     if (scanned.hasPipe) hasPipe = true;
@@ -1837,7 +2014,7 @@ function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
   const s = alreadyStripped ? String(text ?? "") : scanShellStructure(text).stripped;
   const targets = [];
   let quote = null;
-  let atWordStart = true;
+  const cs = createCommentState();
   for (let i = 0; i < s.length; i += 1) {
     const c = s[i];
     if (quote === "'") {
@@ -1867,34 +2044,36 @@ function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
       if (c === '"') quote = null;
       continue;
     }
-    if (c === "#" && atWordStart) {
+    if (c === "#" && cs.atWordStart) {
       const nl = s.indexOf("\n", i + 1);
-      i = nl === -1 ? s.length - 1 : nl - 1;
+      i = nl === -1 ? s.length - 1 : nl;
+      resetCommentLine(cs);
       continue;
     }
     if (c === "\\") {
-      atWordStart = false;
+      markCommentWordChar(cs, s[i + 1] ?? "\\");
       i += 1;
       continue;
     }
     if (c === "$" && s[i + 1] === "'") {
-      atWordStart = false;
+      markCommentWordChar(cs, "'");
       quote = "$'";
       i += 1;
       continue;
     }
     if (c === "`") {
-      atWordStart = false;
+      markCommentWordChar(cs, "`");
       i = scanBacktickSpan(s, i, false).end - 1;
       continue;
     }
     if (c === "'" || c === '"') {
-      atWordStart = false;
+      markCommentWordChar(cs, c);
       quote = c;
       continue;
     }
     if ((c === "<" || c === ">") && s[i + 1] === "(") {
-      atWordStart = true;
+      stepCommentChar(cs, c, s, i);
+      stepCommentChar(cs, "(", s, i + 1);
       i += 1;
       continue;
     }
@@ -1903,32 +2082,37 @@ function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
       j = s[i + 2] === ">" ? i + 3 : i + 2;
     } else if (c === ">") {
       if (s[i + 1] === "&") {
-        let k = i + 2;
+        const opEnd2 = i + 2;
+        let k = opEnd2;
         while (s[k] === " " || s[k] === "	") k += 1;
-        const { word: word2, nextIndex: nextIndex2, obfuscated } = readShellWordAt(s, k);
+        const { word: word2, nextIndex: nextIndex2, obfuscated } = readShellWordAt(s, k, { allowLeadingHash: k === opEnd2 });
         if (word2.length === 0 || !obfuscated && FD_DUP_WORD_RE.test(word2)) {
-          atWordStart = true;
+          if (word2.length > 0) markCommentWordChar(cs, s[nextIndex2 - 1]);
+          else if (k > opEnd2) stepCommentChar(cs, " ", s, k - 1);
+          else markCommentWordChar(cs, "&");
           i += 1;
           continue;
         }
         targets.push(word2);
-        atWordStart = false;
+        markCommentWordChar(cs, s[nextIndex2 - 1]);
         i = Math.max(i + 1, nextIndex2 - 1);
         continue;
       }
       j = s[i + 1] === ">" || s[i + 1] === "|" ? i + 2 : i + 1;
     }
     if (j === -1) {
-      atWordStart = isWordSeparator(c);
+      stepCommentChar(cs, c, s, i);
       continue;
     }
+    const opEnd = j;
     while (s[j] === " " || s[j] === "	") j += 1;
-    const { word, nextIndex } = readShellWordAt(s, j);
+    const { word, nextIndex } = readShellWordAt(s, j, { allowLeadingHash: j === opEnd });
     if (word.length > 0) {
       targets.push(word);
-      atWordStart = false;
+      markCommentWordChar(cs, s[nextIndex - 1]);
       i = Math.max(i, nextIndex - 1);
-    } else atWordStart = true;
+    } else if (j > opEnd) stepCommentChar(cs, " ", s, j - 1);
+    else markCommentWordChar(cs, s[opEnd - 1]);
   }
   return targets;
 }
@@ -2016,6 +2200,15 @@ function findDoubleBracketEnd(words, openIdx, isObf) {
   }
   return -1;
 }
+function canPrecedeInnerCase(words, k, isObf) {
+  if (k === 0 || !isObf(k - 1) && INNER_CASE_PRECEDERS.has(words[k - 1])) return true;
+  if (k >= 2 && !isObf(k - 2) && (k === 2 || !isObf(k - 3) && INNER_CASE_PRECEDERS.has(words[k - 3]))) {
+    const w2 = words[k - 2], w1 = words[k - 1];
+    if (w2 === "time" && !isObf(k - 1) && (w1 === "-p" || w1 === "--")) return true;
+    if ((w2 === "coproc" || w2 === "function") && SHELL_IDENT_RE.test(w1)) return true;
+  }
+  return k >= 3 && !isObf(k - 3) && !isObf(k - 2) && !isObf(k - 1) && (k === 3 || !isObf(k - 4) && INNER_CASE_PRECEDERS.has(words[k - 4])) && words[k - 3] === "time" && words[k - 2] === "-p" && words[k - 1] === "--";
+}
 function stepCaseDepth(words, k, isObf, baseCaseDepth, st) {
   const w = words[k];
   if (w === "((" || w === "(") {
@@ -2024,7 +2217,7 @@ function stepCaseDepth(words, k, isObf, baseCaseDepth, st) {
     else st.depth = Math.min(st.depth + inc, MAX_ARITH_DEPTH);
     return 0;
   }
-  if (st.depth > baseCaseDepth && w === "case" && (k === 0 || !isObf(k - 1) && INNER_CASE_PRECEDERS.has(words[k - 1]))) {
+  if (st.depth > baseCaseDepth && w === "case" && canPrecedeInnerCase(words, k, isObf)) {
     st.innerCase = Math.min(st.innerCase + 1, MAX_ARITH_DEPTH);
     return 0;
   }
@@ -2178,7 +2371,7 @@ function tryUnwrapShellKeyword(words, idx, isObf, state) {
     state.innerCaseDepth = depth > 0 ? innerCase : 0;
     state.innerParenDepth = depth > 0 ? innerParen : 0;
     state.checkedCaseSubject = true;
-    if (depth > 0) return { action: "break", opaque: true };
+    return { action: "break", opaque: true };
   }
   if (!state.checkedCaseArm && state.caseArmDepth > 0) {
     const { end, depth, innerCase, innerParen } = scanCaseArmClose(
