@@ -16,6 +16,8 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
+import { resolveTrustedAdlcCommand } from '@adlc/hook-engine';
 import { extractGateEvents, readSessionEntries } from './compaction.mjs';
 import { recordGateEvent } from './evidence.mjs';
 
@@ -108,7 +110,16 @@ export function buildShutdownEvidence({ entries, ticketId = null } = {}) {
  * @param {(ctx: object) => object[]} [deps.getEntries]  defaults to readSessionEntries
  * @returns {(event: object, ctx: object) => Promise<undefined>}
  */
-export function makeShutdownListener({ key = null, pi, getActive, getCwd, getEntries = readSessionEntries, spawnImpl = spawnSync } = {}) {
+export function makeShutdownListener({
+  key = null,
+  env = process.env,
+  pi,
+  getActive,
+  getCwd,
+  getEntries = readSessionEntries,
+  spawnImpl = spawnSync,
+  resolveTrustedBinaryImpl = resolveTrustedBinary,
+} = {}) {
   return async function onSessionShutdown(_event, ctx) {
     try {
       const active = getActive?.() ?? { ticketId: null };
@@ -122,29 +133,39 @@ export function makeShutdownListener({ key = null, pi, getActive, getCwd, getEnt
         (existsSync(join(root, '.adlc', 'manifest.jsonl')) || existsSync(join(root, '.adlc', 'manifest.d')))
       ) {
         try {
-          const sessionId = _event?.sessionId ?? _event?.session_id ?? null;
-          const spawnEnv = typeof key === 'string' && key.length > 0
-            ? { ...process.env, ADLC_MANIFEST_KEY: key }
-            : process.env;
-          spawnImpl(
-            'adlc',
-            [
-              'gate-manifest',
-              'record-session-usage',
-              '--transcript',
-              tp.trim(),
-              ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
-              ...(ticketId ? ['--ticket', ticketId] : []),
-            ],
-            {
-              cwd: root,
-              encoding: 'utf8',
-              shell: false,
-              timeout: 5000,
-              killSignal: 'SIGKILL',
-              env: spawnEnv,
-            }
-          );
+          const adlcBin = resolveTrustedAdlcCommand({
+            env,
+            explicitCommand: env?.ADLC_CLI_COMMAND,
+            spawnImpl,
+            defaultSpawnImpl: spawnSync,
+            resolveTrustedBinaryImpl,
+          });
+          if (adlcBin) {
+            const sessionId = _event?.sessionId ?? _event?.session_id ?? null;
+            const scrubbedEnv = scrubHookSecrets(env);
+            const spawnEnv = typeof key === 'string' && key.length > 0
+              ? { ...scrubbedEnv, ADLC_MANIFEST_KEY: key }
+              : scrubbedEnv;
+            spawnImpl(
+              adlcBin,
+              [
+                'gate-manifest',
+                'record-session-usage',
+                '--transcript',
+                tp.trim(),
+                ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
+                ...(ticketId ? ['--ticket', ticketId] : []),
+              ],
+              {
+                cwd: root,
+                encoding: 'utf8',
+                shell: false,
+                timeout: 5000,
+                killSignal: 'SIGKILL',
+                env: spawnEnv,
+              }
+            );
+          }
         } catch {
           // Advisory usage harvest must never throw into pi's shutdown path.
         }

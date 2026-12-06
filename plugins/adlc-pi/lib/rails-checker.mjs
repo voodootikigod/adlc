@@ -12,11 +12,10 @@ import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   loadTickets,
-  globMatch,
   inScope,
   classifyShellCommand,
+  isRailMatch,
   resolveRailPath,
-  TICKET_TRUST_ROOT_RAILS,
   canonicalizePath as canonicalizeWorkspacePath,
   extractAllToolWorkdirs,
   findInnermostCheckoutRoot,
@@ -26,11 +25,17 @@ import {
   preferInnermostCheckout,
 } from '@adlc/core';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '@adlc/tickets';
+import {
+  CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  isDirectoryDeletionCommand,
+  isUnsafeShellClassification,
+} from '@adlc/hook-engine';
 
-// The ticket file and the active-ticket pointer are the rail trust root: frozen
-// whenever a ticket is active, even if the ticket declares no rails, so the
-// rail set cannot be quietly edited away.
-export const TRUST_ROOT_RAILS = [...TICKET_TRUST_ROOT_RAILS];
+// Canonical in-session trust roots (ticket store, pointers, manifest root +
+// segments, admin.pub, config.json, .gitattributes, session state, .booster,
+// .env.local*), excluding blanket `.adlc/**` so `.adlc/notes.json` and
+// `.adlc/tmp/preflight-test` remain writable.
+export const TRUST_ROOT_RAILS = [...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS];
 
 // Directories the framework itself writes evidence into; always in scope
 // (except the trust roots, which are never writable by the agent).
@@ -95,30 +100,27 @@ export function resolveActiveTicket(root, rawEnv = process.env) {
   return { ticketId, ticket, error: null };
 }
 
-function railMatchesCandidate(rail, candidate) {
+function railMatchesCandidate(rail, candidate, { checkAncestorDir = false } = {}) {
   if (candidate === '' || candidate === '.') return true;
-  if (globMatch(rail, candidate)) return true;
-  if (candidate === rail || rail.startsWith(`${candidate}/`)) return true;
-  const railSegs = rail.split('/');
-  for (let i = 1; i < railSegs.length; i += 1) {
-    if (globMatch(railSegs.slice(0, i).join('/'), candidate)) return true;
-  }
-  return false;
+  return isRailMatch(rail, candidate, { checkAncestorDir });
 }
 
 /**
  * Does a target path hit the frozen rail set (trust roots + the active
  * ticket's rails)? Checks both the lexical path and the symlink-resolved path
- * so an alias can't slip past, and matches ancestor directories so deleting a
- * parent directory of a frozen rail is also blocked. Returns the matched rail
- * (string) or null.
+ * so an alias can't slip past. `checkAncestorDir` defaults to `true` for
+ * directory-affecting callers (and direct unit tests); single-file writers
+ * (`checkStructuredWrite`) pass `{ checkAncestorDir: false }` so `**` rails
+ * never over-block unrelated files.
  */
-export function railHit(filePath, ticket, root) {
+export function railHit(filePath, ticket, root, { checkAncestorDir = true, trustRoots = TRUST_ROOT_RAILS } = {}) {
   const candidates = new Set([canonicalizePath(filePath, root), resolveRailPath(filePath, root)]);
   for (const candidate of candidates) {
-    for (const trustRoot of TRUST_ROOT_RAILS) if (railMatchesCandidate(trustRoot, candidate)) return trustRoot;
+    for (const trustRoot of trustRoots) {
+      if (railMatchesCandidate(trustRoot, candidate, { checkAncestorDir })) return trustRoot;
+    }
     for (const rail of ticket?.rails ?? []) {
-      if (railMatchesCandidate(rail, candidate)) return rail;
+      if (railMatchesCandidate(rail, candidate, { checkAncestorDir })) return rail;
     }
   }
   return null;
@@ -314,7 +316,7 @@ export function pathInScope(filePath, ticket, root) {
   for (const candidate of candidates) {
     if (candidate === '..' || candidate.startsWith('../') || isAbsolute(candidate)) return false;
     // The trust roots are NEVER in scope for agent modification.
-    if (TRUST_ROOT_RAILS.some((trustRoot) => railMatchesCandidate(trustRoot, candidate))) return false;
+    if (TRUST_ROOT_RAILS.some((trustRoot) => railMatchesCandidate(trustRoot, candidate, { checkAncestorDir: false }))) return false;
     if (ticket?.scope && ticket.scope.length > 0) {
       // Framework evidence dirs stay writable under any scope.
       const inFrameworkDir = FRAMEWORK_DIRS.some((dir) => candidate.startsWith(dir));
@@ -340,7 +342,7 @@ export function checkStructuredWrite(filePath, ticket, root, { env = process.env
       return { decision: 'deny', reason: owningActive.error };
     }
     if (owningActive.ticket) {
-      const foreignHit = railHit(absTarget, owningActive.ticket, owning);
+      const foreignHit = railHit(absTarget, owningActive.ticket, owning, { checkAncestorDir: false });
       if (foreignHit) {
         return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${foreignHit}"` };
       }
@@ -355,7 +357,7 @@ export function checkStructuredWrite(filePath, ticket, root, { env = process.env
   if (!ticket) {
     return { decision: 'allow', reason: 'target is neither a frozen rail nor out of scope' };
   }
-  const hit = railHit(filePath, ticket, root);
+  const hit = railHit(filePath, ticket, root, { checkAncestorDir: false });
   if (hit) {
     return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${hit}"` };
   }
@@ -394,20 +396,6 @@ export function checkShellCommand(command, ticket, root, { workdir = null, workd
     return { decision: 'allow', mutating: false, reason: 'pure branch creation cannot touch a rail' };
   }
   const c = classifyShellCommand(command);
-  // Every verdict carries `mutating` so advisory consumers (user_bash) can key
-  // on the mutation CLASS instead of parsing reason strings (P5 finding F2).
-  if (c.readOnly) {
-    if (c.writeOption) {
-      return { decision: 'deny', mutating: true, reason: 'read-only shell command uses an output option; use a structured edit tool or a literal path-transparent mutation' };
-    }
-    return { decision: 'allow', mutating: false, reason: 'shell command is positively read-only' };
-  }
-  if (!c.mutating) {
-    return { decision: 'deny', mutating: false, reason: 'shell command is neither positively read-only nor a path-transparent mutation — unverifiable while a ticket is active (the CI diff gate remains the backstop)' };
-  }
-  if (c.opaque) {
-    return { decision: 'deny', mutating: true, reason: 'mutating shell command uses an opaque form (git apply/checkout/patch/tar…); use a structured edit tool or a literal path-transparent mutation' };
-  }
   const canonicalRoot = canonicalizeWorkspacePath(resolve(root));
   const candidateDirs = Array.isArray(workdirs)
     ? workdirs
@@ -420,15 +408,33 @@ export function checkShellCommand(command, ticket, root, { workdir = null, workd
       w.trim() !== '' &&
       canonicalizeWorkspacePath(resolve(root, w.trim())) !== canonicalRoot
   );
-  if (c.changesCwd || movesWorkdir) {
-    return { decision: 'deny', mutating: true, reason: 'mutating shell command changes cwd; target paths cannot be verified against the frozen rails' };
+  // Strict fail-closed ladder: unsafe flags (`opaque || expands || changesCwd ||
+  // writeOption || unterminated`) are checked BEFORE `readOnly` and `!mutating`.
+  if (isUnsafeShellClassification(c)) {
+    if (c.opaque || c.unterminated) {
+      return { decision: 'deny', mutating: true, reason: 'mutating shell command uses an opaque form (git apply/checkout/patch/tar…); use a structured edit tool or a literal path-transparent mutation' };
+    }
+    if (c.changesCwd) {
+      return { decision: 'deny', mutating: true, reason: 'mutating shell command changes cwd; target paths cannot be verified against the frozen rails' };
+    }
+    if (c.expands) {
+      return { decision: 'deny', mutating: true, reason: 'mutating shell command uses shell expansion ($VAR, $(…), backticks, globs); target paths cannot be verified against the frozen rails' };
+    }
+    return { decision: 'deny', mutating: true, reason: 'read-only shell command uses an output option; use a structured edit tool or a literal path-transparent mutation' };
   }
-  if (c.expands) {
-    return { decision: 'deny', mutating: true, reason: 'mutating shell command uses shell expansion ($VAR, $(…), backticks, globs); target paths cannot be verified against the frozen rails' };
+  if (c.readOnly && !c.mutating) {
+    return { decision: 'allow', mutating: false, reason: 'shell command is positively read-only' };
+  }
+  if (!c.mutating) {
+    return { decision: 'deny', mutating: false, reason: 'shell command is neither positively read-only nor a path-transparent mutation — unverifiable while a ticket is active (the CI diff gate remains the backstop)' };
+  }
+  if (movesWorkdir) {
+    return { decision: 'deny', mutating: true, reason: 'mutating shell command changes cwd; target paths cannot be verified against the frozen rails' };
   }
   if (c.paths.length === 0) {
     return { decision: 'deny', mutating: true, reason: 'mutating shell command carries no literal target paths — failing closed while a ticket is active' };
   }
+  const checkAncestorDir = isDirectoryDeletionCommand(command);
   for (const target of c.paths) {
     const absTarget = isAbsolute(target) ? resolve(target) : resolve(root, target);
     if (absTarget !== '/dev/null') {
@@ -439,7 +445,7 @@ export function checkShellCommand(command, ticket, root, { workdir = null, workd
           return { decision: 'deny', mutating: true, reason: owningActive.error };
         }
         if (owningActive.ticket) {
-          const secondaryHit = railHit(absTarget, owningActive.ticket, owning);
+          const secondaryHit = railHit(absTarget, owningActive.ticket, owning, { checkAncestorDir });
           if (secondaryHit) {
             return { decision: 'deny', mutating: true, reason: `shell mutation targets frozen rail "${secondaryHit}"` };
           }
@@ -457,7 +463,7 @@ export function checkShellCommand(command, ticket, root, { workdir = null, workd
       }
     }
     if (ticket) {
-      const hit = railHit(target, ticket, root);
+      const hit = railHit(target, ticket, root, { checkAncestorDir });
       if (hit) {
         return { decision: 'deny', mutating: true, reason: `shell mutation targets frozen rail "${hit}"` };
       }

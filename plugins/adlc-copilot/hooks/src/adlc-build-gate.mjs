@@ -41,6 +41,7 @@ import { isAbsolute, join, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
+import { isDirectEntry as checkDirectEntry } from '../../../../packages/hook-engine/lib/entry.mjs';
 import {
   canonicalizePath,
   extractAllToolWorkdirs,
@@ -727,12 +728,7 @@ async function main() {
 // silently never ran and the hook exited 0 (allow) unconditionally,
 // regardless of ticket risk or session degradation (Round-5 review).
 function isDirectEntry() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
-  } catch {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  }
+  return checkDirectEntry(import.meta.url, process.argv[1]);
 }
 const isMain = isDirectEntry();
 if (isMain) {

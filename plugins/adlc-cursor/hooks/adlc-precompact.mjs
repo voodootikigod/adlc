@@ -2,7 +2,7 @@
 // adlc-precompact.mjs — observational preCompact reminder (T67).
 // Cannot block compaction. Reminds of active ticket + rails when resolvable.
 
-import { fileURLToPath } from 'node:url';
+import { isDirectEntry } from '@adlc/hook-engine';
 import { resolveConsumerWorkspace } from '../lib/workspace-resolve.mjs';
 import { resolveSessionIdentity } from '../lib/session-identity.mjs';
 
@@ -52,6 +52,6 @@ async function main() {
   process.stdout.write(JSON.stringify(handlePreCompact(payload, { env: process.env })));
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isDirectEntry(import.meta.url, process.argv[1])) {
   main();
 }

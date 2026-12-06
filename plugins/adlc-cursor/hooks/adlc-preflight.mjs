@@ -10,12 +10,15 @@
 // `adlc preflight --json` and surfaces any warnings, plus the ADLC precedence
 // assertion for repos that have opted into ADLC.
 
-import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
+import { isDirectEntry, resolveTrustedAdlcCommand } from '@adlc/hook-engine';
 import { SESSION_TTL_MS, PREFLIGHT_MARKER_FILE } from '../constants.mjs';
 import { resolveOwning } from './adlc-rails-guard.mjs';
+
+const PREFLIGHT_TIMEOUT_MS = 5000;
 
 // The precedence assertion (ADLC is the process spine; other process skills
 // plug into its phases). Emitted whenever .adlc/ exists.
@@ -31,6 +34,8 @@ export function preflightOnce(root, {
   spawnImpl = spawnSync,
   now = Date.now(),
   ttlMs = SESSION_TTL_MS,
+  env = process.env,
+  resolveTrustedBinaryImpl = resolveTrustedBinary,
 } = {}) {
   const adlcDir = join(root, '.adlc');
   if (!existsSync(adlcDir)) return { skipped: true, ran: false, notices: [] };
@@ -45,15 +50,32 @@ export function preflightOnce(root, {
   } catch { /* missing/corrupt marker → run */ }
 
   const notices = [PRECEDENCE_ASSERTION];
-  try {
-    const r = spawnImpl('adlc', ['preflight', '--json'], { cwd: root, encoding: 'utf8' });
-    if (r.error) {
-      notices.push('`adlc` is not on PATH — install @adlc/cli (npm i -g @adlc/cli) before running gates.');
-    } else if ((r.status ?? 1) !== 0) {
-      notices.push(`adlc preflight reported problems: ${(r.stderr || r.stdout || '').trim().slice(0, 300)}`);
+  const adlcBin = resolveTrustedAdlcCommand({
+    env,
+    explicitCommand: env?.ADLC_CLI_COMMAND,
+    spawnImpl,
+    defaultSpawnImpl: spawnSync,
+    resolveTrustedBinaryImpl,
+  });
+  if (!adlcBin) {
+    notices.push('`adlc` is not on PATH — install @adlc/cli (npm i -g @adlc/cli) before running gates.');
+  } else {
+    try {
+      const r = spawnImpl(adlcBin, ['preflight', '--json'], {
+        cwd: root,
+        encoding: 'utf8',
+        env: scrubHookSecrets(env),
+        timeout: PREFLIGHT_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
+      });
+      if (r.error) {
+        notices.push('`adlc` is not on PATH — install @adlc/cli (npm i -g @adlc/cli) before running gates.');
+      } else if ((r.status ?? 1) !== 0) {
+        notices.push(`adlc preflight reported problems: ${(r.stderr || r.stdout || '').trim().slice(0, 300)}`);
+      }
+    } catch (err) {
+      notices.push(`adlc preflight could not run: ${String(err).slice(0, 200)}`);
     }
-  } catch (err) {
-    notices.push(`adlc preflight could not run: ${String(err).slice(0, 200)}`);
   }
 
   try {
@@ -77,13 +99,13 @@ async function main() {
   }
   try {
     const root = resolveOwning(payload, undefined, undefined, process.env).root ?? process.cwd();
-    const { notices } = preflightOnce(root);
+    const { notices } = preflightOnce(root, { env: process.env });
     for (const n of notices ?? []) process.stderr.write(`adlc-preflight: ${n}\n`);
   } catch { /* advisory: never crash */ }
   // The beforeSubmitPrompt stdout contract is unpinned; emit a no-op object.
   process.stdout.write('{}');
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isDirectEntry(import.meta.url, process.argv[1])) {
   main();
 }

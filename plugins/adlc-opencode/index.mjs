@@ -332,6 +332,7 @@ async function setup(ctx = {}) {
           ev?.transcript_path ??
           null;
         const { warning } = auditGateManifest(root, {
+          env,
           transcriptPath,
           sessionId: sessionID ?? null,
           ticketId: activeTicketIdOrNull(),
@@ -558,8 +559,8 @@ async function setup(ctx = {}) {
       console.error('[adlc] adlc_prosecute disabled (nativeProsecute=false / ADLC_NATIVE_PROSECUTE=0)');
     }
     const tools = [
-      buildGateTool({ root, generate: ctx.generate, session: ctx.session }),
-      ...(nativeProsecuteDisabled ? [] : [buildProsecuteTool({ root, pkgRoot: PKG_ROOT, session: ctx.session, agent: ctx.agent })]),
+      buildGateTool({ root, env, generate: ctx.generate, session: ctx.session }),
+      ...(nativeProsecuteDisabled ? [] : [buildProsecuteTool({ root, env, pkgRoot: PKG_ROOT, session: ctx.session, agent: ctx.agent })]),
     ];
     await ctx.tool.transform((ed) => { for (const t of tools) ed.add(t); });
   } catch (err) {

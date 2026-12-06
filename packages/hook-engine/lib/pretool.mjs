@@ -1,17 +1,19 @@
 // pretool.mjs — shared PreToolUse rail enforcement core.
 // Consolidates enclosingAdlcRoot, symlink-resolved railHit (with ancestor-dir
-// deletion protection), @adlc/core globMatch & shell classification, and active
-// ticket rail resolution across all 7 ADLC harnesses.
+// deletion protection), @adlc/core isRailMatch & shell policy, canonical
+// in-session trust roots, and cross-worktree active ticket rail resolution
+// across all 7 ADLC harnesses.
 
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  classifyShellCommand,
+  canonicalizePath,
   collectPatchPaths,
   extractToolWorkdir,
   findInnermostCheckoutRoot,
-  globMatch,
   hasConflictingToolWorkdirs,
+  isAncestorDirOfRail,
+  isPathInside,
   preferInnermostCheckout,
   resolveRailPath,
 } from '@adlc/core';
@@ -19,6 +21,17 @@ import {
   readActiveRailIndex,
   resolveActiveTicketId as resolveCanonicalActiveTicketId,
 } from '@adlc/tickets';
+import {
+  findCrossWorktreeActiveRoots,
+  matchRailPath,
+  mergeTrustRootRails,
+} from './rail-policy.mjs';
+import {
+  evaluateShellCommandPolicy,
+  isDirectoryDeletionCommand,
+} from './shell-policy.mjs';
+
+export { isAncestorDirOfRail, isDirectoryDeletionCommand };
 
 const READ_ONLY_TOOL_NAMES = new Set([
   'read', 'read_file', 'view_file', 'view_file_outline', 'view_code_item',
@@ -53,13 +66,14 @@ const DELETE_OR_MOVE_TOOL_NAMES = new Set([
   'delete_file', 'remove_file', 'rename_file', 'move_file', 'unlink',
 ]);
 
-const DIR_DELETE_CMD_RE = /(?:^|[\s;&|()])(?:(?:command|env|sudo|busybox)\s+)*(?:[A-Za-z0-9_./-]+\/)?(?:(?:rm|rmdir|mv|unlink)\b|git\s+(?:rm|clean)\b|find\b[^\n;|&]*\s-delete\b)/;
-
-const FILE_PATH_KEYS = [
-  'file_path', 'filePath', 'FilePath', 'path', 'Path', 'TargetFile', 'target_file',
-  'targetFile', 'target_path', 'targetPath', 'AbsolutePath', 'TargetContentPath',
-  'TargetDir', 'old_path', 'new_path', 'source', 'destination', 'dest',
-];
+export const EXTENDED_FILE_PATH_KEYS = Object.freeze([
+  'file_path', 'filePath', 'FilePath', 'path', 'Path',
+  'notebook_path', 'notebookPath', 'TargetFile', 'target_file',
+  'targetFile', 'target', 'target_path', 'targetPath',
+  'AbsolutePath', 'TargetContentPath', 'TargetDir',
+  'old_path', 'new_path', 'oldPath', 'newPath',
+  'source', 'destination', 'dest', 'dest_file', 'destFile', 'destPath',
+]);
 
 function isOutsideRoot(rel) {
   return rel === '..' || rel.startsWith('../') || isAbsolute(rel);
@@ -73,8 +87,8 @@ function denyVerdict(reason, root, matchedRail = null, resolvedPath = null) {
   return { decision: 'deny', reason, matchedRail, resolvedPath, root };
 }
 
-function decodeFileUriOrPath(raw) {
-  const trimmed = raw.trim();
+export function decodeFileUriOrPath(raw) {
+  const trimmed = String(raw ?? '').trim();
   if (!trimmed.startsWith('file://')) return trimmed;
   try {
     return fileURLToPath(trimmed);
@@ -102,25 +116,6 @@ export function enclosingAdlcRoot(startPath, opts = {}) {
   return findInnermostCheckoutRoot(startPath, searchOpts);
 }
 
-export function isAncestorDirOfRail(relPath, railGlob) {
-  const dir = String(relPath ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
-  const glob = String(railGlob ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!glob) return false;
-  if (dir === '' || dir === '.') return true;
-  if (isOutsideRoot(dir)) return false;
-  if (glob === dir || glob.startsWith(`${dir}/`)) return true;
-  if (glob.startsWith('**/') || glob.startsWith('*')) return true;
-  if (globMatch(glob, dir)) return true;
-
-  const dirSegs = dir.split('/');
-  const globSegs = glob.split('/');
-  if (dirSegs.length < globSegs.length) {
-    const globPrefix = globSegs.slice(0, dirSegs.length).join('/');
-    if (globMatch(globPrefix, dir)) return true;
-  }
-  return false;
-}
-
 export function railHit(filePath, root, rails = [], opts = {}) {
   const { checkAncestorDir = false, baseDir = root } = opts;
   const raw = String(filePath ?? '').trim();
@@ -136,7 +131,7 @@ export function railHit(filePath, root, rails = [], opts = {}) {
 
   for (const rail of rails) {
     if (typeof rail !== 'string' || !rail.trim()) continue;
-    if (globMatch(rail, rel)) {
+    if (matchRailPath(rail, rel, { checkAncestorDir: false })) {
       return { hit: true, rail, resolvedPath: rel, ancestorDir: false };
     }
     if (checkAncestorDir && isAncestorDirOfRail(rel, rail)) {
@@ -144,10 +139,6 @@ export function railHit(filePath, root, rails = [], opts = {}) {
     }
   }
   return { hit: false, rail: null, resolvedPath: rel, ancestorDir: false };
-}
-
-export function isDirectoryDeletionCommand(command) {
-  return DIR_DELETE_CMD_RE.test(String(command ?? ''));
 }
 
 /**
@@ -179,10 +170,10 @@ export function readActiveTicketRails(root, { storeOverride = null, env = proces
   return { ok, tickets, activeTicket, rails, boundTicket, error };
 }
 
-function extractFilePathsFromInput(toolInput) {
+export function extractFilePathsFromInput(toolInput) {
   if (!toolInput || typeof toolInput !== 'object') return [];
   const out = [];
-  for (const k of FILE_PATH_KEYS) {
+  for (const k of EXTENDED_FILE_PATH_KEYS) {
     if (typeof toolInput[k] === 'string' && toolInput[k].trim()) {
       out.push(decodeFileUriOrPath(toolInput[k]));
     }
@@ -207,6 +198,37 @@ function extractFilePathsFromInput(toolInput) {
   return out;
 }
 
+function checkTargetPathAcrossWorktrees(p, { checkRoot, effectiveRails, linkedActiveRoots, checkAncestorDir, baseDir }) {
+  const decoded = decodeFileUriOrPath(p);
+  const abs = isAbsolute(decoded) ? decoded : resolve(baseDir, decoded);
+  const canon = canonicalizePath(abs);
+
+  for (const wt of linkedActiveRoots) {
+    if (!wt?.root) continue;
+    if (isPathInside(abs, wt.root) || isPathInside(canon, wt.root)) {
+      if (!wt.loaded?.ok) {
+        return {
+          hit: true,
+          rail: null,
+          resolvedPath: decoded,
+          ancestorDir: false,
+          error: `linked worktree "${wt.root}" trust-state error (failing closed): ${wt.loaded?.error ?? 'unreadable'}`,
+        };
+      }
+      const wtRails = mergeTrustRootRails(wt.loaded.rails ?? []);
+      const wtHit = railHit(decoded, wt.root, wtRails, { checkAncestorDir, baseDir });
+      if (wtHit.hit) {
+        return { ...wtHit, linkedWorktree: true };
+      }
+    }
+  }
+
+  if (effectiveRails.length > 0 && checkRoot) {
+    return railHit(decoded, checkRoot, effectiveRails, { checkAncestorDir, baseDir });
+  }
+  return { hit: false, rail: null, resolvedPath: decoded, ancestorDir: false };
+}
+
 export function evaluatePreTool({
   toolName = '',
   toolInput = {},
@@ -225,10 +247,14 @@ export function evaluatePreTool({
     return denyVerdict('conflicting working directory arguments in tool input', root);
   }
 
+  const linkedActiveRoots = Array.isArray(rails)
+    ? []
+    : findCrossWorktreeActiveRoots(root ?? effectiveBase, { env, storeOverride });
+
   let effectiveRails;
   let isBoundTicket;
   if (Array.isArray(rails)) {
-    effectiveRails = rails;
+    effectiveRails = rails.length > 0 ? mergeTrustRootRails(rails) : [];
     isBoundTicket = boundTicket ?? true;
   } else if (root) {
     const loaded = readActiveTicketRails(root, { storeOverride, env });
@@ -236,14 +262,14 @@ export function evaluatePreTool({
       if (READ_ONLY_TOOL_NAMES.has(normalizedTool)) return allowVerdict(root);
       return denyVerdict(`ADLC trust-state error (failing closed): ${loaded.error}`, root);
     }
-    effectiveRails = loaded.rails;
+    effectiveRails = mergeTrustRootRails(loaded.rails);
     isBoundTicket = boundTicket !== undefined ? boundTicket : loaded.boundTicket;
   } else {
     effectiveRails = [];
     isBoundTicket = boundTicket ?? false;
   }
 
-  if (effectiveRails.length === 0 || READ_ONLY_TOOL_NAMES.has(normalizedTool)) {
+  if ((effectiveRails.length === 0 && linkedActiveRoots.length === 0) || READ_ONLY_TOOL_NAMES.has(normalizedTool)) {
     return allowVerdict(root);
   }
   if (NON_FS_UI_TOOL_NAMES.has(normalizedTool) && isBoundTicket === false) {
@@ -261,24 +287,15 @@ export function evaluatePreTool({
 
   if (SHELL_TOOL_NAMES.has(normalizedTool)) {
     const cmd = String(toolInput?.command ?? toolInput?.CommandLine ?? toolInput?.cmd ?? '');
-    const cls = classifyShellCommand(cmd);
-    if (cls.readOnly && cls.writeOption) {
-      return denyVerdict('shell command uses a file-writing output option while frozen rails are active', root);
-    }
-    if (cls.readOnly) return allowVerdict(root);
-    if (!cls.mutating) {
-      return denyVerdict('shell command is neither positively read-only nor a transparent file mutation while frozen rails are active', root);
-    }
-    if (cls.opaque || cls.changesCwd || cls.expands || cls.paths.length === 0) {
-      return denyVerdict('shell mutation cannot be verified against frozen rails (opaque, cwd-changing, expanding, or targetless)', root);
-    }
-    const checkAncestorDir = isDirectoryDeletionCommand(cmd);
-    for (const p of cls.paths) {
-      const hit = railHit(p, checkRoot, effectiveRails, { checkAncestorDir, baseDir: pathBase });
-      if (hit.hit) {
-        const kind = hit.ancestorDir ? 'ancestor directory of frozen rail' : 'frozen rail';
-        return denyVerdict(`shell command targets ${kind} "${hit.rail}" via "${hit.resolvedPath}"`, root, hit.rail, hit.resolvedPath);
-      }
+    const res = evaluateShellCommandPolicy(cmd, {
+      checkRoot,
+      rails: effectiveRails,
+      baseDir: pathBase,
+      linkedActiveRoots,
+      railHitFn: railHit,
+    });
+    if (res.decision === 'deny') {
+      return denyVerdict(res.reason, root, res.matchedRail, res.resolvedPath);
     }
     return allowVerdict(root);
   }
@@ -291,9 +308,13 @@ export function evaluatePreTool({
       return denyVerdict('patch payload exposes no verifiable target paths while frozen rails are active', root);
     }
     for (const p of patchPaths) {
-      const hit = railHit(p, checkRoot, effectiveRails, { checkAncestorDir: false, baseDir: pathBase });
+      const hit = checkTargetPathAcrossWorktrees(p, {
+        checkRoot, effectiveRails, linkedActiveRoots, checkAncestorDir: false, baseDir: pathBase,
+      });
       if (hit.hit) {
-        return denyVerdict(`patch targets frozen rail "${hit.rail}" via "${hit.resolvedPath}"`, root, hit.rail, hit.resolvedPath);
+        if (hit.error) return denyVerdict(hit.error, root, null, hit.resolvedPath);
+        const suffix = hit.linkedWorktree ? ' in linked worktree' : '';
+        return denyVerdict(`patch targets frozen rail "${hit.rail}"${suffix} via "${hit.resolvedPath}"`, root, hit.rail, hit.resolvedPath);
       }
     }
     return allowVerdict(root);
@@ -306,10 +327,14 @@ export function evaluatePreTool({
     }
     const checkAncestorDir = DELETE_OR_MOVE_TOOL_NAMES.has(normalizedTool);
     for (const p of paths) {
-      const hit = railHit(p, checkRoot, effectiveRails, { checkAncestorDir, baseDir: pathBase });
+      const hit = checkTargetPathAcrossWorktrees(p, {
+        checkRoot, effectiveRails, linkedActiveRoots, checkAncestorDir, baseDir: pathBase,
+      });
       if (hit.hit) {
+        if (hit.error) return denyVerdict(hit.error, root, null, hit.resolvedPath);
         const kind = hit.ancestorDir ? 'ancestor directory of frozen rail' : 'frozen rail';
-        return denyVerdict(`${toolName} targets ${kind} "${hit.rail}" via "${hit.resolvedPath}"`, root, hit.rail, hit.resolvedPath);
+        const suffix = hit.linkedWorktree ? ' in linked worktree' : '';
+        return denyVerdict(`${toolName} targets ${kind} "${hit.rail}"${suffix} via "${hit.resolvedPath}"`, root, hit.rail, hit.resolvedPath);
       }
     }
     return allowVerdict(root);
@@ -317,3 +342,5 @@ export function evaluatePreTool({
 
   return denyVerdict(`unrecognized tool "${toolName || '<empty>'}" cannot be verified as read-only while frozen rails are active`, root);
 }
+
+export const evaluatePreToolUse = evaluatePreTool;

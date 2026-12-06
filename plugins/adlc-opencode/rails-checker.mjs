@@ -30,15 +30,22 @@ import {
   resolveActiveTicketAgainst,
   resolveActiveTicketId as resolveActiveTicketIdCanonical,
 } from '@adlc/tickets';
+import {
+  CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  discoverLinkedWorktrees,
+  envForLinkedWorktree,
+  isUnsafeShellClassification,
+} from '@adlc/hook-engine';
 
 // Re-exported for API stability: sibling adapters and tests may import the
 // symlink-aware resolver from this module even though @adlc/core owns it now.
 export { resolveRailPath };
 
-// The ticket file and the active-ticket pointer are the rail trust root: they are
-// frozen whenever enforcement is active, even if no ticket declares them, so the
-// rail set cannot be quietly edited away. Mirrors adlc-codex/hooks/adlc-rails-guard.mjs.
-export const TRUST_ROOT_RAILS = [...TICKET_TRUST_ROOT_RAILS];
+// Canonical in-session trust roots (ticket store, pointers, manifest root +
+// segments, admin.pub, config.json, .gitattributes, session state, .booster,
+// .env.local*), excluding blanket `.adlc/**` so `.adlc/notes.json` and
+// `.adlc/tmp/preflight-test` remain writable.
+export const TRUST_ROOT_RAILS = [...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS];
 
 // OpenCode's known structured file-mutation tools.
 export const MUTATING_TOOLS = ['edit', 'write', 'patch', 'multiedit', 'apply_patch'];
@@ -1065,8 +1072,9 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
         //   <any gate> --record-verdict → .adlc/manifest.jsonl (via gate-manifest)
         //   model-ratchet --review-cmd  → .adlc/findings.jsonl (appendEntry)
         const hasFlag = (flag) => nested.some((t) => { const s = t.trim(); return s === flag || s.startsWith(`${flag}=`); });
+        const ledgerRails = normalizeRails([...(force.ticket?.rails ?? []), ...TICKET_TRUST_ROOT_RAILS]);
         const vetLedger = (path) => {
-          const hit = railHit(path, force.rails, root);
+          const hit = railHit(path, ledgerRails, root);
           return hit ? deny(`gate write target "${path}" resolves to frozen rail "${hit}"`) : null;
         };
         if (gate === 'gate-manifest') {
@@ -1241,32 +1249,49 @@ export function checkShellCall({ command, workdir, workdirs, root = process.cwd(
       if (st.conflict) return { decision: 'deny', reason: st.reason };
       if (st.active) anySecondaryActive = true;
     }
+    if (!anySecondaryActive) {
+      const wtEnv = envForLinkedWorktree(env);
+      for (const wt of discoverLinkedWorktrees(root)) {
+        const st = resolveRailsInForce(wt, wtEnv);
+        if (st.conflict) return { decision: 'deny', reason: st.reason };
+        if (st.active) {
+          anySecondaryActive = true;
+          break;
+        }
+      }
+    }
   }
   if (!force.active && !anySecondaryActive) return { decision: 'allow', reason: force.reason };
 
-  if (c.readOnly) {
-    if (c.writeOption) {
-      return { decision: 'deny', reason: 'read-only shell command uses an output option; use a structured edit tool or a literal path-transparent mutation' };
-    }
-    return { decision: 'allow', reason: 'shell command is positively read-only' };
-  }
-  if (!c.mutating) {
-    return { decision: 'deny', reason: 'shell command is neither positively read-only nor a path-transparent mutation — unverifiable while rails are in force (CI diff gate remains the backstop)' };
-  }
-  if (c.opaque) {
-    return { decision: 'deny', reason: 'mutating shell command uses an opaque form (git apply/checkout/patch/tar…); use a structured edit tool or a literal path-transparent mutation' };
-  }
+  // Strict fail-closed shell ladder: unsafe flags (`opaque || expands ||
+  // changesCwd || writeOption || unterminated`) are evaluated BEFORE `readOnly`
+  // and BEFORE `!mutating`, both in-session and cross-worktree.
   const movesWorkdir = candidateDirs.some(
     (w) =>
       typeof w === 'string' &&
       w.trim() !== '' &&
       canonicalizeWorkspacePath(resolve(root, w.trim())) !== canonicalRoot
   );
-  if (c.changesCwd || movesWorkdir) {
-    return { decision: 'deny', reason: 'mutating shell command changes cwd; target paths cannot be verified against the frozen rails' };
+  if (isUnsafeShellClassification(c)) {
+    if (c.opaque || c.unterminated) {
+      return { decision: 'deny', reason: 'mutating shell command uses an opaque form (git apply/checkout/patch/tar…); use a structured edit tool or a literal path-transparent mutation' };
+    }
+    if (c.changesCwd) {
+      return { decision: 'deny', reason: 'mutating shell command changes cwd; target paths cannot be verified against the frozen rails' };
+    }
+    if (c.expands) {
+      return { decision: 'deny', reason: 'mutating shell command uses shell expansion ($VAR, $(…), backticks, globs); target paths cannot be verified against the frozen rails' };
+    }
+    return { decision: 'deny', reason: 'read-only shell command uses an output option; use a structured edit tool or a literal path-transparent mutation' };
   }
-  if (c.expands) {
-    return { decision: 'deny', reason: 'mutating shell command uses shell expansion ($VAR, $(…), backticks, globs); target paths cannot be verified against the frozen rails' };
+  if (c.readOnly && !c.mutating) {
+    return { decision: 'allow', reason: 'shell command is positively read-only' };
+  }
+  if (!c.mutating) {
+    return { decision: 'deny', reason: 'shell command is neither positively read-only nor a path-transparent mutation — unverifiable while rails are in force (CI diff gate remains the backstop)' };
+  }
+  if (movesWorkdir) {
+    return { decision: 'deny', reason: 'mutating shell command changes cwd; target paths cannot be verified against the frozen rails' };
   }
   if (c.paths.length === 0) {
     return { decision: 'deny', reason: 'mutating shell command carries no literal target paths — failing closed while rails are in force' };

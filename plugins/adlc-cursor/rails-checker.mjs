@@ -9,7 +9,8 @@
 // stdin/stdout) lives in hooks/adlc-rails-guard.mjs; this file is editor-agnostic.
 
 import { isAbsolute, join, relative } from 'node:path';
-import { globMatch, resolveRailPath, TICKET_TRUST_ROOT_RAILS } from '@adlc/core';
+import { extractAllToolWorkdirs, isRailMatch, resolveRailPath } from '@adlc/core';
+import { CANONICAL_IN_SESSION_TRUST_ROOT_RAILS } from '@adlc/hook-engine';
 import {
   detectTicketStore,
   resolveActiveTicketAgainst,
@@ -18,10 +19,9 @@ import {
 
 export { resolveRailPath };
 
-// The ticket file and the active-ticket pointer are the rail trust root: they are
-// frozen whenever enforcement is active, even if no ticket declares them, so the
-// rail set cannot be quietly edited away. Mirrors adlc-opencode/rails-checker.mjs.
-export const TRUST_ROOT_RAILS = [...TICKET_TRUST_ROOT_RAILS];
+// The ticket file, manifest, config, .gitattributes, and active-ticket pointer
+// are canonical in-session trust roots: frozen whenever enforcement is active.
+export const TRUST_ROOT_RAILS = [...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS];
 
 // Cursor's structured file-mutation tools (normalized to lowercase, non-alpha
 // stripped). Cursor exposes Write/Edit/MultiEdit/search_replace/delete_file-style
@@ -100,6 +100,48 @@ export function isShellTool(name) {
 // isShellTool() already uses relative to the opaque-mutator branch in decide().
 const NON_MUTATING_STRUCTURED_TOOL_NAMES = new Set(['todowrite', 'creatediagram']);
 export const NON_FS_UI_TOOL_NAMES = new Set(['updatesteps', 'todowrite', 'taskboundary', 'enterplanmode', 'exitplanmode']);
+
+const DELETE_OR_MOVE_TOOL_NAMES = new Set([
+  'deletefile', 'removefile', 'renamefile', 'movefile', 'unlink',
+]);
+
+const UI_CMD_OR_CODE_KEY_RE = /^(command|cmd|commandline|command_line|exec|shell|terminal|script|code|eval|program)$/i;
+
+function hasCommandOrCodeArg(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 4) return false;
+  if (Array.isArray(obj)) return obj.some((el) => hasCommandOrCodeArg(el, depth + 1));
+  for (const [k, v] of Object.entries(obj)) {
+    if (UI_CMD_OR_CODE_KEY_RE.test(k) && ((typeof v === 'string' && v.trim().length > 0) || (Array.isArray(v) && v.length > 0))) {
+      return true;
+    }
+    if (v && typeof v === 'object' && hasCommandOrCodeArg(v, depth + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * True iff `name` is an exact non-FS UI tool in `NON_FS_UI_TOOL_NAMES` AND
+ * its payload carries no explicit tool workdir and no shell/code execution args.
+ */
+export function isNonFsUiTool(name, payload = null) {
+  if (!NON_FS_UI_TOOL_NAMES.has(normalizeToolName(name))) return false;
+  if (!payload || typeof payload !== 'object') return true;
+  const bags = [payload, payload.tool_input, payload.toolInput, payload.input, payload.args, payload.arguments, payload.params, payload.parameters];
+  for (const bag of bags) {
+    if (!bag || typeof bag !== 'object') continue;
+    if (bag !== payload && extractAllToolWorkdirs(bag).length > 0) return false;
+    if (hasCommandOrCodeArg(bag)) return false;
+  }
+  // Check top-level explicit non-envelope workdir keys (`workdir`, `working_dir`, etc.)
+  const topStripped = { ...payload };
+  delete topStripped.cwd;
+  if (extractAllToolWorkdirs(topStripped).length > 0) return false;
+  return true;
+}
+
+export function isDeleteOrMoveTool(name) {
+  return DELETE_OR_MOVE_TOOL_NAMES.has(normalizeToolName(name));
+}
 
 /**
  * Classify a Cursor tool name: 'mutating' | 'readonly' | 'other'.
@@ -207,19 +249,21 @@ export function railPreconditions({ root = process.cwd(), env = process.env } = 
  * denied. Pure and fail-safe: returns { decision: 'allow' | 'deny', reason }.
  * Preconditions are delegated to railPreconditions (single source of truth).
  */
-export function checkRail({ filePath, tool, root = process.cwd(), env = process.env }) {
-  if (classifyTool(tool) === 'readonly') {
+export function checkRail({ filePath, tool, root = process.cwd(), env = process.env, checkAncestorDir = undefined }) {
+  const normTool = normalizeToolName(tool);
+  if (classifyTool(tool) === 'readonly' && !NON_FS_UI_TOOL_NAMES.has(normTool)) {
     return { decision: 'allow', reason: `tool "${tool}" is read-only` };
   }
   const pre = railPreconditions({ root, env });
   if (pre.state === 'inactive') return { decision: 'allow', reason: pre.reason };
   if (pre.state === 'deny') return { decision: 'deny', reason: pre.reason };
 
+  const ancestorCheck = checkAncestorDir !== undefined ? Boolean(checkAncestorDir) : isDeleteOrMoveTool(tool);
   // Enforcing: match BOTH the lexical path and the symlink-resolved real path (so a
   // symlink alias whose target is a frozen rail can't slip past a name check).
   const candidates = new Set([canonicalizePath(filePath, root), resolveRailPath(filePath, root)]);
   for (const path of candidates) {
-    const hit = pre.rails.find((rail) => rail === path || globMatch(rail, path));
+    const hit = pre.rails.find((rail) => isRailMatch(rail, path, { checkAncestorDir: ancestorCheck }));
     if (hit) {
       return { decision: 'deny', reason: `frozen rail "${hit}" (active ticket ${pre.activeId})` };
     }

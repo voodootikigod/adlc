@@ -22,6 +22,7 @@ import { existsSync, readFileSync, openSync, fstatSync, readSync, closeSync, rea
 import { spawnSync } from 'node:child_process';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
+import { isDirectEntry as checkDirectEntry } from '../../../../packages/hook-engine/lib/entry.mjs';
 import {
   isRecoveryEligibleToolName,
   isBareInspectionPwd,
@@ -629,12 +630,7 @@ async function main() {
 // regardless of ticket risk or session degradation (Round-5 review).
 function isDirectEntry() {
   if (typeof __ADLC_HOOK_ENTRY__ !== 'undefined' && __ADLC_HOOK_ENTRY__ !== 'adlc-codex-build-gate') return false;
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
-  } catch {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  }
+  return checkDirectEntry(import.meta.url, process.argv[1]);
 }
 const isMain = isDirectEntry();
 if (isMain) {

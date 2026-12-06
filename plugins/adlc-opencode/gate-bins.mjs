@@ -30,5 +30,53 @@ export const GATE_BINS = [
   'spec-lint',
 ];
 
+import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
+
 /** Everything the integration expects to be resolvable. */
 export const ALL_BINS = [...DISPATCHERS, ...GATE_BINS];
+
+/**
+ * Scrub ADLC signing/admin secrets before spawning any external child process.
+ *
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function gateSpawnEnv(env = process.env) {
+  return scrubHookSecrets(env);
+}
+
+/**
+ * Resolve a trusted gate binary (`adlc`, etc.) from PATH.
+ * Preserves unit-test mock seams when a custom `spawnImpl` is injected without
+ * overriding `resolveTrustedBinaryImpl`; in production returns `null` (never
+ * bare `'adlc'`) when untrusted or absent.
+ *
+ * @param {string} [name]
+ * @param {object} [opts]
+ * @returns {string | null}
+ */
+export function resolveGateBin(
+  name = 'adlc',
+  {
+    env = process.env,
+    explicitCommand = undefined,
+    spawnImpl = null,
+    defaultSpawnImpl = null,
+    resolveTrustedBinaryImpl = resolveTrustedBinary,
+  } = {},
+) {
+  if (name === 'adlc') {
+    const override = explicitCommand !== undefined ? explicitCommand : env?.ADLC_CLI_COMMAND;
+    if (typeof override === 'string' && override.trim().length > 0) {
+      return override.trim();
+    }
+  }
+  const isMockSpawnSeam =
+    Boolean(spawnImpl) &&
+    Boolean(defaultSpawnImpl) &&
+    spawnImpl !== defaultSpawnImpl &&
+    resolveTrustedBinaryImpl === resolveTrustedBinary;
+  if (isMockSpawnSeam) {
+    return name;
+  }
+  return resolveTrustedBinaryImpl(name, env?.PATH);
+}

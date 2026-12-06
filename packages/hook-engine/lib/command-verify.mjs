@@ -4,14 +4,10 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { canonicalizePath as canonPath, extractToolWorkdir, hasConflictingToolWorkdirs, isPathInside } from '@adlc/core';
+import { canonicalizePath as canonPath, classifyShellCommand, extractToolWorkdir, hasConflictingToolWorkdirs, isPathInside, shellTokens, TRUST_ROOTS } from '@adlc/core';
+import { extractFlagPathArgs, hasUnsafeSafeBinFlags, isReadonlyGit } from './command-flags.mjs';
 
-export const TRUST_ROOT_RAILS = [
-  '.adlc', '.adlc/**', '.adlc/tickets', '.adlc/tickets.json', '.adlc/tickets/.store.json', '.adlc/tickets/**',
-  '.adlc/current-ticket.json', '.adlc/sessions.json', '.adlc/sessions.lock', '.adlc/sessions.lock/**',
-  '.adlc/session-ledger.jsonl', '.adlc/session-ledger.jsonl*', '.adlc/.session-secret', '.adlc/.session-secret*',
-  '.booster', '.booster/**', '.env.local', '.env.local*',
-];
+export const TRUST_ROOT_RAILS = TRUST_ROOTS.inSessionTrustRoots;
 export const MUTATING_TOOL_HINTS = ['write', 'edit', 'replace', 'patch', 'create', 'delete', 'remove', 'rename', 'move', 'apply', 'insert', 'append', 'modify'];
 export const NON_FS_UI_TOOL_NAMES = new Set(['updatesteps', 'todowrite', 'taskboundary', 'enterplanmode', 'exitplanmode']);
 export const PURE_READS = new Set([
@@ -196,6 +192,13 @@ function collectShellCandidateTokens(cmd) {
     const target = unquote(rm.replace(/^[0-9]*[><]+\s*/, '').trim());
     if (target) items.push({ rawToken: target, isOutRedirect: rm.includes('>'), isCommandToken: false });
   }
+  const seen = new Set(items.map((it) => it.rawToken));
+  for (const st of shellTokens(cmd)) {
+    if (st && st.length <= 4096 && !st.startsWith('-') && !seen.has(st)) {
+      seen.add(st);
+      items.push({ rawToken: st, isOutRedirect: false, isCommandToken: false });
+    }
+  }
   return items;
 }
 
@@ -276,39 +279,31 @@ export function isReadonlyCommand(cmd, { root = process.cwd(), cwd = root, env =
   if (typeof cmd !== 'string' || !cmd.trim()) return false;
   const trimmed = cmd.trim();
   if (/[\r\n;&|<>$`()={}\\~]/.test(trimmed) || isUnauthorizedWorkspaceEscape(trimmed, { root, cwd }) || isTrustRootSecretAccess(trimmed) || hasShellSymlinkOrSecretEscape(trimmed, { root, cwd, env })) return false;
-  const tokens = tokenizeCommand(trimmed);
+  const cls = classifyShellCommand(trimmed);
+  if (cls.mutating || cls.opaque || cls.expands || cls.changesCwd || cls.writeOption || cls.unterminated) return false;
+  const tokens = shellTokens(trimmed);
   if (!tokens.length) return false;
   const bin = tokens[0];
-  if (bin === 'git') {
-    if (tokens.length < 2) return false;
-    let noPager = false; let sub = null; const args = [];
-    for (let i = 1; i < tokens.length; i++) {
-      const t = tokens[i];
-      if (t === '--no-pager') { noPager = true; continue; }
-      if (/^(-c|-C|--exec-path|--work-tree|--git-dir|--config-env)$/i.test(t) || /^--(exec-path|work-tree|git-dir|config-env)=/i.test(t) || /(diff\.external|diff\.textconv|core\.pager|pager\.|alias\.|!)/i.test(t)) return false;
-      if (!sub && !t.startsWith('-')) sub = t; else args.push(t);
-    }
-    if (!sub || !['status', 'diff', 'log', 'rev-parse', 'show', 'branch'].includes(sub)) return false;
-    if (args.some((t) => /^(-o|--output|--output-directory|--ext-diff|--textconv)$/i.test(t) || /^--(output|output-directory|ext-diff|textconv)=/i.test(t))) return false;
-    if ((sub === 'diff' || sub === 'log' || sub === 'show') && (!args.includes('--no-ext-diff') || !noPager)) return false;
-    return !(sub === 'branch' && args.some((t) => !t.startsWith('-') || /^(-[dDmMcfuU]|--delete|--move|--copy|--force|--set-upstream-to|--unset-upstream|-u)$/i.test(t)));
-  }
-  if (!SAFE_BINS.has(bin)) return false;
+  if (bin === 'git') return isReadonlyGit(tokens);
+  if (!SAFE_BINS.has(bin) || hasUnsafeSafeBinFlags(bin, tokens)) return false;
+  const checkPathArg = (t) => {
+    if (isUnauthorizedWorkspaceEscape(t, { root }) || isTrustRootSecretAccess(t)) return false;
+    if (!FILE_READER_BINS.has(bin)) return true;
+    const res = isAbsolute(t) ? t : resolve(root, t); const rel = relative(root, res);
+    if (rel.startsWith('..') || isAbsolute(rel) || isTrustRootSecretAccess(res)) return false;
+    try {
+      if (existsSync(res) || lstatSync(res).isSymbolicLink()) {
+        const real = realpathSync(res); const rr = relative(root, real);
+        if (rr.startsWith('..') || isAbsolute(rr) || isTrustRootSecretAccess(real)) return false;
+      }
+    } catch { try { if (lstatSync(res).isSymbolicLink()) return false; } catch {} }
+    return true;
+  };
   for (let i = 1; i < tokens.length; i++) {
     const t = tokens[i];
-    if (/^(-o|--output|--output-directory)$/i.test(t) || /^--output=/i.test(t) || isUnauthorizedWorkspaceEscape(t, { root }) || isTrustRootSecretAccess(t)) return false;
-    if (!t.startsWith('-') && FILE_READER_BINS.has(bin)) {
-      const res = isAbsolute(t) ? t : resolve(root, t); const rel = relative(root, res);
-      if (rel.startsWith('..') || isAbsolute(rel) || isTrustRootSecretAccess(res)) return false;
-      try {
-        if (existsSync(res) || lstatSync(res).isSymbolicLink()) {
-          const real = realpathSync(res); const rr = relative(root, real);
-          if (rr.startsWith('..') || isAbsolute(rr) || isTrustRootSecretAccess(real)) return false;
-        }
-      } catch { try { if (lstatSync(res).isSymbolicLink()) return false; } catch {} }
-    }
+    if (isUnauthorizedWorkspaceEscape(t, { root }) || isTrustRootSecretAccess(t) || (!t.startsWith('-') && !checkPathArg(t))) return false;
   }
-  return true;
+  return extractFlagPathArgs(bin, tokens).every(checkPathArg);
 }
 
 export function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, allowImplicitCwd = true, packageManifestMutated = false, shellMutated = false } = {}) {

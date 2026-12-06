@@ -6,6 +6,11 @@
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs",
+    "./entry": "./lib/entry.mjs",
+    "./verdict": "./lib/verdict.mjs",
+    "./rail-policy": "./lib/rail-policy.mjs",
+    "./shell-policy": "./lib/shell-policy.mjs",
+    "./command-flags": "./lib/command-flags.mjs",
     "./pretool": "./lib/pretool.mjs",
     "./posttool": "./lib/posttool.mjs",
     "./stop": "./lib/stop.mjs",

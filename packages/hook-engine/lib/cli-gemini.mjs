@@ -2,7 +2,7 @@
 // cli-gemini.mjs — standalone CLI & bundle entrypoint for plugins/adlc-gemini
 // (Antigravity agy / JetSki). Re-exports the full Gemini hook runtime surface.
 
-import { fileURLToPath } from 'node:url';
+import { isDirectEntry } from './entry.mjs';
 import {
   decide,
   preInvocation,
@@ -77,6 +77,6 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   process.stdout.write(JSON.stringify(result));
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isDirectEntry(import.meta.url, process.argv[1])) {
   main();
 }

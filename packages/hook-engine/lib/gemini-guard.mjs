@@ -6,11 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, realpathSync, lstatSync } from 'node:fs';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { canonicalizePath as canonPath, extractAllToolWorkdirs, extractToolWorkdir, findInnermostCheckoutRoot, globMatch, hasConflictingToolWorkdirs, isPathInside, preferInnermostCheckout, resolveRailPath } from '@adlc/core';
+import { canonicalizePath as canonPath, extractAllToolWorkdirs, extractToolWorkdir, findInnermostCheckoutRoot, globMatch, hasConflictingToolWorkdirs, isPathInside, isRailMatch, preferInnermostCheckout, resolveRailPath } from '@adlc/core';
 import { detectTicketStore } from '@adlc/tickets';
-import { resolveActiveTicketId } from './pretool.mjs';
+import { decodeFileUriOrPath, resolveActiveTicketId } from './pretool.mjs';
 import { flailMessage, resolveTranscriptPath, parseTranscriptSteps, parseTranscriptRecords } from './flail-transcript.mjs';
 import { TRUST_ROOT_RAILS, classifyTool, isNonFsUiTool, isShellTool, hasCommandLineArgs, hasCodeExecutionArgs, extractCommandString, isCaseInsensitiveFs, isSecretStatePath, isTrustRootOrSecretPath, isUnauthorizedWorkspaceEscape, isTrustRootSecretAccess, hasShellTrustRootSecretAccess, hasShellSymlinkOrSecretEscape, isReadonlyCommand, isVerificationCommand, resolveUserHome } from './command-verify.mjs';
+import { GITATTRIBUTES_PATH_RE, GITATTRIBUTES_SHELL_RE } from './command-flags.mjs';
 import { checkBuildGate, checkFlail, createPersistentTracker, resolveSessionId, getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey } from './session-tracker.mjs';
 import { evaluateGeminiStop, sanitizeField, sanitizeGlobList } from './gemini-stop-verify.mjs';
 
@@ -40,10 +41,6 @@ export const extractCwdFromArgs = (args) => extractToolWorkdir(args);
 const toolCallOf = (p) => (!p || typeof p !== 'object' ? undefined : (TOOLCALL_KEYS.map((k) => p[k]).find((v) => v && typeof v === 'object') ?? p));
 export function extractToolName(payload) { const obj = toolCallOf(payload); return obj && typeof obj === 'object' ? (NAME_KEYS.map((k) => obj[k]).find((v) => typeof v === 'string' && v.trim()) ?? '') : ''; }
 export function extractArgs(payload) { const tc = toolCallOf(payload); return tc && typeof tc === 'object' ? (ARGS_KEYS.map((k) => tc[k]).find((v) => v && typeof v === 'object') ?? {}) : {}; }
-function decodeUri(s) {
-  if (!s.startsWith('file://')) return s;
-  try { return fileURLToPath(s); } catch { const st = s.replace(/^file:\/\/(?:localhost)?/i, ''); try { return decodeURIComponent(st); } catch { return st; } }
-}
 export function extractFilePaths(payload) {
   const out = new Set();
   const scan = (obj, pk = '', d = 0) => {
@@ -51,8 +48,8 @@ export function extractFilePaths(payload) {
     for (const [k, v] of Object.entries(obj)) {
       if (IGNORED_SCAN_KEYS.has(k)) continue;
       const kl = k.toLowerCase(); const isPath = PATH_KEYS.has(kl) || (pk && PATH_KEYS.has(pk.toLowerCase()));
-      if (typeof v === 'string' && v.trim()) { const t = v.trim(); if (isPath || (kl === 'uri' && (t.startsWith('file://') || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t)))) out.add(decodeUri(t)); }
-      else if (Array.isArray(v)) { for (const e of v) { if (typeof e === 'string' && isPath && e.trim()) out.add(decodeUri(e.trim())); else if (e && typeof e === 'object') scan(e, k, d + 1); } }
+      if (typeof v === 'string' && v.trim()) { const t = v.trim(); if (isPath || (kl === 'uri' && (t.startsWith('file://') || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t)))) out.add(decodeFileUriOrPath(t)); }
+      else if (Array.isArray(v)) { for (const e of v) { if (typeof e === 'string' && isPath && e.trim()) out.add(decodeFileUriOrPath(e.trim())); else if (e && typeof e === 'object') scan(e, k, d + 1); } }
       else if (v && typeof v === 'object') scan(v, k, d + 1);
     }
   };
@@ -138,10 +135,11 @@ export function checkRail({ filePath, tool, toolArgs = null, root = process.cwd(
   const abs = isAbsolute(filePath) ? filePath : join(root, filePath);
   const cands = new Set([relative(root, abs).replace(/\\/g, '/'), resolveRailPath(filePath, root), abs.replace(/\\/g, '/'), realpathOr(filePath).replace(/\\/g, '/')]);
   const insens = isCaseInsensitiveFsFn(root);
+  const hitRail = (r, np) => { const nr = r.replace(/\\/g, '/'); return isAbsolute(nr) ? (nr === np || globMatch(nr, np)) : isRailMatch(nr, np, { checkAncestorDir: false }); };
   for (const p of cands) {
     const np = String(p ?? '').replace(/\\/g, '/');
-    let hit = pre.rails.find((r) => r.replace(/\\/g, '/') === np || globMatch(r.replace(/\\/g, '/'), np));
-    if (!hit && insens) { const lp = np.toLowerCase(); hit = pre.rails.find((r) => r.toLowerCase() === lp || globMatch(r.toLowerCase(), lp)); }
+    let hit = pre.rails.find((r) => hitRail(r, np));
+    if (!hit && insens) { const lp = np.toLowerCase(); hit = pre.rails.find((r) => hitRail(r.toLowerCase(), lp)); }
     if (hit) return { decision: 'deny', reason: `frozen rail "${hit}" (active ticket ${pre.activeId})` };
   }
   return { decision: 'allow', reason: 'path is not a frozen rail' };
@@ -214,7 +212,7 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
     for (const raw of paths) {
       const { abs } = anchorPath(raw, payload, env); const can = canonicalizeExisting(abs);
       if (guard(abs, env) || guard(can, env) || guard(raw, env)) return deny('frozen rail — modification of master key or trust-root session secrets is strictly prohibited');
-      if (cls !== 'readonly' && /(^|[/\\])\.(adlc|booster)([/\\]|$)/i.test(String(can || abs || raw))) return deny('frozen rail — direct modification of .adlc/** or .booster/** is strictly prohibited');
+      if (cls !== 'readonly' && GITATTRIBUTES_PATH_RE.test(String(can || abs || raw))) return deny('frozen rail — direct modification of .adlc/**, .booster/**, or .gitattributes is strictly prohibited');
     }
     const earlyWs = declaredOuterWorkspace(payload, wsRoot);
     if (hasConflictingToolWorkdirs(args, earlyWs ?? wsRoot ?? nonPluginCwd() ?? process.cwd())) return deny('conflicting working directories in tool arguments — failing closed');
@@ -263,12 +261,12 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
       const b = declaredOuterWorkspace(payload, cw && isAbsolute(cw) ? cw : wsRoot) ?? wsRoot;
       const ec = (cw ? (isAbsolute(cw) ? cw : (b ? resolve(b, cw) : null)) : null) ?? wsRoot ?? process.cwd();
       if (cmd) {
-        if (isTrustRootSecretAccess(cmd, ovRe) && !isReadonlyCommand(cmd, { root: b ?? ec, cwd: ec, env })) return deny('shell modification of ticket store or trust-root rails is strictly prohibited');
+        const ro = isReadonlyCommand(cmd, { root: b ?? ec, cwd: ec, env });
+        if ((isTrustRootSecretAccess(cmd, ovRe) || GITATTRIBUTES_SHELL_RE.test(cmd)) && !ro) return deny('shell modification of ticket store or trust-root rails is strictly prohibited');
         if (hasShellTrustRootSecretAccess(cmd, { root: b ?? ec, cwd: ec, env }) || hasShellSymlinkOrSecretEscape(cmd, { root: b ?? ec, cwd: ec, env })) return deny('shell access to master key, trust-root secrets, or escaping symlink is strictly prohibited');
         if (enforcing && isUnauthorizedWorkspaceEscape(cmd, { root: b, cwd: ec })) return forceAsk('shell command accesses filesystem paths outside workspace', env);
         if (enforcing) {
           const verRoot = (cw ? (findAdlcRoot(ec, env) ?? ec) : null) ?? wsRoot ?? b ?? ec;
-          const ro = isReadonlyCommand(cmd, { root: b ?? ec, cwd: ec, env });
           const ver = isVerificationCommand(cmd, { root: verRoot, workdirAnchorBase: b, toolArgs: args, allowImplicitCwd: hasUnambiguousWorkspaceCwd(payload, env, verRoot) });
           if (!ro && !ver) return forceAsk(`ambiguous mutating shell command requires confirmation: ${cmd.slice(0, 120)}`, env);
         }

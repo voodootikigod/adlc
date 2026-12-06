@@ -21,9 +21,24 @@
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, resolve, relative, dirname, basename, join } from 'node:path';
 import { realpathSync, existsSync } from 'node:fs';
-import { checkRail, classifyTool, isShellTool, railPreconditions } from '../rails-checker.mjs';
+import {
+  checkRail,
+  classifyTool,
+  isDeleteOrMoveTool,
+  isNonFsUiTool,
+  isShellTool,
+  NON_FS_UI_TOOL_NAMES,
+  normalizeToolName,
+  railPreconditions,
+} from '../rails-checker.mjs';
 import { normalizeRootPath } from '../lib/workspace-resolve.mjs';
 import { findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout } from '@adlc/core';
+import {
+  decodeFileUriOrPath,
+  discoverLinkedWorktrees,
+  EXTENDED_FILE_PATH_KEYS,
+  isDirectEntry,
+} from '@adlc/hook-engine';
 
 /** Best-effort realpath; falls back to the lexical path (a write may create it). */
 function realOr(p) {
@@ -55,7 +70,7 @@ function realpathDeepest(absPath) {
 // is pinned against a real payload in ADR 0006 (Unverified).
 const TOOL_NAME_KEYS = ['tool_name', 'toolName', 'tool', 'name'];
 const INPUT_BAG_KEYS = ['tool_input', 'toolInput', 'input', 'args', 'arguments', 'params', 'parameters'];
-const PATH_KEYS = ['file_path', 'filePath', 'path', 'notebook_path', 'notebookPath', 'target_file', 'targetFile', 'target', 'target_path', 'targetPath'];
+const PATH_KEYS = EXTENDED_FILE_PATH_KEYS;
 const ROOT_KEYS = ['workspace_roots', 'workspaceRoots', 'workspace_root', 'workspaceRoot', 'project_root', 'projectRoot', 'cwd', 'root'];
 
 function firstString(obj, keys) {
@@ -102,6 +117,17 @@ function collectPatchPaths(text, out) {
  */
 export function extractFilePaths(payload) {
   const out = new Set();
+  const addPath = (raw) => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    out.add(decodeFileUriOrPath(raw));
+  };
+  const addUri = (raw) => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('file://') || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+      out.add(decodeFileUriOrPath(trimmed));
+    }
+  };
   // Collect EVERY path-key value on an object — not just the first. A rename/move
   // payload carries a source AND a destination (path + target_path); checking only
   // the first would miss a frozen rail hidden in the second slot.
@@ -109,8 +135,13 @@ export function extractFilePaths(payload) {
     if (!obj || typeof obj !== 'object') return;
     for (const k of PATH_KEYS) {
       const v = obj[k];
-      if (typeof v === 'string' && v.trim()) out.add(v);
-      else if (Array.isArray(v)) for (const e of v) if (typeof e === 'string' && e.trim()) out.add(e);
+      if (typeof v === 'string' && v.trim()) addPath(v);
+      else if (Array.isArray(v)) for (const e of v) if (typeof e === 'string' && e.trim()) addPath(e);
+    }
+    for (const uk of ['uri', 'URI']) {
+      const v = obj[uk];
+      if (typeof v === 'string' && v.trim()) addUri(v);
+      else if (Array.isArray(v)) for (const e of v) if (typeof e === 'string' && e.trim()) addUri(e);
     }
   };
   const addScalars = (obj) => {
@@ -120,7 +151,7 @@ export function extractFilePaths(payload) {
       const arr = obj[bk];
       if (!Array.isArray(arr)) continue;
       for (const el of arr) {
-        if (typeof el === 'string' && el.trim()) out.add(el);
+        if (typeof el === 'string' && el.trim()) addPath(el);
         else if (el && typeof el === 'object') addEveryPathKey(el);
       }
     }
@@ -353,6 +384,10 @@ export function resolveOwningInternal(payload, filePath, fallback, env = process
       .sort((a, b) => b.real.length - a.real.length)[0];
     if (owning) return { root: upgradeWorktree(owning.raw), absFile, outerRoot: owning.raw };
     const climbedBase = climbIfCwdOnly(base);
+    if (climbedBase != null && !contains(climbedBase, absFile)) {
+      const linkedOwner = discoverLinkedWorktrees(climbedBase).find((wt) => contains(wt, absFile));
+      if (linkedOwner) return { root: linkedOwner, absFile, outerRoot: climbedBase };
+    }
     if (fallback == null && climbedBase != null && !contains(climbedBase, absFile)) return { root: null, absFile, outerRoot: null };
     if (climbedBase != null) return { root: upgradeWorktree(climbedBase), absFile, outerRoot: climbedBase };
   }
@@ -416,36 +451,39 @@ export function unresolvedRootVerdict(tool, env = process.env) {
 export function decide(payload, { root, env = process.env } = {}) {
   try {
     const tool = extractToolName(payload);
+    const normTool = normalizeToolName(tool);
     const filePaths = extractFilePaths(payload);
     if (!filePaths.length) {
-      // No path we could see. Allow read-only tools AND shell/terminal tools — the
-      // latter run a Turing-complete command (e.g. `npm test`) and are intentionally
-      // not rail-gated in-session; their writes fall to the CI gate. Denying them
-      // would break the normal P4 build/test workflow. But a structured MUTATING (or
-      // unrecognized) tool that reached the guard with an unparseable target under
-      // active enforcement is opaque: fail CLOSED rather than wave it through (e.g. a
-      // patch format we don't parse).
-      // Classify FIRST. Read-only tools and genuine shell/terminal tools are NEVER
-      // rail-gated in-session and must be exempt unconditionally — a no-path shell
-      // command (`npm test`) or a read-only search has to run even if some *other*
-      // workspace root has a broken/conflicting ticket state. Only a structured
-      // mutator (mutating classification ALWAYS wins, so `terminal_edit` can't
-      // masquerade as shell) or an unrecognized non-shell tool is "opaque".
       const cls = classifyTool(tool);
-      const opaque = cls === 'mutating' || (cls === 'other' && !isShellTool(tool));
-      if (!opaque) return { permission: 'allow' };
+      const isUiTool = NON_FS_UI_TOOL_NAMES.has(normTool);
+      const cleanUiTool = isUiTool && isNonFsUiTool(tool, payload);
 
-      // Opaque mutator with no inspectable path. It gives NO ownership signal, so in
-      // a multi-root workspace we can't tell which root it targets: evaluate EVERY
-      // candidate root via the shared railPreconditions and take the strictest
-      // outcome — any 'deny' (conflict/corrupt) → deny; else any 'active' root → deny
-      // (can't verify it against that root's frozen rails); else (all inactive) allow.
+      // Pathless pure-read tools (and clean pathless todo_write) and shell tools
+      // are allowed without requiring root preconditions.
+      if (cls === 'readonly' && (!isUiTool || cleanUiTool)) {
+        return { permission: 'allow' };
+      }
+      if (cls === 'other' && isShellTool(tool)) {
+        return { permission: 'allow' };
+      }
+
       const declared = candidateRoots(payload);
       const rawStoreOverride = env?.ADLC_TICKET_STORE ?? env?.ADLC_TICKETS ?? null;
       const cwdOnly = declared.length > 0 && !hasExplicitWorkspaceDeclaration(payload);
       const host = hostProjectRoot(env);
       const rawRoots = root != null ? [root] : declared.length ? declared : host != null ? [host] : [];
-      if (!rawRoots.length) return unresolvedRootVerdict(tool, env);
+
+      // Genuine NON_FS_UI_TOOL_NAMES enforcement: a clean pathless/workdir-less UI
+      // tool (update_steps, task_boundary, enter_plan_mode, exit_plan_mode) is
+      // allowed when no workspace root AND no ADLC_TICKET is bound (whereas an
+      // unknown non-UI tool fails closed via unresolvedRootVerdict).
+      if (!rawRoots.length) {
+        if (cleanUiTool && !env?.ADLC_TICKET) {
+          return { permission: 'allow' };
+        }
+        return unresolvedRootVerdict(tool, env);
+      }
+
       const rootPairs = rawRoots.map((r) => {
         const climbed =
           root == null && cwdOnly
@@ -490,8 +528,12 @@ export function decide(payload, { root, env = process.env } = {}) {
     // if ANY is a frozen rail. Resolve the owning root AND the absolute path per
     // path (multi-root safe) — pass the ABSOLUTE path to checkRail so it never
     // re-joins a primary-root-relative path against a different owning root.
-    // A read-only tool is never rail-gated, so it needs no root.
-    if (classifyTool(tool) === 'readonly') return { permission: 'allow' };
+    // A pure read-only tool is never rail-gated, unless a NON_FS_UI_TOOL_NAMES tool
+    // smuggles file paths (which must be rail-checked!).
+    if (classifyTool(tool) === 'readonly' && !NON_FS_UI_TOOL_NAMES.has(normTool)) {
+      return { permission: 'allow' };
+    }
+    const checkAncestorDir = isDeleteOrMoveTool(tool);
     const owners = filePaths.map((filePath) => ({
       filePath,
       owned: root != null ? { root, absFile: undefined, outerRoot: root } : resolveOwningInternal(payload, filePath, undefined, env),
@@ -499,7 +541,13 @@ export function decide(payload, { root, env = process.env } = {}) {
     if (owners.some(({ owned }) => owned.root == null)) return unresolvedRootVerdict(tool, env);
     for (const { filePath, owned } of owners) {
       const targetEnv = envForCheckoutRoot(owned.root, owned.outerRoot, env);
-      const verdict = checkRail({ filePath: owned.absFile ?? filePath, tool, root: owned.root, env: targetEnv });
+      const verdict = checkRail({
+        filePath: owned.absFile ?? filePath,
+        tool,
+        root: owned.root,
+        env: targetEnv,
+        checkAncestorDir,
+      });
       if (verdict.decision === 'deny') {
         return {
           permission: 'deny',
@@ -572,9 +620,8 @@ async function main() {
 // Run as a hook only when invoked directly (tests import `decide` instead, and
 // bundled hooks inline this module without invoking its standalone entrypoint).
 if (
-  process.argv[1] &&
-  fileURLToPath(import.meta.url) === process.argv[1] &&
-  process.argv[1].endsWith('adlc-rails-guard.mjs')
+  isDirectEntry(import.meta.url, process.argv[1]) &&
+  basename(realOr(fileURLToPath(import.meta.url))) === 'adlc-rails-guard.mjs'
 ) {
   main();
 }

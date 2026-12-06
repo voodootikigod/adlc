@@ -7,7 +7,8 @@
 // return a structured result. No SDK, no host api — unit-testable offline.
 
 import { spawnSync } from 'node:child_process';
-import { GATE_BINS } from '../gate-bins.mjs';
+import { resolveTrustedBinary } from '@adlc/core';
+import { GATE_BINS, gateSpawnEnv, resolveGateBin } from '../gate-bins.mjs';
 import { runGateKeyless, makeAsk, activeSessionModel, SESSION_LOOKUP_TIMEOUT_MS } from './keyless-bridge.mjs';
 
 const GATE_SET = new Set(GATE_BINS);
@@ -59,7 +60,7 @@ export const LLM_BACKED_GATES = new Set([
  * `exitCode: null` rather than throwing, so a tool call never crashes the turn
  * and a killed gate is never read as a verdict.
  */
-export function runGate({ gate, args = [], spawnImpl = spawnSync, cwd = process.cwd() }) {
+export function runGate({ gate, args = [], spawnImpl = spawnSync, cwd = process.cwd(), env = process.env, resolveTrustedBinaryImpl = resolveTrustedBinary }) {
   const name = String(gate ?? '').trim();
   if (!GATE_SET.has(name)) {
     return {
@@ -70,9 +71,28 @@ export function runGate({ gate, args = [], spawnImpl = spawnSync, cwd = process.
   }
   const cleanArgs = (Array.isArray(args) ? args : []).map(String);
   const llmBacked = LLM_BACKED_GATES.has(name);
+  const adlcBin = resolveGateBin('adlc', {
+    env,
+    spawnImpl,
+    defaultSpawnImpl: spawnSync,
+    resolveTrustedBinaryImpl,
+  });
+  if (!adlcBin) {
+    return {
+      title: `adlc_gate: ${name} did not complete`,
+      output: `\`adlc ${name}\` produced no verdict: trusted adlc binary was not found on PATH. ${INSTALL_HINT}`,
+      metadata: { gate: name, exitCode: null, llmBacked, error: 'spawn-failed' },
+    };
+  }
   let res;
   try {
-    res = spawnImpl('adlc', [name, ...cleanArgs], { cwd, encoding: 'utf8', timeout: GATE_TIMEOUT_MS, killSignal: 'SIGKILL' });
+    res = spawnImpl(adlcBin, [name, ...cleanArgs], {
+      cwd,
+      encoding: 'utf8',
+      env: gateSpawnEnv(env),
+      timeout: GATE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
   } catch (err) {
     return {
       title: `adlc_gate: ${name} could not run`,
@@ -109,15 +129,25 @@ export function runGate({ gate, args = [], spawnImpl = spawnSync, cwd = process.
  * they work inside OpenCode with no API key. Returns a structured result, or
  * null when the host has no generate API (caller falls back to the CLI).
  */
-export async function runGateKeyless2({ gate, args = [], generate, model, signal, cwd = process.cwd(), spawnImpl }) {
+export async function runGateKeyless2({ gate, args = [], generate, model, signal, cwd = process.cwd(), spawnImpl, env = process.env, resolveTrustedBinaryImpl = resolveTrustedBinary }) {
   const ask = makeAsk(generate, { model, signal });
   if (!ask) return null; // no generate API → let the caller fall back
   try {
+    const adlcBin = resolveGateBin('adlc', {
+      env,
+      spawnImpl: spawnImpl ?? spawnSync,
+      defaultSpawnImpl: spawnSync,
+      resolveTrustedBinaryImpl,
+    });
+    if (!adlcBin) {
+      throw new Error(`trusted adlc binary was not found on PATH. ${INSTALL_HINT}`);
+    }
     const { prompts, answers } = await runGateKeyless({
-      bin: 'adlc',
+      bin: adlcBin,
       args: [gate, ...args.map(String)],
       ask,
       cwd,
+      env,
       ...(spawnImpl ? { spawnImpl } : {}),
     });
     const output = answers.filter(Boolean).join('\n\n---\n\n') || '(no answer)';
@@ -161,7 +191,7 @@ export const DIRECT_TOOL_OPTIONS = Object.freeze({ codemode: false });
  * CLI. v2 tool contexts carry no directory, so gates run in
  * `root`.
  */
-export function buildGateTool({ root = process.cwd(), generate, session, spawnImpl, sessionLookupTimeoutMs = SESSION_LOOKUP_TIMEOUT_MS } = {}) {
+export function buildGateTool({ root = process.cwd(), env = process.env, generate, session, spawnImpl, sessionLookupTimeoutMs = SESSION_LOOKUP_TIMEOUT_MS } = {}) {
   return {
     name: 'adlc_gate',
     description:
@@ -189,11 +219,11 @@ export function buildGateTool({ root = process.cwd(), generate, session, spawnIm
       // LLM-backed gate + a usable generate API → run keyless through the host model.
       if (LLM_BACKED_GATES.has(gate) && generate) {
         const model = await activeSessionModel(session, context?.sessionID, sessionLookupTimeoutMs);
-        result = await runGateKeyless2({ gate, args, generate, model, signal: context?.signal, cwd: root, spawnImpl });
+        result = await runGateKeyless2({ gate, args, generate, model, signal: context?.signal, cwd: root, spawnImpl, env });
       }
       // Deterministic gate, no generate API, or keyless unavailable → CLI.
       if (!result) {
-        result = runGate({ gate, args, cwd: root, ...(spawnImpl ? { spawnImpl } : {}) });
+        result = runGate({ gate, args, cwd: root, env, ...(spawnImpl ? { spawnImpl } : {}) });
       }
       return toToolResult(result);
     },

@@ -27,8 +27,8 @@ import {
   recordFinding,
   extractJson,
   fence,
+  scrubHookSecrets,
 } from '@adlc/core';
-import { scrubHookSecrets } from '@adlc/context-handoff/lib/secret-scrub.mjs';
 
 /** Default bounds (spec 4.1: max 4 concurrent, 120s/lens, max 3 rounds). */
 export const DEFAULT_OPTIONS = Object.freeze({
@@ -70,8 +70,7 @@ export function defaultRunLens(repoRoot, { spawnFn = spawn } = {}) {
   const piBin = resolvePiBin(repoRoot);
   return (prompt, { signal, timeout = DEFAULT_OPTIONS.timeout } = {}) =>
     new Promise((resolve, reject) => {
-      const env = { ...process.env };
-      scrubHookSecrets(env);
+      const env = scrubHookSecrets(process.env);
       const child = spawnFn(piBin, ['-p', prompt, '--no-session'], { cwd: repoRoot, env });
       let out = '';
       let err = '';

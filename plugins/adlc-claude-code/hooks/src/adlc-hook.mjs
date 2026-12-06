@@ -84,7 +84,26 @@ import {
   candidateStats,
   candidateRejection,
   untrustedBinaryReason,
+  scrubHookSecrets,
+  scrubHookSecretsInPlace,
+  HOOK_SECRET_ENV_VARS as CORE_HOOK_SECRET_ENV_VARS,
 } from '../../../../packages/core/lib/trusted-binary.mjs';
+import {
+  RISK_TIER_PATTERNS,
+  matchRiskTier,
+  classifyRiskTier,
+  decideAdversarialReviewNotice,
+} from '../../../../packages/core/lib/risk-tier.mjs';
+import { isDirectEntry as isDirectEntryShared } from '../../../../packages/hook-engine/lib/entry.mjs';
+import {
+  CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  findCrossWorktreeActiveRoots,
+  matchRailPath,
+} from '../../../../packages/hook-engine/lib/rail-policy.mjs';
+import {
+  isDirectoryDeletionCommand,
+  isUnsafeShellClassification,
+} from '../../../../packages/hook-engine/lib/shell-policy.mjs';
 import { loadContextHandoff, resolveContextHandoffEntry } from '../handoff-resolve.mjs';
 
 export {
@@ -347,7 +366,7 @@ function nodeScriptPath(bin) {
 
 /** `env` without the manifest and admin signing keys. */
 function withoutHookSecrets(env) {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !HOOK_SECRET_ENV_VARS.includes(name)));
+  return scrubHookSecrets(env, CORE_HOOK_SECRET_ENV_VARS);
 }
 
 function parseJson(text) {
@@ -837,96 +856,9 @@ function manifest(input = {}) {
 // `adversarial-review` gate-manifest record exists for the active ticket,
 // surfaces a notice.
 //
-// KEEP IN SYNC with packages/core/lib/risk-tier.mjs — RISK_TIER_PATTERNS,
-// matchRiskTier, classifyRiskTier, filesOverlapOrUnscoped, and
-// decideAdversarialReviewNotice below are ported VERBATIM from there (this
-// hook can't resolve @adlc/core at runtime, same constraint documented on the
-// ported `globMatch` just below).
+// Risk-tier classification & adversarial-review notice logic is imported
+// directly from packages/core/lib/risk-tier.mjs (inlined by build-hooks.mjs).
 // ---------------------------------------------------------------------------
-
-const RISK_TIER_PATTERNS = Object.freeze({
-  'auth-trust-boundary': Object.freeze([
-    '**/auth/**', '**/authn/**', '**/authz/**', '**/oauth/**', '**/sso/**',
-    '**/session/**', '**/login/**', '**/permissions/**', '**/rbac/**', '**/acl/**',
-  ]),
-  'security-control-deny-path': Object.freeze([
-    '**/*guard*', '**/*validator*', '**/*validators*', '**/sandbox/**', '**/sandboxes/**',
-    '**/middleware/**', '**/*deny-path*', '**/*policy*', '**/policies/**',
-  ]),
-  secrets: Object.freeze([
-    '**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx',
-    '**/secrets/**', '**/secret/**', '**/*credentials*', '**/vault/**',
-  ]),
-  'data-loss-destructive': Object.freeze([
-    '**/*delete*', '**/*destroy*', '**/*purge*', '**/*truncate*', '**/*wipe*',
-    '**/*irreversible*',
-  ]),
-  'schema-migration': Object.freeze([
-    '**/migrations/**', '**/migrate/**', '**/*.sql', '**/schema.*', '**/*.prisma',
-  ]),
-  'ci-cd-supply-chain': Object.freeze([
-    '.github/workflows/**', '**/Dockerfile', '**/Dockerfile.*', '**/docker-compose*.yml',
-    '**/package.json', '**/package-lock.json', '**/pnpm-lock.yaml', '**/yarn.lock',
-    '**/requirements*.txt', '**/Gemfile*', '**/go.sum', '**/go.mod', '**/Cargo.lock',
-    '.circleci/**', '.gitlab-ci.yml',
-  ]),
-});
-
-/** Classify ONE repo-relative path against every risk tier. Pure. */
-function matchRiskTier(path) {
-  const norm = String(path).split('\\').join('/');
-  for (const [tier, patterns] of Object.entries(RISK_TIER_PATTERNS)) {
-    for (const pattern of patterns) {
-      if (globMatch(pattern, norm)) return { tier, pattern };
-    }
-  }
-  return null;
-}
-
-/** Classify a SET of changed paths. Pure. */
-function classifyRiskTier(paths) {
-  const matches = [];
-  for (const path of paths ?? []) {
-    const hit = matchRiskTier(path);
-    if (hit) matches.push({ path, ...hit });
-  }
-  return { gated: matches.length > 0, matches };
-}
-
-/**
- * Does a manifest entry's recorded `files` map (from `gate-manifest record
- * ... --files a,b,c`) overlap the currently gated paths? An entry with no
- * `files` recorded is neither confirmed nor refuted (falls back to
- * ticket-only scoping); an entry that DOES record files but shares none with
- * the current gated matches was reviewing a different changeset and must not
- * silently satisfy this one. Ported verbatim from packages/core/lib/risk-tier.mjs.
- */
-function filesOverlapOrUnscoped(entry, matches) {
-  const files = entry && entry.files;
-  if (!files || typeof files !== 'object') return true;
-  const recorded = Object.keys(files);
-  if (recorded.length === 0) return true;
-  const gatedPaths = new Set(matches.map((m) => m.path));
-  return recorded.some((p) => gatedPaths.has(p));
-}
-
-/**
- * The hook-mode decision, pure and unit-testable against a mocked manifest
- * state: given changed paths and already-loaded gate-manifest entries, is a
- * mechanical adversarial-review notice warranted?
- */
-function decideAdversarialReviewNotice({ changedPaths = [], manifestEntries = [], ticketId = null } = {}) {
-  const { gated, matches } = classifyRiskTier(changedPaths);
-  if (!gated) return { needed: false, matches: [] };
-  const hasRecord = (manifestEntries ?? []).some(
-    (e) =>
-      e &&
-      e.gate === 'adversarial-review' &&
-      (!ticketId || !e.ticket || e.ticket === ticketId) &&
-      filesOverlapOrUnscoped(e, matches)
-  );
-  return { needed: !hasRecord, matches };
-}
 
 /**
  * Resolve the active ticket id through the canonical pointer contract
@@ -1119,7 +1051,7 @@ function review(input = {}) {
   const ticketId = resolveActiveTicketIdAdvisory();
 
   let manifestEntries = [];
-  if (existsSync(join('.adlc', 'manifest.jsonl'))) {
+  if (existsSync(join('.adlc', 'manifest.jsonl')) || existsSync(join('.adlc', 'manifest.d'))) {
     const r = runAdlc(['gate-manifest', 'show', '--json']);
     if (r && r.stdout) {
       const parsed = parseJson(r.stdout);
@@ -1350,15 +1282,9 @@ function recordBypass(relPath, why, { cwd = undefined } = {}) {
 // symlinks (e.g. `*/auth/**` where `auth` is a symlink) is the one residual
 // gap — declare rails with literal directory prefixes for symlink resolution to
 // apply; the CI gate remains the commit-time backstop.
-function matchesRailGlob(railGlob, relPath) {
+function matchesRailGlob(railGlob, relPath, { checkAncestorDir = false } = {}) {
   if (relPath === '' || relPath === '.') return true;
-  if (globMatch(railGlob, relPath)) return true;
-  if (railGlob === relPath || railGlob.startsWith(`${relPath}/`)) return true;
-  const railSegs = railGlob.split('/');
-  for (let i = 1; i < railSegs.length; i += 1) {
-    if (globMatch(railSegs.slice(0, i).join('/'), relPath)) return true;
-  }
-  return false;
+  return matchRailPath(railGlob, relPath, { checkAncestorDir });
 }
 
 function rails(input) {
@@ -1369,15 +1295,14 @@ function rails(input) {
   // delegate to the canonical @adlc/core shell classifier (generated-shell.mjs).
   const isBashTool = String(input.tool_name ?? '') === 'Bash';
   const bashCommand = isBashTool ? bashCommandFromInput(input) : null;
+  const checkAncestorDir = isBashTool && isDirectoryDeletionCommand(bashCommand ?? '');
   let bashClassification = null;
   let fps = isBashTool ? [] : targetFilePaths(input);
   if (isBashTool && typeof bashCommand === 'string' && bashCommand.trim() !== '') {
     bashClassification = classifyShellCommand(bashCommand);
     if (
       bashClassification.mutating &&
-      !bashClassification.opaque &&
-      !bashClassification.changesCwd &&
-      !bashClassification.expands &&
+      !isUnsafeShellClassification(bashClassification) &&
       bashClassification.paths.length > 0
     ) {
       const firstVerb = shellTokens(bashCommand)[0] ?? '';
@@ -1528,17 +1453,40 @@ function rails(input) {
         continue;
       }
       if (!nestedAny) continue;
+      for (const g of CANONICAL_IN_SESSION_TRUST_ROOT_RAILS) {
+        nestedDecls.push({ glob: g, ticket: '(rail trust root)' });
+      }
       nestedDecls.push({
         glob: nestedSnap.backend === 'directory' ? '.adlc/tickets/**' : '.adlc/tickets.json',
         ticket: '(rail trust root)',
       });
-      nestedDecls.push({ glob: '.adlc/current-ticket.json', ticket: '(rail trust root)' });
-      const hit = nestedDecls.find((r) => matchesRailGlob(r.glob, relLex) || matchesRailGlob(r.glob, relReal));
+      const hit = nestedDecls.find((r) => matchesRailGlob(r.glob, relLex, { checkAncestorDir }) || matchesRailGlob(r.glob, relReal, { checkAncestorDir }));
       if (hit) {
         bypassOrDeny(
           `rail ${hit.glob} (ticket ${hit.ticket})`,
           `${relReal} is a frozen rail declared by ticket ${hit.ticket} in checkout ${owningRoot} (rails: "${hit.glob}"). Edits to frozen rails are blocked during build.`,
           { auditCwd: owningRoot, targetOverride: [relReal] }
+        );
+      }
+    }
+  }
+
+  // Cross-worktree fail-closed guard: when any linked worktree holds an active
+  // railed ticket, unverifiable/unsafe Bash commands must not bypass rails from
+  // an inactive primary checkout.
+  if (isBashTool) {
+    const c = bashClassification;
+    const bashUnverifiable =
+      typeof bashCommand !== 'string' ||
+      bashCommand.trim() === '' ||
+      isUnsafeShellClassification(c) ||
+      (!c.readOnly && (!c.mutating || c.paths.length === 0 || bashCommand.includes('\\')));
+    if (bashUnverifiable) {
+      const xwtActive = findCrossWorktreeActiveRoots(process.cwd(), { env: process.env });
+      if (xwtActive.length > 0) {
+        return bypassOrDeny(
+          'bash-xwt-unverifiable-bypass',
+          'Bash command cannot be verified against frozen rails in linked worktree(s); rails cannot be verified, so edits are blocked. Fix .adlc/tickets.json, or set ADLC_RAILS_BYPASS=1 to override (the bypass is recorded).'
         );
       }
     }
@@ -1654,23 +1602,15 @@ function rails(input) {
   // BOTH the literal path AND its resolved path — because edit targets are
   // symlink-resolved, a tickets.json that is itself a symlink (or its real
   // target) would otherwise dodge the literal glob.
+  for (const g of CANONICAL_IN_SESSION_TRUST_ROOT_RAILS) {
+    railDecls.push({ glob: g, ticket: '(rail trust root)' });
+  }
   railDecls.push({ glob: ticketSnapshot.backend === 'directory' ? '.adlc/tickets/**' : '.adlc/tickets.json', ticket: '(rail trust root)' });
   const ticketsResolved = toRepoRelative(ticketsPath);
   if (ticketsResolved && !['.adlc/tickets.json', '.adlc/tickets'].includes(ticketsResolved)) {
     railDecls.push({ glob: ticketsResolved, ticket: '(rail trust root, resolved)' });
   }
 
-  // .adlc/current-ticket.json is the OTHER half of the shared trust root (see
-  // BUILD_GATE_TRUST_ROOT_PATHS below): build-gate's active-ticket resolution
-  // trusts this pointer file, so once any rails exist, a structured edit
-  // (Edit/Write/MultiEdit/NotebookEdit) that overwrites it to point away from
-  // a high-risk ticket must be frozen exactly like tickets.json itself — an
-  // unprotected pointer would otherwise let a single edit silently disable
-  // build-gate for the rest of the session with no risk evaluation and no
-  // manifest entry. This does not cover Bash (see this hook's matcher and
-  // docs/integrations/claude-code.md's Gaps section for that documented,
-  // unbackstopped limitation — current-ticket.json is gitignored local state,
-  // so there is no commit-time diff for a CI gate to inspect either).
   const currentTicketPath = join('.adlc', 'current-ticket.json');
   railDecls.push({ glob: '.adlc/current-ticket.json', ticket: '(rail trust root)' });
   const currentTicketResolved = toRepoRelative(currentTicketPath);
@@ -1683,22 +1623,25 @@ function rails(input) {
       return failClosed('Bash payload had no command string to verify;', 'empty-bash-command-bypass');
     }
     const c = bashClassification ?? classifyShellCommand(bashCommand);
-    if (c.opaque) {
-      return failClosed('mutating Bash command uses an opaque form (subshell/eval/git checkout/apply/etc.);', 'bash-opaque-mutation-bypass');
+    if (isUnsafeShellClassification(c)) {
+      if (c.opaque || c.unterminated) {
+        return failClosed('mutating Bash command uses an opaque form (subshell/eval/git checkout/apply/etc.);', 'bash-opaque-mutation-bypass');
+      }
+      if (c.changesCwd) {
+        return failClosed('mutating Bash command changes cwd; target paths cannot be verified;', 'bash-cwd-change-bypass');
+      }
+      if (c.expands) {
+        return failClosed('mutating Bash command uses shell expansion or backslash escaping; target paths cannot be verified;', 'bash-expansion-bypass');
+      }
+      return failClosed('read-only Bash command uses an output/write option;', 'bash-write-option-bypass');
     }
     if (c.readOnly) {
-      if (c.writeOption) {
-        return failClosed('read-only Bash command uses an output/write option;', 'bash-write-option-bypass');
-      }
       return; // positively read-only command → allow
     }
     if (!c.mutating) {
       return failClosed('Bash command is neither positively read-only nor a path-transparent mutation;', 'bash-unverifiable-bypass');
     }
-    if (c.changesCwd) {
-      return failClosed('mutating Bash command changes cwd; target paths cannot be verified;', 'bash-cwd-change-bypass');
-    }
-    if (c.expands || bashCommand.includes('\\')) {
+    if (bashCommand.includes('\\')) {
       return failClosed('mutating Bash command uses shell expansion or backslash escaping; target paths cannot be verified;', 'bash-expansion-bypass');
     }
     if (c.paths.length === 0 || fps.length === 0) {
@@ -1721,7 +1664,7 @@ function rails(input) {
     // throw on a symlink loop → propagates to the global handler → fail closed.)
     const relLex = toRepoRelativeLexical(fp);
     const relReal = toRepoRelative(fp);
-    const hit = railDecls.find((r) => matchesRailGlob(r.glob, relLex) || matchesRailGlob(r.glob, relReal));
+    const hit = railDecls.find((r) => matchesRailGlob(r.glob, relLex, { checkAncestorDir }) || matchesRailGlob(r.glob, relReal, { checkAncestorDir }));
     if (hit) hits.push({ rel: relReal, glob: hit.glob, ticket: hit.ticket });
   }
   if (hits.length === 0) return; // no target path hit a rail → allow
@@ -2048,11 +1991,29 @@ function buildgateForRoot(input, rootDir) {
 }
 
 function buildgate(input) {
+  const isBashTool = String(input.tool_name ?? '') === 'Bash';
+  const candidatePaths = [...targetFilePaths(input)];
+  let bashUnsafe = false;
+  if (isBashTool) {
+    const bashCommand = bashCommandFromInput(input);
+    if (typeof bashCommand === 'string' && bashCommand.trim() !== '') {
+      const cls = classifyShellCommand(bashCommand);
+      if (!isUnsafeShellClassification(cls) && cls.readOnly) {
+        return; // positively read-only Bash is never blocked by buildgate
+      }
+      bashUnsafe = isUnsafeShellClassification(cls);
+      if (Array.isArray(cls.paths)) {
+        for (const p of cls.paths) {
+          if (typeof p === 'string' && p.trim() && p !== '/dev/null') candidatePaths.push(p);
+        }
+      }
+    }
+  }
   const roots = [process.cwd()];
   const seenReal = new Set([realOrSelf(process.cwd())]);
   const storeOverride = process.env.ADLC_TICKET_STORE || process.env.ADLC_TICKETS || null;
   const homeDir = realOrSelf(process.env.HOME || homedir());
-  for (const fp of targetFilePaths(input)) {
+  for (const fp of candidatePaths) {
     if (typeof fp !== 'string' || !fp.trim()) continue;
     const absTarget = resolve(baseDir ?? process.cwd(), fp.trim());
     const owningRoot = findInnermostCheckoutRoot(absTarget, {
@@ -2067,6 +2028,14 @@ function buildgate(input) {
     if (isInside(absTarget, process.cwd()) && isInside(process.cwd(), realOwning)) continue;
     seenReal.add(realOwning);
     roots.push(owningRoot);
+  }
+  if (bashUnsafe) {
+    for (const wt of findCrossWorktreeActiveRoots(process.cwd(), { env: process.env })) {
+      const realWt = realOrSelf(wt.root);
+      if (seenReal.has(realWt)) continue;
+      seenReal.add(realWt);
+      roots.push(wt.root);
+    }
   }
   for (const candidateRoot of roots) {
     buildgateForRoot(input, candidateRoot);
@@ -2305,7 +2274,7 @@ export function readOutcomeFromHeader({ size, postSize, readSoFar }, maxBytes) {
  * because it must run BEFORE the package is loaded — loading the package is
  * precisely the step it protects.
  */
-const HOOK_SECRET_ENV_VARS = ['ADLC_MANIFEST_KEY', 'ADLC_ADMIN_KEY'];
+const HOOK_SECRET_ENV_VARS = ['ADLC_MANIFEST_KEY', 'ADLC_MANIFEST_PRIVATE_KEY', 'ADLC_ADMIN_KEY', 'ADLC_SIGNING_KEY'];
 
 /**
  * The only environment variables forwarded to the `recordRecoveryUnderBand`
@@ -2347,13 +2316,7 @@ const RECOVERY_AUDIT_ENV_ALLOWLIST = [
  * project-resolved code.
  */
 function scrubHandoffSecrets(env = process.env) {
-  const removed = [];
-  for (const name of HOOK_SECRET_ENV_VARS) {
-    if (env[name] === undefined) continue;
-    delete env[name];
-    removed.push(name);
-  }
-  return removed;
+  return scrubHookSecretsInPlace(env, CORE_HOOK_SECRET_ENV_VARS);
 }
 
 /** The refused-adlc reason, or the generic cause when none applies. */
@@ -3088,12 +3051,7 @@ export function recoveryDiagnostic(sessionId, { resolveEntry = resolveContextHan
 // — reading as ALLOW. An enforcing gate that no-ops on an install path is worse
 // than one that errors.
 function isDirectEntry() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
-  } catch {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  }
+  return isDirectEntryShared(import.meta.url, process.argv[1]);
 }
 const isMain = isDirectEntry();
 if (isMain) {

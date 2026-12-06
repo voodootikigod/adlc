@@ -14,6 +14,7 @@ import {
   extractAllToolWorkdirs,
   hasConflictingToolWorkdirs,
 } from '@adlc/core';
+import { discoverLinkedWorktrees, envForLinkedWorktree } from '@adlc/hook-engine';
 import {
   resolveActiveTicket,
   resolveOwningCheckoutRoot,
@@ -523,6 +524,22 @@ export function createExtension({ env = process.env } = {}) {
               effectiveActive = owningActive;
             }
             break;
+          }
+        }
+        if (!effectiveActive.ticket && !secondaryShellTicketId && event.toolName === 'bash') {
+          const wtEnv = envForLinkedWorktree(env);
+          for (const wt of discoverLinkedWorktrees(activeCwd)) {
+            const wtActive = resolveActiveTicket(wt, wtEnv);
+            if (wtActive.ticketId && (wtActive.error || !wtActive.ticket)) {
+              return {
+                block: true,
+                reason: `ADLC Locked: enforcement context failed to load for "${wtActive.ticketId}" in linked worktree. ${wtActive.error ?? ''}`,
+              };
+            }
+            if (wtActive.ticket) {
+              secondaryShellTicketId = wtActive.ticketId;
+              break;
+            }
           }
         }
       }

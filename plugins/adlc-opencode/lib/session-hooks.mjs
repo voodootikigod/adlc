@@ -13,7 +13,8 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { classifyRiskTier, decideAdversarialReviewNotice, ticketStoreExists } from '@adlc/core';
+import { classifyRiskTier, decideAdversarialReviewNotice, resolveTrustedBinary, ticketStoreExists } from '@adlc/core';
+import { gateSpawnEnv, resolveGateBin } from '../gate-bins.mjs';
 import { resolveActiveTicketId } from '../rails-checker.mjs';
 
 // These hooks run in-process inside the OpenCode host, where a synchronous
@@ -34,9 +35,15 @@ const MIN_CALL_MS = 1;
  * by a signal, or by the timeout) reports `status: 1` and `killed: true`,
  * never a success; a spawn failure keeps its `error`.
  */
-function run(spawnImpl, bin, args, cwd, timeout = ADLC_CLI_TIMEOUT_MS) {
+function run(spawnImpl, bin, args, cwd, timeout = ADLC_CLI_TIMEOUT_MS, spawnEnv = undefined) {
   try {
-    const r = spawnImpl(bin, args, { cwd, encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
+    const r = spawnImpl(bin, args, {
+      cwd,
+      encoding: 'utf8',
+      ...(spawnEnv ? { env: spawnEnv } : {}),
+      timeout,
+      killSignal: 'SIGKILL',
+    });
     const killed = r.error?.code === 'ETIMEDOUT' || (typeof r.status !== 'number' && Boolean(r.signal));
     return {
       status: typeof r.status === 'number' ? r.status : 1,
@@ -54,18 +61,29 @@ function run(spawnImpl, bin, args, cwd, timeout = ADLC_CLI_TIMEOUT_MS) {
  * session.created check: is the environment ready for ADLC work / fan-out?
  * Advisory only. Returns { ready, skipped, warnings[] }.
  */
-export function checkPreflight(root, { spawnImpl = spawnSync, env = process.env } = {}) {
+export function checkPreflight(root, { spawnImpl = spawnSync, env = process.env, resolveTrustedBinaryImpl = resolveTrustedBinary } = {}) {
   if (!ticketStoreExists(root, env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null)) {
     return { ready: true, skipped: true, warnings: [] }; // not ADLC-initialized → no-op
   }
   const warnings = [];
+  const childEnv = gateSpawnEnv(env);
+  const adlcBin = resolveGateBin('adlc', {
+    env,
+    spawnImpl,
+    defaultSpawnImpl: spawnSync,
+    resolveTrustedBinaryImpl,
+  });
 
-  const ver = run(spawnImpl, 'adlc', ['--version'], root);
-  if (ver.error || ver.status !== 0) {
+  if (!adlcBin) {
     warnings.push('`adlc` is not on PATH — install @adlc/cli (npm i -g @adlc/cli) before running gates.');
+  } else {
+    const ver = run(spawnImpl, adlcBin, ['--version'], root, ADLC_CLI_TIMEOUT_MS, childEnv);
+    if (ver.error || ver.status !== 0) {
+      warnings.push('`adlc` is not on PATH — install @adlc/cli (npm i -g @adlc/cli) before running gates.');
+    }
   }
 
-  const git = run(spawnImpl, 'git', ['status', '--porcelain'], root);
+  const git = run(spawnImpl, 'git', ['status', '--porcelain'], root, ADLC_CLI_TIMEOUT_MS, childEnv);
   if (!git.error && git.status === 0 && git.stdout.trim()) {
     warnings.push('git worktree is dirty — a non-deterministic tree weakens evidence; commit or stash before fan-out.');
   }
@@ -83,16 +101,33 @@ export function checkPreflight(root, { spawnImpl = spawnSync, env = process.env 
  */
 export function auditGateManifest(
   root,
-  { spawnImpl = spawnSync, transcriptPath = null, sessionId = null, ticketId = null } = {}
+  {
+    spawnImpl = spawnSync,
+    env = process.env,
+    transcriptPath = null,
+    sessionId = null,
+    ticketId = null,
+    resolveTrustedBinaryImpl = resolveTrustedBinary,
+  } = {}
 ) {
   if (!existsSync(join(root, '.adlc', 'manifest.jsonl')) && !existsSync(join(root, '.adlc', 'manifest.d'))) {
     return { ok: true, skipped: true, warning: null }; // nothing recorded yet → no-op
   }
+  const adlcBin = resolveGateBin('adlc', {
+    env,
+    spawnImpl,
+    defaultSpawnImpl: spawnSync,
+    resolveTrustedBinaryImpl,
+  });
+  if (!adlcBin) {
+    return { ok: true, skipped: true, warning: null };
+  }
+  const childEnv = gateSpawnEnv(env);
   if (typeof transcriptPath === 'string' && transcriptPath.trim() !== '') {
     try {
       run(
         spawnImpl,
-        'adlc',
+        adlcBin,
         [
           'gate-manifest',
           'record-session-usage',
@@ -101,14 +136,16 @@ export function auditGateManifest(
           ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
           ...(typeof ticketId === 'string' && ticketId.trim() ? ['--ticket', ticketId.trim()] : []),
         ],
-        root
+        root,
+        ADLC_CLI_TIMEOUT_MS,
+        childEnv,
       );
     } catch { /* advisory telemetry must never block idle audit */ }
   }
   // --allow-legacy-unsigned tolerates a repo's honest pre-signing history
   // without weakening detection of real tampering — see
   // packages/gate-manifest/lib/verify.mjs.
-  const res = run(spawnImpl, 'adlc', ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], root);
+  const res = run(spawnImpl, adlcBin, ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], root, ADLC_CLI_TIMEOUT_MS, childEnv);
   if (res.killed) {
     // It started and was stopped: the chain was NOT verified, which is not "ok".
     return { ok: false, skipped: false, warning: 'gate-manifest verify did not finish (timed out or killed) — the evidence chain was not verified.' };
@@ -180,11 +217,12 @@ function unquoteGitStatusPath(raw) {
  * is such a failure: once the scan budget is spent the remaining calls fail
  * immediately and the paths gathered so far are returned.
  */
-function gitChangedPaths(root, { spawnImpl = spawnSync, base } = {}) {
+function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = undefined } = {}) {
   const paths = new Set();
   const startMs = Date.now();
+  const childEnv = env ? gateSpawnEnv(env) : undefined;
   const git = (args) =>
-    run(spawnImpl, 'git', args, root, Math.max(MIN_CALL_MS, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs)));
+    run(spawnImpl, 'git', args, root, Math.max(MIN_CALL_MS, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs)), childEnv);
 
   const status = git(['status', '--porcelain', '--no-renames']);
   if (!status.error && status.status === 0 && status.stdout) {
@@ -257,12 +295,12 @@ function gitChangedPaths(root, { spawnImpl = spawnSync, base } = {}) {
  * theory that "can't verify the gate ran" is a stronger signal than "assume it
  * did", matching plugins/adlc-claude-code/hooks/adlc-hook.mjs's `review` mode.
  */
-export function auditAdversarialReview(root, { spawnImpl = spawnSync, env = process.env, base } = {}) {
+export function auditAdversarialReview(root, { spawnImpl = spawnSync, env = process.env, base, resolveTrustedBinaryImpl = resolveTrustedBinary } = {}) {
   if (!ticketStoreExists(root, env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null)) {
     return { needed: false, skipped: true, warning: null, matches: [] };
   }
 
-  const changed = gitChangedPaths(root, { spawnImpl, base });
+  const changed = gitChangedPaths(root, { spawnImpl, base, env });
   const { gated, matches } = classifyRiskTier(changed);
   if (!gated) return { needed: false, skipped: false, warning: null, matches: [] };
 
@@ -271,13 +309,21 @@ export function auditAdversarialReview(root, { spawnImpl = spawnSync, env = proc
 
   let manifestEntries = [];
   if (existsSync(join(root, '.adlc', 'manifest.jsonl')) || existsSync(join(root, '.adlc', 'manifest.d'))) {
-    const show = run(spawnImpl, 'adlc', ['gate-manifest', 'show', '--json'], root);
-    if (!show.error && show.status === 0 && show.stdout) {
-      try {
-        const parsed = JSON.parse(show.stdout);
-        if (Array.isArray(parsed.entries)) manifestEntries = parsed.entries;
-      } catch {
-        /* unparseable output — treat as no provable entries */
+    const adlcBin = resolveGateBin('adlc', {
+      env,
+      spawnImpl,
+      defaultSpawnImpl: spawnSync,
+      resolveTrustedBinaryImpl,
+    });
+    if (adlcBin) {
+      const show = run(spawnImpl, adlcBin, ['gate-manifest', 'show', '--json'], root, ADLC_CLI_TIMEOUT_MS, gateSpawnEnv(env));
+      if (!show.error && show.status === 0 && show.stdout) {
+        try {
+          const parsed = JSON.parse(show.stdout);
+          if (Array.isArray(parsed.entries)) manifestEntries = parsed.entries;
+        } catch {
+          /* unparseable output — treat as no provable entries */
+        }
       }
     }
   }

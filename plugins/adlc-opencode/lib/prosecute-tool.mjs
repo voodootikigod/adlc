@@ -5,6 +5,7 @@
 // Returns a structured result the model reports for the P6 human gate.
 
 import { execFileSync } from 'node:child_process';
+import { gateSpawnEnv } from '../gate-bins.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { maskRemovedSecrets } from '@adlc/core';
@@ -85,7 +86,7 @@ function modelLines({ models, unregisteredAgents, agentListUnavailable, singleMo
  * overflow) sets error — the caller must NOT treat that as an empty diff (which
  * would falsely SHIP); a genuine clean tree returns { diff: '', error: null }.
  */
-export function captureDiff({ base = 'main', cwd = process.cwd(), spawnImpl = execFileSync } = {}) {
+export function captureDiff({ base = 'main', cwd = process.cwd(), env = process.env, spawnImpl = execFileSync } = {}) {
   // `base` is model-supplied. execFileSync stops shell injection but not git
   // option parsing: `--output=<path>` would make this read-only tool write a
   // file. No ref name can start with '-', so refuse those before spawning.
@@ -93,22 +94,23 @@ export function captureDiff({ base = 'main', cwd = process.cwd(), spawnImpl = ex
     return { diff: '', error: `invalid base ref ${JSON.stringify(base)}: must not start with "-"` };
   }
   try {
-    return { diff: maskRemovedSecrets(String(spawnImpl('git', ['diff', `${base}...HEAD`, '--no-color', '--no-ext-diff'], { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }) || '')), error: null };
+    return {
+      diff: maskRemovedSecrets(String(spawnImpl('git', ['diff', `${base}...HEAD`, '--no-color', '--no-ext-diff'], {
+        cwd,
+        encoding: 'utf8',
+        env: gateSpawnEnv(env),
+        timeout: 30_000,
+        killSignal: 'SIGKILL',
+        maxBuffer: 32 * 1024 * 1024,
+      }) || '')),
+      error: null,
+    };
   } catch (err) {
     return { diff: '', error: String(err?.message ?? err) };
   }
 }
 
-/**
- * Build the `adlc_prosecute` OpenCode v2 tool (`Tool.Info`). `session` is the
- * plugin context's `ctx.session` — required for the child-session fan-out;
- * without a usable session API the tool returns a structured "use the
- * /adlc-prosecute prose protocol" message rather than silently doing nothing.
- * `agent` is `ctx.agent`, used to run each lens on its own configured model.
- * `pkgRoot` locates the agent prompts. v2 tool contexts carry no directory, so
- * the diff is taken in `root`.
- */
-export function buildProsecuteTool({ root = process.cwd(), pkgRoot, session, agent, diffImpl, sessionLookupTimeoutMs = SESSION_LOOKUP_TIMEOUT_MS } = {}) {
+export function buildProsecuteTool({ root = process.cwd(), env = process.env, pkgRoot, session, agent, diffImpl, sessionLookupTimeoutMs = SESSION_LOOKUP_TIMEOUT_MS } = {}) {
   return {
     name: 'adlc_prosecute',
     description:

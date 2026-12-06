@@ -22,6 +22,8 @@ import {
   classifyRiskTier,
   decideAdversarialReviewNotice,
 } from '../../../../packages/core/lib/risk-tier.mjs';
+import { resolveTrustedBinary, scrubHookSecrets } from '../../../../packages/core/lib/trusted-binary.mjs';
+import { isDirectEntry as checkDirectEntry, resolveTrustedAdlcCommand } from '../../../../packages/hook-engine/lib/entry.mjs';
 
 async function stdinJson() {
   const chunks = [];
@@ -85,7 +87,7 @@ function flailOutput(payload, dataRoot) {
   mkdirSync(dataRoot, { recursive: true });
   writeFileSync(statePath, `${JSON.stringify({ signature, count }, null, 2)}\n`);
   if (count < 3) return null;
-  return { systemMessage: `ADLC flail advisory: the same tool failure has repeated ${count} times. Stop, isolate the cause, and run adlc flail-detector on the relevant log before retrying.` };
+  return { additionalContext: `ADLC flail advisory: the same tool failure has repeated ${count} times. Stop, isolate the cause, and run adlc flail-detector on the relevant log before retrying.` };
 }
 
 /**
@@ -105,9 +107,20 @@ const GIT_SCAN_DEADLINE_MS = 5000;
 // an exhausted budget must still hand the next call a real, tiny bound.
 const MIN_SPAWN_TIMEOUT_MS = 1;
 
-function verifyOutput(root, payload = {}) {
+function verifyOutput(root, payload = {}, env = process.env) {
   if (!existsSync(join(root, '.adlc'))) return null;
-  const command = process.env.ADLC_CLI_COMMAND ?? 'adlc';
+  const command = resolveTrustedAdlcCommand({
+    env,
+    explicitCommand: env.ADLC_CLI_COMMAND,
+    resolveTrustedBinaryImpl: resolveTrustedBinary,
+  });
+  if (!command) {
+    return {
+      additionalContext:
+        'ADLC evidence advisory: gate-manifest verification did not pass (trusted adlc binary not found on PATH). This warning does not override deterministic phase gates.',
+    };
+  }
+  const childEnv = scrubHookSecrets(env);
   const tp = payload?.transcript_path ?? payload?.transcriptPath;
   if (
     typeof tp === 'string' &&
@@ -115,7 +128,7 @@ function verifyOutput(root, payload = {}) {
     (existsSync(join(root, '.adlc', 'manifest.jsonl')) || existsSync(join(root, '.adlc', 'manifest.d')))
   ) {
     try {
-      const ticketId = resolveActiveTicketIdAdvisory(root, process.env);
+      const ticketId = resolveActiveTicketIdAdvisory(root, env);
       const sessionId = payload?.session_id ?? payload?.sessionId;
       spawnSync(
         command,
@@ -130,6 +143,7 @@ function verifyOutput(root, payload = {}) {
         {
           cwd: root,
           encoding: 'utf8',
+          env: childEnv,
           shell: false,
           timeout: SPAWN_TIMEOUT_MS,
           killSignal: 'SIGKILL',
@@ -145,13 +159,14 @@ function verifyOutput(root, payload = {}) {
   const result = spawnSync(command, ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], {
     cwd: root,
     encoding: 'utf8',
+    env: childEnv,
     shell: false,
     timeout: SPAWN_TIMEOUT_MS,
     killSignal: 'SIGKILL',
   });
   if (result.status === 0) return null;
   const detail = result.error?.message ?? result.stderr?.trim() ?? `exit ${result.status ?? 1}`;
-  return { systemMessage: `ADLC evidence advisory: gate-manifest verification did not pass (${detail}). This warning does not override deterministic phase gates.` };
+  return { additionalContext: `ADLC evidence advisory: gate-manifest verification did not pass (${detail}). This warning does not override deterministic phase gates.` };
 }
 
 // The rail/scope glob matcher and risk-tier classifier are GENERATED verbatim
@@ -176,11 +191,12 @@ export {
 
 /** Generic spawn-and-normalize, for ANY binary (git, adlc, ...) — mirrors
  * plugins/adlc-cursor/hooks/adlc-stop.mjs's run(). Exported for tests. */
-export function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS) {
+export function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS, spawnEnv = undefined) {
   try {
     const r = spawnImpl(bin, args, {
       cwd,
       encoding: 'utf8',
+      ...(spawnEnv ? { env: spawnEnv } : {}),
       timeout: Math.max(MIN_SPAWN_TIMEOUT_MS, timeoutMs),
       killSignal: 'SIGKILL',
     });
@@ -190,13 +206,14 @@ export function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS) {
   }
 }
 
-export function gitChangedPaths(root, { spawnImpl = spawnSync, base } = {}) {
+export function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = undefined } = {}) {
   const paths = new Set();
   // Each call gets whatever is left of one scan budget, so a wedged git costs
   // the budget once rather than once per call; once it is spent the remaining
   // calls fail at once and the paths gathered so far are returned.
   const startMs = Date.now();
-  const git = (args) => run(spawnImpl, 'git', args, root, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs));
+  const childEnv = env ? scrubHookSecrets(env) : undefined;
+  const git = (args) => run(spawnImpl, 'git', args, root, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs), childEnv);
 
   const status = git(['status', '--porcelain', '--no-renames', '-z']);
   if (!status.error && status.status === 0 && status.stdout) {
@@ -244,10 +261,10 @@ export function resolveActiveTicketIdAdvisory(root, env = process.env) {
  * The Stop-time review notice. Advisory only — never throws, never blocks.
  * Returns { skipped, warning } where warning is a string or null.
  */
-export function stopReview(root, { spawnImpl = spawnSync, env = process.env, base } = {}) {
+export function stopReview(root, { spawnImpl = spawnSync, env = process.env, base, resolveTrustedBinaryImpl = resolveTrustedBinary } = {}) {
   if (!existsSync(join(root, '.adlc'))) return { skipped: true, warning: null };
 
-  const changed = gitChangedPaths(root, { spawnImpl, base });
+  const changed = gitChangedPaths(root, { spawnImpl, base, env });
   if (changed.length === 0) return { skipped: false, warning: null };
 
   const { gated } = classifyRiskTier(changed);
@@ -256,15 +273,25 @@ export function stopReview(root, { spawnImpl = spawnSync, env = process.env, bas
   const ticketId = resolveActiveTicketIdAdvisory(root, env);
 
   let manifestEntries = [];
-  const manifestPath = join(root, '.adlc', 'manifest.jsonl');
-  if (existsSync(manifestPath)) {
-    const command = env.ADLC_CLI_COMMAND ?? 'adlc';
-    const show = run(spawnImpl, command, ['gate-manifest', 'show', '--json'], root);
-    if (!show.error && show.status === 0 && show.stdout) {
-      try {
-        const parsed = JSON.parse(show.stdout);
-        if (Array.isArray(parsed.entries)) manifestEntries = parsed.entries;
-      } catch { /* unparseable → no provable entries */ }
+  const hasManifest =
+    existsSync(join(root, '.adlc', 'manifest.jsonl')) ||
+    existsSync(join(root, '.adlc', 'manifest.d'));
+  if (hasManifest) {
+    const command = resolveTrustedAdlcCommand({
+      env,
+      explicitCommand: env.ADLC_CLI_COMMAND,
+      spawnImpl,
+      defaultSpawnImpl: spawnSync,
+      resolveTrustedBinaryImpl,
+    });
+    if (command) {
+      const show = run(spawnImpl, command, ['gate-manifest', 'show', '--json'], root, SPAWN_TIMEOUT_MS, scrubHookSecrets(env));
+      if (!show.error && show.status === 0 && show.stdout) {
+        try {
+          const parsed = JSON.parse(show.stdout);
+          if (Array.isArray(parsed.entries)) manifestEntries = parsed.entries;
+        } catch { /* unparseable → no provable entries */ }
+      }
     }
   }
 
@@ -285,7 +312,7 @@ export function stopReview(root, { spawnImpl = spawnSync, env = process.env, bas
 
 function reviewOutput(root) {
   const { warning } = stopReview(root, { env: process.env });
-  return warning ? { systemMessage: warning } : null;
+  return warning ? { additionalContext: warning } : null;
 }
 
 /**
@@ -363,17 +390,12 @@ async function main() {
 // silently never ran and every lifecycle hook it backs exited 0 with no
 // output, indistinguishable from "nothing to report".
 function isDirectEntry() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
-  } catch {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  }
+  return checkDirectEntry(import.meta.url, process.argv[1]);
 }
 const isMain = isDirectEntry();
 if (isMain) {
   main().catch((error) => {
-    process.stdout.write(`${JSON.stringify({ systemMessage: `ADLC advisory hook could not complete: ${error.message}` })}\n`);
+    process.stdout.write(`${JSON.stringify({ additionalContext: `ADLC advisory hook could not complete: ${error.message}` })}\n`);
     process.exitCode = 0;
   });
 }

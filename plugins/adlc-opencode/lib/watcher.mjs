@@ -36,7 +36,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { loadTickets, inScope } from '@adlc/core';
-import { resolveRailsInForce, resolveActiveTicketId, railHit, TRUST_ROOT_RAILS } from '../rails-checker.mjs';
+import { resolveRailsInForce, resolveActiveTicketId, railHit, resolveRailPath, TRUST_ROOT_RAILS } from '../rails-checker.mjs';
 
 // Markers are written as concatenated fragments so this file — which is itself
 // scanned by the repo's rails-guard suppression gate — does not trip the gate on
@@ -157,7 +157,12 @@ export function handleFileEdited({ file, root, env = process.env, exec = spawnSy
     // trust-root file itself.
     const trustHit = railHit(rel, TRUST_ROOT_RAILS, root, { ancestors: false });
     if (trustHit) {
-      restorePath('rails', trustHit, `ADLC rails-backstop: frozen trust root "${trustHit}" was written under a conflicting active-ticket signal — restoring from HEAD`);
+      const resolvedRel = resolveRailPath(abs, root);
+      const concreteTarget =
+        resolvedRel && resolvedRel !== '..' && !resolvedRel.startsWith('../') && !isAbsolute(resolvedRel)
+          ? resolvedRel
+          : rel;
+      restorePath('rails', concreteTarget, `ADLC rails-backstop: frozen trust root "${trustHit}" (${concreteTarget}) was written under a conflicting active-ticket signal — restoring from HEAD`);
     }
     return { actions };
   }
@@ -172,9 +177,12 @@ export function handleFileEdited({ file, root, env = process.env, exec = spawnSy
   }
 
   // Active ticket object for 2.4 checks.
-  const active = resolveActiveTicketId(root, env);
-  const { tickets } = loadTickets(join(root, '.adlc', 'tickets.json'));
-  const ticket = tickets.find((t) => t.id === active.id);
+  let ticket = force.ticket ?? null;
+  if (!ticket) {
+    const active = resolveActiveTicketId(root, env);
+    const { tickets } = loadTickets(join(root, '.adlc', 'tickets.json'));
+    ticket = tickets.find((t) => t.id === active.id) ?? null;
+  }
   if (!ticket) return { actions };
 
   // ---- 2.4 suppression markers (ADVISORY ONLY — never auto-reverts) ----

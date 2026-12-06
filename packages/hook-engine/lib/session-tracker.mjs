@@ -13,7 +13,7 @@ export { resolveUserHome };
 export const DEFAULT_DEPTH_THRESHOLD = 50;
 export const MAX_TRACKED_SESSIONS = 100;
 export const LOCK_TTL_MS = 5000;
-export const TRUST_ROOT_PATHS = ['.adlc/tickets.json', '.adlc/tickets/**', '.adlc/current-ticket.json', '.adlc/sessions.json', '.adlc/sessions.lock/**', '.adlc/session-ledger.jsonl', '.adlc/.session-secret', '.booster/**'];
+export const TRUST_ROOT_PATHS = ['.adlc/tickets.json', '.adlc/tickets/**', '.adlc/current-ticket.json', '.adlc/manifest.jsonl', '.adlc/manifest.d/**', '.adlc/admin.pub', '.adlc/config.json', '.gitattributes', '.adlc/sessions.json', '.adlc/sessions.lock/**', '.adlc/session-ledger.jsonl', '.adlc/.session-secret', '.booster/**'];
 export const MANIFEST_PATH = '.adlc/manifest.jsonl';
 export const HIGH_RISK_CATEGORIES = new Set(['contract', 'architecture']);
 export const MAX_TRANSCRIPT_HASH_BYTES = 16 * 1024 * 1024;

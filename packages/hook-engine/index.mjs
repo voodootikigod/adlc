@@ -1,4 +1,9 @@
 // @adlc/hook-engine — unified hook runtime core for all 7 ADLC harnesses.
+export * from './lib/entry.mjs';
+export * from './lib/verdict.mjs';
+export * from './lib/rail-policy.mjs';
+export * from './lib/shell-policy.mjs';
+export * from './lib/command-flags.mjs';
 export * from './lib/pretool.mjs';
 export * from './lib/posttool.mjs';
 export * from './lib/stop.mjs';

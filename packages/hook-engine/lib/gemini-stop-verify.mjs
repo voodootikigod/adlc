@@ -15,6 +15,7 @@ import {
   isTrustRootSecretAccess, hasShellTrustRootSecretAccess, hasShellSymlinkOrSecretEscape,
   isReadonlyCommand, isVerificationCommand, resolveUserHome,
 } from './command-verify.mjs';
+import { GITATTRIBUTES_PATH_RE, GITATTRIBUTES_SHELL_RE } from './command-flags.mjs';
 import {
   createPersistentTracker, resolveSessionId, computePrefixHash, hasDiscoverableTests,
   getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey, verifyPreExistingTestFiles,
@@ -239,7 +240,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
         if (isMut && !callTargetsOuterOnly) mutatingCallSeq++;
 
         if (isMut) {
-          if (fps.some((p) => /(^|[/\\])\.(adlc|booster)([/\\]|$)/i.test(p)) || (overrideEscaped && fps.some((p) => overrideEscaped.test(p)))) {
+          if (fps.some((p) => GITATTRIBUTES_PATH_RE.test(p)) || (overrideEscaped && fps.some((p) => overrideEscaped.test(p)))) {
             return cont('Trust-root store or secret was modified during session.');
           }
           if (fps.some((p) => isTrustRootOrSecretPath(p, env))) {
@@ -276,7 +277,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
           const allowImplicit = hasUnambiguousWorkspaceCwd(payload, env, root);
           const ro = isReadonlyCommand(cmd, { root: callTargetsOuterOnly ? outerWs : root, cwd: actualCwd, env });
           if (
-            (!ro && isTrustRootSecretAccess(cmd, overrideEscaped)) ||
+            (!ro && (isTrustRootSecretAccess(cmd, overrideEscaped) || GITATTRIBUTES_SHELL_RE.test(cmd))) ||
             hasShellTrustRootSecretAccess(cmd, { root, cwd: actualCwd, env }) ||
             hasShellSymlinkOrSecretEscape(cmd, { root, cwd: actualCwd, env }) ||
             (!ro && /(^|[\s=;,"'/$.()[\]])transcript.*\.jsonl/i.test(normCmd))

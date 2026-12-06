@@ -25,6 +25,7 @@
 // only while a ticket is active (pi's enforcement switch), matching opencode's
 // "rails in force" guard.
 
+import { TICKET_TRUST_ROOT_RAILS } from '@adlc/core';
 import { railHit } from './rails-checker.mjs';
 
 // Gates that may run through adlc_gate while rails are FROZEN: read-only by
@@ -117,7 +118,7 @@ export function checkGateArgv({ gate, args = [], ticket, root }) {
 
   const hasFlag = (flag) => nested.some((t) => { const s = t.trim(); return s === flag || s.startsWith(`${flag}=`); });
   const vetLedger = (path) => {
-    const hit = railHit(path, ticket, root);
+    const hit = railHit(path, ticket, root, { checkAncestorDir: false, trustRoots: TICKET_TRUST_ROOT_RAILS });
     return hit ? deny(`gate write target "${path}" resolves to frozen rail "${hit}"`) : null;
   };
 

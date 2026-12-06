@@ -11,11 +11,17 @@
 //      (@adlc/core decideAdversarialReviewNotice), emit a notice.
 // Mirrors plugins/adlc-opencode/lib/session-hooks.mjs's session.idle audits.
 
-import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { classifyRiskTier, decideAdversarialReviewNotice, ticketStoreExists } from '@adlc/core';
+import {
+  classifyRiskTier,
+  decideAdversarialReviewNotice,
+  resolveTrustedBinary,
+  scrubHookSecrets,
+  ticketStoreExists,
+} from '@adlc/core';
+import { isDirectEntry, resolveTrustedAdlcCommand } from '@adlc/hook-engine';
 import { resolveActiveTicketId } from '../rails-checker.mjs';
 import { resolveOwning } from './adlc-rails-guard.mjs';
 
@@ -38,11 +44,12 @@ const MIN_SPAWN_TIMEOUT_MS = 1;
 
 // Exported for test/stop-preflight.test.mjs (T18 P5 hollow-test amendment):
 // the status/stdout/stderr mapping below is otherwise unobservable.
-export function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS) {
+export function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS, spawnEnv = undefined) {
   try {
     const r = spawnImpl(bin, args, {
       cwd,
       encoding: 'utf8',
+      ...(spawnEnv ? { env: spawnEnv } : {}),
       timeout: Math.max(MIN_SPAWN_TIMEOUT_MS, timeoutMs),
       killSignal: 'SIGKILL',
     });
@@ -61,13 +68,14 @@ export function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS) {
 // Exported for test/stop-preflight.test.mjs (T18 F1): the porcelain slice(3)
 // parse and merge-base fallback are otherwise only reachable through stopAudit's
 // risk-tier branch. Directly testable seam — this hook is T18 scope, not a rail.
-export function gitChangedPaths(root, { spawnImpl = spawnSync, base } = {}) {
+export function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = undefined } = {}) {
   const paths = new Set();
   // Each call gets whatever is left of one scan budget, so a wedged git costs
   // the budget once rather than once per call; once it is spent the remaining
   // calls fail at once and the paths gathered so far are returned.
   const startMs = Date.now();
-  const git = (args) => run(spawnImpl, 'git', args, root, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs));
+  const childEnv = env ? scrubHookSecrets(env) : undefined;
+  const git = (args) => run(spawnImpl, 'git', args, root, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs), childEnv);
 
   const status = git(['status', '--porcelain', '--no-renames', '-z']);
   if (!status.error && status.status === 0 && status.stdout) {
@@ -101,17 +109,31 @@ export function gitChangedPaths(root, { spawnImpl = spawnSync, base } = {}) {
 /**
  * The stop-time audit. Advisory only. Returns { skipped, warnings: string[] }.
  */
-export function stopAudit(root, { spawnImpl = spawnSync, env = process.env, base, payload = null } = {}) {
+export function stopAudit(root, {
+  spawnImpl = spawnSync,
+  env = process.env,
+  base,
+  payload = null,
+  resolveTrustedBinaryImpl = resolveTrustedBinary,
+} = {}) {
   if (!ticketStoreExists(root, env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null)) {
     return { skipped: true, warnings: [] }; // not ADLC-initialized → no-op
   }
   const warnings = [];
+  const childEnv = scrubHookSecrets(env);
+  const adlcBin = resolveTrustedAdlcCommand({
+    env,
+    explicitCommand: env.ADLC_CLI_COMMAND,
+    spawnImpl,
+    defaultSpawnImpl: spawnSync,
+    resolveTrustedBinaryImpl,
+  });
 
   // 1. Gate-evidence chain integrity. --allow-legacy-unsigned tolerates a repo's
   // honest pre-signing history without weakening detection of real tampering —
   // see packages/gate-manifest/lib/verify.mjs.
   const hasManifest = existsSync(join(root, '.adlc', 'manifest.jsonl')) || existsSync(join(root, '.adlc', 'manifest.d'));
-  if (hasManifest) {
+  if (hasManifest && adlcBin) {
     const tp = payload?.transcript_path ?? payload?.transcriptPath;
     if (typeof tp === 'string' && tp.trim() !== '') {
       try {
@@ -120,7 +142,7 @@ export function stopAudit(root, { spawnImpl = spawnSync, env = process.env, base
         const sessionId = payload?.session_id ?? payload?.sessionId;
         run(
           spawnImpl,
-          'adlc',
+          adlcBin,
           [
             'gate-manifest',
             'record-session-usage',
@@ -129,11 +151,13 @@ export function stopAudit(root, { spawnImpl = spawnSync, env = process.env, base
             ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
             ...(ticketId ? ['--ticket', ticketId] : []),
           ],
-          root
+          root,
+          SPAWN_TIMEOUT_MS,
+          childEnv,
         );
       } catch { /* advisory telemetry must never block stopAudit */ }
     }
-    const verify = run(spawnImpl, 'adlc', ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], root);
+    const verify = run(spawnImpl, adlcBin, ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], root, SPAWN_TIMEOUT_MS, childEnv);
     if (!verify.error && verify.status !== 0) {
       warnings.push(`gate-manifest verify reported a problem: ${(verify.stderr || verify.stdout || '').trim().slice(0, 300)}`);
     }
@@ -141,15 +165,15 @@ export function stopAudit(root, { spawnImpl = spawnSync, env = process.env, base
   }
 
   // 2. Risk-gated adversarial-review check (issue #59).
-  const changed = gitChangedPaths(root, { spawnImpl, base });
+  const changed = gitChangedPaths(root, { spawnImpl, base, env });
   const { gated } = classifyRiskTier(changed);
   if (gated) {
     const active = resolveActiveTicketId(root, env);
     const ticketId = active.conflict ? null : active.id; // advisory: degrade, never fail closed
 
     let manifestEntries = [];
-    if (hasManifest) {
-      const show = run(spawnImpl, 'adlc', ['gate-manifest', 'show', '--json'], root);
+    if (hasManifest && adlcBin) {
+      const show = run(spawnImpl, adlcBin, ['gate-manifest', 'show', '--json'], root, SPAWN_TIMEOUT_MS, childEnv);
       if (!show.error && show.status === 0 && show.stdout) {
         try {
           const parsed = JSON.parse(show.stdout);
@@ -194,6 +218,6 @@ async function main() {
   process.stdout.write('{}');
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isDirectEntry(import.meta.url, process.argv[1])) {
   main();
 }

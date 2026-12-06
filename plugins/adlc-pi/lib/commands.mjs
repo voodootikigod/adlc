@@ -19,6 +19,7 @@ import { loadTickets, sha256 } from '@adlc/core';
 import { ensureGitignore, ensureFormatterIgnores, ensureTicketStore } from '@adlc/core';
 import { record } from '@adlc/gate-manifest/lib/record.mjs';
 import { readOwnManifestChain } from '@adlc/gate-manifest/lib/own-chain.mjs';
+import { filterVerifiedPassingEntries } from '@adlc/hook-engine';
 import { ticketHash, writeActiveTicket } from '@adlc/tickets';
 import { recordGateEvent } from './evidence.mjs';
 import { verdictFailureReason } from './gate-tool.mjs';
@@ -73,13 +74,16 @@ function ticketInterrogationEvidence(root, ticketId) {
   } catch {
     return { sources: [], entryCount: 0 };
   }
+  const normalized = entries
+    .filter((e) => e && typeof e === 'object')
+    .map((e) => ({ ...e, gate: e.type ?? e.gate }));
   const found = new Set();
   let entryCount = 0;
-  for (const entry of entries) {
-    const gate = entry?.type ?? entry?.gate;
-    if (entry?.ticket === ticketId && INTERROGATION_SOURCE_GATES.includes(gate)) {
+  for (const gate of INTERROGATION_SOURCE_GATES) {
+    const { passingEntries } = filterVerifiedPassingEntries(normalized, { gate, ticketId });
+    if (passingEntries.length > 0) {
       found.add(gate);
-      entryCount += 1;
+      entryCount += passingEntries.length;
     }
   }
   return { sources: [...found], entryCount };

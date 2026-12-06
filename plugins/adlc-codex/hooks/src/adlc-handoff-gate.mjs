@@ -28,6 +28,11 @@
 import { existsSync, readFileSync, realpathSync, opendirSync, lstatSync, openSync, fstatSync, closeSync, constants } from 'node:fs';
 import { isAbsolute, relative, resolve, join, basename, extname, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import {
+  HOOK_SECRET_ENV_VARS as CORE_HOOK_SECRET_ENV_VARS,
+  scrubHookSecretsInPlace,
+} from '../../../../packages/core/lib/trusted-binary.mjs';
+import { isDirectEntry as checkDirectEntry } from '../../../../packages/hook-engine/lib/entry.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -945,8 +950,8 @@ export function repoManifestChainIsSigned(repoRoot) {
  * `resolveTrustedBinary` — never a bare `'adlc'` string (see that function's
  * comment) — so this never runs against a null path.
  */
-export function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adlcBinPath }) {
-  if (repoManifestChainIsSigned(process.cwd())) {
+export function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adlcBinPath, cwd = process.cwd() }) {
+  if (repoManifestChainIsSigned(cwd)) {
     console.error(
       'adlc-handoff-gate: recovery audit record skipped — the manifest chain already contains a signed entry and this hook has no signing key to offer; appending unsigned would corrupt the chain'
     );
@@ -957,26 +962,10 @@ export function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adl
     return;
   }
   try {
-    // Build the child's environment from RECOVERY_AUDIT_ENV_ALLOWLIST only —
-    // never from trustedEnv wholesale minus a denylist — because
-    // resolveTrustedBinary's PATH search cannot fully verify the resolved
-    // executable's provenance (ownership, symlink target, content); see this
-    // function's own doc comment and RECOVERY_AUDIT_ENV_ALLOWLIST's comment.
     const env = {};
     for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
       if (trustedEnv[name] !== undefined) env[name] = trustedEnv[name];
     }
-    // Invoke via THIS process's own already-running interpreter
-    // (process.execPath), never by executing adlcBinPath directly. `adlc` is
-    // itself a `#!/usr/bin/env node` script — spawnSync(adlcBinPath, ...)
-    // would let the OS's shebang handling hand off to `/usr/bin/env`, which
-    // does its OWN, SEPARATE PATH lookup for `node` using this child's PATH
-    // (Round-5 review). That second lookup is not filtered by
-    // resolveTrustedBinary's node_modules exclusion — a repository dependency
-    // that plants `node_modules/.bin/node` ahead of the real Node install on
-    // PATH would have it picked up here, defeating that exclusion entirely.
-    // Passing adlcBinPath as an argument to the CURRENT interpreter bypasses
-    // the shebang/env indirection altogether: no second PATH lookup happens.
     const args = [
       'gate-manifest',
       'record',
@@ -984,7 +973,7 @@ export function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adl
       '--data',
       JSON.stringify({ subcommand, sessionId, host: 'codex' }),
     ];
-    const r = spawnSync(process.execPath, [adlcBinPath, ...args], { encoding: 'utf8', env, timeout: 5000 });
+    const r = spawnSync(process.execPath, [adlcBinPath, ...args], { cwd, encoding: 'utf8', env, timeout: 5000, killSignal: 'SIGKILL' });
     if (r.error || (typeof r.status === 'number' && r.status !== 0) || r.signal) {
       console.error(
         `adlc-handoff-gate: recovery audit record failed (${r.error?.message ?? `status=${r.status} signal=${r.signal}`}) — recovery command was still allowed`
@@ -1004,24 +993,8 @@ export function recordRecoveryUnderBand({ subcommand, sessionId, trustedEnv, adl
  * because it must run BEFORE the package is loaded — loading the package is
  * precisely the step it protects.
  */
-const HOOK_SECRET_ENV_VARS = ['ADLC_MANIFEST_KEY', 'ADLC_ADMIN_KEY'];
+const HOOK_SECRET_ENV_VARS = ['ADLC_MANIFEST_KEY', 'ADLC_MANIFEST_PRIVATE_KEY', 'ADLC_ADMIN_KEY', 'ADLC_SIGNING_KEY'];
 
-/**
- * The only environment variables forwarded to the `recordRecoveryUnderBand`
- * child. `resolveTrustedBinary`'s PATH search cannot fully verify the
- * resolved executable's provenance (see that function's comment), so this
- * spawn must assume the resolved binary could be attacker-controlled and
- * bound what it can read from the environment accordingly — a denylist of
- * just the two manifest/admin keys still forwards everything else the
- * operator's shell happens to export (cloud credentials, other tool tokens,
- * an SSH agent socket). An allowlist scoped to what `adlc gate-manifest
- * record` and the `git` probe it shells out to actually need bounds that
- * exposure instead. Because this record is explicitly best-effort and never
- * gates the recovery allow decision, an audit failure caused by a missing
- * environment variable is an acceptable, disclosed degradation — the same
- * class of residual as any other recording failure this path already
- * tolerates.
- */
 export const RECOVERY_AUDIT_ENV_ALLOWLIST = [
   'PATH',
   'HOME',
@@ -1035,25 +1008,8 @@ export const RECOVERY_AUDIT_ENV_ALLOWLIST = [
   'LOGNAME',
 ];
 
-/**
- * Delete credentials from this process's environment.
- *
- * handoff-resolve.mjs resolves the gate implementation from the PROJECT's
- * node_modules, so the module imported below is project-controlled code running
- * in this process — it can read `process.env` directly. Passing
- * `manifestKey: null` into the gate does not help while the value is still in
- * the environment that module inherits.
- *
- * @returns {string[]} names actually removed
- */
 export function scrubSecrets(env = process.env) {
-  const removed = [];
-  for (const name of HOOK_SECRET_ENV_VARS) {
-    if (env[name] === undefined) continue;
-    delete env[name];
-    removed.push(name);
-  }
-  return removed;
+  return scrubHookSecretsInPlace(env, CORE_HOOK_SECRET_ENV_VARS);
 }
 
 async function main() {
@@ -1318,12 +1274,7 @@ export function recoveryDiagnostic(sessionId, { resolveEntry = resolveContextHan
 // than one that errors.
 function isDirectEntry() {
   if (typeof __ADLC_HOOK_ENTRY__ !== 'undefined' && __ADLC_HOOK_ENTRY__ !== 'adlc-codex-handoff-gate') return false;
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
-  } catch {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  }
+  return checkDirectEntry(import.meta.url, process.argv[1]);
 }
 const isMain = isDirectEntry();
 if (isMain) {

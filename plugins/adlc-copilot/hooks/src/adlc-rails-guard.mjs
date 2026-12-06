@@ -36,7 +36,10 @@ import { existsSync, realpathSync, writeSync } from 'node:fs';
 import { isAbsolute, relative, resolve, dirname, basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
-import { resolveRailPath } from '../../../../packages/core/lib/railpath.mjs';
+import { isRailMatch, resolveRailPath } from '../../../../packages/core/lib/railpath.mjs';
+import { isDirectEntry as checkDirectEntry } from '../../../../packages/hook-engine/lib/entry.mjs';
+import { CANONICAL_IN_SESSION_TRUST_ROOT_RAILS, discoverLinkedWorktrees } from '../../../../packages/hook-engine/lib/rail-policy.mjs';
+import { evaluateShellCommandSafety, isDirectoryDeletionCommand } from '../../../../packages/hook-engine/lib/shell-policy.mjs';
 import {
   canonicalizePath,
   findInnermostCheckoutRoot,
@@ -251,16 +254,14 @@ function allShellWorkdirs(value, rootPayload = value, out = []) {
   return out;
 }
 
-function railMatchesPath(rail, path) {
+const DELETE_OR_MOVE_TOOLS = new Set([
+  'delete_file', 'remove_file', 'rename_file', 'move_file', 'unlink',
+]);
+
+function railMatchesPath(rail, path, { checkAncestorDir = false } = {}) {
   if (path === '' || path === '.') return true;
   if (path === '..' || path.startsWith('../')) return true;
-  if (globMatch(rail, path)) return true;
-  if (rail === path || rail.startsWith(`${path}/`)) return true;
-  const railSegs = rail.split('/');
-  for (let i = 1; i < railSegs.length; i += 1) {
-    if (globMatch(railSegs.slice(0, i).join('/'), path)) return true;
-  }
-  return false;
+  return isRailMatch(rail, path, { checkAncestorDir });
 }
 
 function toolName(payload) {
@@ -595,11 +596,36 @@ function loadCheckoutRails(checkoutRoot) {
     return { active: false, reason: 'no-rails', ticketId };
   }
   const rails = [
-    ...declaredRails,
-    snapshot.backend === 'directory' ? '.adlc/tickets/**' : normalizePath(ticketsPath, checkoutRoot, checkoutRoot),
-    '.adlc/current-ticket.json',
+    ...new Set([
+      ...declaredRails,
+      ...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+      snapshot.backend === 'directory' ? '.adlc/tickets/**' : normalizePath(ticketsPath, checkoutRoot, checkoutRoot),
+    ]),
   ];
   return { active: true, ticketId, rails };
+}
+
+function probeLinkedWorktreeState(checkoutRoot) {
+  if (!existsSync(join(checkoutRoot, '.adlc'))) return { active: false };
+  const checkoutEnv = envForCheckout(checkoutRoot);
+  const resolved = resolveActiveTicketIdCanonical({ root: checkoutRoot, env: checkoutEnv });
+  if (!resolved.ok) return { active: true, error: resolved.message };
+  const ticketId = resolved.value?.id ?? null;
+  if (!ticketId) return { active: false };
+  let snapshot;
+  try {
+    snapshot = loadTicketStoreReadOnly({ root: checkoutRoot, env: checkoutEnv });
+  } catch (error) {
+    return { active: true, error: error.message };
+  }
+  const ticket = snapshot.tickets.find((t) => t.id === ticketId);
+  if (!ticket) return { active: true, error: `unknown active ticket: ${ticketId}` };
+  const against = resolveActiveTicketAgainst(snapshot, { root: checkoutRoot, env: checkoutEnv, allowLegacyPointer: true });
+  if (!against.ok) return { active: true, error: against.message };
+  if (explicitEnforcement !== '1' && ticket.completed === true) return { active: false };
+  const declaredRails = ticket.rails ?? [];
+  if (declaredRails.length === 0) return { active: false };
+  return { active: true, ticketId };
 }
 
 const primaryState = loadCheckoutRails(root);
@@ -643,7 +669,27 @@ for (const nr of nestedRoots) {
   if (st.active) nestedStates.set(nr, st);
 }
 
+const linkedActiveWorktrees = [];
+if (shellTool && !primaryState.active && nestedStates.size === 0) {
+  for (const wt of discoverLinkedWorktrees(root)) {
+    const st = probeLinkedWorktreeState(wt);
+    if (st.active) linkedActiveWorktrees.push({ root: wt, state: st });
+  }
+}
+
 if (!primaryState.active && nestedStates.size === 0) {
+  if (shellTool && linkedActiveWorktrees.length > 0) {
+    for (const { commandText, name } of shellInvocations) {
+      if (/(^|\.)write_stdin$/i.test(name)) {
+        if (commandText.trim() === '') continue;
+        fail('interactive shell stdin payload cannot be verified while linked worktree has active P4 rails');
+      }
+      const safety = evaluateShellCommandSafety(commandText);
+      if (safety.verdict !== 'allow-readonly' && safety.verdict !== 'check-paths') {
+        fail(`${safety.reason} (linked worktree has active rails)`);
+      }
+    }
+  }
   if (
     !shellTool &&
     structuredTargets.length === 0 &&
@@ -678,6 +724,7 @@ if (hasShellWorkdirConflict(payload, toolCwd)) {
   fail('shell payload specifies conflicting working directories');
 }
 
+const structuredCheckAncestorDir = DELETE_OR_MOVE_TOOLS.has(String(toolName(payload)).trim().toLowerCase());
 const seenStructured = new Set();
 const resolvedTargets = [];
 for (const entry of structuredTargets) {
@@ -689,61 +736,62 @@ for (const entry of structuredTargets) {
     base: entry.base,
     abs: entry.abs,
     isShellVerb: false,
+    checkAncestorDir: structuredCheckAncestorDir,
   });
 }
 let shellMutating = false;
-let cwdChangingShellMutation = false;
-let expandingShellMutation = false;
 if (shellTool) {
   for (const { commandText, workdir, name } of shellInvocations) {
     if (/(^|\.)write_stdin$/i.test(name)) {
       if (commandText.trim() === '') continue;
       fail('interactive shell stdin payload cannot be verified during active P4');
     }
-    const commandMutating = shellHasMutation(commandText);
-    if (!commandMutating && shellIsPositivelyReadOnly(commandText)) {
-      if (shellHasWriteOption(commandText)) {
-        fail('read-only shell payload uses an output option; use a structured edit tool or literal path-transparent mutation');
+    const safety = evaluateShellCommandSafety(commandText);
+    if (safety.verdict === 'deny-unsafe') {
+      const cls = safety.cls;
+      if (cls?.opaque || cls?.unterminated) {
+        fail('mutating shell payload uses an opaque command; use a structured edit tool or literal path-transparent mutation');
       }
+      if (cls?.changesCwd) {
+        fail('mutating shell payload changes cwd; use a structured edit tool or project-relative shell target paths');
+      }
+      if (cls?.expands) {
+        fail('mutating shell payload uses shell expansion; use a structured edit tool or literal project-relative shell target paths');
+      }
+      fail('read-only shell payload uses an output option; use a structured edit tool or literal path-transparent mutation');
+    }
+    if (safety.verdict === 'allow-readonly') {
       continue;
     }
-
-    if (!commandMutating) {
+    if (safety.verdict === 'deny-unclassified') {
       fail('shell payload is neither a known read-only command nor a path-transparent mutation');
     }
-    if (shellHasOpaqueMutation(commandText)) {
-      fail('mutating shell payload uses an opaque command; use a structured edit tool or literal path-transparent mutation');
-    }
-    shellMutating = true;
-    if (shellChangesCwd(commandText)) cwdChangingShellMutation = true;
-    if (shellHasExpansion(commandText)) expandingShellMutation = true;
-    const commandPaths = new Set();
-    collectShellPaths(commandText, commandPaths);
-    if (commandPaths.size === 0) {
+    if (safety.verdict === 'deny-targetless' || safety.verdict === 'deny-empty') {
       fail('mutating shell payload did not include literal editable paths');
     }
+    shellMutating = true;
     const firstVerb = shellTokens(commandText)[0] ?? '';
     const shellBaseCwd = workdir ? resolve(toolCwd, workdir) : toolCwd;
-    for (const path of commandPaths) {
+    const cmdAncestorDir = isDirectoryDeletionCommand(commandText);
+    for (const path of safety.paths) {
       resolvedTargets.push({
         raw: path,
         base: shellBaseCwd,
         abs: resolve(shellBaseCwd, path),
         isShellVerb: path === firstVerb && !looksPathLike(path),
+        checkAncestorDir: cmdAncestorDir,
       });
     }
   }
 }
 
-if (cwdChangingShellMutation) {
-  fail('mutating shell payload changes cwd; use a structured edit tool or project-relative shell target paths');
-}
-if (expandingShellMutation) {
-  fail('mutating shell payload uses shell expansion; use a structured edit tool or literal project-relative shell target paths');
-}
-
 if (resolvedTargets.length === 0) {
-  if (shellTool && !shellMutating && shellInvocations.length > 0 && shellInvocations.every(({ commandText }) => shellIsPositivelyReadOnly(commandText))) {
+  if (
+    shellTool &&
+    !shellMutating &&
+    shellInvocations.length > 0 &&
+    shellInvocations.every(({ commandText }) => evaluateShellCommandSafety(commandText).verdict === 'allow-readonly')
+  ) {
     notice('shell command has no editable rail targets');
     process.exit(0);
   }
@@ -759,16 +807,26 @@ const delegatedRoots = Array.from(nestedRoots).filter(
 );
 const primaryTargets = resolvedTargets.filter(({ abs }) => !delegatedRoots.some((nr) => isPathInside(abs, nr)));
 if (primaryState.active) {
-  const primaryPaths = primaryTargets.map(({ raw, base }) => normalizePath(raw, base, root));
-  const blocked = primaryPaths.filter((path) => primaryState.rails.some((rail) => railMatchesPath(rail, path)));
+  const blocked = [];
+  for (const target of primaryTargets) {
+    const path = normalizePath(target.raw, target.base, root);
+    if (primaryState.rails.some((rail) => railMatchesPath(rail, path, { checkAncestorDir: target.checkAncestorDir }))) {
+      blocked.push(path);
+    }
+  }
   if (blocked.length > 0) fail(`blocked rail edit for ${primaryState.ticketId}: ${blocked.join(', ')}`);
 }
 for (const [nr, st] of allNestedStates.entries()) {
   const nestedTargets = resolvedTargets.filter(({ abs }) => isPathInside(abs, nr));
   if (nestedTargets.length === 0) continue;
   if (st.active) {
-    const nestedPaths = nestedTargets.map(({ raw, base }) => normalizePath(raw, base, nr));
-    const blocked = nestedPaths.filter((path) => st.rails.some((rail) => railMatchesPath(rail, path)));
+    const blocked = [];
+    for (const target of nestedTargets) {
+      const path = normalizePath(target.raw, target.base, nr);
+      if (st.rails.some((rail) => railMatchesPath(rail, path, { checkAncestorDir: target.checkAncestorDir }))) {
+        blocked.push(path);
+      }
+    }
     if (blocked.length > 0) fail(`blocked rail edit for ${st.ticketId}: ${blocked.join(', ')}`);
   } else if (explicitEnforcement === '1' && nestedTargets.some((t) => !t.isShellVerb)) {
     if (st.reason === 'no-ticket') fail('ADLC_P4_ENFORCEMENT=1 but no active ticket source resolved');
@@ -784,12 +842,7 @@ process.exit(0);
 }
 
 function isDirectEntry() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
-  } catch {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  }
+  return checkDirectEntry(import.meta.url, process.argv[1]);
 }
 const isMain = isDirectEntry();
 if (isMain) {

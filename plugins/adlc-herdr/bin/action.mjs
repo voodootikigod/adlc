@@ -5,10 +5,10 @@
 // notification; nothing is ever spawned from an unresolved context.
 import { execFile } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { runHerdr, runHerdrJson, paneInfoArgs } from '../lib/herdr.mjs';
 import { resolveRepoRoot, resolveOnPath } from '../lib/repo-root.mjs';
-import { readActiveTicket } from '../lib/adlc-state.mjs';
+import { isDirectEntry, readActiveTicket, resolveTrustedBinary, scrubHookSecrets } from '../lib/adlc-state.mjs';
 import { parseContext, resolveTarget, planAction, gateNotification, notifyArgs } from '../lib/actions.mjs';
 
 /**
@@ -32,8 +32,13 @@ function notify(title, body, sound = 'request') {
 }
 
 function runGate(plan) {
+  const rawBin = plan.argv[0];
+  const bin = rawBin === 'adlc' ? resolveTrustedBinary('adlc', process.env.PATH) : rawBin;
+  if (!bin) {
+    return notify('ADLC', `cannot run gate: trusted ${rawBin} binary not found on PATH (${plan.echo})`);
+  }
   return new Promise((resolve) => {
-    execFile(plan.argv[0], plan.argv.slice(1), { cwd: plan.cwd, timeout: 30_000, shell: false }, (_error, stdout) => {
+    execFile(bin, plan.argv.slice(1), { cwd: plan.cwd, env: scrubHookSecrets(process.env), timeout: 30_000, shell: false }, (_error, stdout) => {
       // exit 2 = gate fail: stdout still carries the JSON verdict
       const note = gateNotification(stdout ?? '', plan.echo);
       notify(note.title, note.body, note.sound).then(resolve);
@@ -84,8 +89,7 @@ async function main() {
  * to be truthy in every real invocation this repo's tests run under.
  */
 export function isMainEntry(argv1, moduleUrl) {
-  if (!argv1) return false;
-  return moduleUrl === pathToFileURL(argv1).href;
+  return isDirectEntry(moduleUrl, argv1);
 }
 
 /**

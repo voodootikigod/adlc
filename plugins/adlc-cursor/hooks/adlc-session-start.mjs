@@ -7,7 +7,7 @@
 // ADLC_P4_ENFORCEMENT. additional_context injection is best-effort (ADR 0006);
 // rules/adlc-ticket-context.mdc (alwaysApply) is the durable fallback.
 
-import { fileURLToPath } from 'node:url';
+import { isDirectEntry } from '@adlc/hook-engine';
 import { SESSION_ENV_KEY, resolveSessionIdentity } from '../lib/session-identity.mjs';
 import {
   enforcementActive,
@@ -112,6 +112,6 @@ async function main() {
   process.stdout.write(JSON.stringify(wire));
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isDirectEntry(import.meta.url, process.argv[1])) {
   main();
 }

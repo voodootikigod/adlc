@@ -9,9 +9,9 @@
 // attributed to the agent. No git intent-to-add staging side effects —
 // untracked files are seen via `git status --porcelain`.
 
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { sha256, globMatch, computeFencedLines } from '@adlc/core';
+import { sha256, isRailMatch, computeFencedLines } from '@adlc/core';
 import { findSuppressions, isMarkerAllowed, isDocFile, isMdxFile, stripInlineCode } from '@adlc/rails-guard/lib/suppressions.mjs';
 import { TRUST_ROOT_RAILS, SUPPRESSION_MARKERS, canonicalizePath } from './rails-checker.mjs';
 
@@ -248,14 +248,25 @@ export function listRailFiles(root, ticket, lsFilesOut, statusOut) {
   ]);
   const rails = ticket?.rails ?? [];
   const matched = new Set();
+  const isConcreteFile = (relPath) => {
+    try {
+      const abs = absPath(root, relPath);
+      return existsSync(abs) && statSync(abs).isFile();
+    } catch {
+      return false;
+    }
+  };
   for (const file of candidates) {
     const canonical = canonicalizePath(file, root);
-    if (TRUST_ROOT_RAILS.includes(canonical) || rails.some((r) => globMatch(r, canonical))) {
-      if (existsSync(absPath(root, file))) matched.add(canonical);
+    if (
+      TRUST_ROOT_RAILS.some((tr) => isRailMatch(tr, canonical, { checkAncestorDir: false })) ||
+      rails.some((r) => isRailMatch(r, canonical, { checkAncestorDir: false }))
+    ) {
+      if (isConcreteFile(file)) matched.add(canonical);
     }
   }
   for (const trustRoot of TRUST_ROOT_RAILS) {
-    if (existsSync(absPath(root, trustRoot))) matched.add(trustRoot);
+    if (!/[*?[\]]/.test(trustRoot) && isConcreteFile(trustRoot)) matched.add(trustRoot);
   }
   return [...matched];
 }

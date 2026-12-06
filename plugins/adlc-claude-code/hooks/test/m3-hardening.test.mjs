@@ -1,0 +1,202 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnHook } from './helpers/run-hook.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const HOOKS_DIR = join(HERE, '..');
+const HOOK_SCRIPT = join(HOOKS_DIR, 'adlc-hook.mjs');
+const HOOKS_JSON = join(HOOKS_DIR, 'hooks.json');
+
+function makeTmp(t, prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function runCcHook(mode, payload, { cwd, env = {}, scriptPath = HOOK_SCRIPT } = {}) {
+  return spawnHook([scriptPath, mode], {
+    cwd,
+    input: JSON.stringify(payload),
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
+    timeout: 15_000,
+  });
+}
+
+function initGitRepo(dir) {
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'ADLC Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'ADLC Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const git = (args) => {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env, timeout: 10_000 });
+    assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+  };
+  git(['init', '-b', 'main']);
+  writeFileSync(join(dir, 'README.md'), 'init\n');
+  git(['add', 'README.md']);
+  git(['commit', '-m', 'init']);
+}
+
+test('hooks.json quotes ${CLAUDE_PLUGIN_ROOT} on all entries and wires buildgate on Bash', () => {
+  const raw = readFileSync(HOOKS_JSON, 'utf8');
+  const parsed = JSON.parse(raw);
+  const allCommands = [];
+  for (const groups of Object.values(parsed.hooks)) {
+    for (const group of groups) {
+      for (const h of group.hooks ?? []) {
+        allCommands.push(h.command);
+      }
+    }
+  }
+  assert.ok(allCommands.length > 0);
+  for (const cmd of allCommands) {
+    assert.ok(cmd.includes('"${CLAUDE_PLUGIN_ROOT}"'), `command must quote CLAUDE_PLUGIN_ROOT: ${cmd}`);
+  }
+  const bashGroup = parsed.hooks.PreToolUse.find((g) => g.matcher === 'Bash');
+  assert.ok(bashGroup, 'PreToolUse must have Bash matcher');
+  assert.ok(
+    bashGroup.hooks.some((h) => h.command.endsWith(' buildgate')),
+    'PreToolUse Bash matcher must wire buildgate',
+  );
+});
+
+test('Claude Code rails mode fixes ** over-block, protects canonical trust roots, enforces strict M1B shell ladder, and works through symlinked entrypoint', (t) => {
+  const repo = makeTmp(t, 'adlc-cc-m3-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['**/*.test.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+  // ** rail allows ordinary sibling file, denies matching test file
+  const allowSibling = runCcHook('rails', { tool_name: 'Edit', tool_input: { file_path: join(repo, 'src/app.mjs') } }, { cwd: repo });
+  assert.equal(allowSibling.status, 0, allowSibling.stderr);
+
+  const denyTest = runCcHook('rails', { tool_name: 'Edit', tool_input: { file_path: join(repo, 'src/auth.test.mjs') } }, { cwd: repo });
+  assert.equal(denyTest.status, 2);
+
+  // Canonical trust roots denied
+  for (const tr of [
+    '.adlc/manifest.jsonl',
+    '.adlc/manifest.d/seg.jsonl',
+    '.adlc/admin.pub',
+    '.adlc/config.json',
+    '.gitattributes',
+    '.adlc/active-ticket',
+  ]) {
+    const res = runCcHook('rails', { tool_name: 'Write', tool_input: { file_path: join(repo, tr) } }, { cwd: repo });
+    assert.equal(res.status, 2, `trust root ${tr} must be denied`);
+  }
+
+  // M1B shell vectors denied BEFORE readOnly
+  for (const cmd of [
+    'ls $(./evil.sh)',
+    'cat <(bash evil.sh)',
+    'CI=1!(a) rm src/auth.test.mjs',
+    "rm src/app.mjs; echo 'unclosed",
+  ]) {
+    const res = runCcHook('rails', { tool_name: 'Bash', tool_input: { command: cmd } }, { cwd: repo });
+    assert.equal(res.status, 2, `M1B Bash vector must deny: ${cmd}`);
+  }
+
+  // Symlinked entrypoint executes main() and still enforces deny (not silent exit 0)
+  const linkDir = makeTmp(t, 'adlc-cc-link-');
+  const linkPath = join(linkDir, 'hook-symlink.mjs');
+  symlinkSync(HOOK_SCRIPT, linkPath);
+  const symRes = runCcHook('rails', { tool_name: 'Edit', tool_input: { file_path: join(repo, 'src/auth.test.mjs') } }, { cwd: repo, scriptPath: linkPath });
+  assert.equal(symRes.status, 2, 'symlinked hook entrypoint must execute and deny');
+});
+
+test('Claude Code rails XWT blocks unsafe Bash from inactive primary when linked git worktree has active rails', (t) => {
+  const primary = makeTmp(t, 'adlc-cc-xwt-main-');
+  const wtSibling = makeTmp(t, 'adlc-cc-xwt-wt-');
+  rmSync(wtSibling, { recursive: true, force: true });
+  initGitRepo(primary);
+  const wtAdd = spawnSync('git', ['worktree', 'add', '-b', 'cc-wt', wtSibling], { cwd: primary, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(wtAdd.status, 0, wtAdd.stderr);
+  t.after(() => rmSync(wtSibling, { recursive: true, force: true }));
+
+  mkdirSync(join(wtSibling, '.adlc'), { recursive: true });
+  writeFileSync(join(wtSibling, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'WT1', title: 'wt', rails: ['frozen/rail.mjs'] }],
+  }));
+  writeFileSync(join(wtSibling, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'WT1' }));
+
+  const unsafeBash = runCcHook('rails', { tool_name: 'Bash', tool_input: { command: 'ls $(./evil.sh)' } }, { cwd: primary });
+  assert.equal(unsafeBash.status, 2, 'unsafe Bash from inactive primary must deny when linked worktree has rails');
+
+  const safeBash = runCcHook('rails', { tool_name: 'Bash', tool_input: { command: 'git status' } }, { cwd: primary });
+  assert.equal(safeBash.status, 0);
+});
+
+test('Claude Code buildgate gates mutating Bash while allowing read-only Bash under degraded high-risk session', (t) => {
+  const repo = makeTmp(t, 'adlc-cc-bg-bash-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-HI', title: 'high risk', category: 'architecture', rails: ['test/**'], scope: ['src/**'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-HI' }));
+
+  // Build a degraded transcript exceeding tool-call depth threshold (>= 25 tool_use entries)
+  const transcriptPath = join(repo, 'transcript.jsonl');
+  const lines = [];
+  for (let i = 0; i < 40; i += 1) {
+    lines.push(JSON.stringify({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: `tu-${i}`, name: 'Read', input: { file_path: 'a.mjs' } }] },
+    }));
+  }
+  writeFileSync(transcriptPath, `${lines.join('\n')}\n`);
+
+  const mutBash = runCcHook(
+    'buildgate',
+    { tool_name: 'Bash', tool_input: { command: 'echo x > src/app.mjs' }, transcript_path: transcriptPath },
+    { cwd: repo },
+  );
+  assert.equal(mutBash.status, 2, 'mutating Bash must be blocked by buildgate in degraded high-risk session');
+
+  const roBash = runCcHook(
+    'buildgate',
+    { tool_name: 'Bash', tool_input: { command: 'git status' }, transcript_path: transcriptPath },
+    { cwd: repo },
+  );
+  assert.equal(roBash.status, 0, 'read-only Bash must be allowed by buildgate');
+});
+
+test('Claude Code review mode checks segmented .adlc/manifest.d/ when root manifest.jsonl is absent', (t) => {
+  const repo = makeTmp(t, 'adlc-cc-review-seg-');
+  initGitRepo(repo);
+  mkdirSync(join(repo, '.adlc', 'manifest.d'), { recursive: true });
+  mkdirSync(join(repo, 'src', 'auth'), { recursive: true });
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  writeFileSync(join(repo, '.adlc', 'manifest.d', 'seg-01.jsonl'), `${JSON.stringify({ gate: 'adversarial-review', ticket: 'T1' })}\n`);
+  writeFileSync(join(repo, 'src', 'auth', 'login.mjs'), 'export const ok = true;\n');
+
+  // Fake trusted adlc on PATH owned by current user
+  const binDir = makeTmp(t, 'adlc-cc-bin-');
+  const fakeAdlc = join(binDir, 'adlc');
+  writeFileSync(
+    fakeAdlc,
+    `#!/bin/sh\necho '${JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T1', files: { 'src/auth/login.mjs': 'abc' } }] })}'\n`,
+    { mode: 0o755 },
+  );
+  const res = runCcHook('review', {}, { cwd: repo, env: { PATH: `${binDir}:${process.env.PATH}` } });
+  assert.equal(res.status, 0);
+  assert.equal(res.stdout.trim(), '', 'segmented manifest.d adversarial-review record must silence review warning');
+});
