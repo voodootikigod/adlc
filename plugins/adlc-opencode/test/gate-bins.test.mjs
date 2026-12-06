@@ -49,6 +49,10 @@ test('gateSpawnEnv scrubs all 4 ADLC secret env vars non-destructively and keeps
   assert.equal(original.ADLC_MANIFEST_PRIVATE_KEY, 'secret-2');
   assert.equal(original.ADLC_ADMIN_KEY, 'secret-3');
   assert.equal(original.ADLC_SIGNING_KEY, 'secret-4');
+
+  // Hostile PATH entries ('.', relative, node_modules/.bin) are stripped
+  const sanitized = gateSpawnEnv({ PATH: ['.', 'node_modules/.bin', '/repo/node_modules/.bin', '/usr/bin', '/bin'].join(delimiter) });
+  assert.equal(sanitized.PATH, ['/usr/bin', '/bin'].join(delimiter));
 });
 
 test('resolveGateBin rejects untrusted PATH candidates, resolves trusted binary, honors overrides, and preserves mock-spawn seam', (t) => {

@@ -1,32 +1,68 @@
 // command-flags.mjs — strict safe-binary and git read-only flag auditing for
 // command-verify.mjs (keeping command-verify.mjs < 350L and gemini-guard < 400L).
 
-import { shellTokens } from '@adlc/core';
-
-export const GITATTRIBUTES_PATH_RE = /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i;
-export const GITATTRIBUTES_SHELL_RE = /(^|[\s=;,"'/\\$.()[\]])\.gitattributes(?=$|[\s=;,"'/\\$.()[\]])/i;
+export {
+  GITATTRIBUTES_PATH_RE,
+  GITATTRIBUTES_SHELL_RE,
+  hasGitattributesShellAccess,
+} from './gitattributes-glob.mjs';
 
 const FILE_READER_BINS = new Set(['cat', 'head', 'tail', 'ls', 'grep', 'rg']);
 const READONLY_GIT_BRANCH_FLAG_RE = /^(?:-[arvli]+|--(?:all|remotes|verbose|list|show-current|merged|no-merged|contains|no-contains|points-at|ignore-case|omit-empty|color|no-color|abbrev|no-abbrev|column|no-column)|--(?:merged|no-merged|contains|no-contains|points-at|sort|format|color|abbrev|column)=.*)$/;
+const READONLY_DATE_LONG_FLAG_RE = /^--(?:utc|universal|iso-8601|rfc-email|rfc-822|rfc-2822|rfc-3339|resolution|debug|date|help|version)(?:=|$)/;
+const READONLY_DATE_VALUE_LONG_FLAGS = new Set(['--date', '--rfc-3339']);
 
 /**
- * Quote-, backslash-, and glob-deobfuscated `.gitattributes` detection for
- * shell commands (catches `.git""attributes`, `.git''attributes`, `.git\attributes`).
- *
- * @param {string} cmd
- * @returns {boolean}
+ * Returns true when `token` is `--<prefix>` (with or without `=value`) where
+ * `<prefix>` is a prefix of `flagName` (without leading `--`) of length >= `minLen`.
+ * Catches GNU `getopt_long` unambiguous prefix abbreviations without colliding
+ * with longer safe flags (e.g. `isLongFlagPrefix('--pretty', 'pre', 2)` is false).
  */
-export function hasGitattributesShellAccess(cmd) {
-  if (typeof cmd !== 'string' || !cmd) return false;
-  if (GITATTRIBUTES_SHELL_RE.test(cmd)) return true;
-  const norm = cmd.replace(/\\/g, '/');
-  if (GITATTRIBUTES_SHELL_RE.test(norm)) return true;
-  const unescaped = cmd.replace(/\\(.)/g, '$1').replace(/["'`]/g, '');
-  if (GITATTRIBUTES_SHELL_RE.test(unescaped)) return true;
-  const deobf = norm.replace(/[[\]{}()\\*?`"'$]/g, '');
-  if (GITATTRIBUTES_SHELL_RE.test(deobf)) return true;
-  for (const tok of shellTokens(cmd)) {
-    if (typeof tok === 'string' && /(^|[/\\])\.gitattributes$/i.test(tok)) return true;
+function isLongFlagPrefix(token, flagName, minLen = 1) {
+  if (typeof token !== 'string' || !token.startsWith('--')) return false;
+  const eq = token.indexOf('=');
+  const name = eq >= 0 ? token.slice(2, eq) : token.slice(2);
+  return name.length >= minLen && name.length <= flagName.length && flagName.startsWith(name);
+}
+
+/**
+ * Strict read-only allowlist audit for GNU/POSIX `date`:
+ * - Long flags must match an explicit read-only allowlist (blocks `--s`, `--se`,
+ *   `--set`, `--f`, `--fi`, `--fil`, `--file`, `--r`, `--re`, `--ref*`, etc.).
+ * - Short flags only allow `-u`, `-R`, `-I[fmt]`, `-d [arg]` (blocks `-s`/`-f`/`-r`).
+ * - Positional args must start with `+` (blocks POSIX `date 010100002020` and
+ *   `date -- 010100002020` clock-setting).
+ */
+function hasUnsafeDateArgs(tokens) {
+  let endOfOpts = false;
+  let expectsValue = false;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (expectsValue) {
+      expectsValue = false;
+      continue;
+    }
+    if (!endOfOpts && t === '--') {
+      endOfOpts = true;
+      continue;
+    }
+    if (!endOfOpts && t.startsWith('--')) {
+      if (!READONLY_DATE_LONG_FLAG_RE.test(t)) return true;
+      if (READONLY_DATE_VALUE_LONG_FLAGS.has(t)) expectsValue = true;
+      continue;
+    }
+    if (!endOfOpts && t.startsWith('-') && t.length > 1) {
+      if (/^-[uR]*I(?:date|hours|minutes|seconds|ns)?$/.test(t)) continue;
+      if (/^-[^-=]*[sfr]/.test(t)) return true;
+      if (/^-[uR]+$/.test(t)) continue;
+      if (/^-[uR]*d$/.test(t)) {
+        expectsValue = true;
+        continue;
+      }
+      if (/^-[uR]*d.+$/.test(t)) continue;
+      return true;
+    }
+    if (!t.startsWith('+')) return true;
   }
   return false;
 }
@@ -34,9 +70,6 @@ export function hasGitattributesShellAccess(cmd) {
 /**
  * Extract an attached path payload from a single-dash short-flag token
  * (e.g. `-0f/etc/passwd` -> `/etc/passwd`, `-C../secret` -> `../secret`).
- *
- * @param {string} token
- * @returns {string | null}
  */
 export function extractAttachedShortFlagPath(token) {
   if (typeof token !== 'string' || !token.startsWith('-') || token.startsWith('--')) return null;
@@ -47,42 +80,46 @@ export function extractAttachedShortFlagPath(token) {
 /**
  * Audit flags passed to a SAFE_BINS executable (`rg`, `grep`, `printf`, `date`,
  * `cat`, `head`, `tail`, `ls`, etc.) in read-only shell classification.
- * Returns `true` when any flag can execute code, mutate state, assign shell
- * variables, or read arbitrary files via flag arguments.
- *
- * @param {string} bin
- * @param {string[]} tokens
- * @returns {boolean}
  */
 export function hasUnsafeSafeBinFlags(bin, tokens) {
+  if (bin === 'date') return hasUnsafeDateArgs(tokens);
   for (let i = 1; i < tokens.length; i += 1) {
     const t = tokens[i];
     if (t === '--') break;
     if (!t.startsWith('-')) continue;
+    const tl = t.toLowerCase();
 
-    if (/^(-o|--output|--output-directory)$/i.test(t) || /^--(output|output-directory)=/i.test(t)) {
+    if (/^-o$/i.test(t) || isLongFlagPrefix(tl, 'output', 3) || isLongFlagPrefix(tl, 'output-directory', 7)) {
       return true;
     }
 
     if (bin === 'rg') {
       if (
-        /^--(pre|pre-glob|hostname-bin|file|files-from|ignore-file|ignore-file-case-insensitive)(=|$)/.test(t) ||
-        /^-[^-=]*f/.test(t)
+        isLongFlagPrefix(t, 'pre', 2) ||
+        isLongFlagPrefix(t, 'pre-glob', 4) ||
+        isLongFlagPrefix(t, 'hostname-bin', 2) ||
+        isLongFlagPrefix(t, 'file', 2) ||
+        isLongFlagPrefix(t, 'files-from', 7) ||
+        isLongFlagPrefix(t, 'ignore-file', 8) ||
+        isLongFlagPrefix(t, 'ignore-file-case-insensitive', 8) ||
+        isLongFlagPrefix(t, 'search-zip', 7) ||
+        /^-[^-=]*[fz]/.test(t)
       ) {
         return true;
       }
     } else if (bin === 'grep') {
-      if (/^--(file|exclude-from)(=|$)/.test(t) || /^-[^-=]*f/.test(t)) {
+      if (
+        isLongFlagPrefix(t, 'file', 1) ||
+        (isLongFlagPrefix(t, 'exclude-from', 2) && !/^--(exclude|exclude-dir|extended-regexp)(=|$)/.test(t)) ||
+        isLongFlagPrefix(t, 'devices', 3) ||
+        /^-[^-=]*[fD]/.test(t)
+      ) {
         return true;
       }
     } else if (bin === 'printf') {
       if (/^-[^-=]*v/.test(t)) return true;
-    } else if (bin === 'date') {
-      if (/^--(set|file|reference)(=|$)/.test(t) || /^-[^-=]*[sfr]/.test(t)) {
-        return true;
-      }
     } else if (bin === 'cat' || bin === 'head' || bin === 'tail' || bin === 'ls') {
-      if (/^--files0-from(=|$)/.test(t) || /^-o.+/.test(t)) {
+      if (isLongFlagPrefix(t, 'files0-from', 6) || /^-o.+/.test(t)) {
         return true;
       }
     }
@@ -91,12 +128,8 @@ export function hasUnsafeSafeBinFlags(bin, tokens) {
 }
 
 /**
- * Audit `git` command tokens for unsafe global or subcommand flags
- * (attached `-c*`/`-C*`/`-p`, `--paginate`, `--exec-path*`, `--work-tree*`,
- * `--git-dir*`, `--config-env*`, `--output*`, `--ext-diff*`, `--textconv*`).
- *
- * @param {string[]} tokens
- * @returns {{ unsafe: boolean, noPager: boolean, sub: string | null, args: string[] }}
+ * Audit `git` command tokens for unsafe global or subcommand flags (incl. GNU/git
+ * parse-options prefix abbreviations).
  */
 export function hasUnsafeGitFlags(tokens) {
   let noPager = false;
@@ -104,6 +137,7 @@ export function hasUnsafeGitFlags(tokens) {
   const args = [];
   for (let i = 1; i < tokens.length; i += 1) {
     const t = tokens[i];
+    const tl = t.toLowerCase();
     if (!sub) {
       if (t === '--no-pager') {
         noPager = true;
@@ -111,7 +145,13 @@ export function hasUnsafeGitFlags(tokens) {
       }
       if (
         /^-[cCp]/.test(t) ||
-        /^--(paginate|exec-path|work-tree|git-dir|config-env)(=|$)/i.test(t) ||
+        isLongFlagPrefix(tl, 'paginate', 3) ||
+        isLongFlagPrefix(tl, 'exec-path', 3) ||
+        isLongFlagPrefix(tl, 'work-tree', 3) ||
+        isLongFlagPrefix(tl, 'git-dir', 3) ||
+        isLongFlagPrefix(tl, 'config-env', 3) ||
+        isLongFlagPrefix(tl, 'attr-source', 4) ||
+        isLongFlagPrefix(tl, 'namespace', 4) ||
         /(diff\.external|diff\.textconv|core\.pager|pager\.|alias\.|!)/i.test(t)
       ) {
         return { unsafe: true, noPager, sub, args };
@@ -124,7 +164,10 @@ export function hasUnsafeGitFlags(tokens) {
     } else {
       if (
         /^-(o|output)/i.test(t) ||
-        /^--(output|output-directory|ext-diff|textconv)(=|$)/i.test(t) ||
+        isLongFlagPrefix(tl, 'output', 3) ||
+        isLongFlagPrefix(tl, 'output-directory', 7) ||
+        isLongFlagPrefix(tl, 'ext-diff', 4) ||
+        isLongFlagPrefix(tl, 'textconv', 5) ||
         /(diff\.external|diff\.textconv|core\.pager|pager\.|alias\.|!)/i.test(t)
       ) {
         return { unsafe: true, noPager, sub, args };
@@ -135,12 +178,6 @@ export function hasUnsafeGitFlags(tokens) {
   return { unsafe: false, noPager, sub, args };
 }
 
-/**
- * Check whether a tokenized `git` command is a safe read-only invocation.
- *
- * @param {string[]} tokens
- * @returns {boolean}
- */
 export function isReadonlyGit(tokens) {
   if (tokens.length < 2) return false;
   const { unsafe, noPager, sub, args } = hasUnsafeGitFlags(tokens);

@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { canonicalizePath as canonPath, classifyShellCommand, extractToolWorkdir, hasConflictingToolWorkdirs, isPathInside, shellTokens, TRUST_ROOTS } from '@adlc/core';
 import { extractAttachedShortFlagPath, extractFlagPathArgs, hasUnsafeSafeBinFlags, isReadonlyGit } from './command-flags.mjs';
+import { resolveTargetPathCandidates } from './rail-policy.mjs';
 
 export const TRUST_ROOT_RAILS = TRUST_ROOTS.inSessionTrustRoots;
 export const MUTATING_TOOL_HINTS = ['write', 'edit', 'replace', 'patch', 'create', 'delete', 'remove', 'rename', 'move', 'apply', 'insert', 'append', 'modify'];
@@ -248,10 +249,9 @@ export function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd =
     if (!(items.length > 0 && !/[\r\n;&|<>$`()={}]/.test(cmd) && items.every((it) => it.isCommandToken || !/(node_modules\/\.bin\/|\.mocharc|jest\.config\.|vitest\.config\.)/i.test(it.rawToken.replace(/\\/g, '/'))))) return true;
   }
   for (const { rawToken: t, isOutRedirect, isCommandToken } of collectShellCandidateTokens(cmd)) {
-    const abs = isAbsolute(t) ? t : resolve(effCwd, t); const lex = canonPath(abs); let real = lex;
-    try { if (existsSync(abs) || lstatSync(abs).isSymbolicLink()) real = realpathSync(abs); } catch {}
+    const { abs, canon: lex, kernelAbs } = resolveTargetPathCandidates(t, effCwd); const real = kernelAbs || lex;
     if (isSecretStatePath(abs, env) || isSecretStatePath(lex, env) || isSecretStatePath(real, env)) return true;
-    if ((isOutRedirect || (!isCommandToken && !ro)) && (isTrustRootOrSecretPath(abs, env) || isTrustRootOrSecretPath(lex, env) || isTrustRootOrSecretPath(real, env))) return true;
+    if ((isOutRedirect || (!isCommandToken && !ro)) && (isTrustRootOrSecretPath(abs, env) || isTrustRootOrSecretPath(lex, env) || isTrustRootOrSecretPath(real, env) || /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i.test(real))) return true;
     if (isCommandToken && (t.includes('/') || t.includes('\\')) && root && isPathInside(lex, root) && /(^|\/)(node|node\.exe)$/i.test(lex.replace(/\\/g, '/')) && !/\/node_modules\/\.bin\//i.test(lex.replace(/\\/g, '/'))) return true;
   }
   return false;
@@ -262,7 +262,8 @@ export function hasShellSymlinkOrSecretEscape(cmd, { root = process.cwd(), cwd =
   const effCwd = cwd ?? root;
   const simpleRead = !/[\r\n;&|<>$`()={}\\~]/.test(cmd) && /^\s*(cat|head|tail|ls|stat|file|wc)\b/.test(cmd);
   for (const { rawToken: t, isOutRedirect, isCommandToken } of collectShellCandidateTokens(cmd)) {
-    const abs = isAbsolute(t) ? t : resolve(effCwd, t);
+    const { abs, kernelAbs } = resolveTargetPathCandidates(t, effCwd);
+    if (kernelAbs && kernelAbs !== abs && (isSecretStatePath(kernelAbs, env) || ((isOutRedirect || (!isCommandToken && !simpleRead)) && isTrustRootOrSecretPath(kernelAbs, env)) || (!isAllowedSysExec(abs.replace(/\\/g, '/')) && root && !isPathInside(kernelAbs, root)))) return true;
     try {
       const isSym = lstatSync(abs).isSymbolicLink();
       if (isSym || existsSync(abs)) {

@@ -14,9 +14,14 @@
 // loader in ./prosecute-tool.mjs; registration is async and swallowed under a
 // plain `node --test` exactly like adlc_prosecute.
 
-import { join } from 'node:path';
-import { binaryCandidates, resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
-import { resolveTrustedAdlcCommand } from '@adlc/hook-engine';
+import { delimiter, join } from 'node:path';
+import { binaryCandidates, resolveTrustedBinary } from '@adlc/core';
+import {
+  buildTrustedChildEnv,
+  isUntrustedPathDir,
+  resolveTrustedAdlcCommand,
+  resolveTrustedNodeInvocation,
+} from '@adlc/hook-engine';
 import { loadTypebox } from './prosecute-tool.mjs';
 import { checkGateArgv, GATE_NAMES } from './gate-policy.mjs';
 
@@ -188,22 +193,41 @@ export function makeGateExecute({
         effectiveEnv.ADLC_CLI_COMMAND.trim().length > 0;
       if (hasExplicitOverride) return effectiveEnv.ADLC_CLI_COMMAND.trim();
 
-      // Production path (pi.exec), explicit env, or explicit resolver override:
+      // Production path (pi.exec) or explicit resolver override:
       // strictly require a trusted binary (never bare 'adlc').
-      if (!hasCustomExec || env !== undefined || resolveTrustedBinaryImpl !== resolveTrustedBinary) {
+      if (!hasCustomExec || resolveTrustedBinaryImpl !== resolveTrustedBinary) {
         return resolveTrustedAdlcCommand({
           env: effectiveEnv,
           resolveTrustedBinaryImpl,
         });
       }
 
-      // Legacy mock-exec unit-test seam (e.g. gate-tool.test.mjs passes
-      // `{ getActive, getCwd, exec }` with no `env` and asserts `cmd === 'adlc'`).
-      // If ambient PATH contains ANY rejected/untrusted candidate (e.g. `.` or
-      // `node_modules/.bin`), enforce strict trusted resolution immediately.
-      const candidates = binaryCandidates('adlc', effectiveEnv?.PATH);
-      if (candidates.some((c) => c.rejection !== null)) {
-        return resolveTrustedBinaryImpl('adlc', effectiveEnv?.PATH);
+      // Explicit env with custom exec:
+      // - String PATH (including '' or hostile dirs) -> strict trusted resolution.
+      // - Omitted PATH (hermetic mock-exec unit test passing `env: {}`) -> bare 'adlc',
+      //   matching commands.mjs (keeps mock tests green under `npm test` where
+      //   scripts/run-tests.mjs prepends `<repo>/node_modules/.bin` to process.env.PATH).
+      if (env !== undefined) {
+        if (typeof env?.PATH === 'string') {
+          return resolveTrustedAdlcCommand({
+            env: effectiveEnv,
+            resolveTrustedBinaryImpl,
+          });
+        }
+        return 'adlc';
+      }
+
+      // Legacy mock-exec seam with omitted `env`: pre-check raw effectiveEnv.PATH
+      // BEFORE ever falling back to bare 'adlc' (closes CWD mismatch and POSIX empty
+      // PATH segment `:` vectors that binaryCandidates() alone misses).
+      const pathStr = effectiveEnv?.PATH;
+      const hasUntrustedPathDir =
+        typeof pathStr !== 'string' ||
+        pathStr.length === 0 ||
+        pathStr.split(delimiter).some((d) => isUntrustedPathDir(d));
+      const candidates = binaryCandidates('adlc', pathStr);
+      if (hasUntrustedPathDir || candidates.some((c) => c.rejection !== null)) {
+        return resolveTrustedBinaryImpl('adlc', pathStr);
       }
       return 'adlc';
     };
@@ -213,12 +237,13 @@ export function makeGateExecute({
       throw new Error(`adlc_gate(${gate}) failed to execute: trusted adlc binary not found on PATH`);
     }
 
+    const inv = resolveTrustedNodeInvocation(adlcBin, [gate, ...argv, '--json']);
     let res;
     try {
-      res = await run(adlcBin, [gate, ...argv, '--json'], {
+      res = await run(inv.command, inv.args, {
         cwd: root,
         timeout: timeoutMs,
-        env: scrubHookSecrets(effectiveEnv),
+        env: buildTrustedChildEnv(effectiveEnv),
       });
     } catch (err) {
       // An exec failure or timeout is a real tool error (throw), NOT a gate

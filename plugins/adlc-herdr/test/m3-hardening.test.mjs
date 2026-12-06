@@ -224,3 +224,104 @@ test('Herdr Iteration 2: show-ticket.mjs, action.mjs spawn-pane, and resolveRepo
   assert.equal(resolveRepoRoot(repo), repo);
   assert.equal(readFileSync(gitEnvLog, 'utf8').trim(), 'K=|P=|A=|S=');
 });
+
+test('Herdr Iteration 3 (I3-06): show-ticket, action (gate/ticket-complete/ticket-show), and readTicketsViaExport defeat #!/usr/bin/env node hijack', async (t) => {
+  const base = makeTmp(t, 'adlc-herdr-i306-');
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  const trustedBin = join(base, 'trusted-bin');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(trustedBin, { recursive: true, mode: 0o700 });
+  chmodSync(trustedBin, 0o700);
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', repo], { encoding: 'utf8' }).status, 0);
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 't-1', ticketHash: 'x' }));
+
+  const hijackMarker = join(base, 'hijack.txt');
+  const trustedLog = join(base, 'trusted.log');
+  writeFileSync(join(nmBin, 'node'), `#!/bin/sh\necho "HIJACK:$ADLC_MANIFEST_KEY" > "${hijackMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(trustedBin, 'package.json'), '{"type":"module"}\n');
+  const trustedAdlc = join(trustedBin, 'adlc');
+  writeFileSync(
+    trustedAdlc,
+    `#!/usr/bin/env node\nimport { appendFileSync, writeFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(trustedLog)}, JSON.stringify({ argv: process.argv.slice(2), key: process.env.ADLC_MANIFEST_KEY ?? null, path: process.env.PATH ?? '' }) + '\\n');\nconst outIdx = process.argv.indexOf('--output');\nif (outIdx !== -1 && process.argv[outIdx + 1]) writeFileSync(process.argv[outIdx + 1], JSON.stringify({ tickets: [{ id: 't-1', title: 'ok' }] }));\nelse if (process.argv[2] === 'gate-manifest') process.stdout.write(JSON.stringify({ valid: true }));\nelse process.stdout.write('TICKET_BODY_OK');\n`,
+    { mode: 0o755 },
+  );
+
+  const herdrLog = join(base, 'herdr-calls.log');
+  const fakeHerdr = join(trustedBin, 'herdr');
+  writeFileSync(
+    fakeHerdr,
+    [
+      '#!/bin/sh',
+      `echo "PATH=$PATH ARGS=$*" >> "${herdrLog}"`,
+      'case "$1 $2" in',
+      `  "pane get") echo '{"result":{"pane":{"foreground_cwd":"${repo}"}}}' ;;`,
+      'esac',
+      'exit 0',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+
+  const hostilePath = ['.', nmBin, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+  const secrets = {
+    ADLC_MANIFEST_KEY: 'dummy-manifest-key-test-value',
+    ADLC_ADMIN_KEY: 'admin-secret',
+  };
+
+  // 1. show-ticket.mjs
+  const showRes = spawnHook([SHOW_TICKET_BIN, repo, 't-1'], {
+    cwd: repo,
+    input: '\n',
+    env: { ...process.env, PATH: hostilePath, ...secrets },
+    timeout: 10_000,
+  });
+  assert.equal(showRes.status, 0);
+  assert.match(showRes.stdout, /TICKET_BODY_OK/);
+
+  // 2. action.mjs gate, ticket-complete, and ticket-show
+  const ctxJson = JSON.stringify({ focused_pane_id: 'w1:p1', focused_pane_cwd: repo });
+  for (const actionId of ['gate', 'ticket-complete', 'ticket-show']) {
+    const r = spawnHook([ACTION_BIN], {
+      cwd: repo,
+      env: {
+        ...process.env,
+        PATH: hostilePath,
+        HERDR_BIN_PATH: fakeHerdr,
+        HERDR_PLUGIN_ACTION_ID: actionId,
+        HERDR_PLUGIN_CONTEXT_JSON: ctxJson,
+        ...secrets,
+      },
+      timeout: 15_000,
+    });
+    assert.equal(r.status, 0, `${actionId} failed: ${r.stderr}`);
+  }
+
+  // 3. readTicketsViaExport (uses process.env.PATH inside defaultRunExport)
+  const prevPath = process.env.PATH;
+  const prevKey = process.env.ADLC_MANIFEST_KEY;
+  process.env.PATH = hostilePath;
+  process.env.ADLC_MANIFEST_KEY = 'dummy-manifest-key-test-value';
+  t.after(() => {
+    process.env.PATH = prevPath;
+    if (prevKey === undefined) delete process.env.ADLC_MANIFEST_KEY;
+    else process.env.ADLC_MANIFEST_KEY = prevKey;
+  });
+  const exported = await readTicketsViaExport(repo);
+  assert.equal(exported?.[0]?.id, 't-1');
+
+  assert.equal(existsSync(hijackMarker), false, 'hostile <repo>/node_modules/.bin/node must NEVER execute');
+  const seen = readFileSync(trustedLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(seen.length >= 3, `expected >= 3 live trusted adlc runs, got ${seen.length}`);
+  for (const e of seen) {
+    assert.equal(e.key, null);
+    assert.ok(!e.path.includes('node_modules'));
+  }
+
+  const herdrCalls = readFileSync(herdrLog, 'utf8');
+  assert.ok(herdrCalls.includes(`-- ${process.execPath} `), `spawn-pane must pass process.execPath after --, got:\n${herdrCalls}`);
+  assert.ok(
+    !herdrCalls.split('\n').filter((l) => l.includes('agent start') || l.includes('pane create')).some((l) => l.includes('node_modules')),
+    `spawn-pane child PATH must be sanitized, got:\n${herdrCalls}`,
+  );
+});

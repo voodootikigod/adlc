@@ -30,18 +30,26 @@ export const GATE_BINS = [
   'spec-lint',
 ];
 
-import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
+import { resolveTrustedBinary } from '@adlc/core';
+import {
+  buildTrustedChildEnv,
+  resolveTrustedNodeInvocation,
+  sanitizeTrustedPath,
+} from '@adlc/hook-engine/entry';
+
+export { resolveTrustedNodeInvocation, sanitizeTrustedPath };
 
 /** Everything the integration expects to be resolvable. */
 export const ALL_BINS = [...DISPATCHERS, ...GATE_BINS];
 
 /**
- * Scrub ADLC signing/admin secrets before spawning any external child process.
+ * Scrub ADLC signing/admin secrets and untrusted PATH directories before
+ * spawning any external child process.
  *
  * @param {Record<string, string | undefined>} [env]
  */
 export function gateSpawnEnv(env = process.env) {
-  return scrubHookSecrets(env);
+  return buildTrustedChildEnv(env);
 }
 
 /**

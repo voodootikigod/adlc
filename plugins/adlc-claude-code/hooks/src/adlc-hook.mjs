@@ -94,7 +94,11 @@ import {
   classifyRiskTier,
   decideAdversarialReviewNotice,
 } from '../../../../packages/core/lib/risk-tier.mjs';
-import { isDirectEntry as isDirectEntryShared } from '../../../../packages/hook-engine/lib/entry.mjs';
+import {
+  buildTrustedChildEnv,
+  isDirectEntry as isDirectEntryShared,
+  resolveTrustedNodeInvocation,
+} from '../../../../packages/hook-engine/lib/entry.mjs';
 import {
   CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
   checkLinkedWorktreeTarget,
@@ -334,14 +338,7 @@ const ADLC_CLI_TIMEOUT_MS = 5000;
 function runAdlc(args, { keyed = false, cwd = undefined } = {}) {
   const candidate = resolveTrustedBinary('adlc', process.env.PATH);
   if (!candidate) return null;
-  const env = withoutHookSecrets(process.env);
-  if (
-    keyed &&
-    typeof process.env.ADLC_MANIFEST_KEY === 'string' &&
-    process.env.ADLC_MANIFEST_KEY.length > 0
-  ) {
-    env.ADLC_MANIFEST_KEY = process.env.ADLC_MANIFEST_KEY;
-  }
+  const env = buildTrustedChildEnv(process.env, { keyed });
   const options = {
     encoding: 'utf8',
     timeout: ADLC_CLI_TIMEOUT_MS,
@@ -349,30 +346,10 @@ function runAdlc(args, { keyed = false, cwd = undefined } = {}) {
     env,
     ...(cwd ? { cwd } : {}),
   };
-  const script = nodeScriptPath(candidate);
-  const r = script
-    ? spawnSync(process.execPath, [script, ...args], options)
-    : spawnSync(candidate, args, options);
+  const inv = resolveTrustedNodeInvocation(candidate, args);
+  const r = spawnSync(inv.command, inv.args, options);
   if (r.error) return null;
   return r;
-}
-
-/**
- * The real path of `bin` when it is a Node script, so it can run under this
- * interpreter without a second, unfiltered PATH lookup for `node`; null for any
- * other executable, which is then run directly.
- */
-function nodeScriptPath(bin) {
-  let real = bin;
-  try { real = realpathSync(bin); } catch { /* use the candidate as found */ }
-  if (/\.[cm]?js$/.test(real)) return real;
-  try {
-    const text = readFileSync(real, 'utf8');
-    const firstLine = text.slice(0, text.indexOf('\n'));
-    return /^#!.*\bnode\b/.test(firstLine) ? real : null;
-  } catch {
-    return null;
-  }
 }
 
 /** `env` without the manifest and admin signing keys. */
@@ -968,7 +945,7 @@ function gitChangedPaths() {
   const startMs = Date.now();
   const runGit = (args) => spawnSync('git', args, {
     encoding: 'utf8',
-    env: withoutHookSecrets(process.env),
+    env: buildTrustedChildEnv(process.env),
     timeout: Math.max(MIN_GIT_CALL_MS, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs)),
     killSignal: 'SIGKILL',
   });
@@ -1173,13 +1150,12 @@ function realResolve(abs) {
 }
 
 function toRepoRelative(fp) {
-  let root;
-  try {
-    root = realpathSync(process.cwd());
-  } catch {
-    root = process.cwd();
-  }
-  const real = realResolve(resolve(baseDir ?? process.cwd(), fp));
+  const root = repoRoot();
+  const anchor = baseDir ?? process.cwd();
+  // Preserve realResolve's fail-closed throw on symlink loops.
+  const lexReal = realResolve(resolve(anchor, fp));
+  const { kernelAbs } = resolveTargetPathCandidates(fp, anchor);
+  const real = kernelAbs ? realResolve(kernelAbs) : lexReal;
   return relative(root, real).split('\\').join('/');
 }
 
@@ -1749,14 +1725,33 @@ function rails(input) {
   // Collect EVERY target path that hits a rail (a multi-file edit must be denied
   // if ANY path is a rail, and EACH hit must be audited on bypass).
   const hits = [];
+  const anchor = baseDir ?? process.cwd();
+  const curRoot = process.cwd();
+  const realRoot = repoRoot();
   for (const fp of fps) {
-    // Match BOTH the lexical and the symlink-resolved form so neither a symlinked
-    // rail nor a symlinked target can dodge the literal globs. (realResolve may
-    // throw on a symlink loop → propagates to the global handler → fail closed.)
-    const relLex = toRepoRelativeLexical(fp);
+    // Match kernel-order, symlink-resolved, AND lexical forms so neither a
+    // symlink/.. target nor a symlinked rail can dodge railDecls. Keep the
+    // kernel-resolved path first so ADLC_RAILS_BYPASS scope checks and audit
+    // logs record the true destination path (e.g. a/c/frozen.mjs).
     const relReal = toRepoRelative(fp);
-    const hit = railDecls.find((r) => matchesRailGlob(r.glob, relLex, { checkAncestorDir }) || matchesRailGlob(r.glob, relReal, { checkAncestorDir }));
-    if (hit) hits.push({ rel: relReal, glob: hit.glob, ticket: hit.ticket });
+    const relLex = toRepoRelativeLexical(fp);
+    const relCandidates = [relReal];
+    if (!relCandidates.includes(relLex)) relCandidates.push(relLex);
+    for (const cand of resolveTargetPathCandidates(fp, anchor).candidates) {
+      const r1 = relative(realRoot, realResolve(cand)).split('\\').join('/');
+      const r2 = relative(curRoot, cand).split('\\').join('/');
+      if (!relCandidates.includes(r1)) relCandidates.push(r1);
+      if (!relCandidates.includes(r2)) relCandidates.push(r2);
+    }
+    let matched = null;
+    for (const rel of relCandidates) {
+      const hit = railDecls.find((r) => matchesRailGlob(r.glob, rel, { checkAncestorDir }));
+      if (hit) {
+        matched = { rel, glob: hit.glob, ticket: hit.ticket };
+        break;
+      }
+    }
+    if (matched) hits.push(matched);
   }
   if (hits.length === 0) return; // no target path hit a rail → allow
 
@@ -2258,7 +2253,7 @@ const HANDOFF_TAIL_READ_WORKER_PATH = join(dirname(fileURLToPath(import.meta.url
  */
 export function boundedHandoffRead(path, { maxBytes, deadlineMs }) {
   const result = spawnSync(process.execPath, [HANDOFF_TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
-    env: withoutHookSecrets(process.env),
+    env: buildTrustedChildEnv(process.env),
     timeout: deadlineMs,
     killSignal: 'SIGKILL',
     maxBuffer: maxBytes + 4096,

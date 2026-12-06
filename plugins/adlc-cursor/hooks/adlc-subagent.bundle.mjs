@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync, openSync, readSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { delimiter, isAbsolute, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -1935,6 +1935,11 @@ var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   ])
 ]);
 
+// packages/hook-engine/lib/gitattributes-glob.mjs
+var GITATTR_TARGET = ".gitattributes";
+var GITATTR_FULL_MASK = (1 << GITATTR_TARGET.length + 1) - 1;
+var GITATTR_ACCEPT_BIT = 1 << GITATTR_TARGET.length;
+
 // packages/hook-engine/lib/pretool.mjs
 var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "file_path",
@@ -1964,6 +1969,7 @@ var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "destFile",
   "destPath"
 ]);
+var EXTENDED_FILE_PATH_KEY_SET = new Set(EXTENDED_FILE_PATH_KEYS.map((k) => k.toLowerCase()));
 
 // packages/flail-detector/lib/signals.mjs
 var LOG_PREFIX = String.raw`(?:(?:\[[^\]\n]*\]|\d[\d:.,+\-TZ/]*|INFO|WARN|WARNING|DEBUG|TRACE|ERROR|NOTICE):?[ \t]+)*`;
@@ -2008,7 +2014,7 @@ var ZERO_MAC = "0".repeat(64);
 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { dirname, isAbsolute, join as join2, parse, relative, resolve as resolve2 } from "node:path";
+import { dirname, isAbsolute as isAbsolute2, join as join2, parse, relative, resolve as resolve2 } from "node:path";
 var PLUGIN_ROOT = dirname(dirname(fileURLToPath3(import.meta.url)));
 
 // plugins/adlc-cursor/lib/session-state.mjs

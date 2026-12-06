@@ -22,8 +22,13 @@ import {
   classifyRiskTier,
   decideAdversarialReviewNotice,
 } from '../../../../packages/core/lib/risk-tier.mjs';
-import { resolveTrustedBinary, scrubHookSecrets } from '../../../../packages/core/lib/trusted-binary.mjs';
-import { isDirectEntry as checkDirectEntry, resolveTrustedAdlcCommand } from '../../../../packages/hook-engine/lib/entry.mjs';
+import { resolveTrustedBinary } from '../../../../packages/core/lib/trusted-binary.mjs';
+import {
+  buildTrustedChildEnv,
+  isDirectEntry as checkDirectEntry,
+  resolveTrustedAdlcCommand,
+  resolveTrustedNodeInvocation,
+} from '../../../../packages/hook-engine/lib/entry.mjs';
 
 async function stdinJson() {
   const chunks = [];
@@ -120,7 +125,7 @@ function verifyOutput(root, payload = {}, env = process.env) {
         'ADLC evidence advisory: gate-manifest verification did not pass (trusted adlc binary not found on PATH). This warning does not override deterministic phase gates.',
     };
   }
-  const childEnv = scrubHookSecrets(env);
+  const childEnv = buildTrustedChildEnv(env);
   const tp = payload?.transcript_path ?? payload?.transcriptPath;
   if (
     typeof tp === 'string' &&
@@ -130,16 +135,17 @@ function verifyOutput(root, payload = {}, env = process.env) {
     try {
       const ticketId = resolveActiveTicketIdAdvisory(root, env);
       const sessionId = payload?.session_id ?? payload?.sessionId;
+      const usageInv = resolveTrustedNodeInvocation(command, [
+        'gate-manifest',
+        'record-session-usage',
+        '--transcript',
+        tp.trim(),
+        ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
+        ...(ticketId ? ['--ticket', ticketId] : []),
+      ]);
       spawnSync(
-        command,
-        [
-          'gate-manifest',
-          'record-session-usage',
-          '--transcript',
-          tp.trim(),
-          ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
-          ...(ticketId ? ['--ticket', ticketId] : []),
-        ],
+        usageInv.command,
+        usageInv.args,
         {
           cwd: root,
           encoding: 'utf8',
@@ -156,7 +162,8 @@ function verifyOutput(root, payload = {}, env = process.env) {
   // --allow-legacy-unsigned tolerates a repo's honest pre-signing history
   // without weakening detection of real tampering — see
   // packages/gate-manifest/lib/verify.mjs.
-  const result = spawnSync(command, ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], {
+  const verifyInv = resolveTrustedNodeInvocation(command, ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned']);
+  const result = spawnSync(verifyInv.command, verifyInv.args, {
     cwd: root,
     encoding: 'utf8',
     env: childEnv,
@@ -212,7 +219,7 @@ export function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = undef
   // the budget once rather than once per call; once it is spent the remaining
   // calls fail at once and the paths gathered so far are returned.
   const startMs = Date.now();
-  const childEnv = env ? scrubHookSecrets(env) : undefined;
+  const childEnv = env ? buildTrustedChildEnv(env) : undefined;
   const git = (args) => run(spawnImpl, 'git', args, root, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs), childEnv);
 
   const status = git(['status', '--porcelain', '--no-renames', '-z']);
@@ -285,7 +292,8 @@ export function stopReview(root, { spawnImpl = spawnSync, env = process.env, bas
       resolveTrustedBinaryImpl,
     });
     if (command) {
-      const show = run(spawnImpl, command, ['gate-manifest', 'show', '--json'], root, SPAWN_TIMEOUT_MS, scrubHookSecrets(env));
+      const showInv = resolveTrustedNodeInvocation(command, ['gate-manifest', 'show', '--json']);
+      const show = run(spawnImpl, showInv.command, showInv.args, root, SPAWN_TIMEOUT_MS, buildTrustedChildEnv(env));
       if (!show.error && show.status === 0 && show.stdout) {
         try {
           const parsed = JSON.parse(show.stdout);

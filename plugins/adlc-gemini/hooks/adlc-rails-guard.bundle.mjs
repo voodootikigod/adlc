@@ -6,8 +6,8 @@ import { basename as basename6 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync11, openSync as openSync11, readSync as readSync6, realpathSync as realpathSync3 } from "node:fs";
-import { resolve as resolve8 } from "node:path";
+import { closeSync as closeSync11, openSync as openSync11, readSync as readSync6, realpathSync as realpathSync3, statSync as statSync2 } from "node:fs";
+import { delimiter, isAbsolute as isAbsolute6, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -86,7 +86,7 @@ function runCliCommand(bin, args, input, opts = {}) {
     } catch {
     }
   };
-  return new Promise((resolve14, reject) => {
+  return new Promise((resolve15, reject) => {
     let child;
     try {
       child = spawnFn(bin, args, {
@@ -140,7 +140,7 @@ function runCliCommand(bin, args, input, opts = {}) {
         if (code !== 0) {
           return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
         }
-        resolve14(stdout);
+        resolve15(stdout);
       });
       child.stdin.end(input);
     } catch (err) {
@@ -226,7 +226,7 @@ ${prompt}` : prompt;
   const effectiveNodeEnv = env && Object.prototype.hasOwnProperty.call(env, "NODE_ENV") ? env.NODE_ENV : process.env.NODE_ENV;
   const isTest = effectiveNodeEnv === "test";
   const spawnFn = isTest && typeof env?.__adlcCliSpawn === "function" ? env.__adlcCliSpawn : spawn2;
-  return new Promise((resolve14, reject) => {
+  return new Promise((resolve15, reject) => {
     let p;
     try {
       p = spawnFn(bin, args, { stdio: "pipe", env: sanitizeProviderEnv(env) });
@@ -271,7 +271,7 @@ ${prompt}` : prompt;
         if (isAgyTimeout(out)) {
           return reject(new Error("agy: timed out waiting for response"));
         }
-        resolve14({ text: out.trimEnd(), usage: null });
+        resolve15({ text: out.trimEnd(), usage: null });
       });
       p.stdin.end(input);
     } catch (e) {
@@ -11059,16 +11059,16 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { existsSync as existsSync19, realpathSync as realpathSync7, lstatSync as lstatSync18 } from "node:fs";
-import { dirname as dirname17, isAbsolute as isAbsolute12, join as join25, parse as parse2, relative as relative9, resolve as resolve13 } from "node:path";
+import { dirname as dirname18, isAbsolute as isAbsolute14, join as join26, parse as parse2, relative as relative9, resolve as resolve14 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 
 // packages/hook-engine/lib/pretool.mjs
-import { isAbsolute as isAbsolute7, resolve as resolve10 } from "node:path";
+import { isAbsolute as isAbsolute8, resolve as resolve10 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // packages/hook-engine/lib/rail-policy.mjs
 import { existsSync as existsSync14, lstatSync as lstatSync13, readdirSync as readdirSync6, readFileSync as readFileSync16 } from "node:fs";
-import { dirname as dirname13, isAbsolute as isAbsolute6, join as join19, resolve as resolve9 } from "node:path";
+import { dirname as dirname13, isAbsolute as isAbsolute7, join as join19, resolve as resolve9 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -11160,7 +11160,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           if (!rawGitdir) continue;
           const trimmed2 = rawGitdir.trim();
           if (!trimmed2) continue;
-          const resolvedGitdir = isAbsolute6(trimmed2) ? trimmed2 : resolve9(entryDir, trimmed2);
+          const resolvedGitdir = isAbsolute7(trimmed2) ? trimmed2 : resolve9(entryDir, trimmed2);
           const wtRoot = dirname13(resolvedGitdir);
           try {
             if (existsSync14(wtRoot) && inspectGitCheckout(wtRoot)) {
@@ -11202,13 +11202,13 @@ function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const raw = String(rawPath ?? "").trim();
   if (!raw) return { abs: "", canon: "", kernelAbs: "", candidates: [] };
   const anchor = typeof baseDir === "string" && baseDir.trim() ? baseDir : process.cwd();
-  const abs = isAbsolute6(raw) ? resolve9(raw) : resolve9(anchor, raw);
+  const abs = isAbsolute7(raw) ? resolve9(raw) : resolve9(anchor, raw);
   const canon = canonicalizePath(abs);
   let kernelAbs = canon;
   try {
     const realBase = canonicalizePath(resolve9(anchor));
     const kernelRel = resolveRailPath(raw, realBase);
-    kernelAbs = isAbsolute6(kernelRel) ? kernelRel : resolve9(realBase, kernelRel);
+    kernelAbs = isAbsolute7(kernelRel) ? kernelRel : resolve9(realBase, kernelRel);
   } catch {
     kernelAbs = canon;
   }
@@ -11292,7 +11292,7 @@ function checkLinkedWorktreeTarget(rawPath, {
         continue;
       }
       const rel = resolveRailPath(cand, wtRoot);
-      if (rel === ".." || rel.startsWith("../") || isAbsolute6(rel)) continue;
+      if (rel === ".." || rel.startsWith("../") || isAbsolute7(rel)) continue;
       for (const rail of wtRails) {
         if (typeof rail !== "string" || !rail.trim()) continue;
         if (matchRailPath(rail, rel, { checkAncestorDir: false })) {
@@ -11551,7 +11551,7 @@ var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "destPath"
 ]);
 function isOutsideRoot(rel) {
-  return rel === ".." || rel.startsWith("../") || isAbsolute7(rel);
+  return rel === ".." || rel.startsWith("../") || isAbsolute8(rel);
 }
 function allowVerdict(root) {
   return { decision: "allow", reason: null, matchedRail: null, resolvedPath: null, root };
@@ -11634,44 +11634,72 @@ function readActiveTicketRails(root, { storeOverride = null, env = process.env }
   });
   return { ok: ok2, tickets, activeTicket, rails, boundTicket, error };
 }
-function extractFilePathsFromInput(toolInput) {
+var EXTENDED_FILE_PATH_KEY_SET = new Set(EXTENDED_FILE_PATH_KEYS.map((k) => k.toLowerCase()));
+var FILE_LIST_KEY_SET = /* @__PURE__ */ new Set(["files", "paths", "file_paths", "filepaths"]);
+var URI_KEY_RE = /^(?:uri|file_?uri)$/i;
+var UI_DISQUALIFYING_KEY_RE = /^(?:command|commandline|command_line|cmd|exec|shell|terminal|script|code|eval|program|patch|diff|edits|changes|operations|cwd|dir_?path|working_?dir(?:ectory)?|work_?dir|root|directory)$/i;
+var isFilePathUri = (raw) => {
+  const t = raw.trim();
+  return t.length > 0 && (/^file:\/\//i.test(t) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t));
+};
+function extractFilePathsFromInput(toolInput, { maxDepth = 5 } = {}) {
   if (!toolInput || typeof toolInput !== "object") return [];
-  const out = [];
-  for (const k of EXTENDED_FILE_PATH_KEYS) {
-    if (typeof toolInput[k] === "string" && toolInput[k].trim()) {
-      out.push(decodeFileUriOrPath(toolInput[k]));
+  const out = /* @__PURE__ */ new Set();
+  const seen = /* @__PURE__ */ new Set();
+  const addStr = (s, uri = false) => {
+    if (typeof s === "string" && (uri ? isFilePathUri(s) : s.trim().length > 0)) {
+      out.add(decodeFileUriOrPath(s.trim()));
     }
-  }
-  for (const uriKey of ["uri", "URI"]) {
-    const raw = toolInput[uriKey];
-    if (typeof raw === "string" && raw.trim()) {
-      const trimmed2 = raw.trim();
-      if (/^file:\/\//i.test(trimmed2) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed2)) {
-        out.push(decodeFileUriOrPath(trimmed2));
-      }
+  };
+  const walk2 = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > maxDepth || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const el of node) walk2(el, depth + 1);
+      return;
     }
-  }
-  if (Array.isArray(toolInput.files)) {
-    for (const f of toolInput.files) {
-      if (typeof f === "string" && f.trim()) out.push(decodeFileUriOrPath(f));
-      else if (f && typeof f === "object" && typeof f.path === "string" && f.path.trim()) {
-        out.push(decodeFileUriOrPath(f.path));
-      }
+    for (const [k, v] of Object.entries(node)) {
+      const kl = k.toLowerCase();
+      const isPath = EXTENDED_FILE_PATH_KEY_SET.has(kl);
+      const isUri = !isPath && URI_KEY_RE.test(k);
+      if (isPath || isUri) {
+        if (typeof v === "string") addStr(v, isUri);
+        else if (Array.isArray(v)) {
+          for (const el of v) {
+            if (typeof el === "string") addStr(el, isUri);
+            else walk2(el, depth + 1);
+          }
+        } else walk2(v, depth + 1);
+      } else if (FILE_LIST_KEY_SET.has(kl) && Array.isArray(v)) {
+        for (const el of v) {
+          if (typeof el === "string") addStr(el);
+          else walk2(el, depth + 1);
+        }
+      } else if (typeof v === "string" && v.includes("*** ")) {
+        const patched = /* @__PURE__ */ new Set();
+        collectPatchPaths(v, patched);
+        for (const p of patched) out.add(decodeFileUriOrPath(p));
+      } else if (v && typeof v === "object") walk2(v, depth + 1);
     }
-  }
-  return out;
+  };
+  walk2(toolInput, 0);
+  return [...out];
 }
-var UI_DISQUALIFYING_KEY_RE = /^(command|commandline|command_line|cmd|exec|shell|terminal|script|code|eval|program|patch|diff|edits|changes|operations)$/i;
-function hasDisqualifyingUiField(obj, depth = 0) {
-  if (!obj || typeof obj !== "object" || depth > 4) return false;
-  if (Array.isArray(obj)) return obj.some((el) => hasDisqualifyingUiField(el, depth + 1));
-  for (const [k, v] of Object.entries(obj)) {
-    if (UI_DISQUALIFYING_KEY_RE.test(k) && (typeof v === "string" && v.trim().length > 0 || Array.isArray(v) && v.length > 0)) {
-      return true;
+function hasDisqualifyingUiField(obj, depth = 0, active = /* @__PURE__ */ new Set()) {
+  if (!obj || typeof obj !== "object") return false;
+  if (depth > 5 || active.has(obj)) return true;
+  active.add(obj);
+  try {
+    if (Array.isArray(obj)) return obj.some((el) => hasDisqualifyingUiField(el, depth + 1, active));
+    for (const [k, v] of Object.entries(obj)) {
+      const nonEmpty = typeof v === "string" && v.trim().length > 0 || Array.isArray(v) && v.length > 0 || v && typeof v === "object" && Object.keys(v).length > 0;
+      if (nonEmpty && UI_DISQUALIFYING_KEY_RE.test(k)) return true;
+      if (v && typeof v === "object" && hasDisqualifyingUiField(v, depth + 1, active)) return true;
     }
-    if (v && typeof v === "object" && hasDisqualifyingUiField(v, depth + 1)) return true;
+    return false;
+  } finally {
+    active.delete(obj);
   }
-  return false;
 }
 function checkTargetPathAcrossWorktrees(p, { checkRoot, effectiveRails, linkedActiveRoots, checkAncestorDir, baseDir }) {
   const decoded = decodeFileUriOrPath(p);
@@ -11735,7 +11763,7 @@ function evaluatePreTool({
   }
   const checkRoot = root ?? effectiveBase;
   const toolWorkdir = extractToolWorkdir(toolInput);
-  const pathBase = toolWorkdir ? isAbsolute7(toolWorkdir) ? toolWorkdir : resolve10(effectiveBase, toolWorkdir) : effectiveBase;
+  const pathBase = toolWorkdir ? isAbsolute8(toolWorkdir) ? toolWorkdir : resolve10(effectiveBase, toolWorkdir) : effectiveBase;
   if (SHELL_TOOL_NAMES.has(normalizedTool)) {
     const cmd = String(toolInput?.command ?? toolInput?.CommandLine ?? toolInput?.cmd ?? "");
     const res = evaluateShellCommandPolicy(cmd, {
@@ -11810,7 +11838,7 @@ import {
   realpathSync as realpathSync4,
   constants as fsConstants7
 } from "node:fs";
-import { join as join20, relative as relative5, isAbsolute as isAbsolute8, basename as basename4 } from "node:path";
+import { join as join20, relative as relative5, isAbsolute as isAbsolute9, basename as basename4 } from "node:path";
 import { homedir as homedir2 } from "node:os";
 import { createHash as createHash3 } from "node:crypto";
 var DEFAULT_FLAIL_THRESHOLD = 3;
@@ -11878,7 +11906,7 @@ function checkRegularTranscriptInside(candidatePath, realRoot) {
     if (lst.isSymbolicLink() || !lst.isFile()) return null;
     const real = realpathSync4(candidatePath);
     const rel = relative5(realRoot, real);
-    return !rel.startsWith("..") && !isAbsolute8(rel) ? real : null;
+    return !rel.startsWith("..") && !isAbsolute9(rel) ? real : null;
   } catch {
     return null;
   }
@@ -12137,13 +12165,271 @@ function flailMessage({ path, count }) {
 // packages/hook-engine/lib/command-verify.mjs
 import { existsSync as existsSync15, lstatSync as lstatSync15, realpathSync as realpathSync5 } from "node:fs";
 import { homedir as homedir3, tmpdir as tmpdir2 } from "node:os";
-import { basename as basename5, dirname as dirname14, isAbsolute as isAbsolute9, join as join21, relative as relative6, resolve as resolve11 } from "node:path";
+import { basename as basename5, dirname as dirname14, isAbsolute as isAbsolute10, join as join21, relative as relative6, resolve as resolve11 } from "node:path";
 
-// packages/hook-engine/lib/command-flags.mjs
+// packages/hook-engine/lib/gitattributes-glob.mjs
 var GITATTRIBUTES_PATH_RE = /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i;
 var GITATTRIBUTES_SHELL_RE = /(^|[\s=;,"'/\\$.()[\]])\.gitattributes(?=$|[\s=;,"'/\\$.()[\]])/i;
-var FILE_READER_BINS = /* @__PURE__ */ new Set(["cat", "head", "tail", "ls", "grep", "rg"]);
-var READONLY_GIT_BRANCH_FLAG_RE = /^(?:-[arvli]+|--(?:all|remotes|verbose|list|show-current|merged|no-merged|contains|no-contains|points-at|ignore-case|omit-empty|color|no-color|abbrev|no-abbrev|column|no-column)|--(?:merged|no-merged|contains|no-contains|points-at|sort|format|color|abbrev|column)=.*)$/;
+var GITATTR_TARGET = ".gitattributes";
+var GITATTR_FULL_MASK = (1 << GITATTR_TARGET.length + 1) - 1;
+var GITATTR_ACCEPT_BIT = 1 << GITATTR_TARGET.length;
+function matchPosixCharClass(cls, ch) {
+  switch (cls) {
+    case "alpha":
+    case "lower":
+    case "upper":
+      return ch >= "a" && ch <= "z";
+    case "alnum":
+    case "word":
+      return ch >= "a" && ch <= "z" || ch >= "0" && ch <= "9" || cls === "word" && ch === "_";
+    case "digit":
+    case "xdigit":
+      return ch >= "0" && ch <= "9" || cls === "xdigit" && ch >= "a" && ch <= "f";
+    case "punct":
+      return ch === ".";
+    case "graph":
+    case "print":
+    case "ascii":
+      return true;
+    default:
+      return false;
+  }
+}
+function parseGlobBracket(pat, start) {
+  let i = start + 1;
+  let neg = false;
+  if (i < pat.length && (pat[i] === "!" || pat[i] === "^")) {
+    neg = true;
+    i += 1;
+  }
+  const preds = [];
+  const first = i;
+  while (i < pat.length) {
+    if (pat[i] === "]" && i > first) {
+      return { fn: (ch) => {
+        const hit = preds.some((p) => p(ch));
+        return neg ? !hit : hit;
+      }, nextIdx: i + 1 };
+    }
+    if (pat[i] === "[" && pat[i + 1] === ":") {
+      const close = pat.indexOf(":]", i + 2);
+      if (close > i + 2) {
+        const cls = pat.slice(i + 2, close);
+        preds.push((ch) => matchPosixCharClass(cls, ch));
+        i = close + 2;
+        continue;
+      }
+    }
+    if (i + 2 < pat.length && pat[i + 1] === "-" && pat[i + 2] !== "]") {
+      const lo = pat[i];
+      const hi = pat[i + 2];
+      preds.push((ch) => ch >= lo && ch <= hi);
+      i += 3;
+      continue;
+    }
+    const lit = pat[i];
+    preds.push((ch) => ch === lit);
+    i += 1;
+  }
+  return null;
+}
+function findMatchingGroup(pat, start, openCh, closeCh) {
+  let depth = 0;
+  let inBracket = false;
+  for (let i = start; i < pat.length; i += 1) {
+    const c = pat[i];
+    if (inBracket) {
+      if (c === "[" && pat[i + 1] === ":") {
+        const cl = pat.indexOf(":]", i + 2);
+        if (cl > 0) {
+          i = cl + 1;
+          continue;
+        }
+      }
+      if (c === "]") inBracket = false;
+      continue;
+    }
+    if (c === "[") {
+      inBracket = true;
+      continue;
+    }
+    if (c === openCh) depth += 1;
+    else if (c === closeCh) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+function splitTopLevelGroup(str, sep3) {
+  const parts = [];
+  let start = 0;
+  let braceD = 0;
+  let parenD = 0;
+  let inBracket = false;
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str[i];
+    if (inBracket) {
+      if (c === "[" && str[i + 1] === ":") {
+        const cl = str.indexOf(":]", i + 2);
+        if (cl > 0) {
+          i = cl + 1;
+          continue;
+        }
+      }
+      if (c === "]") inBracket = false;
+      continue;
+    }
+    if (c === "[") {
+      inBracket = true;
+      continue;
+    }
+    if (c === "{") braceD += 1;
+    else if (c === "}") braceD = Math.max(0, braceD - 1);
+    else if (c === "(") parenD += 1;
+    else if (c === ")") parenD = Math.max(0, parenD - 1);
+    else if (c === sep3 && braceD === 0 && parenD === 0) {
+      parts.push(str.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start));
+  return parts;
+}
+function stepGitattrPattern(pat, initMask, depth = 0) {
+  if (depth > 8 || initMask === 0) return 0;
+  let mask = initMask;
+  for (let i = 0; i < pat.length && mask !== 0; ) {
+    const ch = pat[i];
+    if ((ch === "@" || ch === "?" || ch === "+" || ch === "*" || ch === "!") && pat[i + 1] === "(") {
+      const close = findMatchingGroup(pat, i + 1, "(", ")");
+      if (close > i + 1) {
+        const alts = splitTopLevelGroup(pat.slice(i + 2, close), "|");
+        const stepUnion = (m) => {
+          let acc = 0;
+          for (const a of alts) acc |= stepGitattrPattern(a, m, depth + 1);
+          return acc;
+        };
+        if (ch === "@") mask = stepUnion(mask);
+        else if (ch === "?") mask |= stepUnion(mask);
+        else if (ch === "+" || ch === "*") {
+          let total = ch === "*" ? mask : 0;
+          let frontier = stepUnion(mask);
+          total |= frontier;
+          while (frontier !== 0) {
+            const nxt = stepUnion(frontier) & ~total;
+            total |= nxt;
+            frontier = nxt;
+          }
+          mask = total;
+        } else {
+          let next2 = 0;
+          for (let pos = 0; pos <= GITATTR_TARGET.length; pos += 1) {
+            if ((mask & 1 << pos) === 0) continue;
+            const matched = stepUnion(1 << pos);
+            for (let end = pos; end <= GITATTR_TARGET.length; end += 1) {
+              if ((matched & 1 << end) === 0) next2 |= 1 << end;
+            }
+          }
+          mask = next2;
+        }
+        i = close + 1;
+        continue;
+      }
+    }
+    if (ch === "{") {
+      const close = findMatchingGroup(pat, i, "{", "}");
+      if (close > i) {
+        const inner = pat.slice(i + 1, close);
+        const alts = splitTopLevelGroup(inner, ",");
+        let expanded = alts.length > 1 ? alts : null;
+        if (!expanded) {
+          const rm = /^([a-z])\.\.([a-z])$/.exec(inner);
+          if (rm) {
+            const a = rm[1].charCodeAt(0);
+            const b = rm[2].charCodeAt(0);
+            const step = a <= b ? 1 : -1;
+            expanded = [];
+            for (let c = a; step > 0 ? c <= b : c >= b; c += step) expanded.push(String.fromCharCode(c));
+          }
+        }
+        if (expanded) {
+          let next2 = 0;
+          for (const a of expanded) next2 |= stepGitattrPattern(a, mask, depth + 1);
+          mask = next2;
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    if (ch === "*") {
+      const lsb = mask & -mask;
+      mask = GITATTR_FULL_MASK + 1 - lsb & GITATTR_FULL_MASK;
+      i += 1;
+      continue;
+    }
+    if (ch === "?") {
+      mask = mask << 1 & GITATTR_FULL_MASK;
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      const parsed = parseGlobBracket(pat, i);
+      if (parsed) {
+        let next2 = 0;
+        for (let pos = 0; pos < GITATTR_TARGET.length; pos += 1) {
+          if ((mask & 1 << pos) !== 0 && parsed.fn(GITATTR_TARGET[pos])) next2 |= 1 << pos + 1;
+        }
+        mask = next2;
+        i = parsed.nextIdx;
+        continue;
+      }
+    }
+    let next = 0;
+    for (let pos = 0; pos < GITATTR_TARGET.length; pos += 1) {
+      if ((mask & 1 << pos) !== 0 && GITATTR_TARGET[pos] === ch) next |= 1 << pos + 1;
+    }
+    mask = next;
+    i += 1;
+  }
+  return mask;
+}
+function isGitattributesGlobBasename(rawBase) {
+  const base = rawBase.toLowerCase();
+  if (!base || base.length > 256) return false;
+  if (!/[*?[\]{}@+!]/.test(base)) return base === GITATTR_TARGET;
+  const startsWithDot = base.startsWith(".") || base.startsWith("{") && /[{,]\./.test(base);
+  if (!startsWithDot || /^\.[*?]+$/.test(base)) return false;
+  return (stepGitattrPattern(base, 1) & GITATTR_ACCEPT_BIT) !== 0;
+}
+function splitRawShellWords(cmd) {
+  const out = [];
+  let cur = "";
+  let parenDepth = 0;
+  for (let i = 0; i < cmd.length; i += 1) {
+    const c = cmd[i];
+    if (c === "(") {
+      parenDepth += 1;
+      cur += c;
+      continue;
+    }
+    if (c === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      cur += c;
+      continue;
+    }
+    if (/\s/.test(c) || c === ";" || c === "&" || c === "|" && parenDepth === 0) {
+      if (cur) {
+        out.push(cur);
+        cur = "";
+      }
+      continue;
+    }
+    cur += c;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
 function hasGitattributesShellAccess(cmd) {
   if (typeof cmd !== "string" || !cmd) return false;
   if (GITATTRIBUTES_SHELL_RE.test(cmd)) return true;
@@ -12153,8 +12439,72 @@ function hasGitattributesShellAccess(cmd) {
   if (GITATTRIBUTES_SHELL_RE.test(unescaped)) return true;
   const deobf = norm.replace(/[[\]{}()\\*?`"'$]/g, "");
   if (GITATTRIBUTES_SHELL_RE.test(deobf)) return true;
-  for (const tok of shellTokens(cmd)) {
-    if (typeof tok === "string" && /(^|[/\\])\.gitattributes$/i.test(tok)) return true;
+  const cands = /* @__PURE__ */ new Set();
+  const addWord = (w) => {
+    if (typeof w !== "string" || !w) return;
+    const stripped = w.replace(/^[0-9]*[<>]+/, "").replace(/["']/g, "");
+    if (!stripped) return;
+    cands.add(stripped);
+    if (stripped.includes("\\")) cands.add(stripped.replace(/\\(.)/g, "$1"));
+    const eq = stripped.indexOf("=");
+    if (eq > 0 && eq < stripped.length - 1) {
+      const rhs = stripped.slice(eq + 1);
+      cands.add(rhs);
+      if (rhs.includes("\\")) cands.add(rhs.replace(/\\(.)/g, "$1"));
+    }
+  };
+  for (const tok of shellTokens(cmd)) addWord(tok);
+  for (const rawWord of splitRawShellWords(cmd)) addWord(rawWord);
+  for (const cand of cands) {
+    if (/(^|[/\\])\.gitattributes$/i.test(cand)) return true;
+    const slash = Math.max(cand.lastIndexOf("/"), cand.lastIndexOf("\\"));
+    const base = slash >= 0 ? cand.slice(slash + 1) : cand;
+    if (isGitattributesGlobBasename(base)) return true;
+  }
+  return false;
+}
+
+// packages/hook-engine/lib/command-flags.mjs
+var FILE_READER_BINS = /* @__PURE__ */ new Set(["cat", "head", "tail", "ls", "grep", "rg"]);
+var READONLY_GIT_BRANCH_FLAG_RE = /^(?:-[arvli]+|--(?:all|remotes|verbose|list|show-current|merged|no-merged|contains|no-contains|points-at|ignore-case|omit-empty|color|no-color|abbrev|no-abbrev|column|no-column)|--(?:merged|no-merged|contains|no-contains|points-at|sort|format|color|abbrev|column)=.*)$/;
+var READONLY_DATE_LONG_FLAG_RE = /^--(?:utc|universal|iso-8601|rfc-email|rfc-822|rfc-2822|rfc-3339|resolution|debug|date|help|version)(?:=|$)/;
+var READONLY_DATE_VALUE_LONG_FLAGS = /* @__PURE__ */ new Set(["--date", "--rfc-3339"]);
+function isLongFlagPrefix(token, flagName, minLen = 1) {
+  if (typeof token !== "string" || !token.startsWith("--")) return false;
+  const eq = token.indexOf("=");
+  const name = eq >= 0 ? token.slice(2, eq) : token.slice(2);
+  return name.length >= minLen && name.length <= flagName.length && flagName.startsWith(name);
+}
+function hasUnsafeDateArgs(tokens) {
+  let endOfOpts = false;
+  let expectsValue = false;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (expectsValue) {
+      expectsValue = false;
+      continue;
+    }
+    if (!endOfOpts && t === "--") {
+      endOfOpts = true;
+      continue;
+    }
+    if (!endOfOpts && t.startsWith("--")) {
+      if (!READONLY_DATE_LONG_FLAG_RE.test(t)) return true;
+      if (READONLY_DATE_VALUE_LONG_FLAGS.has(t)) expectsValue = true;
+      continue;
+    }
+    if (!endOfOpts && t.startsWith("-") && t.length > 1) {
+      if (/^-[uR]*I(?:date|hours|minutes|seconds|ns)?$/.test(t)) continue;
+      if (/^-[^-=]*[sfr]/.test(t)) return true;
+      if (/^-[uR]+$/.test(t)) continue;
+      if (/^-[uR]*d$/.test(t)) {
+        expectsValue = true;
+        continue;
+      }
+      if (/^-[uR]*d.+$/.test(t)) continue;
+      return true;
+    }
+    if (!t.startsWith("+")) return true;
   }
   return false;
 }
@@ -12164,29 +12514,27 @@ function extractAttachedShortFlagPath(token) {
   return idx > 1 ? token.slice(idx).trim() || null : null;
 }
 function hasUnsafeSafeBinFlags(bin, tokens) {
+  if (bin === "date") return hasUnsafeDateArgs(tokens);
   for (let i = 1; i < tokens.length; i += 1) {
     const t = tokens[i];
     if (t === "--") break;
     if (!t.startsWith("-")) continue;
-    if (/^(-o|--output|--output-directory)$/i.test(t) || /^--(output|output-directory)=/i.test(t)) {
+    const tl = t.toLowerCase();
+    if (/^-o$/i.test(t) || isLongFlagPrefix(tl, "output", 3) || isLongFlagPrefix(tl, "output-directory", 7)) {
       return true;
     }
     if (bin === "rg") {
-      if (/^--(pre|pre-glob|hostname-bin|file|files-from|ignore-file|ignore-file-case-insensitive)(=|$)/.test(t) || /^-[^-=]*f/.test(t)) {
+      if (isLongFlagPrefix(t, "pre", 2) || isLongFlagPrefix(t, "pre-glob", 4) || isLongFlagPrefix(t, "hostname-bin", 2) || isLongFlagPrefix(t, "file", 2) || isLongFlagPrefix(t, "files-from", 7) || isLongFlagPrefix(t, "ignore-file", 8) || isLongFlagPrefix(t, "ignore-file-case-insensitive", 8) || isLongFlagPrefix(t, "search-zip", 7) || /^-[^-=]*[fz]/.test(t)) {
         return true;
       }
     } else if (bin === "grep") {
-      if (/^--(file|exclude-from)(=|$)/.test(t) || /^-[^-=]*f/.test(t)) {
+      if (isLongFlagPrefix(t, "file", 1) || isLongFlagPrefix(t, "exclude-from", 2) && !/^--(exclude|exclude-dir|extended-regexp)(=|$)/.test(t) || isLongFlagPrefix(t, "devices", 3) || /^-[^-=]*[fD]/.test(t)) {
         return true;
       }
     } else if (bin === "printf") {
       if (/^-[^-=]*v/.test(t)) return true;
-    } else if (bin === "date") {
-      if (/^--(set|file|reference)(=|$)/.test(t) || /^-[^-=]*[sfr]/.test(t)) {
-        return true;
-      }
     } else if (bin === "cat" || bin === "head" || bin === "tail" || bin === "ls") {
-      if (/^--files0-from(=|$)/.test(t) || /^-o.+/.test(t)) {
+      if (isLongFlagPrefix(t, "files0-from", 6) || /^-o.+/.test(t)) {
         return true;
       }
     }
@@ -12199,12 +12547,13 @@ function hasUnsafeGitFlags(tokens) {
   const args = [];
   for (let i = 1; i < tokens.length; i += 1) {
     const t = tokens[i];
+    const tl = t.toLowerCase();
     if (!sub) {
       if (t === "--no-pager") {
         noPager = true;
         continue;
       }
-      if (/^-[cCp]/.test(t) || /^--(paginate|exec-path|work-tree|git-dir|config-env)(=|$)/i.test(t) || /(diff\.external|diff\.textconv|core\.pager|pager\.|alias\.|!)/i.test(t)) {
+      if (/^-[cCp]/.test(t) || isLongFlagPrefix(tl, "paginate", 3) || isLongFlagPrefix(tl, "exec-path", 3) || isLongFlagPrefix(tl, "work-tree", 3) || isLongFlagPrefix(tl, "git-dir", 3) || isLongFlagPrefix(tl, "config-env", 3) || isLongFlagPrefix(tl, "attr-source", 4) || isLongFlagPrefix(tl, "namespace", 4) || /(diff\.external|diff\.textconv|core\.pager|pager\.|alias\.|!)/i.test(t)) {
         return { unsafe: true, noPager, sub, args };
       }
       if (!t.startsWith("-")) {
@@ -12213,7 +12562,7 @@ function hasUnsafeGitFlags(tokens) {
         args.push(t);
       }
     } else {
-      if (/^-(o|output)/i.test(t) || /^--(output|output-directory|ext-diff|textconv)(=|$)/i.test(t) || /(diff\.external|diff\.textconv|core\.pager|pager\.|alias\.|!)/i.test(t)) {
+      if (/^-(o|output)/i.test(t) || isLongFlagPrefix(tl, "output", 3) || isLongFlagPrefix(tl, "output-directory", 7) || isLongFlagPrefix(tl, "ext-diff", 4) || isLongFlagPrefix(tl, "textconv", 5) || /(diff\.external|diff\.textconv|core\.pager|pager\.|alias\.|!)/i.test(t)) {
         return { unsafe: true, noPager, sub, args };
       }
       args.push(t);
@@ -12572,15 +12921,10 @@ function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd = root, 
     if (!(items.length > 0 && !/[\r\n;&|<>$`()={}]/.test(cmd) && items.every((it) => it.isCommandToken || !/(node_modules\/\.bin\/|\.mocharc|jest\.config\.|vitest\.config\.)/i.test(it.rawToken.replace(/\\/g, "/"))))) return true;
   }
   for (const { rawToken: t, isOutRedirect, isCommandToken } of collectShellCandidateTokens(cmd)) {
-    const abs = isAbsolute9(t) ? t : resolve11(effCwd, t);
-    const lex = canonicalizePath(abs);
-    let real = lex;
-    try {
-      if (existsSync15(abs) || lstatSync15(abs).isSymbolicLink()) real = realpathSync5(abs);
-    } catch {
-    }
+    const { abs, canon: lex, kernelAbs } = resolveTargetPathCandidates(t, effCwd);
+    const real = kernelAbs || lex;
     if (isSecretStatePath(abs, env) || isSecretStatePath(lex, env) || isSecretStatePath(real, env)) return true;
-    if ((isOutRedirect || !isCommandToken && !ro) && (isTrustRootOrSecretPath(abs, env) || isTrustRootOrSecretPath(lex, env) || isTrustRootOrSecretPath(real, env))) return true;
+    if ((isOutRedirect || !isCommandToken && !ro) && (isTrustRootOrSecretPath(abs, env) || isTrustRootOrSecretPath(lex, env) || isTrustRootOrSecretPath(real, env) || /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i.test(real))) return true;
     if (isCommandToken && (t.includes("/") || t.includes("\\")) && root && isPathInside(lex, root) && /(^|\/)(node|node\.exe)$/i.test(lex.replace(/\\/g, "/")) && !/\/node_modules\/\.bin\//i.test(lex.replace(/\\/g, "/"))) return true;
   }
   return false;
@@ -12590,7 +12934,8 @@ function hasShellSymlinkOrSecretEscape(cmd, { root = process.cwd(), cwd = root, 
   const effCwd = cwd ?? root;
   const simpleRead = !/[\r\n;&|<>$`()={}\\~]/.test(cmd) && /^\s*(cat|head|tail|ls|stat|file|wc)\b/.test(cmd);
   for (const { rawToken: t, isOutRedirect, isCommandToken } of collectShellCandidateTokens(cmd)) {
-    const abs = isAbsolute9(t) ? t : resolve11(effCwd, t);
+    const { abs, kernelAbs } = resolveTargetPathCandidates(t, effCwd);
+    if (kernelAbs && kernelAbs !== abs && (isSecretStatePath(kernelAbs, env) || (isOutRedirect || !isCommandToken && !simpleRead) && isTrustRootOrSecretPath(kernelAbs, env) || !isAllowedSysExec(abs.replace(/\\/g, "/")) && root && !isPathInside(kernelAbs, root))) return true;
     try {
       const isSym = lstatSync15(abs).isSymbolicLink();
       if (isSym || existsSync15(abs)) {
@@ -12622,14 +12967,14 @@ function isReadonlyCommand(cmd, { root = process.cwd(), cwd = root, env = proces
   const checkPathArg = (t) => {
     if (isUnauthorizedWorkspaceEscape(t, { root }) || isTrustRootSecretAccess(t)) return false;
     if (!FILE_READER_BINS2.has(bin)) return true;
-    const res = isAbsolute9(t) ? t : resolve11(root, t);
+    const res = isAbsolute10(t) ? t : resolve11(root, t);
     const rel = relative6(root, res);
-    if (rel.startsWith("..") || isAbsolute9(rel) || isTrustRootSecretAccess(res)) return false;
+    if (rel.startsWith("..") || isAbsolute10(rel) || isTrustRootSecretAccess(res)) return false;
     try {
       if (existsSync15(res) || lstatSync15(res).isSymbolicLink()) {
         const real = realpathSync5(res);
         const rr = relative6(root, real);
-        if (rr.startsWith("..") || isAbsolute9(rr) || isTrustRootSecretAccess(real)) return false;
+        if (rr.startsWith("..") || isAbsolute10(rr) || isTrustRootSecretAccess(real)) return false;
       }
     } catch {
       try {
@@ -12656,7 +13001,7 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
   if (hasConflictingToolWorkdirs(toolArgs, wdBase)) return false;
   const cwd = extractToolWorkdir(toolArgs);
   if (typeof cwd === "string" && cwd) {
-    if (!root || !realRoot || relative6(realRoot, realpathOr2(isAbsolute9(cwd) ? cwd : resolve11(wdBase, cwd))) !== "") return false;
+    if (!root || !realRoot || relative6(realRoot, realpathOr2(isAbsolute10(cwd) ? cwd : resolve11(wdBase, cwd))) !== "") return false;
   } else if (!allowImplicitCwd || !realRoot) return false;
   const tokens = tokenizeCommand2(trimmed2);
   if (realRoot) {
@@ -12667,7 +13012,7 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
       if (i === 0 && isTrustedNodeExec(tok.replace(/\\/g, "/"))) continue;
       if (tok.startsWith("/") || tok.startsWith("\\") || tok.includes("/") || tok.includes("\\") || tok.includes("..")) {
         const rel = relative6(realRoot, realpathOr2(tok.startsWith("/") || tok.startsWith("\\") ? tok : resolve11(root, tok)));
-        if (rel.startsWith("..") || isAbsolute9(rel)) return false;
+        if (rel.startsWith("..") || isAbsolute10(rel)) return false;
       }
     }
   }
@@ -12684,8 +13029,8 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
 
 // packages/hook-engine/lib/session-tracker.mjs
 import { createHash as createHash4, createHmac as createHmac4, randomBytes as randomBytes2 } from "node:crypto";
-import { existsSync as existsSync16, readFileSync as readFileSync17, writeFileSync as writeFileSync7, renameSync as renameSync3, mkdirSync as mkdirSync7, statSync as statSync2, rmSync as rmSync4, lstatSync as lstatSync16, unlinkSync as unlinkSync5, openSync as openSync13, readSync as readSync8, writeSync, closeSync as closeSync13, fstatSync as fstatSync6, readdirSync as readdirSync8, realpathSync as realpathSync6, constants as fsConstants8 } from "node:fs";
-import { isAbsolute as isAbsolute10, join as join22, relative as relative7 } from "node:path";
+import { existsSync as existsSync16, readFileSync as readFileSync17, writeFileSync as writeFileSync7, renameSync as renameSync3, mkdirSync as mkdirSync7, statSync as statSync3, rmSync as rmSync4, lstatSync as lstatSync16, unlinkSync as unlinkSync5, openSync as openSync13, readSync as readSync8, writeSync, closeSync as closeSync13, fstatSync as fstatSync6, readdirSync as readdirSync8, realpathSync as realpathSync6, constants as fsConstants8 } from "node:fs";
+import { isAbsolute as isAbsolute11, join as join22, relative as relative7 } from "node:path";
 var DEFAULT_DEPTH_THRESHOLD = 50;
 var MAX_TRACKED_SESSIONS = 100;
 var LOCK_TTL_MS = 5e3;
@@ -12701,7 +13046,7 @@ var inMemorySessionSnapshots = /* @__PURE__ */ new Map();
 function ticketStoreExists(root, env = process.env) {
   if (!root || typeof root !== "string") return false;
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
-  if (ov && typeof ov === "string" && ov.trim() && existsSync16(isAbsolute10(ov.trim()) ? ov.trim() : join22(root, ov.trim()))) return true;
+  if (ov && typeof ov === "string" && ov.trim() && existsSync16(isAbsolute11(ov.trim()) ? ov.trim() : join22(root, ov.trim()))) return true;
   return existsSync16(join22(root, ".adlc", "tickets.json")) || existsSync16(join22(root, ".adlc", "tickets", ".store.json"));
 }
 var loadStoreSnapshot = (root, env = process.env) => detectTicketStore({ root, ticketStore: env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || void 0, allowRecovery: true, env }).load();
@@ -12891,7 +13236,7 @@ function getTestFilesMap(root) {
     try {
       real = realpathSync6(dir);
       const r = relative7(realRoot, real);
-      if (r.startsWith("..") || isAbsolute10(r) || anc.has(real)) return;
+      if (r.startsWith("..") || isAbsolute11(r) || anc.has(real)) return;
     } catch {
       return;
     }
@@ -12908,9 +13253,9 @@ function getTestFilesMap(root) {
       try {
         if (lstatSync16(fp).isSymbolicLink()) {
           const r = relative7(realRoot, realpathSync6(fp));
-          if (r.startsWith("..") || isAbsolute10(r)) continue;
+          if (r.startsWith("..") || isAbsolute11(r)) continue;
         }
-        const st = statSync2(fp);
+        const st = statSync3(fp);
         if (st.isDirectory()) {
           if (!IGNORED.has(e.name)) scan(fp, depth + 1, next);
         } else if (st.isFile()) {
@@ -13440,7 +13785,7 @@ function checkBuildGate({ sessionID, tracker, root = process.cwd(), env = proces
 
 // packages/hook-engine/lib/gemini-stop-verify.mjs
 import { existsSync as existsSync18, lstatSync as lstatSync17 } from "node:fs";
-import { isAbsolute as isAbsolute11, join as join24, relative as relative8, resolve as resolve12 } from "node:path";
+import { isAbsolute as isAbsolute12, join as join24, relative as relative8, resolve as resolve12 } from "node:path";
 import { homedir as homedir4 } from "node:os";
 
 // packages/gate-manifest/lib/session-usage.mjs
@@ -14105,10 +14450,10 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
         const unboundUi = !fps.length && isNonFsUiTool(name, args) && !initialActiveId && !initialActive.conflict;
         const isMut = !isShell && !unboundUi && classifyTool(name, args) !== "readonly";
         const rawWd = extractToolWorkdir(args);
-        const effAnchor = rawWd && typeof rawWd === "string" && rawWd.trim() ? isAbsolute11(rawWd.trim()) ? rawWd.trim() : resolve12(fileAnchorBase, rawWd.trim()) : fileAnchorBase;
+        const effAnchor = rawWd && typeof rawWd === "string" && rawWd.trim() ? isAbsolute12(rawWd.trim()) ? rawWd.trim() : resolve12(fileAnchorBase, rawWd.trim()) : fileAnchorBase;
         let callTargetsOuterOnly = false;
         if (isNested) {
-          const fpRoots = fps.filter((p) => typeof p === "string" && p.trim()).map((p) => isAbsolute11(p.trim()) ? p.trim() : resolve12(effAnchor, p.trim())).map((ap) => findAdlcRoot2(canonicalizeExisting2(ap), env) ?? findAdlcRoot2(ap, env)).filter(Boolean);
+          const fpRoots = fps.filter((p) => typeof p === "string" && p.trim()).map((p) => isAbsolute12(p.trim()) ? p.trim() : resolve12(effAnchor, p.trim())).map((ap) => findAdlcRoot2(canonicalizeExisting2(ap), env) ?? findAdlcRoot2(ap, env)).filter(Boolean);
           const wdRoot = rawWd && typeof rawWd === "string" && rawWd.trim() ? findAdlcRoot2(canonicalizeExisting2(effAnchor), env) ?? findAdlcRoot2(effAnchor, env) : null;
           const allRoots = [...wdRoot ? [wdRoot] : [], ...fpRoots];
           if (allRoots.length > 0 && allRoots.every((cr) => canonicalizePath(cr) !== canonicalizePath(root))) {
@@ -14128,9 +14473,9 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
             return cont("Tampering with session transcript files is strictly prohibited.");
           }
           if (!callTargetsOuterOnly && fps.some((p) => {
-            const abs = isAbsolute11(p) ? p : resolve12(effAnchor, p);
+            const abs = isAbsolute12(p) ? p : resolve12(effAnchor, p);
             const rel = relative8(root, abs);
-            return rel.startsWith("..") || isAbsolute11(rel);
+            return rel.startsWith("..") || isAbsolute12(rel);
           })) {
             return cont("File modification outside repository workspace detected.");
           }
@@ -14149,7 +14494,7 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
           const cmd = extractCommandString(args);
           const normCmd = String(cmd ?? "").replace(/\\/g, "/");
           const shellAnchorBase = isNested ? outerWs : root;
-          const actualCwd = rawWd && typeof rawWd === "string" && rawWd.trim() ? isAbsolute11(rawWd.trim()) ? rawWd.trim() : resolve12(shellAnchorBase, rawWd.trim()) : root;
+          const actualCwd = rawWd && typeof rawWd === "string" && rawWd.trim() ? isAbsolute12(rawWd.trim()) ? rawWd.trim() : resolve12(shellAnchorBase, rawWd.trim()) : root;
           const allowImplicit = hasUnambiguousWorkspaceCwd2(payload, env, root);
           const ro = isReadonlyCommand(cmd, { root: callTargetsOuterOnly ? outerWs : root, cwd: actualCwd, env });
           if (!ro && (isTrustRootSecretAccess(cmd, overrideEscaped) || hasGitattributesShellAccess(cmd)) || hasShellTrustRootSecretAccess(cmd, { root, cwd: actualCwd, env }) || hasShellSymlinkOrSecretEscape(cmd, { root, cwd: actualCwd, env }) || !ro && /(^|[\s=;,"'/$.()[\]])transcript.*\.jsonl/i.test(normCmd)) {
@@ -14246,8 +14591,145 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
   }
 }
 
+// packages/hook-engine/lib/gemini-paths.mjs
+import { dirname as dirname17, isAbsolute as isAbsolute13, join as join25, resolve as resolve13 } from "node:path";
+var DELETE_OR_MOVE_RE = /^(deletefile|removefile|renamefile|movefile|unlink|rmdir|deletedir|removedir)$/;
+function isGeminiDeleteOrMoveTool(tool) {
+  return DELETE_OR_MOVE_RE.test(String(tool ?? "").toLowerCase().replace(/[^a-z]/g, ""));
+}
+function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
+  const { nonPluginCwd: nonPluginCwd2, extractCwdFromArgs: extractCwdFromArgs2, extractArgs: extractArgs2, WORKSPACE_KEYS: WORKSPACE_KEYS2 = [] } = deps;
+  if (!rawPath) return { abs: null, anchored: false, kernelAbs: null, candidates: [], bases: [] };
+  const norm = typeof rawPath === "string" ? rawPath.replace(/\\/g, "/") : String(rawPath);
+  if (isAbsolute13(norm)) {
+    const res = resolveTargetPathCandidates(norm, dirname17(norm));
+    const candidates2 = [...new Set([res.kernelAbs, norm, ...res.candidates].filter(Boolean))];
+    return { abs: norm, anchored: true, kernelAbs: res.kernelAbs || norm, candidates: candidates2, bases: [dirname17(norm)] };
+  }
+  const isObj = Boolean(payload) && typeof payload === "object" && !Array.isArray(payload);
+  const wd = isObj && extractCwdFromArgs2 && extractArgs2 ? extractCwdFromArgs2(extractArgs2(payload)) : null;
+  const ws = WORKSPACE_KEYS2.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : []).find((s) => typeof s === "string" && s.trim()) ?? [
+    payload?.cwd,
+    payload?.workingDirectory,
+    payload?.working_directory,
+    payload?.workspaceRoot,
+    env?.AGY_WORKSPACE,
+    env?.ANTIGRAVITY_WORKSPACE,
+    env?.GEMINI_WORKSPACE,
+    env?.PROJECT_ROOT,
+    env?.WORKSPACE_ROOT
+  ].find((s) => typeof s === "string" && s.trim());
+  const payloadCwd = [payload?.cwd, payload?.workingDirectory, payload?.working_directory].find((s) => typeof s === "string" && s.trim());
+  let primaryBase = null;
+  let lexicalAbs = null;
+  if (ws) {
+    const absWs = isAbsolute13(ws) ? ws : resolve13(nonPluginCwd2?.() ?? process.cwd(), ws);
+    if (typeof wd === "string" && wd.trim() && norm !== wd.trim().replace(/\\/g, "/")) {
+      const w = wd.trim();
+      const wdLex = isAbsolute13(w) ? w : resolve13(absWs, w);
+      primaryBase = isAbsolute13(w) ? w : resolveTargetPathCandidates(w, absWs).kernelAbs || wdLex;
+      lexicalAbs = join25(wdLex, norm);
+    } else {
+      primaryBase = absWs;
+      lexicalAbs = join25(absWs, norm);
+    }
+  } else if (typeof wd === "string" && wd.trim() && isAbsolute13(wd.trim())) {
+    const w = wd.trim();
+    if (norm === w.replace(/\\/g, "/")) {
+      const res = resolveTargetPathCandidates(w, dirname17(w));
+      return {
+        abs: w,
+        anchored: true,
+        kernelAbs: res.kernelAbs || w,
+        candidates: [...new Set([res.kernelAbs, w, ...res.candidates].filter(Boolean))],
+        bases: [dirname17(w)]
+      };
+    }
+    primaryBase = w;
+    lexicalAbs = join25(w, norm);
+  } else {
+    return { abs: null, anchored: false, kernelAbs: null, candidates: [], bases: [] };
+  }
+  const bases = [primaryBase];
+  if (!wd && payloadCwd) {
+    const absPayloadCwd = isAbsolute13(payloadCwd.trim()) ? payloadCwd.trim() : resolve13(primaryBase, payloadCwd.trim());
+    if (absPayloadCwd !== primaryBase && isPathInside(absPayloadCwd, primaryBase)) {
+      bases.push(absPayloadCwd);
+    }
+  }
+  const primaryRes = resolveTargetPathCandidates(norm, primaryBase);
+  const extraCands = [];
+  let subdirKernel = null;
+  for (let i = 1; i < bases.length; i += 1) {
+    const r = resolveTargetPathCandidates(norm, bases[i]);
+    if (i === 1) subdirKernel = r.kernelAbs || null;
+    if (r.kernelAbs) extraCands.push(r.kernelAbs);
+    extraCands.push(...r.candidates);
+  }
+  const kernelAbs = subdirKernel && subdirKernel !== join25(bases[1], norm) ? subdirKernel : primaryRes.kernelAbs || lexicalAbs;
+  const candidates = [...new Set([kernelAbs, primaryRes.kernelAbs, ...extraCands, ...primaryRes.candidates, lexicalAbs].filter(Boolean))];
+  return { abs: lexicalAbs, anchored: true, kernelAbs, candidates, bases };
+}
+function anchorGeminiPath(rawPath, payload, env, deps) {
+  const { abs, anchored } = resolveGeminiTarget(rawPath, payload, env, deps);
+  return { abs, anchored };
+}
+function checkGeminiTargetRailsAndXwt(raw, target, {
+  tool,
+  args,
+  wsRoot,
+  outerWs,
+  env,
+  enforcing,
+  findAdlcRoot: findAdlcRoot2,
+  checkRail: checkRail2
+}) {
+  const canonWs = wsRoot ? canonicalizePath(resolve13(wsRoot)) : null;
+  const effSet = [];
+  const seenEff = /* @__PURE__ */ new Set();
+  const addEff = (r) => {
+    if (!r) return;
+    const c = canonicalizePath(resolve13(r));
+    if (seenEff.has(c)) return;
+    seenEff.add(c);
+    effSet.push({ root: r, canon: c });
+  };
+  for (const cand of target.candidates) addEff(findAdlcRoot2(cand, env));
+  if (target.abs) addEff(findAdlcRoot2(target.abs, env));
+  for (const { root: eff, canon: effCanon } of effSet) {
+    const effEnv = canonWs && effCanon !== canonWs ? envForLinkedWorktree(env) : env;
+    for (const cand of target.candidates) {
+      if (effSet.some((o) => o.canon !== effCanon && isPathInside(o.root, eff) && isPathInside(cand, o.root))) {
+        continue;
+      }
+      const v = checkRail2({ filePath: cand, tool, toolArgs: args, root: eff, baseDir: target.bases[0] ?? eff, env: effEnv });
+      if (v.decision === "deny") return { denyReason: `frozen rail \u2014 ${v.reason}`, primaryEff: eff };
+    }
+  }
+  if (enforcing) {
+    const anchorRoot = wsRoot ?? outerWs ?? effSet[0]?.root ?? target.bases[0];
+    const linkedActiveRoots = anchorRoot ? findCrossWorktreeActiveRoots(anchorRoot, { env }) : [];
+    if (linkedActiveRoots.length > 0) {
+      const checkAncestorDir = isGeminiDeleteOrMoveTool(tool);
+      for (const baseDir of target.bases.length ? target.bases : [anchorRoot]) {
+        const wtHit = checkLinkedWorktreeTarget(raw, {
+          baseDir,
+          currentRoot: wsRoot ?? effSet[0]?.root ?? null,
+          checkAncestorDir,
+          linkedActiveRoots
+        });
+        if (wtHit.hit) {
+          const reason = wtHit.error ?? (wtHit.worktreeAncestor ? `ancestor directory of linked worktree "${wtHit.linkedWorktree}" with active frozen rails` : `frozen rail "${wtHit.rail}" in linked worktree "${wtHit.linkedWorktree}"`);
+          return { denyReason: `frozen rail \u2014 ${reason}`, primaryEff: effSet[0]?.root ?? null };
+        }
+      }
+    }
+  }
+  return { denyReason: null, primaryEff: effSet[0]?.root ?? null };
+}
+
 // packages/hook-engine/lib/gemini-guard.mjs
-var PLUGIN_ROOT = dirname17(dirname17(fileURLToPath4(import.meta.url)));
+var PLUGIN_ROOT = dirname18(dirname18(fileURLToPath4(import.meta.url)));
 var TOOLCALL_KEYS = ["toolCall", "tool_call", "tool"];
 var NAME_KEYS = ["name", "toolName", "tool_name"];
 var ARGS_KEYS = ["args", "arguments", "params", "parameters", "input", "tool_input"];
@@ -14276,8 +14758,8 @@ var nonPluginCwd = () => {
 var loadStoreReadOnly2 = (root, env) => detectTicketStore({ root, ticketStore: env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || void 0, allowRecovery: true, env }).load();
 function storeExists(root, env) {
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
-  if (ov && typeof ov === "string" && ov.trim() && existsSync19(isAbsolute12(ov.trim()) ? ov.trim() : join25(root, ov.trim()))) return true;
-  return existsSync19(join25(root, ".adlc", "tickets.json")) || existsSync19(join25(root, ".adlc", "tickets", ".store.json"));
+  if (ov && typeof ov === "string" && ov.trim() && existsSync19(isAbsolute14(ov.trim()) ? ov.trim() : join26(root, ov.trim()))) return true;
+  return existsSync19(join26(root, ".adlc", "tickets.json")) || existsSync19(join26(root, ".adlc", "tickets", ".store.json"));
 }
 var canonicalizeExisting = (p) => !p || typeof p !== "string" ? p : canonicalizePath(p);
 var extractCwdFromArgs = (args) => extractToolWorkdir(args);
@@ -14322,29 +14804,29 @@ function hasPathLikeArgs(args, d = 0) {
   return false;
 }
 function findAdlcRoot(absPath, env = process.env) {
-  if (!absPath || typeof absPath !== "string" || !isAbsolute12(absPath)) return null;
+  if (!absPath || typeof absPath !== "string" || !isAbsolute14(absPath)) return null;
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
   const homeDir = resolveUserHome(env) || homedir5();
   const baseOpts = { storeOverride: ov, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true };
-  if (ov && isAbsolute12(ov) && existsSync19(ov)) {
+  if (ov && isAbsolute14(ov) && existsSync19(ov)) {
     const gitRoot = findInnermostCheckoutRoot(absPath, { ...baseOpts, storeOverride: null, requireStore: false });
-    for (const er of [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].filter((r) => typeof r === "string" && r.trim() && isAbsolute12(r.trim()))) {
+    for (const er of [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].filter((r) => typeof r === "string" && r.trim() && isAbsolute14(r.trim()))) {
       if (isPathInside(absPath, er)) return preferInnermostCheckout(er, [absPath], baseOpts);
     }
     if (gitRoot) return gitRoot;
     let cur = absPath;
     try {
-      if (!lstatSync18(absPath).isDirectory()) cur = dirname17(absPath);
+      if (!lstatSync18(absPath).isDirectory()) cur = dirname18(absPath);
     } catch {
-      cur = dirname17(absPath);
+      cur = dirname18(absPath);
     }
     const { root: fsRoot } = parse2(cur);
-    const normHome = homeDir ? realpathOr3(resolve13(homeDir)) : null;
+    const normHome = homeDir ? realpathOr3(resolve14(homeDir)) : null;
     while (true) {
       if (normHome && realpathOr3(cur) === normHome) break;
-      if (existsSync19(join25(cur, ".adlc"))) return cur;
+      if (existsSync19(join26(cur, ".adlc"))) return cur;
       if (cur === fsRoot) break;
-      cur = dirname17(cur);
+      cur = dirname18(cur);
     }
     return null;
   }
@@ -14352,24 +14834,12 @@ function findAdlcRoot(absPath, env = process.env) {
 }
 function declaredOuterWorkspace(payload, targetHint = null) {
   const base = nonPluginCwd() ?? process.cwd();
-  const all = WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]).filter((s) => typeof s === "string" && s.trim()).map((s) => isAbsolute12(s.trim()) ? s.trim() : resolve13(base, s.trim()));
+  const all = WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]).filter((s) => typeof s === "string" && s.trim()).map((s) => isAbsolute14(s.trim()) ? s.trim() : resolve14(base, s.trim()));
   if (!all.length) return null;
-  return typeof targetHint === "string" && targetHint.trim() && isAbsolute12(targetHint.trim()) ? all.find((w) => isPathInside(targetHint.trim(), w)) ?? all[0] : all[0];
+  return typeof targetHint === "string" && targetHint.trim() && isAbsolute14(targetHint.trim()) ? all.find((w) => isPathInside(targetHint.trim(), w)) ?? all[0] : all[0];
 }
-function anchorPath(rawPath, payload, env = null) {
-  if (!rawPath) return { abs: null, anchored: false };
-  const norm = typeof rawPath === "string" ? rawPath.replace(/\\/g, "/") : rawPath;
-  if (isAbsolute12(norm)) return { abs: norm, anchored: true };
-  const wd = isToolPayload(payload) ? extractCwdFromArgs(extractArgs(payload)) : null;
-  const ws = WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : []).find((s) => typeof s === "string" && s.trim()) ?? [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].find((s) => typeof s === "string" && s.trim());
-  if (ws) {
-    const absWs = isAbsolute12(ws) ? ws : resolve13(nonPluginCwd() ?? process.cwd(), ws);
-    if (typeof wd === "string" && wd.trim() && norm !== wd.trim().replace(/\\/g, "/")) return { abs: join25(isAbsolute12(wd.trim()) ? wd.trim() : resolve13(absWs, wd.trim()), norm), anchored: true };
-    return { abs: join25(absWs, norm), anchored: true };
-  }
-  if (typeof wd === "string" && wd.trim() && isAbsolute12(wd.trim())) return { abs: norm === wd.trim().replace(/\\/g, "/") ? wd.trim() : join25(wd.trim(), norm), anchored: true };
-  return { abs: null, anchored: false };
-}
+var TARGET_DEPS = { nonPluginCwd, extractCwdFromArgs, extractArgs, WORKSPACE_KEYS };
+var anchorPath = (rawPath, payload, env = null) => anchorGeminiPath(rawPath, payload, env, TARGET_DEPS);
 function railPreconditions({ root = process.cwd(), env = process.env } = {}) {
   if (env.ADLC_P4_ENFORCEMENT !== "1") return { state: "inactive", reason: "enforcement inactive" };
   if (!storeExists(root, env)) return { state: "inactive", reason: "repo not ADLC-initialized" };
@@ -14395,23 +14865,24 @@ function railPreconditions({ root = process.cwd(), env = process.env } = {}) {
   if (ov && typeof ov === "string" && ov.trim()) {
     const raw = ov.trim();
     custom.push(raw, `${raw}/**`, `${raw}/*`);
-    if (isAbsolute12(raw)) {
+    if (isAbsolute14(raw)) {
       const rel = relative9(root, raw);
       if (!rel.startsWith("..")) custom.push(rel, `${rel}/**`);
-    } else custom.push(join25(root, raw), `${join25(root, raw)}/**`);
+    } else custom.push(join26(root, raw), `${join26(root, raw)}/**`);
   }
   return { state: "active", rails: [...declared, ...TRUST_ROOT_RAILS, ...custom], activeId: active.id };
 }
-function checkRail({ filePath, tool, toolArgs = null, root = process.cwd(), env = process.env, isCaseInsensitiveFsFn = isCaseInsensitiveFs }) {
+function checkRail({ filePath, tool, toolArgs = null, root = process.cwd(), baseDir = root, env = process.env, isCaseInsensitiveFsFn = isCaseInsensitiveFs }) {
   if (classifyTool(tool, toolArgs) === "readonly") return { decision: "allow", reason: `tool "${tool}" is read-only` };
   const pre = railPreconditions({ root, env });
   if (pre.state !== "active") return { decision: pre.state === "deny" ? "deny" : "allow", reason: pre.reason };
-  const abs = isAbsolute12(filePath) ? filePath : join25(root, filePath);
-  const cands = /* @__PURE__ */ new Set([relative9(root, abs).replace(/\\/g, "/"), resolveRailPath(filePath, root), abs.replace(/\\/g, "/"), realpathOr3(filePath).replace(/\\/g, "/")]);
+  const abs = isAbsolute14(filePath) ? filePath : join26(root, filePath);
+  const resolvedCands = filePath ? resolveTargetPathCandidates(filePath, baseDir ?? root).candidates.map((c) => resolveRailPath(c, root)) : [];
+  const cands = /* @__PURE__ */ new Set([relative9(root, abs).replace(/\\/g, "/"), resolveRailPath(filePath, root), ...resolvedCands, abs.replace(/\\/g, "/"), realpathOr3(filePath).replace(/\\/g, "/")]);
   const insens = isCaseInsensitiveFsFn(root);
   const hitRail = (r, np) => {
     const nr = r.replace(/\\/g, "/");
-    return isAbsolute12(nr) ? nr === np || globMatch2(nr, np) : isRailMatch(nr, np, { checkAncestorDir: false });
+    return isAbsolute14(nr) ? nr === np || globMatch2(nr, np) : isRailMatch(nr, np, { checkAncestorDir: false });
   };
   for (const p of cands) {
     const np = String(p ?? "").replace(/\\/g, "/");
@@ -14449,7 +14920,7 @@ function discoverRootFromTranscriptRecords(records, env = process.env, { anchorB
   const found = [];
   for (const r of records) for (const c of extractToolCalls(r)) for (const p of [...extractAllToolWorkdirs(extractArgs({ toolCall: c })), ...extractFilePaths({ toolCall: c })]) {
     if (typeof p !== "string" || !p.trim()) continue;
-    const rp = isAbsolute12(p) ? p : anchorBase ? resolve13(anchorBase, p) : null;
+    const rp = isAbsolute14(p) ? p : anchorBase ? resolve14(anchorBase, p) : null;
     if (!rp) continue;
     const cand = findAdlcRoot(canonicalizeExisting(rp), env) ?? findAdlcRoot(rp, env);
     if (cand) found.push(cand);
@@ -14460,14 +14931,14 @@ function discoverRootFromTranscriptRecords(records, env = process.env, { anchorB
 }
 function hasUnambiguousWorkspaceCwd(payload, env = process.env, expectedRoot = null) {
   const baseCwd = nonPluginCwd() ?? process.cwd();
-  const toCan = (s) => canonicalizePath(isAbsolute12(s.trim()) ? resolve13(s.trim()) : resolve13(baseCwd, s.trim()));
+  const toCan = (s) => canonicalizePath(isAbsolute14(s.trim()) ? resolve14(s.trim()) : resolve14(baseCwd, s.trim()));
   const uniq = [...new Set(WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]).filter((s) => typeof s === "string" && s.trim()).map(toCan))];
   const expDir = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot].find((s) => typeof s === "string" && s.trim());
   const expEnv = [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].find((s) => typeof s === "string" && s.trim());
   if (uniq.length > 1 && !expDir && !expEnv) return false;
   if (typeof expectedRoot === "string" && expectedRoot.trim()) {
     const imp = expDir ?? (uniq.length === 1 ? uniq[0] : null) ?? expEnv ?? (env === process.env ? nonPluginCwd() : null) ?? env?.PWD ?? env?.INIT_CWD ?? null;
-    return Boolean(imp && toCan(imp) === canonicalizePath(resolve13(expectedRoot.trim())));
+    return Boolean(imp && toCan(imp) === canonicalizePath(resolve14(expectedRoot.trim())));
   }
   return true;
 }
@@ -14478,11 +14949,11 @@ function resolveWorkspaceRoot(payload, env = process.env) {
   const outer = declaredOuterWorkspace(payload);
   const wds = extractAllToolWorkdirs(extractArgs(payload));
   const fps = isToolPayload(payload) ? extractFilePaths(payload) : [];
-  const dyn = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...[...wds, ...fps].filter((s) => typeof s === "string" && s.trim()).map((s) => isAbsolute12(s.trim()) ? s.trim() : resolve13(outer ?? baseCwd, s.trim())), env === process.env ? nonPluginCwd() : null].filter((s) => typeof s === "string" && s.trim());
+  const dyn = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...[...wds, ...fps].filter((s) => typeof s === "string" && s.trim()).flatMap((s) => resolveTargetPathCandidates(s.trim(), outer ?? baseCwd).candidates), env === process.env ? nonPluginCwd() : null].filter((s) => typeof s === "string" && s.trim());
   const upg = (c) => preferInnermostCheckout(c, dyn, { storeOverride, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true }) ?? c;
-  const cands = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]), env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT, env === process.env ? nonPluginCwd() : null, env?.PWD, env?.INIT_CWD, ...wds.filter(isAbsolute12)].filter((s) => typeof s === "string" && s.trim());
+  const cands = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]), env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT, env === process.env ? nonPluginCwd() : null, env?.PWD, env?.INIT_CWD, ...wds.filter(isAbsolute14)].filter((s) => typeof s === "string" && s.trim());
   for (const c of cands) {
-    const f = findAdlcRoot(isAbsolute12(c.trim()) ? c.trim() : join25(baseCwd, c.trim()), env);
+    const f = findAdlcRoot(isAbsolute14(c.trim()) ? c.trim() : join26(baseCwd, c.trim()), env);
     if (f) return upg(f);
   }
   return null;
@@ -14502,25 +14973,25 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
     const paths = extractFilePaths(payload);
     const guard = cls === "readonly" ? isSecretStatePath : isTrustRootOrSecretPath;
     for (const raw of paths) {
-      const { abs } = anchorPath(raw, payload, env);
-      const can = canonicalizeExisting(abs);
-      if (guard(abs, env) || guard(can, env) || guard(raw, env)) return deny("frozen rail \u2014 modification of master key or trust-root session secrets is strictly prohibited");
-      if (cls !== "readonly" && GITATTRIBUTES_PATH_RE.test(String(can || abs || raw))) return deny("frozen rail \u2014 direct modification of .adlc/**, .booster/**, or .gitattributes is strictly prohibited");
+      const t = resolveGeminiTarget(raw, payload, env, TARGET_DEPS);
+      const allP = [...new Set([raw, t.abs, t.kernelAbs, ...t.candidates].filter(Boolean))];
+      if (allP.some((p) => guard(p, env))) return deny("frozen rail \u2014 modification of master key or trust-root session secrets is strictly prohibited");
+      if (cls !== "readonly" && allP.some((p) => GITATTRIBUTES_PATH_RE.test(String(p)))) return deny("frozen rail \u2014 direct modification of .adlc/**, .booster/**, or .gitattributes is strictly prohibited");
     }
     const earlyWs = declaredOuterWorkspace(payload, wsRoot);
     if (hasConflictingToolWorkdirs(args, earlyWs ?? wsRoot ?? nonPluginCwd() ?? process.cwd())) return deny("conflicting working directories in tool arguments \u2014 failing closed");
     const isShell = isShellTool(tool, args);
     const swd = !isShell ? extractCwdFromArgs(args) : null;
     if (enforcing && typeof swd === "string" && swd.trim()) {
-      const b = declaredOuterWorkspace(payload, isAbsolute12(swd.trim()) ? swd.trim() : wsRoot) ?? wsRoot;
-      if (!b || !isPathInside(isAbsolute12(swd.trim()) ? swd.trim() : resolve13(b, swd.trim()), b)) return forceAsk("structured tool workdir targets path outside workspace", env);
+      const b = declaredOuterWorkspace(payload, isAbsolute14(swd.trim()) ? swd.trim() : wsRoot) ?? wsRoot;
+      if (!b || !isPathInside(isAbsolute14(swd.trim()) ? swd.trim() : resolveTargetPathCandidates(swd.trim(), b).kernelAbs || resolve14(b, swd.trim()), b)) return forceAsk("structured tool workdir targets path outside workspace", env);
     }
     if (cls === "readonly") {
       if (enforcing) {
-        for (const raw of paths) if (raw && !isAbsolute12(raw.replace(/\\/g, "/"))) {
-          const { abs, anchored } = anchorPath(raw, payload, env);
-          const b = declaredOuterWorkspace(payload, abs) ?? wsRoot;
-          if (!anchored || !b || !isPathInside(abs, b)) return forceAsk(`relative path "${raw}" escapes workspace`, env);
+        for (const raw of paths) if (raw && !isAbsolute14(raw.replace(/\\/g, "/"))) {
+          const t = resolveGeminiTarget(raw, payload, env, TARGET_DEPS);
+          const b = declaredOuterWorkspace(payload, t.kernelAbs ?? t.abs) ?? wsRoot;
+          if (!t.anchored || !b || t.candidates.some((c) => !isPathInside(c, b))) return forceAsk(`relative path "${raw}" escapes workspace`, env);
         }
       }
       return pass();
@@ -14529,27 +15000,26 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
       const cache = trackerCache ?? /* @__PURE__ */ new Map();
       const getT = (r) => cache.has(r) ? cache.get(r) : (cache.set(r, createPersistentTracker(r, env)), cache.get(r));
       for (const raw of paths) {
-        const { abs, anchored } = anchorPath(raw, payload, env);
-        if (!anchored) {
+        const t = resolveGeminiTarget(raw, payload, env, TARGET_DEPS);
+        if (!t.anchored) {
           if (enforcing) return forceAsk(`unanchorable relative path "${raw}"`, env);
           continue;
         }
-        const can = canonicalizeExisting(abs);
-        const b = declaredOuterWorkspace(payload, abs) ?? wsRoot;
+        const abs = t.abs;
+        const can = t.kernelAbs ?? canonicalizeExisting(abs);
+        const b = declaredOuterWorkspace(payload, can) ?? declaredOuterWorkspace(payload, abs) ?? wsRoot;
         if (enforcing && ov && typeof ov === "string" && ov.trim()) {
-          const ovAbs = isAbsolute12(ov.trim()) ? ov.trim() : resolve13(wsRoot ?? b ?? process.cwd(), ov.trim());
+          const ovAbs = isAbsolute14(ov.trim()) ? ov.trim() : resolve14(wsRoot ?? b ?? process.cwd(), ov.trim());
           const ovCan = canonicalizeExisting(ovAbs);
-          if (abs === ovAbs || can === ovCan || isPathInside(abs, ovAbs) || isPathInside(can, ovCan)) {
+          if (t.candidates.some((p) => p === ovAbs || p === ovCan || isPathInside(p, ovAbs) || isPathInside(p, ovCan))) {
             return deny("frozen rail \u2014 direct modification of external ticket store is strictly prohibited");
           }
         }
+        const checked = checkGeminiTargetRailsAndXwt(raw, t, { tool, args, wsRoot, outerWs: b, env, enforcing, findAdlcRoot, checkRail });
+        if (checked.denyReason) return deny(checked.denyReason);
         if (enforcing && b && !isPathInside(can, b)) return forceAsk(`target path "${raw}" mutates outside workspace`, env);
-        const eff = findAdlcRoot(can, env) ?? findAdlcRoot(abs, env);
+        const eff = checked.primaryEff;
         if (!eff) continue;
-        for (const fp of [can, abs]) {
-          const v = checkRail({ filePath: fp, tool, toolArgs: args, root: eff, env });
-          if (v.decision === "deny") return deny(`frozen rail \u2014 ${v.reason}`);
-        }
         const tr = getT(eff);
         const sid = resolveSessionId({ payload, env });
         if (enforcing) {
@@ -14567,8 +15037,8 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
     if (isShell) {
       const cmd = extractCommandString(args);
       const cw = extractCwdFromArgs(args);
-      const b = declaredOuterWorkspace(payload, cw && isAbsolute12(cw) ? cw : wsRoot) ?? wsRoot;
-      const ec = (cw ? isAbsolute12(cw) ? cw : b ? resolve13(b, cw) : null : null) ?? wsRoot ?? process.cwd();
+      const b = declaredOuterWorkspace(payload, cw && isAbsolute14(cw) ? cw : wsRoot) ?? wsRoot;
+      const ec = (cw ? isAbsolute14(cw) ? cw : b ? resolveTargetPathCandidates(cw, b).kernelAbs || resolve14(b, cw) : null : null) ?? wsRoot ?? process.cwd();
       if (cmd) {
         const ro = isReadonlyCommand(cmd, { root: b ?? ec, cwd: ec, env });
         if ((isTrustRootSecretAccess(cmd, ovRe) || hasGitattributesShellAccess(cmd)) && !ro) return deny("shell modification of ticket store or trust-root rails is strictly prohibited");
@@ -14615,13 +15085,12 @@ function runFromStdin(raw, envArg = process.env) {
   const cls = classifyTool(toolName, args);
   const sid = resolveSessionId({ payload, env });
   const cmdCwd = extractCwdFromArgs(args);
-  const cmdCwdRoot = cmdCwd && isAbsolute12(cmdCwd) ? findAdlcRoot(cmdCwd, env) : null;
+  const cmdCwdRoot = cmdCwd && isAbsolute14(cmdCwd) ? findAdlcRoot(cmdCwd, env) : null;
   const pathRoots = /* @__PURE__ */ new Set();
   const extractedPaths = extractFilePaths(payload);
   for (const p of extractedPaths) {
-    const { abs } = anchorPath(p, payload, env);
-    if (abs) {
-      const r = findAdlcRoot(abs, env);
+    for (const c of resolveGeminiTarget(p, payload, env, TARGET_DEPS).candidates) {
+      const r = findAdlcRoot(c, env);
       if (r) pathRoots.add(r);
     }
   }
@@ -14638,7 +15107,7 @@ function runFromStdin(raw, envArg = process.env) {
     const a = resolveActiveTicketId2(r, env);
     return !a.id && !a.conflict;
   });
-  const isMut = isShell ? !isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwd && isAbsolute12(cmdCwd) ? cmdCwd : verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args }) : isUnboundNonFsUi ? false : cls !== "readonly";
+  const isMut = isShell ? !isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwd && isAbsolute14(cmdCwd) ? cmdCwd : verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args }) : isUnboundNonFsUi ? false : cls !== "readonly";
   for (const r of roots) {
     const tr = createPersistentTracker(r, env);
     trackerCache.set(r, tr);
@@ -14725,7 +15194,7 @@ function onStop(payload, { env = process.env } = {}) {
   });
 }
 function printStatus(root = process.cwd(), env = process.env, payload = {}) {
-  const r = findAdlcRoot(isAbsolute12(root) ? root : join25(process.cwd(), root), env) ?? root;
+  const r = findAdlcRoot(isAbsolute14(root) ? root : join26(process.cwd(), root), env) ?? root;
   const a = resolveActiveTicketId2(r, env);
   const tr = createPersistentTracker(r, env);
   const sid = resolveSessionId({ payload, env });
@@ -14740,13 +15209,13 @@ Session Compacted: ${tr.isCompacted(sid)}
 Flail Status: ${fl.verdict.toUpperCase()}${fl.summary ? ` (${fl.summary})` : ""}`);
 }
 function printDoctor(root = process.cwd(), env = process.env) {
-  const r = findAdlcRoot(isAbsolute12(root) ? root : join25(process.cwd(), root), env) ?? root;
+  const r = findAdlcRoot(isAbsolute14(root) ? root : join26(process.cwd(), root), env) ?? root;
   console.log(`--- ADLC Gemini Doctor ---
 Node Version: ${process.version}
 Root Directory: ${r}
 ADLC Ticket Store Present: ${storeExists(r, env)}
 Active Ticket: ${resolveActiveTicketId2(r, env).id ?? "NONE"}
-CI Rail Guard Workflow: ${existsSync19(join25(r, ".github/workflows/adlc-rails-guard.yml")) ? "PRESENT" : "MISSING"}`);
+CI Rail Guard Workflow: ${existsSync19(join26(r, ".github/workflows/adlc-rails-guard.yml")) ? "PRESENT" : "MISSING"}`);
 }
 
 // packages/hook-engine/lib/protocol-adapters.mjs

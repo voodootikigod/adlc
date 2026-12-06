@@ -8,12 +8,12 @@ import {
   readSync as readSync3,
   fstatSync as fstatSync2,
   closeSync as closeSync3,
-  statSync as statSync2,
+  statSync as statSync3,
   opendirSync,
   lstatSync as lstatSync3,
   constants as fsConstants2
 } from "node:fs";
-import { join as join4, isAbsolute as isAbsolute2 } from "node:path";
+import { join as join4, isAbsolute as isAbsolute3 } from "node:path";
 import { tmpdir as tmpdir2 } from "node:os";
 import { execFile } from "node:child_process";
 
@@ -220,8 +220,8 @@ function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync2, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync2 } from "node:fs";
-import { resolve } from "node:path";
+import { closeSync as closeSync2, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { delimiter, isAbsolute as isAbsolute2, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -2090,6 +2090,79 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync2 } = {}) 
     }
   }
 }
+function isUntrustedPathDir(dir) {
+  if (typeof dir !== "string" || dir.length === 0) return true;
+  if (!isAbsolute2(dir)) return true;
+  if (dir.toLowerCase().includes("node_modules")) return true;
+  if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
+  return false;
+}
+function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
+  if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  const kept = [];
+  for (const dir of pathEnv.split(sep)) {
+    if (isUntrustedPathDir(dir)) continue;
+    if (process.platform !== "win32") {
+      try {
+        const st = statSync2(dir);
+        if ((st.mode & 2) !== 0) continue;
+      } catch {
+      }
+    }
+    kept.push(dir);
+  }
+  return kept.join(sep);
+}
+function buildTrustedChildEnv(env = process.env, { keyed = false, key = void 0 } = {}) {
+  const childEnv = scrubHookSecrets(env);
+  for (const k of Object.keys(childEnv)) {
+    if (k === "PATH" || process.platform === "win32" && k.toUpperCase() === "PATH") {
+      if (typeof childEnv[k] === "string") {
+        childEnv[k] = sanitizeTrustedPath(childEnv[k]);
+      }
+    }
+  }
+  const effectiveKey = key !== void 0 ? key : keyed ? env?.ADLC_MANIFEST_KEY : null;
+  if (typeof effectiveKey === "string" && effectiveKey.length > 0) {
+    childEnv.ADLC_MANIFEST_KEY = effectiveKey;
+  }
+  return childEnv;
+}
+var NODE_SHEBANG_RE = /^#!\s*(?:\/\S*\/env\s+(?:-[^\s]+\s+)*node(?:\.exe)?|\/\S*\/node(?:\.exe)?)(?:\s|$)/i;
+function isNodeScriptPath(filePath) {
+  if (/\.(?:mjs|cjs|js)$/i.test(filePath)) return true;
+  let fd;
+  try {
+    fd = openSync2(filePath, "r");
+    const buf = Buffer.allocUnsafe(256);
+    const n = readSync2(fd, buf, 0, buf.length, 0);
+    const firstLine = buf.toString("utf8", 0, n).split(/\r?\n/, 1)[0] ?? "";
+    return NODE_SHEBANG_RE.test(firstLine);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        closeSync2(fd);
+      } catch {
+      }
+    }
+  }
+}
+function resolveTrustedNodeInvocation(bin, args = [], { execPath = process.execPath } = {}) {
+  if (typeof bin !== "string" || bin.length === 0) return { command: bin, args };
+  if (!bin.includes("/") && !bin.includes("\\")) return { command: bin, args };
+  let realBin;
+  try {
+    realBin = realpathSync2(bin);
+  } catch {
+    return { command: bin, args };
+  }
+  if (isNodeScriptPath(realBin)) {
+    return { command: execPath, args: [realBin, ...args] };
+  }
+  return { command: bin, args };
+}
 
 // plugins/adlc-herdr/lib/src/adlc-state.mjs
 function readdirBounded(dir, maxEntries) {
@@ -2230,7 +2303,7 @@ function storeCacheKey(repoRoot) {
   for (const p of [join4(repoRoot, ".adlc", "tickets"), join4(repoRoot, ".adlc", "tickets.json")]) {
     try {
       if (existsSync(p)) {
-        mtime = statSync2(p).mtimeMs;
+        mtime = statSync3(p).mtimeMs;
         break;
       }
     } catch {
@@ -2249,7 +2322,7 @@ function makeKeyedCache(keyFn, readFn) {
   };
 }
 function ticketIdsFromStore(repoRoot) {
-  if (typeof repoRoot !== "string" || !isAbsolute2(repoRoot)) return [];
+  if (typeof repoRoot !== "string" || !isAbsolute3(repoRoot)) return [];
   const ids = /* @__PURE__ */ new Set();
   const shardDir = join4(repoRoot, ".adlc", "tickets");
   for (const name of readdirBounded(shardDir, MAX_SHARD_ENTRIES)) {
@@ -2272,7 +2345,7 @@ function ticketIdsFromStore(repoRoot) {
   return [...ids];
 }
 function readFleetStatus(repoRoot) {
-  if (typeof repoRoot !== "string" || !isAbsolute2(repoRoot)) return null;
+  if (typeof repoRoot !== "string" || !isAbsolute3(repoRoot)) return null;
   const text = readRegularFileBounded(join4(repoRoot, ".adlc", "fleet-status.json"), 8 * 1024 * 1024);
   if (text === null) return null;
   try {
@@ -2349,10 +2422,11 @@ function readLedgerByTicket(repoRoot, n = DEFAULT_LEDGER_ROWS) {
 function defaultRunExport(repoRoot, outPath, { env = process.env, resolveTrustedBinaryImpl = resolveTrustedBinary } = {}) {
   const adlcBin = resolveTrustedBinaryImpl("adlc", env.PATH);
   if (!adlcBin) return Promise.resolve(false);
+  const inv = resolveTrustedNodeInvocation(adlcBin, ["ticket", "store", "export", "--output", outPath]);
   return new Promise((resolve2) => {
-    execFile(adlcBin, ["ticket", "store", "export", "--output", outPath], {
+    execFile(inv.command, inv.args, {
       cwd: repoRoot,
-      env: scrubHookSecrets(env),
+      env: buildTrustedChildEnv(env),
       timeout: 15e3,
       shell: false
     }, (error) => resolve2(!error));
@@ -2383,6 +2457,7 @@ export {
   DEFAULT_LEDGER_ROWS,
   MAX_LEDGER_SEGMENTS,
   backlogCounts,
+  buildTrustedChildEnv,
   groupBacklog,
   isDirectEntry,
   ledgerSources,
@@ -2396,6 +2471,8 @@ export {
   readTicketsViaExport,
   readdirBounded,
   resolveTrustedBinary,
+  resolveTrustedNodeInvocation,
+  sanitizeTrustedPath,
   scrubHookSecrets,
   storeCacheKey,
   ticketIdsFromStore,

@@ -2,7 +2,7 @@
 
 // plugins/adlc-codex/hooks/src/adlc-rails-guard.mjs
 import { existsSync as existsSync7 } from "node:fs";
-import { isAbsolute as isAbsolute8, relative as relative5, resolve as resolve6, dirname as dirname9, join as join11 } from "node:path";
+import { isAbsolute as isAbsolute9, relative as relative5, resolve as resolve6, dirname as dirname9, join as join11 } from "node:path";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
@@ -421,8 +421,8 @@ function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {}) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync4 } from "node:fs";
-import { resolve as resolve2 } from "node:path";
+import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
+import { delimiter, isAbsolute as isAbsolute5, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -7570,7 +7570,7 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) 
 
 // packages/hook-engine/lib/rail-policy.mjs
 import { existsSync as existsSync3, lstatSync as lstatSync6, readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname5, isAbsolute as isAbsolute5, join as join7, resolve as resolve3 } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute6, join as join7, resolve as resolve3 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -7662,7 +7662,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           if (!rawGitdir) continue;
           const trimmed2 = rawGitdir.trim();
           if (!trimmed2) continue;
-          const resolvedGitdir = isAbsolute5(trimmed2) ? trimmed2 : resolve3(entryDir, trimmed2);
+          const resolvedGitdir = isAbsolute6(trimmed2) ? trimmed2 : resolve3(entryDir, trimmed2);
           const wtRoot = dirname5(resolvedGitdir);
           try {
             if (existsSync3(wtRoot) && inspectGitCheckout(wtRoot)) {
@@ -7690,13 +7690,13 @@ function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const raw = String(rawPath ?? "").trim();
   if (!raw) return { abs: "", canon: "", kernelAbs: "", candidates: [] };
   const anchor = typeof baseDir === "string" && baseDir.trim() ? baseDir : process.cwd();
-  const abs = isAbsolute5(raw) ? resolve3(raw) : resolve3(anchor, raw);
+  const abs = isAbsolute6(raw) ? resolve3(raw) : resolve3(anchor, raw);
   const canon = canonicalizePath(abs);
   let kernelAbs = canon;
   try {
     const realBase = canonicalizePath(resolve3(anchor));
     const kernelRel = resolveRailPath(raw, realBase);
-    kernelAbs = isAbsolute5(kernelRel) ? kernelRel : resolve3(realBase, kernelRel);
+    kernelAbs = isAbsolute6(kernelRel) ? kernelRel : resolve3(realBase, kernelRel);
   } catch {
     kernelAbs = canon;
   }
@@ -7780,7 +7780,7 @@ function checkLinkedWorktreeTarget(rawPath, {
         continue;
       }
       const rel = resolveRailPath(cand, wtRoot);
-      if (rel === ".." || rel.startsWith("../") || isAbsolute5(rel)) continue;
+      if (rel === ".." || rel.startsWith("../") || isAbsolute6(rel)) continue;
       for (const rail of wtRails) {
         if (typeof rail !== "string" || !rail.trim()) continue;
         if (matchRailPath(rail, rel, { checkAncestorDir: false })) {
@@ -7895,7 +7895,7 @@ function evaluateShellCommandSafety(commandText, { isDirDelete = isDirectoryDele
 
 // plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
 import { existsSync as existsSync6, readFileSync as readFileSync4, realpathSync as realpathSync6, opendirSync as opendirSync2, lstatSync as lstatSync7, openSync as openSync5, fstatSync as fstatSync4, closeSync as closeSync5, constants } from "node:fs";
-import { isAbsolute as isAbsolute7, relative as relative4, resolve as resolve5, join as join10, basename as basename2, extname, dirname as dirname8 } from "node:path";
+import { isAbsolute as isAbsolute8, relative as relative4, resolve as resolve5, join as join10, basename as basename2, extname, dirname as dirname8 } from "node:path";
 import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath4 } from "node:url";
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -7903,7 +7903,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 // plugins/adlc-codex/hooks/handoff-resolve.mjs
 import { createRequire } from "node:module";
 import { existsSync as existsSync4 } from "node:fs";
-import { delimiter, dirname as dirname6, join as join8 } from "node:path";
+import { delimiter as delimiter2, dirname as dirname6, join as join8 } from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from "node:url";
 var SPEC = "@adlc/context-handoff";
 function nonEmptyString(v) {
@@ -7937,7 +7937,7 @@ function globalModuleDirs({ env = process.env, execPath = process.execPath } = {
   };
   const nodePath = env?.NODE_PATH;
   if (nonEmptyString(nodePath)) {
-    for (const part of nodePath.split(delimiter)) add(part);
+    for (const part of nodePath.split(delimiter2)) add(part);
   }
   if (nonEmptyString(execPath)) {
     const binDir = dirname6(execPath);
@@ -8023,7 +8023,7 @@ async function loadContextHandoff(opts = {}) {
 // plugins/adlc-codex/hooks/src/adlc-build-gate.mjs
 import { existsSync as existsSync5, readFileSync as readFileSync3, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, realpathSync as realpathSync5 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { isAbsolute as isAbsolute6, join as join9, dirname as dirname7, relative as relative3, resolve as resolve4 } from "node:path";
+import { isAbsolute as isAbsolute7, join as join9, dirname as dirname7, relative as relative3, resolve as resolve4 } from "node:path";
 function fail2(message) {
   console.error(`adlc-build-gate: ${message}`);
   process.exit(2);
@@ -8251,7 +8251,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
     requireStore: true,
     preserveSpelling: true
   }) : null;
-  if (isAbsolute6(trimmed2)) {
+  if (isAbsolute7(trimmed2)) {
     if (enclosing && isPathInside(trimmed2, enclosing) && !isPathInside(trimmed2, anchor)) {
       return null;
     }
@@ -8261,7 +8261,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
     return trimmed2;
   }
   const lexRel = relative3("/anchor", resolve4("/anchor", trimmed2));
-  const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute6(lexRel);
+  const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute7(lexRel);
   if (escapesLexically) {
     if (boundary && baseCwd) {
       const resolvedBase = resolve4(baseCwd);
@@ -8298,7 +8298,7 @@ function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
       const val = next[key];
       if (typeof val !== "string" || !val.trim()) continue;
       const trimmed2 = val.trim();
-      if (isAbsolute6(trimmed2)) continue;
+      if (isAbsolute7(trimmed2)) continue;
       const fromCheckout = resolve4(checkoutRoot, trimmed2);
       if (isPathInside(fromCheckout, checkoutRoot)) {
         if (!existsSync5(fromCheckout) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync5(resolve4(process.cwd(), trimmed2))) {
@@ -8322,14 +8322,14 @@ function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
     if (typeof val !== "string" || !val.trim()) continue;
     const trimmed2 = val.trim();
     const resolvedRel = resolve4(checkoutRoot, trimmed2);
-    const keepRelative = !isAbsolute6(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync5(resolvedRel);
-    const fromBaseCwd = sameAsPrimary && !isAbsolute6(trimmed2) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync5(resolve4(process.cwd(), trimmed2)) ? resolve4(process.cwd(), trimmed2) : null;
+    const keepRelative = !isAbsolute7(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync5(resolvedRel);
+    const fromBaseCwd = sameAsPrimary && !isAbsolute7(trimmed2) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync5(resolve4(process.cwd(), trimmed2)) ? resolve4(process.cwd(), trimmed2) : null;
     if (fromBaseCwd) {
       next[key] = fromBaseCwd;
       continue;
     }
     const outsideOuter = (sameAsPrimary || !isPathInside(trimmed2, outerRoot)) && (!enclosingCheckout || !isPathInside(trimmed2, enclosingCheckout) || isPathInside(trimmed2, checkoutRoot));
-    const keepExternal = isAbsolute6(trimmed2) && outsideOuter && !localStorePresent;
+    const keepExternal = isAbsolute7(trimmed2) && outsideOuter && !localStorePresent;
     if (!keepRelative && !keepExternal) {
       delete next[key];
     }
@@ -8342,8 +8342,8 @@ function resolveCandidateBuildGateRoots(outerRoot, dynamicPaths, storeOverride) 
     roots.add(outerRoot);
     return [...roots];
   }
-  const nestedProbeStoreOverride = storeOverride && (!isAbsolute6(storeOverride) && (!isPathInside(resolve4(outerRoot, storeOverride), outerRoot) || !existsSync5(resolve4(outerRoot, storeOverride))) || isAbsolute6(storeOverride) && isPathInside(storeOverride, outerRoot)) ? null : storeOverride;
-  const foreignStoreOverride = storeOverride && isAbsolute6(storeOverride) && !isPathInside(storeOverride, outerRoot) ? storeOverride : null;
+  const nestedProbeStoreOverride = storeOverride && (!isAbsolute7(storeOverride) && (!isPathInside(resolve4(outerRoot, storeOverride), outerRoot) || !existsSync5(resolve4(outerRoot, storeOverride))) || isAbsolute7(storeOverride) && isPathInside(storeOverride, outerRoot)) ? null : storeOverride;
+  const foreignStoreOverride = storeOverride && isAbsolute7(storeOverride) && !isPathInside(storeOverride, outerRoot) ? storeOverride : null;
   let anyOutsideNestedWorktree = false;
   for (const absTarget of dynamicPaths) {
     if (isPathInside(absTarget, outerRoot)) {
@@ -8751,7 +8751,7 @@ function collectPatchPaths2(text, out) {
 }
 function toRepoRelative(path, root = process.cwd()) {
   const normalized = String(path).replaceAll("\\", "/");
-  const absolute = isAbsolute7(normalized) ? normalized : resolve5(root, normalized);
+  const absolute = isAbsolute8(normalized) ? normalized : resolve5(root, normalized);
   const rel = relative4(root, absolute).replaceAll("\\", "/");
   return rel.startsWith("..") ? normalized : rel;
 }
@@ -9103,12 +9103,13 @@ function fail4(message) {
 function notice(message) {
   console.error(`adlc-rails-guard: ${message}`);
 }
+var resolveWorkdirBase = (base, wd) => wd ? resolveTargetPathCandidates(wd, base).kernelAbs || resolve6(base, wd) : base;
 function collectStructuredTargets(value, defaultBase, rootPayload = value, inheritedWorkdirs = [], out = []) {
   const emitWithWorkdirs = (raw, workdirs) => {
     if (!raw.trim()) return;
     const [firstWorkdir] = workdirs;
-    const base = firstWorkdir ? resolve6(defaultBase, firstWorkdir) : defaultBase;
-    const candidateBases = workdirs.length > 0 ? workdirs.map((wd) => resolve6(defaultBase, wd)) : [defaultBase];
+    const base = resolveWorkdirBase(defaultBase, firstWorkdir);
+    const candidateBases = workdirs.length > 0 ? workdirs.map((wd) => resolveWorkdirBase(defaultBase, wd)) : [defaultBase];
     out.push({
       raw,
       base,
@@ -9274,7 +9275,7 @@ function normalizePath(path, baseCwd = process.cwd(), repoRoot = baseCwd) {
   const candidate = resolve6(baseCwd, normalized);
   const projectRelative = resolveRailPath(candidate, repoRoot);
   if (!projectRelative.startsWith("..")) return projectRelative;
-  return isAbsolute8(normalized) || isPathInside(baseCwd, repoRoot) ? normalized : projectRelative;
+  return isAbsolute9(normalized) || isPathInside(baseCwd, repoRoot) ? normalized : projectRelative;
 }
 async function main3() {
   let payload = {};
@@ -9310,7 +9311,7 @@ async function main3() {
       requireStore: true,
       preserveSpelling: true
     }) : null;
-    if (isAbsolute8(trimmed2)) {
+    if (isAbsolute9(trimmed2)) {
       if (enclosing && isPathInside(trimmed2, enclosing) && !isPathInside(trimmed2, anchor)) {
         return null;
       }
@@ -9320,7 +9321,7 @@ async function main3() {
       return trimmed2;
     }
     const lexRel = relative5("/anchor", resolve6("/anchor", trimmed2));
-    const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute8(lexRel);
+    const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute9(lexRel);
     if (escapesLexically) {
       if (boundary && baseCwd) {
         const resolvedBase = resolve6(baseCwd);
@@ -9389,8 +9390,8 @@ async function main3() {
   const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolve6(toolCwd, wd));
   const shellInvocations = collectShellInvocations(payload);
   const shellTool = shellInvocations.length > 0;
-  const nestedProbeStoreOverride = storeOverride && (!isAbsolute8(storeOverride) && (!isPathInside(resolve6(root, storeOverride), root) || !existsSync7(resolve6(root, storeOverride))) || isAbsolute8(storeOverride) && isPathInside(storeOverride, root)) ? null : storeOverride;
-  const foreignStoreOverride = storeOverride && isAbsolute8(storeOverride) && !isPathInside(storeOverride, root) ? storeOverride : null;
+  const nestedProbeStoreOverride = storeOverride && (!isAbsolute9(storeOverride) && (!isPathInside(resolve6(root, storeOverride), root) || !existsSync7(resolve6(root, storeOverride))) || isAbsolute9(storeOverride) && isPathInside(storeOverride, root)) ? null : storeOverride;
+  const foreignStoreOverride = storeOverride && isAbsolute9(storeOverride) && !isPathInside(storeOverride, root) ? storeOverride : null;
   function envForCheckout2(checkoutRoot) {
     const next = { ...process.env };
     const sameAsPrimary = canonicalizePath(resolve6(checkoutRoot)) === canonicalizePath(resolve6(root));
@@ -9408,7 +9409,7 @@ async function main3() {
         const val = next[key];
         if (typeof val !== "string" || !val.trim()) continue;
         const trimmed2 = val.trim();
-        if (isAbsolute8(trimmed2)) continue;
+        if (isAbsolute9(trimmed2)) continue;
         const fromCheckout = resolve6(checkoutRoot, trimmed2);
         if (isPathInside(fromCheckout, checkoutRoot)) {
           if (!existsSync7(fromCheckout) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve6(process.cwd(), trimmed2), checkoutRoot) && existsSync7(resolve6(process.cwd(), trimmed2))) {
@@ -9432,14 +9433,14 @@ async function main3() {
       if (typeof val !== "string" || !val.trim()) continue;
       const trimmed2 = val.trim();
       const resolvedRel = resolve6(checkoutRoot, trimmed2);
-      const keepRelative = !isAbsolute8(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync7(resolvedRel);
-      const fromBaseCwd = sameAsPrimary && !isAbsolute8(trimmed2) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve6(process.cwd(), trimmed2), checkoutRoot) && existsSync7(resolve6(process.cwd(), trimmed2)) ? resolve6(process.cwd(), trimmed2) : null;
+      const keepRelative = !isAbsolute9(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync7(resolvedRel);
+      const fromBaseCwd = sameAsPrimary && !isAbsolute9(trimmed2) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve6(process.cwd(), trimmed2), checkoutRoot) && existsSync7(resolve6(process.cwd(), trimmed2)) ? resolve6(process.cwd(), trimmed2) : null;
       if (fromBaseCwd) {
         next[key] = fromBaseCwd;
         continue;
       }
       const outsideOuter = (sameAsPrimary || !isPathInside(trimmed2, root)) && (!enclosingCheckout || !isPathInside(trimmed2, enclosingCheckout) || isPathInside(trimmed2, checkoutRoot));
-      const keepExternal = isAbsolute8(trimmed2) && outsideOuter && !localStorePresent;
+      const keepExternal = isAbsolute9(trimmed2) && outsideOuter && !localStorePresent;
       if (!keepRelative && !keepExternal) {
         delete next[key];
       }
@@ -9515,7 +9516,7 @@ async function main3() {
     collectShellPaths(commandText, sp);
     const candidateWorkdirs = workdirs && workdirs.length > 0 ? workdirs : [null];
     for (const wd of candidateWorkdirs) {
-      const shellBase = wd ? resolve6(toolCwd, wd) : toolCwd;
+      const shellBase = resolveWorkdirBase(toolCwd, wd);
       shellProbePaths.push(shellBase);
       for (const p of sp) {
         for (const cand of resolveTargetPathCandidates(p, shellBase).candidates) {
@@ -9587,7 +9588,7 @@ async function main3() {
           }
           if (safety.verdict === "check-paths") {
             const firstVerb = shellTokens(commandText)[0] ?? "";
-            const shellBaseCwd = workdir ? resolve6(toolCwd, workdir) : toolCwd;
+            const shellBaseCwd = resolveWorkdirBase(toolCwd, workdir);
             for (const p of safety.paths) {
               if (p === "/dev/null" || p === firstVerb && !looksPathLike(p)) continue;
               const wtHit = checkLinkedWorktreeTarget(p, {
@@ -9684,7 +9685,7 @@ async function main3() {
       }
       shellMutating = true;
       const firstVerb = shellTokens(commandText)[0] ?? "";
-      const shellBaseCwd = workdir ? resolve6(toolCwd, workdir) : toolCwd;
+      const shellBaseCwd = resolveWorkdirBase(toolCwd, workdir);
       const cmdAncestorDir = isDirectoryDeletionCommand(commandText);
       for (const path of safety.paths) {
         resolvedTargets.push({
@@ -9725,16 +9726,27 @@ async function main3() {
   const delegatedRoots = Array.from(nestedRoots).filter(
     (nr) => isPathInside(nr, root) || nestedStates.has(nr)
   );
-  const primaryTargets = resolvedTargets.filter((t) => !delegatedRoots.some((nr) => targetInsideRoot(t, nr)));
+  const targetFullyDelegated = (target) => delegatedRoots.length > 0 && (target.candidates ?? [target.abs]).every((c) => delegatedRoots.some((nr) => isPathInside(c, nr)));
+  const primaryTargets = resolvedTargets.filter((t) => !targetFullyDelegated(t));
   if (primaryState.active) {
     const blocked = [];
     for (const target of primaryTargets) {
-      const path = normalizePath(target.raw, target.base, root);
-      if (primaryState.rails.some((rail) => railMatchesPath(rail, path, { checkAncestorDir: target.checkAncestorDir }))) {
-        blocked.push(path);
+      const pathsToCheck = /* @__PURE__ */ new Set();
+      if (!delegatedRoots.some((nr) => isPathInside(target.abs, nr))) {
+        pathsToCheck.add(normalizePath(target.raw, target.base, root));
+      }
+      for (const c of target.candidates ?? []) {
+        if (isPathInside(c, root) && !delegatedRoots.some((nr) => isPathInside(c, nr))) {
+          pathsToCheck.add(resolveRailPath(c, root));
+        }
+      }
+      for (const path of pathsToCheck) {
+        if (primaryState.rails.some((rail) => railMatchesPath(rail, path, { checkAncestorDir: target.checkAncestorDir }))) {
+          blocked.push(path);
+        }
       }
     }
-    if (blocked.length > 0) fail4(`blocked rail edit for ${primaryState.ticketId}: ${blocked.join(", ")}`);
+    if (blocked.length > 0) fail4(`blocked rail edit for ${primaryState.ticketId}: ${[...new Set(blocked)].join(", ")}`);
   }
   for (const [nr, st] of allNestedStates.entries()) {
     const nestedTargets = resolvedTargets.filter((t) => targetInsideRoot(t, nr));

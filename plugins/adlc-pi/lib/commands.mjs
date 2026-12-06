@@ -15,11 +15,15 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { userInfo } from 'node:os';
-import { loadTickets, resolveTrustedBinary, scrubHookSecrets, sha256 } from '@adlc/core';
+import { loadTickets, resolveTrustedBinary, sha256 } from '@adlc/core';
 import { ensureGitignore, ensureFormatterIgnores, ensureTicketStore } from '@adlc/core';
 import { record } from '@adlc/gate-manifest/lib/record.mjs';
 import { readOwnManifestChain } from '@adlc/gate-manifest/lib/own-chain.mjs';
-import { filterVerifiedPassingEntries } from '@adlc/hook-engine';
+import {
+  buildTrustedChildEnv,
+  filterVerifiedPassingEntries,
+  resolveTrustedNodeInvocation,
+} from '@adlc/hook-engine';
 import { ticketHash, writeActiveTicket } from '@adlc/tickets';
 import { recordGateEvent } from './evidence.mjs';
 import { verdictFailureReason } from './gate-tool.mjs';
@@ -107,8 +111,12 @@ export function registerCommands(
   { env = process.env, reload, getActive, getCwd, resolveTrustedBinaryImpl = resolveTrustedBinary } = {},
 ) {
   const manifestKey = typeof env.ADLC_MANIFEST_KEY === 'string' && env.ADLC_MANIFEST_KEY.length > 0 ? env.ADLC_MANIFEST_KEY : null;
-  const scrubbedEnv = scrubHookSecrets(env);
-  const keyedEnv = manifestKey ? { ...scrubbedEnv, ADLC_MANIFEST_KEY: manifestKey } : scrubbedEnv;
+  const scrubbedEnv = buildTrustedChildEnv(env);
+  const keyedEnv = buildTrustedChildEnv(env, { key: manifestKey });
+  const execAdlc = (adlcBin, args, execEnv, cwd) => {
+    const inv = resolveTrustedNodeInvocation(adlcBin, args);
+    return pi.exec(inv.command, inv.args, { cwd, env: execEnv });
+  };
   const resolveAdlcBin = () => {
     const explicit = env?.ADLC_CLI_COMMAND;
     if (typeof explicit === 'string' && explicit.trim().length > 0) {
@@ -141,7 +149,7 @@ export function registerCommands(
       let cliOk = Boolean(adlcBin);
       if (adlcBin) {
         try {
-          const res = await pi.exec(adlcBin, ['--version'], { cwd: root, env: scrubbedEnv });
+          const res = await execAdlc(adlcBin, ['--version'], scrubbedEnv, root);
           if (res && typeof res.code === 'number' && res.code !== 0) cliOk = false;
         } catch {
           cliOk = false;
@@ -167,7 +175,7 @@ export function registerCommands(
       if (ticketStore.legacyMigrationAvailable && ctx.hasUI) {
         let plan = null;
         try {
-          const preview = await pi.exec(adlcBin, ['ticket', 'store', 'migrate', '--json'], { cwd: root, env: scrubbedEnv });
+          const preview = await execAdlc(adlcBin, ['ticket', 'store', 'migrate', '--json'], scrubbedEnv, root);
           plan = parseJsonStdout(preview?.stdout);
         } catch {
           // The legacy store still works; preview failure is reported below.
@@ -181,7 +189,7 @@ export function registerCommands(
           );
           if (approved) {
             try {
-              const applied = await pi.exec(adlcBin, ['ticket', 'store', 'migrate', '--write', '--yes', '--json'], { cwd: root, env: keyedEnv });
+              const applied = await execAdlc(adlcBin, ['ticket', 'store', 'migrate', '--write', '--yes', '--json'], keyedEnv, root);
               if (applied?.code !== undefined && applied.code !== 0) throw new Error(applied.stderr || `exit ${applied.code}`);
               ticketStore = { backend: 'directory', created: true, legacyMigrationAvailable: false };
             } catch (err) {
@@ -501,7 +509,7 @@ export function registerCommands(
           diffLine = 'behavior-diff: FAILED to run (trusted adlc binary not found on PATH) — review the captures manually';
         } else {
           try {
-            const res = await pi.exec(adlcBin, ['behavior-diff', 'compare', before, after, '--json'], { cwd: root, env: scrubbedEnv });
+            const res = await execAdlc(adlcBin, ['behavior-diff', 'compare', before, after, '--json'], scrubbedEnv, root);
             const parsed = parseJsonStdout(res?.stdout);
             if (parsed && typeof parsed === 'object') {
               diffLine = `behavior-diff: ${parsed.changed ?? '?'} changed, ${parsed.unreachable ?? '?'} unreachable, ${parsed.identical ?? '?'} identical`;
@@ -534,7 +542,7 @@ export function registerCommands(
 
       let res;
       try {
-        res = await pi.exec(adlcBin, acceptArgs, { cwd: root, env: keyedEnv });
+        res = await execAdlc(adlcBin, acceptArgs, keyedEnv, root);
       } catch (err) {
         ctx.ui.notify(`ADLC: acceptance failed to run: ${err.message}. Nothing recorded.`, 'error');
         return;

@@ -15,7 +15,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { resolveTrustedBinary } from '@adlc/core';
-import { gateSpawnEnv, resolveGateBin } from '../gate-bins.mjs';
+import { gateSpawnEnv, resolveGateBin, resolveTrustedNodeInvocation } from '../gate-bins.mjs';
 
 const PROMPT_SPLIT = /^---\s*prompt\s+\d+\s+of\s+\d+\s*---\s*$/im;
 const PROMPT_SPLIT_G = /^---\s*prompt\s+\d+\s+of\s+\d+\s*---\s*$/gim;
@@ -68,7 +68,8 @@ export async function runGateKeyless({
   if (!resolvedBin) {
     throw new Error('gate adlc --prompt-only could not run: trusted adlc binary not found on PATH');
   }
-  const res = spawnImpl(resolvedBin, [...args, '--prompt-only'], {
+  const inv = resolveTrustedNodeInvocation(resolvedBin, [...args, '--prompt-only']);
+  const res = spawnImpl(inv.command, inv.args, {
     cwd, encoding: 'utf8', env: gateSpawnEnv(env), timeout: PROMPT_ONLY_TIMEOUT_MS, killSignal: 'SIGKILL',
   });
   if (res.status !== 0) {

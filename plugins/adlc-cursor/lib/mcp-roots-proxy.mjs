@@ -8,7 +8,7 @@
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { scrubHookSecrets } from "@adlc/core";
+import { buildTrustedChildEnv } from "@adlc/hook-engine/entry";
 import { MCP_BUILD_METADATA } from "./mcp-build-metadata.mjs";
 import { decodeRootsListResult } from "./mcp-file-uri.mjs";
 import { resolveHostEnvRoot } from "./mcp-hostenv.mjs";
@@ -168,7 +168,7 @@ export async function runRootsProxy({
     try {
       child = spawnImpl(target.command, target.args, {
         cwd: root,
-        env: { ...scrubHookSecrets(env), ADLC_CURSOR_MCP_BOUND_ROOT: root },
+        env: { ...buildTrustedChildEnv(env), ADLC_CURSOR_MCP_BOUND_ROOT: root },
         stdio: ["pipe", "pipe", "inherit"],
       });
     } catch (err) {

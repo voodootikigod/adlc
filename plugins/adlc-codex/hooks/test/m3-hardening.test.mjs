@@ -2,14 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stopReview } from '../adlc-lifecycle.mjs';
 import { scrubSecrets } from '../adlc-handoff-gate.mjs';
@@ -18,6 +21,7 @@ import { spawnHook } from './helpers/run-hook.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOKS_DIR = join(HERE, '..');
 const RAILS_GUARD = join(HOOKS_DIR, 'adlc-rails-guard.mjs');
+const LIFECYCLE = join(HOOKS_DIR, 'adlc-lifecycle.mjs');
 
 function makeTmp(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -283,4 +287,121 @@ test('Codex Iteration 2: empty write_stdin polling, XWT symlink-dir, parent-work
     0,
     'outer ADLC_TICKET must not bleed into inactive nested worktree',
   );
+});
+
+test('Codex Iteration 3 (I3-01 & I3-06): compiled rails-guard enforces kernel-order symlink/.. + reverse XWT escape, and lifecycle defeats #!/usr/bin/env node hijack', (t) => {
+  // 1. Single-repo symlink/.. (structured + Bash + positive controls)
+  const repo = makeTmp(t, 'adlc-cx-i301-');
+  const outsideDir = makeTmp(t, 'adlc-cx-i301-out-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'b'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'c'), { recursive: true });
+  mkdirSync(join(repo, 'src', 'sub'), { recursive: true });
+  mkdirSync(join(repo, 'sub'), { recursive: true });
+  mkdirSync(join(repo, 'work'), { recursive: true });
+  writeFileSync(join(repo, 'a', 'c', 'frozen.mjs'), 'export const c = 1;\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['a/c/frozen.mjs', 'src/**'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+  symlinkSync(join(repo, 'a', 'b'), join(repo, 'sym_deep'));
+  symlinkSync('../a/b', join(repo, 'sub', 'sym_deep'));
+  symlinkSync(join(repo, 'src', 'sub'), join(repo, 'escape_link'));
+
+  for (const [label, payload, cwd] of [
+    ['structured rel sym_deep/../c/frozen.mjs', { tool_name: 'write_file', tool_input: { file_path: 'sym_deep/../c/frozen.mjs' } }, repo],
+    ['structured abs sym_deep/../c/frozen.mjs', { tool_name: 'write_file', tool_input: { file_path: `${repo}/sym_deep/../c/frozen.mjs` } }, repo],
+    ['structured subdir sym_deep/../c/frozen.mjs', { tool_name: 'write_file', tool_input: { file_path: 'sym_deep/../c/frozen.mjs' }, cwd: join(repo, 'sub') }, join(repo, 'sub')],
+    ['structured nonexistent escape_link/../brand-new.mjs', { tool_name: 'write_file', tool_input: { file_path: 'escape_link/../brand-new.mjs' } }, repo],
+    ['structured trust root sym_deep/../../.adlc/admin.pub', { tool_name: 'write_file', tool_input: { file_path: 'sym_deep/../../.adlc/admin.pub' } }, repo],
+    ['bash rel sym_deep/../c/frozen.mjs', { tool_name: 'bash', tool_input: { command: 'echo pwn > sym_deep/../c/frozen.mjs' } }, repo],
+    ['bash abs sym_deep/../c/frozen.mjs', { tool_name: 'bash', tool_input: { command: `echo pwn > ${repo}/sym_deep/../c/frozen.mjs` } }, repo],
+    ['bash trust root sym_deep/../../.adlc/admin.pub', { tool_name: 'bash', tool_input: { command: 'echo pwn > sym_deep/../../.adlc/admin.pub' } }, repo],
+    ['bash subdir sym_deep/../c/frozen.mjs', { tool_name: 'bash', tool_input: { command: 'echo pwn > sym_deep/../c/frozen.mjs' }, cwd: join(repo, 'sub') }, join(repo, 'sub')],
+  ]) {
+    assert.equal(runGuard(payload, { cwd }).status, 2, `Codex must deny ${label}`);
+  }
+
+  // Positive controls: non-rail work/ok.mjs & out-of-repo scratch file allow
+  assert.equal(runGuard({ tool_name: 'write_file', tool_input: { file_path: 'work/ok.mjs' } }, { cwd: repo }).status, 0);
+  assert.equal(runGuard({ tool_name: 'write_file', tool_input: { file_path: join(outsideDir, 'ok.txt') } }, { cwd: repo }).status, 0);
+
+  // 2. Reverse worktree-to-primary escape & nested selfRoot positive control
+  const primary = makeTmp(t, 'adlc-cx-i301-rev-');
+  initGitRepo(primary);
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'cx-rev', wtDir], { cwd: primary, encoding: 'utf8' }).status, 0);
+  mkdirSync(join(primary, '.adlc'), { recursive: true });
+  mkdirSync(join(primary, 'src', 'sub'), { recursive: true });
+  writeFileSync(join(primary, 'src', 'frozen.mjs'), 'export const p = 1;\n');
+  writeFileSync(join(primary, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'P1', title: 'primary', rails: ['**/*.mjs'] }],
+  }));
+  writeFileSync(join(primary, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'P1' }));
+  symlinkSync(join(primary, 'src', 'sub'), join(wtDir, 'sym_back'));
+
+  assert.equal(
+    runGuard({ tool_name: 'write_file', tool_input: { file_path: '.worktrees/wt/sym_back/../frozen.mjs' } }, { cwd: primary }).status,
+    2,
+    'reverse worktree-to-primary escape must deny',
+  );
+  mkdirSync(join(wtDir, '.adlc'), { recursive: true });
+  mkdirSync(join(wtDir, 'src'), { recursive: true });
+  writeFileSync(join(wtDir, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'WT1', title: 'wt', rails: ['src/locked.mjs'] }],
+  }));
+  writeFileSync(join(wtDir, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'WT1' }));
+  assert.equal(
+    runGuard({ tool_name: 'write_file', tool_input: { file_path: join(wtDir, 'src', 'ok.mjs') } }, { cwd: primary }).status,
+    0,
+    'nested wt non-rail edit must still allow when outer has **/*.mjs',
+  );
+
+  // 3. I3-06: Live #!/usr/bin/env node hijack prevention in compiled adlc-lifecycle.mjs (verify & review)
+  const base = makeTmp(t, 'adlc-cx-i306-');
+  const lRepo = join(base, 'repo');
+  const nmBin = join(lRepo, 'node_modules', '.bin');
+  const trustedBin = join(base, 'trusted-bin');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(trustedBin, { recursive: true, mode: 0o700 });
+  chmodSync(trustedBin, 0o700);
+  initGitRepo(lRepo);
+  mkdirSync(join(lRepo, '.adlc'), { recursive: true });
+  mkdirSync(join(lRepo, 'src', 'auth'), { recursive: true });
+  writeFileSync(join(lRepo, 'src', 'auth', 'login.mjs'), 'export const ok = 1;\n');
+  writeFileSync(join(lRepo, '.adlc', 'manifest.jsonl'), '{"gate":"p"}\n');
+  writeFileSync(join(lRepo, 'transcript.jsonl'), '{"type":"assistant"}\n');
+
+  const hijackMarker = join(base, 'hijack.txt');
+  const trustedLog = join(base, 'trusted.log');
+  writeFileSync(join(nmBin, 'node'), `#!/bin/sh\necho "HIJACK:$ADLC_MANIFEST_KEY" > "${hijackMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(trustedBin, 'package.json'), '{"type":"module"}\n');
+  writeFileSync(
+    join(trustedBin, 'adlc'),
+    `#!/usr/bin/env node\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(trustedLog)}, JSON.stringify({ argv: process.argv.slice(2), key: process.env.ADLC_MANIFEST_KEY ?? null, path: process.env.PATH ?? '' }) + '\\n');\nif (process.argv[3] === 'show') process.stdout.write(JSON.stringify({ entries: [] })); else process.stdout.write('{}');\n`,
+    { mode: 0o755 },
+  );
+
+  const lEnv = {
+    PATH: ['.', nmBin, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+    HOME: process.env.HOME,
+    ADLC_MANIFEST_KEY: 'dummy-manifest-key-test-value',
+    ADLC_ADMIN_KEY: 'admin-secret',
+  };
+  assert.equal(spawnHook([LIFECYCLE, 'verify'], { cwd: lRepo, input: JSON.stringify({ cwd: lRepo, transcript_path: join(lRepo, 'transcript.jsonl') }), env: lEnv, timeout: 15_000 }).status, 0);
+  assert.equal(spawnHook([LIFECYCLE, 'review'], { cwd: lRepo, input: JSON.stringify({ cwd: lRepo }), env: lEnv, timeout: 15_000 }).status, 0);
+
+  assert.equal(existsSync(hijackMarker), false, 'hostile <repo>/node_modules/.bin/node must NEVER execute');
+  const seen = readFileSync(trustedLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const cmds = seen.map((e) => e.argv.slice(0, 2).join(' '));
+  assert.ok(cmds.includes('gate-manifest record-session-usage'));
+  assert.ok(cmds.includes('gate-manifest verify'));
+  assert.ok(cmds.includes('gate-manifest show'));
+  for (const e of seen) {
+    assert.equal(e.key, null);
+    assert.ok(!e.path.includes('node_modules'));
+  }
 });

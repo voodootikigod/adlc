@@ -18,10 +18,14 @@ import {
   classifyRiskTier,
   decideAdversarialReviewNotice,
   resolveTrustedBinary,
-  scrubHookSecrets,
   ticketStoreExists,
 } from '@adlc/core';
-import { isDirectEntry, resolveTrustedAdlcCommand } from '@adlc/hook-engine';
+import {
+  buildTrustedChildEnv,
+  isDirectEntry,
+  resolveTrustedAdlcCommand,
+  resolveTrustedNodeInvocation,
+} from '@adlc/hook-engine/entry';
 import { resolveActiveTicketId } from '../rails-checker.mjs';
 import { resolveOwning } from './adlc-rails-guard.mjs';
 
@@ -74,7 +78,7 @@ export function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = undef
   // the budget once rather than once per call; once it is spent the remaining
   // calls fail at once and the paths gathered so far are returned.
   const startMs = Date.now();
-  const childEnv = env ? scrubHookSecrets(env) : undefined;
+  const childEnv = env ? buildTrustedChildEnv(env) : undefined;
   const git = (args) => run(spawnImpl, 'git', args, root, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs), childEnv);
 
   const status = git(['status', '--porcelain', '--no-renames', '-z']);
@@ -120,7 +124,7 @@ export function stopAudit(root, {
     return { skipped: true, warnings: [] }; // not ADLC-initialized → no-op
   }
   const warnings = [];
-  const childEnv = scrubHookSecrets(env);
+  const childEnv = buildTrustedChildEnv(env);
   const adlcBin = resolveTrustedAdlcCommand({
     env,
     explicitCommand: env.ADLC_CLI_COMMAND,
@@ -140,24 +144,26 @@ export function stopAudit(root, {
         const active = resolveActiveTicketId(root, env);
         const ticketId = active.conflict ? null : active.id;
         const sessionId = payload?.session_id ?? payload?.sessionId;
+        const usageInv = resolveTrustedNodeInvocation(adlcBin, [
+          'gate-manifest',
+          'record-session-usage',
+          '--transcript',
+          tp.trim(),
+          ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
+          ...(ticketId ? ['--ticket', ticketId] : []),
+        ]);
         run(
           spawnImpl,
-          adlcBin,
-          [
-            'gate-manifest',
-            'record-session-usage',
-            '--transcript',
-            tp.trim(),
-            ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
-            ...(ticketId ? ['--ticket', ticketId] : []),
-          ],
+          usageInv.command,
+          usageInv.args,
           root,
           SPAWN_TIMEOUT_MS,
           childEnv,
         );
       } catch { /* advisory telemetry must never block stopAudit */ }
     }
-    const verify = run(spawnImpl, adlcBin, ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], root, SPAWN_TIMEOUT_MS, childEnv);
+    const verifyInv = resolveTrustedNodeInvocation(adlcBin, ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned']);
+    const verify = run(spawnImpl, verifyInv.command, verifyInv.args, root, SPAWN_TIMEOUT_MS, childEnv);
     if (!verify.error && verify.status !== 0) {
       warnings.push(`gate-manifest verify reported a problem: ${(verify.stderr || verify.stdout || '').trim().slice(0, 300)}`);
     }
@@ -173,7 +179,8 @@ export function stopAudit(root, {
 
     let manifestEntries = [];
     if (hasManifest && adlcBin) {
-      const show = run(spawnImpl, adlcBin, ['gate-manifest', 'show', '--json'], root, SPAWN_TIMEOUT_MS, childEnv);
+      const showInv = resolveTrustedNodeInvocation(adlcBin, ['gate-manifest', 'show', '--json']);
+      const show = run(spawnImpl, showInv.command, showInv.args, root, SPAWN_TIMEOUT_MS, childEnv);
       if (!show.error && show.status === 0 && show.stdout) {
         try {
           const parsed = JSON.parse(show.stdout);

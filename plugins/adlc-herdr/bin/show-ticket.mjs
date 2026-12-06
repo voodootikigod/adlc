@@ -4,7 +4,11 @@
 // Enter so the content doesn't vanish when the process exits.
 import { execFileSync } from 'node:child_process';
 import { sanitize } from '../lib/sanitize.mjs';
-import { resolveTrustedBinary, scrubHookSecrets } from '../lib/adlc-state.mjs';
+import {
+  buildTrustedChildEnv,
+  resolveTrustedBinary,
+  resolveTrustedNodeInvocation,
+} from '../lib/adlc-state.mjs';
 
 const [repoRoot, ticketId] = process.argv.slice(2);
 // Reject a leading hyphen: `adlc` does not honor a `--` end-of-options
@@ -21,9 +25,10 @@ if (!adlcBin) {
   output = `could not read ticket ${ticketId}: trusted adlc binary not found on PATH`;
 } else {
   try {
-    output = execFileSync(adlcBin, ['ticket', 'show', ticketId], {
+    const inv = resolveTrustedNodeInvocation(adlcBin, ['ticket', 'show', ticketId]);
+    output = execFileSync(inv.command, inv.args, {
       cwd: repoRoot,
-      env: scrubHookSecrets(process.env),
+      env: buildTrustedChildEnv(process.env),
       encoding: 'utf8',
       timeout: 15_000,
       shell: false,

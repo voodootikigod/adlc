@@ -16,8 +16,12 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
-import { resolveTrustedAdlcCommand } from '@adlc/hook-engine';
+import { resolveTrustedBinary } from '@adlc/core';
+import {
+  buildTrustedChildEnv,
+  resolveTrustedAdlcCommand,
+  resolveTrustedNodeInvocation,
+} from '@adlc/hook-engine';
 import { extractGateEvents, readSessionEntries } from './compaction.mjs';
 import { recordGateEvent } from './evidence.mjs';
 
@@ -142,20 +146,18 @@ export function makeShutdownListener({
           });
           if (adlcBin) {
             const sessionId = _event?.sessionId ?? _event?.session_id ?? null;
-            const scrubbedEnv = scrubHookSecrets(env);
-            const spawnEnv = typeof key === 'string' && key.length > 0
-              ? { ...scrubbedEnv, ADLC_MANIFEST_KEY: key }
-              : scrubbedEnv;
+            const spawnEnv = buildTrustedChildEnv(env, { key });
+            const inv = resolveTrustedNodeInvocation(adlcBin, [
+              'gate-manifest',
+              'record-session-usage',
+              '--transcript',
+              tp.trim(),
+              ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
+              ...(ticketId ? ['--ticket', ticketId] : []),
+            ]);
             spawnImpl(
-              adlcBin,
-              [
-                'gate-manifest',
-                'record-session-usage',
-                '--transcript',
-                tp.trim(),
-                ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
-                ...(ticketId ? ['--ticket', ticketId] : []),
-              ],
+              inv.command,
+              inv.args,
               {
                 cwd: root,
                 encoding: 'utf8',

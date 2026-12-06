@@ -8,7 +8,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { resolveTrustedBinary } from '@adlc/core';
-import { GATE_BINS, gateSpawnEnv, resolveGateBin } from '../gate-bins.mjs';
+import { GATE_BINS, gateSpawnEnv, resolveGateBin, resolveTrustedNodeInvocation } from '../gate-bins.mjs';
 import { runGateKeyless, makeAsk, activeSessionModel, SESSION_LOOKUP_TIMEOUT_MS } from './keyless-bridge.mjs';
 
 const GATE_SET = new Set(GATE_BINS);
@@ -86,7 +86,8 @@ export function runGate({ gate, args = [], spawnImpl = spawnSync, cwd = process.
   }
   let res;
   try {
-    res = spawnImpl(adlcBin, [name, ...cleanArgs], {
+    const inv = resolveTrustedNodeInvocation(adlcBin, [name, ...cleanArgs]);
+    res = spawnImpl(inv.command, inv.args, {
       cwd,
       encoding: 'utf8',
       env: gateSpawnEnv(env),

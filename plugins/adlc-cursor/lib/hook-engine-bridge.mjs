@@ -4,8 +4,10 @@
 export { isDirectEntry } from '@adlc/hook-engine/entry';
 export {
   CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
   envForLinkedWorktree,
+  resolveTargetPathCandidates,
 } from '@adlc/hook-engine/rail-policy';
 export {
   decodeFileUriOrPath,

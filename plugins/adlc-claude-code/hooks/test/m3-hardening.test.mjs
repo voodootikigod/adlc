@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHook } from './helpers/run-hook.mjs';
 
@@ -294,4 +296,89 @@ test('Claude Code Iteration 2: XWT symlink-dir, parent-worktree deletion, keyed 
   for (const line of gitLines) {
     assert.equal(line, 'K=|P=|A=|S=', `review runGit leaked secrets: ${line}`);
   }
+});
+
+test('Claude Code Iteration 3 (I3-01 & I3-06): compiled adlc-hook.mjs enforces kernel-order symlink/.., scoped bypass, and defeats #!/usr/bin/env node hijack', (t) => {
+  // 1. I3-01: Single-repo symlink/.. (rel, abs, subdir cwd, nonexistent, trust root, Bash, scoped bypass)
+  const repo = makeTmp(t, 'adlc-cc-i301-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'b'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'c'), { recursive: true });
+  mkdirSync(join(repo, 'src', 'sub'), { recursive: true });
+  mkdirSync(join(repo, 'sub'), { recursive: true });
+  mkdirSync(join(repo, 'work'), { recursive: true });
+  writeFileSync(join(repo, 'a', 'c', 'frozen.mjs'), 'export const c = 1;\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['a/c/frozen.mjs', 'src/**'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+  symlinkSync(join(repo, 'a', 'b'), join(repo, 'sym_deep'));
+  symlinkSync('../a/b', join(repo, 'sub', 'sym_deep'));
+  symlinkSync(join(repo, 'src', 'sub'), join(repo, 'escape_link'));
+
+  assert.equal(readFileSync(`${repo}/sym_deep/../c/frozen.mjs`, 'utf8'), 'export const c = 1;\n');
+
+  for (const [label, payload, cwd, extraEnv] of [
+    ['Write rel sym_deep/../c/frozen.mjs', { tool_name: 'Write', tool_input: { file_path: 'sym_deep/../c/frozen.mjs' } }, repo, {}],
+    ['Write abs sym_deep/../c/frozen.mjs', { tool_name: 'Write', tool_input: { file_path: `${repo}/sym_deep/../c/frozen.mjs` } }, repo, {}],
+    ['Write subdir cwd sym_deep/../c/frozen.mjs', { tool_name: 'Write', tool_input: { file_path: 'sym_deep/../c/frozen.mjs' }, cwd: join(repo, 'sub') }, repo, {}],
+    ['Write rel nonexistent escape_link/../brand-new.mjs', { tool_name: 'Write', tool_input: { file_path: 'escape_link/../brand-new.mjs' } }, repo, {}],
+    ['Write abs nonexistent escape_link/../brand-new.mjs', { tool_name: 'Write', tool_input: { file_path: `${repo}/escape_link/../brand-new.mjs` } }, repo, {}],
+    ['Write trust root sym_deep/../../.adlc/admin.pub', { tool_name: 'Write', tool_input: { file_path: 'sym_deep/../../.adlc/admin.pub' } }, repo, {}],
+    ['Bash rel sym_deep/../c/frozen.mjs', { tool_name: 'Bash', tool_input: { command: 'echo pwn > sym_deep/../c/frozen.mjs' } }, repo, {}],
+    ['Bash abs sym_deep/../c/frozen.mjs', { tool_name: 'Bash', tool_input: { command: `echo pwn > ${repo}/sym_deep/../c/frozen.mjs` } }, repo, {}],
+    ['Bash trust root sym_deep/../../.adlc/admin.pub', { tool_name: 'Bash', tool_input: { command: 'echo pwn > sym_deep/../../.adlc/admin.pub' } }, repo, {}],
+    ['Scoped bypass c/* must NOT authorize a/c/frozen.mjs', { tool_name: 'Write', tool_input: { file_path: 'sym_deep/../c/frozen.mjs' } }, repo, { ADLC_RAILS_BYPASS: 'c/*' }],
+  ]) {
+    const res = runCcHook('rails', payload, { cwd, env: extraEnv });
+    assert.equal(res.status, 2, `Claude Code must deny ${label}, stderr=${res.stderr}`);
+    if (label.includes('sym_deep/../c/frozen.mjs')) {
+      assert.match(`${res.stdout}\n${res.stderr}`, /a\/c\/frozen\.mjs/, `deny message for ${label} must report kernel destination a/c/frozen.mjs`);
+    }
+  }
+
+  // Positive controls
+  assert.equal(runCcHook('rails', { tool_name: 'Write', tool_input: { file_path: 'work/ok.mjs' } }, { cwd: repo }).status, 0);
+  assert.equal(runCcHook('rails', { tool_name: 'Bash', tool_input: { command: 'echo ok > work/ok.mjs' } }, { cwd: repo }).status, 0);
+
+  // 2. I3-06: Live #!/usr/bin/env node trusted adlc + hostile <repo>/node_modules/.bin/node in keyed manifest mode
+  const base = makeTmp(t, 'adlc-cc-i306-');
+  const mRepo = join(base, 'repo');
+  const nmBin = join(mRepo, 'node_modules', '.bin');
+  const trustedBin = join(base, 'trusted-bin');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(trustedBin, { recursive: true, mode: 0o700 });
+  chmodSync(trustedBin, 0o700);
+  mkdirSync(join(mRepo, '.adlc'), { recursive: true });
+  writeFileSync(join(mRepo, '.adlc', 'manifest.jsonl'), '{"gate":"p"}\n');
+
+  const hijackMarker = join(base, 'hijack.txt');
+  const trustedLog = join(base, 'trusted.log');
+  writeFileSync(join(nmBin, 'node'), `#!/bin/sh\necho "HIJACK:$ADLC_MANIFEST_KEY" > "${hijackMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(trustedBin, 'package.json'), '{"type":"module"}\n');
+  writeFileSync(
+    join(trustedBin, 'adlc'),
+    `#!/usr/bin/env node\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(trustedLog)}, JSON.stringify({ key: process.env.ADLC_MANIFEST_KEY ?? null, priv: process.env.ADLC_MANIFEST_PRIVATE_KEY ?? null, path: process.env.PATH ?? '' }) + '\\n');\n`,
+    { mode: 0o755 },
+  );
+
+  const mRes = runCcHook('manifest', {}, {
+    cwd: mRepo,
+    env: {
+      PATH: ['.', nmBin, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+      ADLC_MANIFEST_KEY: 'dummy-manifest-key-test-value',
+      ADLC_MANIFEST_PRIVATE_KEY: 'priv-secret',
+      ADLC_ADMIN_KEY: 'admin-secret',
+      ADLC_SIGNING_KEY: 'sign-secret',
+    },
+  });
+  assert.equal(mRes.status, 0, mRes.stderr);
+  assert.equal(existsSync(hijackMarker), false, 'hostile <repo>/node_modules/.bin/node must NEVER execute');
+  const seen = JSON.parse(readFileSync(trustedLog, 'utf8').trim().split('\n')[0]);
+  assert.equal(seen.key, 'dummy-manifest-key-test-value');
+  assert.equal(seen.priv, null);
+  assert.ok(!seen.path.includes('node_modules'));
+  assert.ok(!seen.path.split(delimiter).includes('.'));
 });

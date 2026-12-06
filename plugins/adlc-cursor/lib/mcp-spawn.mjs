@@ -3,6 +3,7 @@
 import { accessSync, constants, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { resolveTrustedBinary } from '@adlc/core';
+import { resolveTrustedNodeInvocation } from '@adlc/hook-engine/entry';
 
 function isRunnableFile(path) {
   try {
@@ -114,9 +115,10 @@ export function resolveAdlcMcpSpawn(
   if (platform !== 'win32') {
     const trusted = resolveTrustedBinaryImpl('adlc', env.PATH);
     if (trusted) {
+      const inv = resolveTrustedNodeInvocation(trusted, ['mcp-server'], { execPath });
       return {
-        command: trusted,
-        args: ['mcp-server'],
+        command: inv.command,
+        args: inv.args,
         resolved: true,
         probed: [...probed, trusted],
       };

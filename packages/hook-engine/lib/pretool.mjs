@@ -172,46 +172,68 @@ export function readActiveTicketRails(root, { storeOverride = null, env = proces
   return { ok, tickets, activeTicket, rails, boundTicket, error };
 }
 
-export function extractFilePathsFromInput(toolInput) {
+const EXTENDED_FILE_PATH_KEY_SET = new Set(EXTENDED_FILE_PATH_KEYS.map((k) => k.toLowerCase()));
+const FILE_LIST_KEY_SET = new Set(['files', 'paths', 'file_paths', 'filepaths']);
+const URI_KEY_RE = /^(?:uri|file_?uri)$/i;
+const UI_DISQUALIFYING_KEY_RE = /^(?:command|commandline|command_line|cmd|exec|shell|terminal|script|code|eval|program|patch|diff|edits|changes|operations|cwd|dir_?path|working_?dir(?:ectory)?|work_?dir|root|directory)$/i;
+
+const isFilePathUri = (raw) => {
+  const t = raw.trim();
+  return t.length > 0 && (/^file:\/\//i.test(t) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t));
+};
+
+export function extractFilePathsFromInput(toolInput, { maxDepth = 5 } = {}) {
   if (!toolInput || typeof toolInput !== 'object') return [];
-  const out = [];
-  for (const k of EXTENDED_FILE_PATH_KEYS) {
-    if (typeof toolInput[k] === 'string' && toolInput[k].trim()) {
-      out.push(decodeFileUriOrPath(toolInput[k]));
+  const out = new Set();
+  const seen = new Set();
+  const addStr = (s, uri = false) => {
+    if (typeof s === 'string' && (uri ? isFilePathUri(s) : s.trim().length > 0)) {
+      out.add(decodeFileUriOrPath(s.trim()));
     }
-  }
-  for (const uriKey of ['uri', 'URI']) {
-    const raw = toolInput[uriKey];
-    if (typeof raw === 'string' && raw.trim()) {
-      const trimmed = raw.trim();
-      if (/^file:\/\//i.test(trimmed) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
-        out.push(decodeFileUriOrPath(trimmed));
-      }
+  };
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > maxDepth || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) { for (const el of node) walk(el, depth + 1); return; }
+    for (const [k, v] of Object.entries(node)) {
+      const kl = k.toLowerCase();
+      const isPath = EXTENDED_FILE_PATH_KEY_SET.has(kl);
+      const isUri = !isPath && URI_KEY_RE.test(k);
+      if (isPath || isUri) {
+        if (typeof v === 'string') addStr(v, isUri);
+        else if (Array.isArray(v)) {
+          for (const el of v) { if (typeof el === 'string') addStr(el, isUri); else walk(el, depth + 1); }
+        } else walk(v, depth + 1);
+      } else if (FILE_LIST_KEY_SET.has(kl) && Array.isArray(v)) {
+        for (const el of v) { if (typeof el === 'string') addStr(el); else walk(el, depth + 1); }
+      } else if (typeof v === 'string' && v.includes('*** ')) {
+        const patched = new Set();
+        collectPatchPaths(v, patched);
+        for (const p of patched) out.add(decodeFileUriOrPath(p));
+      } else if (v && typeof v === 'object') walk(v, depth + 1);
     }
-  }
-  if (Array.isArray(toolInput.files)) {
-    for (const f of toolInput.files) {
-      if (typeof f === 'string' && f.trim()) out.push(decodeFileUriOrPath(f));
-      else if (f && typeof f === 'object' && typeof f.path === 'string' && f.path.trim()) {
-        out.push(decodeFileUriOrPath(f.path));
-      }
-    }
-  }
-  return out;
+  };
+  walk(toolInput, 0);
+  return [...out];
 }
 
-const UI_DISQUALIFYING_KEY_RE = /^(command|commandline|command_line|cmd|exec|shell|terminal|script|code|eval|program|patch|diff|edits|changes|operations)$/i;
-
-function hasDisqualifyingUiField(obj, depth = 0) {
-  if (!obj || typeof obj !== 'object' || depth > 4) return false;
-  if (Array.isArray(obj)) return obj.some((el) => hasDisqualifyingUiField(el, depth + 1));
-  for (const [k, v] of Object.entries(obj)) {
-    if (UI_DISQUALIFYING_KEY_RE.test(k) && ((typeof v === 'string' && v.trim().length > 0) || (Array.isArray(v) && v.length > 0))) {
-      return true;
+function hasDisqualifyingUiField(obj, depth = 0, active = new Set()) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (depth > 5 || active.has(obj)) return true;
+  active.add(obj);
+  try {
+    if (Array.isArray(obj)) return obj.some((el) => hasDisqualifyingUiField(el, depth + 1, active));
+    for (const [k, v] of Object.entries(obj)) {
+      const nonEmpty = (typeof v === 'string' && v.trim().length > 0) ||
+        (Array.isArray(v) && v.length > 0) ||
+        (v && typeof v === 'object' && Object.keys(v).length > 0);
+      if (nonEmpty && UI_DISQUALIFYING_KEY_RE.test(k)) return true;
+      if (v && typeof v === 'object' && hasDisqualifyingUiField(v, depth + 1, active)) return true;
     }
-    if (v && typeof v === 'object' && hasDisqualifyingUiField(v, depth + 1)) return true;
+    return false;
+  } finally {
+    active.delete(obj);
   }
-  return false;
 }
 
 function checkTargetPathAcrossWorktrees(p, { checkRoot, effectiveRails, linkedActiveRoots, checkAncestorDir, baseDir }) {

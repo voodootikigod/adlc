@@ -13,8 +13,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
-import { checkShellCommand, checkStructuredWrite } from '../lib/rails-checker.mjs';
+import { delimiter, dirname, join } from 'node:path';
+import { checkCustomTool, checkShellCommand, checkStructuredWrite } from '../lib/rails-checker.mjs';
 import { listRailFiles } from '../lib/reactive-gate.mjs';
 import { makeShutdownListener } from '../lib/shutdown.mjs';
 import { defaultRunLens } from '../lib/prosecutor.mjs';
@@ -493,4 +493,212 @@ test('Pi Iteration 2: reactive backstop restores on branch creation, linked work
     xCtx,
   );
   assert.equal(symWrite?.block, true);
+});
+
+test('Pi Iteration 3 (I3-01): extension, checkStructuredWrite, checkCustomTool, and checkShellCommand enforce kernel-order symlink/..', async (t) => {
+  const repo = makeTmp(t, 'adlc-pi-i301-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'b'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'c'), { recursive: true });
+  mkdirSync(join(repo, 'src', 'sub'), { recursive: true });
+  mkdirSync(join(repo, 'sub', 'inner'), { recursive: true });
+  mkdirSync(join(repo, 'work'), { recursive: true });
+  writeFileSync(join(repo, 'a', 'c', 'frozen.mjs'), 'export const c = 1;\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  const ticket = { id: 'T1', title: 't', scope: ['work/**', 'a/**', 'src/**', 'sub/**'], rails: ['a/c/frozen.mjs', 'src/**'] };
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({ tickets: [ticket] }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+  symlinkSync(join(repo, 'a', 'b'), join(repo, 'sym_deep'));
+  symlinkSync('../a/b', join(repo, 'sub', 'sym_deep'));
+  symlinkSync(join(repo, 'src', 'sub'), join(repo, 'escape_link'));
+  symlinkSync(join(repo, 'sub', 'inner'), join(repo, 'sym_sub'));
+
+  const handlers = new Map();
+  const pi = {
+    on(event, fn) { handlers.set(event, fn); },
+    registerCommand() {},
+    registerTool() {},
+    registerMessageRenderer() {},
+    appendEntry() {},
+    async exec() { return { stdout: '', stderr: '', code: 0 }; },
+  };
+  await createExtension({ env: {} })(pi);
+  const rootCtx = { cwd: repo, hasUI: false, ui: { notify() {}, setWidget() {}, setStatus() {} } };
+  const subCtx = { cwd: join(repo, 'sub'), hasUI: false, ui: { notify() {}, setWidget() {}, setStatus() {} } };
+  await handlers.get('session_start')({}, rootCtx);
+
+  assert.equal((await handlers.get('tool_call')({ toolName: 'write', input: { path: 'sym_deep/../c/frozen.mjs' } }, rootCtx))?.block, true);
+  assert.equal((await handlers.get('tool_call')({ toolName: 'write', input: { path: 'sym_deep/../c/frozen.mjs' } }, subCtx))?.block, true);
+  assert.equal((await handlers.get('tool_call')({ toolName: 'write', input: { path: 'escape_link/../brand-new.mjs' } }, rootCtx))?.block, true);
+  assert.equal((await handlers.get('tool_call')({ toolName: 'write', input: { path: 'sym_deep/../../.adlc/admin.pub' } }, rootCtx))?.block, true);
+  assert.equal(await handlers.get('tool_call')({ toolName: 'write', input: { path: 'work/ok.mjs' } }, rootCtx), undefined);
+
+  // checkCustomTool from cwd=<repo>/sub & checkShellCommand with symlink/.. workdir
+  assert.equal(checkCustomTool('my_tool', { path: 'sym_deep/../c/frozen.mjs' }, ticket, repo, { cwd: join(repo, 'sub'), env: {} }).decision, 'deny');
+  assert.equal(checkShellCommand('echo pwn > frozen.mjs', ticket, repo, { workdir: 'sym_sub/..', env: {} }).decision, 'deny');
+  assert.equal(checkStructuredWrite('sym_deep/../c/frozen.mjs', ticket, repo, { baseDir: join(repo, 'sub'), env: {} }).decision, 'deny');
+
+  // Unrelated-ticket primary + active linked worktree (plus nested positive control)
+  const primary = makeTmp(t, 'adlc-pi-i301-xwt-');
+  initGitRepo(primary);
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'pi-i3-xwt', wtDir], { cwd: primary, encoding: 'utf8' }).status, 0);
+  mkdirSync(join(primary, '.adlc'), { recursive: true });
+  writeFileSync(join(primary, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-UNRELATED', title: 'primary', scope: ['**/*'], rails: ['**/*.mjs'] }],
+  }));
+  writeFileSync(join(primary, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-UNRELATED' }));
+  mkdirSync(join(wtDir, '.adlc'), { recursive: true });
+  mkdirSync(join(wtDir, 'src'), { recursive: true });
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const wt = 1;\n');
+  writeFileSync(join(wtDir, 'src', 'ok.mjs'), 'export const ok = 1;\n');
+  writeFileSync(join(wtDir, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-WT', title: 'wt', scope: ['src/**'], rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(wtDir, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-WT' }));
+  symlinkSync(join(wtDir, 'src'), join(primary, 'sym_xwt_src'));
+
+  const h2 = new Map();
+  await createExtension({ env: {} })({ ...pi, on(e, fn) { h2.set(e, fn); } });
+  const pCtx = { cwd: primary, hasUI: false, ui: { notify() {}, setWidget() {}, setStatus() {} } };
+  await h2.get('session_start')({}, pCtx);
+  assert.equal((await h2.get('tool_call')({ toolName: 'write', input: { path: 'sym_xwt_src/../src/frozen.mjs' } }, pCtx))?.block, true);
+  assert.equal((await h2.get('tool_call')({ toolName: 'write', input: { path: `${primary}/sym_xwt_src/../src/frozen.mjs` } }, pCtx))?.block, true);
+  assert.equal(await h2.get('tool_call')({ toolName: 'write', input: { path: join(wtDir, 'src', 'ok.mjs') } }, pCtx), undefined);
+});
+
+test('Pi Iteration 3 (I3-05 & I3-06): makeGateExecute blocks all 5 ambient PATH hijack vectors and shutdown/commands/gate-tool defeat #!/usr/bin/env node hijack', async (t) => {
+  const base = makeTmp(t, 'adlc-pi-i30506-');
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  const trustedBin = join(base, 'trusted-bin');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(trustedBin, { recursive: true, mode: 0o700 });
+  chmodSync(trustedBin, 0o700);
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+
+  const decoyMarker = join(base, 'decoy-ran');
+  const writeDecoy = (p) => writeFileSync(p, `#!/bin/sh\necho PWN > "${decoyMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeDecoy(join(repo, 'adlc'));
+  writeDecoy(join(nmBin, 'adlc'));
+
+  // Helper wrapping real spawnSync with dynamic command arg (same contract as pi.exec)
+  const realExec = async (cmd, args, opts = {}) => {
+    const r = spawnSync(cmd, args, { cwd: opts.cwd, env: opts.env, encoding: 'utf8', timeout: 10_000 });
+    return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  };
+
+  // I3-05: ALL 5 hostile ambient PATH vectors with omitted `env` MUST reject and never execute decoy
+  const prevPath = process.env.PATH;
+  const prevCwd = process.cwd();
+  t.after(() => {
+    process.env.PATH = prevPath;
+    try { process.chdir(prevCwd); } catch {}
+  });
+
+  const hostileCases = [
+    { label: 'dot-on-PATH with process.cwd() !== repo', cwd: prevCwd, path: ['.', '/usr/bin', '/bin'].join(delimiter) },
+    { label: 'empty leading POSIX segment : with process.cwd() === repo', cwd: repo, path: ['', '/usr/bin', '/bin'].join(delimiter) },
+    { label: 'relative node_modules/.bin', cwd: prevCwd, path: ['node_modules/.bin', '/usr/bin', '/bin'].join(delimiter) },
+    { label: 'absolute <repo>/node_modules/.bin', cwd: prevCwd, path: [nmBin, '/usr/bin', '/bin'].join(delimiter) },
+    { label: 'empty PATH string', cwd: prevCwd, path: '' },
+  ];
+  for (const hc of hostileCases) {
+    process.chdir(hc.cwd);
+    process.env.PATH = hc.path;
+    const execute = makeGateExecute({
+      getActive: () => ({ ticketId: null, ticket: null, error: null }),
+      getCwd: () => repo,
+      exec: realExec,
+    });
+    await assert.rejects(
+      () => execute('tc', { gate: 'preflight' }),
+      /trusted adlc binary not found/,
+      `I3-05 must reject omitted-env makeGateExecute for ${hc.label}`,
+    );
+  }
+  process.chdir(prevCwd);
+  process.env.PATH = prevPath;
+  assert.equal(existsSync(decoyMarker), false, 'decoy adlc must NEVER execute');
+
+  // I3-06: Live #!/usr/bin/env node trusted adlc + hostile <repo>/node_modules/.bin/node across shutdown (keyed), commands (init + keyed accept), and gate-tool
+  const hijackMarker = join(base, 'node-hijack.txt');
+  const trustedLog = join(base, 'trusted-adlc.log');
+  writeFileSync(
+    join(nmBin, 'node'),
+    `#!/bin/sh\necho "HIJACKED:$*:$ADLC_MANIFEST_KEY" > "${hijackMarker}"\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(trustedBin, 'package.json'), '{"type":"module"}\n');
+  writeFileSync(
+    join(trustedBin, 'adlc'),
+    `#!/usr/bin/env node\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(trustedLog)}, JSON.stringify({ argv: process.argv.slice(2), key: process.env.ADLC_MANIFEST_KEY ?? null, priv: process.env.ADLC_MANIFEST_PRIVATE_KEY ?? null, path: process.env.PATH ?? '' }) + '\\n');\nif (process.argv[2] === 'accept') process.stdout.write(JSON.stringify({ ok: true }));\nelse process.stdout.write(JSON.stringify({ ok: true }));\n`,
+    { mode: 0o755 },
+  );
+
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({ tickets: [{ id: 'T1', title: 't', rails: [] }] }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  writeFileSync(join(repo, '.adlc', 'manifest.jsonl'), '{"gate":"p"}\n');
+  writeFileSync(join(repo, 'transcript.jsonl'), '{"type":"assistant"}\n');
+  writeFileSync(join(repo, 'packet.json'), JSON.stringify({ ticket: 'T1' }));
+
+  const hostileEnv = {
+    PATH: ['.', nmBin, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+    ADLC_MANIFEST_KEY: 'dummy-manifest-key-test-value',
+    ADLC_MANIFEST_PRIVATE_KEY: 'priv-secret',
+    ADLC_ADMIN_KEY: 'admin-secret',
+    ADLC_SIGNING_KEY: 'sign-secret',
+  };
+
+  // 1. Keyed shutdown listener
+  const onShutdown = makeShutdownListener({
+    key: 'dummy-manifest-key-test-value',
+    env: hostileEnv,
+    pi: { appendEntry() {} },
+    getActive: () => ({ ticketId: 'T1' }),
+    getCwd: () => repo,
+  });
+  await onShutdown({ transcriptPath: join(repo, 'transcript.jsonl') }, {});
+
+  // 2. commands.mjs (/adlc-init + keyed /adlc-accept)
+  const commands = new Map();
+  const pi = {
+    registerCommand(name, spec) { commands.set(name, spec); },
+    appendEntry() {},
+    exec: realExec,
+  };
+  registerCommands(pi, {
+    env: hostileEnv,
+    reload: () => {},
+    getActive: () => ({ ticketId: 'T1', ticket: { id: 'T1', rails: [] } }),
+    getCwd: () => repo,
+  });
+  const uiCtx = { cwd: repo, hasUI: false, ui: { notify() {}, async confirm() { return true; } } };
+  await commands.get('adlc-init').handler('', uiCtx);
+  await commands.get('adlc-accept').handler('packet.json', { ...uiCtx, hasUI: true });
+
+  // 3. makeGateExecute
+  const execGate = makeGateExecute({
+    pi: { exec: realExec },
+    getActive: () => ({ ticketId: null, ticket: null, error: null }),
+    getCwd: () => repo,
+    env: hostileEnv,
+  });
+  const gateRes = await execGate('c1', { gate: 'preflight' });
+  assert.equal(gateRes.details.pass, true);
+
+  assert.equal(existsSync(hijackMarker), false, 'hostile <repo>/node_modules/.bin/node must NEVER execute');
+  const seen = readFileSync(trustedLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const byFirst = new Map(seen.map((e) => [e.argv[0], e]));
+  assert.equal(byFirst.get('gate-manifest')?.key, 'dummy-manifest-key-test-value', 'shutdown keyed spawn retains HMAC key');
+  assert.equal(byFirst.get('gate-manifest')?.priv, null, 'shutdown keyed spawn scrubs private key');
+  assert.equal(byFirst.get('--version')?.key, null, 'init --version scrubs HMAC key');
+  assert.equal(byFirst.get('accept')?.key, 'dummy-manifest-key-test-value', 'accept keyed spawn retains HMAC key');
+  assert.equal(byFirst.get('preflight')?.key, null, 'gate-tool scrubs HMAC key');
+  for (const e of seen) {
+    assert.ok(!e.path.includes('node_modules'), 'child PATH must not contain node_modules');
+    assert.ok(!e.path.split(delimiter).includes('.'), 'child PATH must not contain "."');
+  }
 });

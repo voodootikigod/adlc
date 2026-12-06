@@ -73,9 +73,21 @@ import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { readActiveTicketPointer } from '../../../../packages/tickets/lib/pointer.mjs';
 import { resolveTrustedBinary, scrubHookSecrets } from '../../../../packages/core/lib/trusted-binary.mjs';
-import { isDirectEntry } from '../../../../packages/hook-engine/lib/entry.mjs';
+import {
+  buildTrustedChildEnv,
+  isDirectEntry,
+  resolveTrustedNodeInvocation,
+  sanitizeTrustedPath,
+} from '../../../../packages/hook-engine/lib/entry.mjs';
 
-export { resolveTrustedBinary, scrubHookSecrets, isDirectEntry };
+export {
+  buildTrustedChildEnv,
+  isDirectEntry,
+  resolveTrustedBinary,
+  resolveTrustedNodeInvocation,
+  sanitizeTrustedPath,
+  scrubHookSecrets,
+};
 
 // The gate ledger `.adlc/manifest.jsonl` is an append-only, UNBOUNDED file, and
 // these readers run inside the watcher's refresh loop and the 3s board loop.
@@ -458,9 +470,10 @@ export function readLedgerByTicket(repoRoot, n = DEFAULT_LEDGER_ROWS) {
 function defaultRunExport(repoRoot, outPath, { env = process.env, resolveTrustedBinaryImpl = resolveTrustedBinary } = {}) {
   const adlcBin = resolveTrustedBinaryImpl('adlc', env.PATH);
   if (!adlcBin) return Promise.resolve(false);
+  const inv = resolveTrustedNodeInvocation(adlcBin, ['ticket', 'store', 'export', '--output', outPath]);
   return new Promise((resolve) => {
-    execFile(adlcBin, ['ticket', 'store', 'export', '--output', outPath], {
-      cwd: repoRoot, env: scrubHookSecrets(env), timeout: 15_000, shell: false,
+    execFile(inv.command, inv.args, {
+      cwd: repoRoot, env: buildTrustedChildEnv(env), timeout: 15_000, shell: false,
     }, (error) => resolve(!error));
   });
 }

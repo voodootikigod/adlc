@@ -10,7 +10,10 @@
 
 import { isAbsolute, join, relative } from 'node:path';
 import { extractAllToolWorkdirs, isRailMatch, resolveRailPath } from '@adlc/core';
-import { CANONICAL_IN_SESSION_TRUST_ROOT_RAILS } from './lib/hook-engine-bridge.mjs';
+import {
+  CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  resolveTargetPathCandidates,
+} from './lib/hook-engine-bridge.mjs';
 import {
   detectTicketStore,
   resolveActiveTicketAgainst,
@@ -105,18 +108,40 @@ const DELETE_OR_MOVE_TOOL_NAMES = new Set([
   'deletefile', 'removefile', 'renamefile', 'movefile', 'unlink',
 ]);
 
-const UI_CMD_OR_CODE_KEY_RE = /^(command|cmd|commandline|command_line|exec|shell|terminal|script|code|eval|program|patch|diff)$/i;
+const UI_CMD_OR_CODE_KEY_RE = /^(?:command|cmd|commandline|command_line|exec|shell|terminal|script|code|eval|program|patch|diff|edits|changes|operations)$/i;
+const UI_WORKDIR_KEY_RE = /^(?:cwd|dir_?path|working_?dir(?:ectory)?|work_?dir|root|directory)$/i;
+const CURSOR_ENVELOPE_ROOT_KEYS = new Set([
+  'cwd', 'root', 'workspace_roots', 'workspaceRoots',
+  'workspace_root', 'workspaceRoot', 'project_root', 'projectRoot',
+]);
+const CURSOR_INPUT_BAG_KEYS = ['tool_input', 'toolInput', 'input', 'args', 'arguments', 'params', 'parameters'];
+const CURSOR_INPUT_BAG_KEY_SET = new Set(CURSOR_INPUT_BAG_KEYS);
 
-function hasCommandOrCodeArg(obj, depth = 0) {
-  if (!obj || typeof obj !== 'object' || depth > 4) return false;
-  if (Array.isArray(obj)) return obj.some((el) => hasCommandOrCodeArg(el, depth + 1));
-  for (const [k, v] of Object.entries(obj)) {
-    if (UI_CMD_OR_CODE_KEY_RE.test(k) && ((typeof v === 'string' && v.trim().length > 0) || (Array.isArray(v) && v.length > 0))) {
-      return true;
+function hasDisqualifyingUiArg(obj, { checkWorkdirs = true, skipTopKeys = null, depth = 0, active = new Set() } = {}) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (depth > 5 || active.has(obj)) return true;
+  active.add(obj);
+  try {
+    if (Array.isArray(obj)) {
+      return obj.some((el) => hasDisqualifyingUiArg(el, { checkWorkdirs, depth: depth + 1, active }));
     }
-    if (v && typeof v === 'object' && hasCommandOrCodeArg(v, depth + 1)) return true;
+    for (const [k, v] of Object.entries(obj)) {
+      if (depth === 0 && skipTopKeys?.has(k)) continue;
+      const nonEmpty =
+        (typeof v === 'string' && v.trim().length > 0) ||
+        (Array.isArray(v) && v.length > 0) ||
+        (v && typeof v === 'object' && Object.keys(v).length > 0);
+      if (nonEmpty && (UI_CMD_OR_CODE_KEY_RE.test(k) || (checkWorkdirs && UI_WORKDIR_KEY_RE.test(k)))) {
+        return true;
+      }
+      if (v && typeof v === 'object' && hasDisqualifyingUiArg(v, { checkWorkdirs, depth: depth + 1, active })) {
+        return true;
+      }
+    }
+    return false;
+  } finally {
+    active.delete(obj);
   }
-  return false;
 }
 
 /**
@@ -126,16 +151,17 @@ function hasCommandOrCodeArg(obj, depth = 0) {
 export function isNonFsUiTool(name, payload = null) {
   if (!NON_FS_UI_TOOL_NAMES.has(normalizeToolName(name))) return false;
   if (!payload || typeof payload !== 'object') return true;
-  const bags = [payload, payload.tool_input, payload.toolInput, payload.input, payload.args, payload.arguments, payload.params, payload.parameters];
-  for (const bag of bags) {
+  for (const bagKey of CURSOR_INPUT_BAG_KEYS) {
+    const bag = payload[bagKey];
     if (!bag || typeof bag !== 'object') continue;
-    if (bag !== payload && extractAllToolWorkdirs(bag).length > 0) return false;
-    if (hasCommandOrCodeArg(bag)) return false;
+    if (extractAllToolWorkdirs(bag).length > 0) return false;
+    if (hasDisqualifyingUiArg(bag, { checkWorkdirs: true })) return false;
   }
-  // Check top-level explicit non-envelope workdir keys (`workdir`, `working_dir`, etc.)
   const topStripped = { ...payload };
   delete topStripped.cwd;
   if (extractAllToolWorkdirs(topStripped).length > 0) return false;
+  const skipTop = new Set([...CURSOR_ENVELOPE_ROOT_KEYS, ...CURSOR_INPUT_BAG_KEY_SET]);
+  if (hasDisqualifyingUiArg(payload, { checkWorkdirs: true, skipTopKeys: skipTop })) return false;
   return true;
 }
 
@@ -249,7 +275,7 @@ export function railPreconditions({ root = process.cwd(), env = process.env } = 
  * denied. Pure and fail-safe: returns { decision: 'allow' | 'deny', reason }.
  * Preconditions are delegated to railPreconditions (single source of truth).
  */
-export function checkRail({ filePath, tool, root = process.cwd(), env = process.env, checkAncestorDir = undefined }) {
+export function checkRail({ filePath, tool, root = process.cwd(), baseDir = root, env = process.env, checkAncestorDir = undefined }) {
   const normTool = normalizeToolName(tool);
   if (classifyTool(tool) === 'readonly' && !NON_FS_UI_TOOL_NAMES.has(normTool)) {
     return { decision: 'allow', reason: `tool "${tool}" is read-only` };
@@ -259,9 +285,13 @@ export function checkRail({ filePath, tool, root = process.cwd(), env = process.
   if (pre.state === 'deny') return { decision: 'deny', reason: pre.reason };
 
   const ancestorCheck = checkAncestorDir !== undefined ? Boolean(checkAncestorDir) : isDeleteOrMoveTool(tool);
-  // Enforcing: match BOTH the lexical path and the symlink-resolved real path (so a
-  // symlink alias whose target is a frozen rail can't slip past a name check).
+  // Enforcing: match lexical, symlink-resolved, AND kernel-order symlink/.. candidates.
   const candidates = new Set([canonicalizePath(filePath, root), resolveRailPath(filePath, root)]);
+  if (filePath) {
+    for (const cand of resolveTargetPathCandidates(filePath, baseDir ?? root).candidates) {
+      candidates.add(resolveRailPath(cand, root));
+    }
+  }
   for (const path of candidates) {
     const hit = pre.rails.find((rail) => isRailMatch(rail, path, { checkAncestorDir: ancestorCheck }));
     if (hit) {

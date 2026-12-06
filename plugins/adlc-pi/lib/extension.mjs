@@ -14,9 +14,9 @@ import {
   classifyShellCommand,
   extractAllToolWorkdirs,
   hasConflictingToolWorkdirs,
-  scrubHookSecrets,
 } from '@adlc/core';
 import {
+  buildTrustedChildEnv,
   checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
   envForLinkedWorktree,
@@ -310,7 +310,7 @@ export function createExtension({ env = process.env } = {}) {
     }
 
     async function git(args, cwd = activeCwd) {
-      const { stdout } = await pi.exec('git', args, { cwd, env: scrubHookSecrets(env) });
+      const { stdout } = await pi.exec('git', args, { cwd, env: buildTrustedChildEnv(env) });
       return stdout;
     }
 
@@ -497,7 +497,9 @@ export function createExtension({ env = process.env } = {}) {
       const probedRoots = [];
       if (!effectiveActive.ticket) {
         const baseCallCwd = ctx?.cwd ?? activeCwd;
-        const explicitWorkdirs = extractAllToolWorkdirs(event.input).map((w) => resolve(baseCallCwd, w));
+        const explicitWorkdirs = extractAllToolWorkdirs(event.input).map(
+          (w) => resolveTargetPathCandidates(w, baseCallCwd).kernelAbs || resolve(baseCallCwd, w)
+        );
         const probeBase = explicitWorkdirs[0] ?? baseCallCwd;
         const rawProbes = [];
         if (typeof event.input?.path === 'string' && event.input.path.trim()) {
@@ -587,13 +589,19 @@ export function createExtension({ env = process.env } = {}) {
           // A mutating tool whose target cannot be extracted fails CLOSED.
           return { block: true, reason: `Blocked ${event.toolName}: no extractable target path (ticket ${effectiveActive.ticketId})` };
         }
-        const resolvedFilePath = isAbsolute(filePath) ? filePath : resolve(ctx.cwd ?? effectiveRoot, filePath);
-        const verdict = checkStructuredWrite(resolvedFilePath, effectiveActive.ticket, effectiveRoot, { env });
+        const writeBaseDir = ctx.cwd ?? activeCwd;
+        const verdict = checkStructuredWrite(filePath, effectiveActive.ticket, effectiveRoot, {
+          baseDir: writeBaseDir,
+          env,
+        });
         if (verdict.decision === 'deny') {
           ctx.ui.notify(`Blocked ${event.toolName}: ${verdict.reason}`, 'error');
           noteGate({ ctx, type: 'rail-deny', detail: { tool: event.toolName, path: filePath, reason: verdict.reason } });
           return { block: true, reason: `Blocked ${event.toolName}: ${verdict.reason} (ticket ${effectiveActive.ticketId})` };
         }
+        const resolvedFilePath =
+          resolveTargetPathCandidates(filePath, writeBaseDir).kernelAbs ||
+          (isAbsolute(filePath) ? filePath : resolve(writeBaseDir, filePath));
         const owningForBg = resolveOwningCheckoutRoot(resolvedFilePath, effectiveRoot, env);
         const bgRoot = owningForBg ?? effectiveRoot;
         const bgEnv = envForSecondaryCheckout(bgRoot, activeCwd, env);
@@ -640,7 +648,9 @@ export function createExtension({ env = process.env } = {}) {
           noteGate({ ctx, type: 'shell-deny', detail: { reason: conflictReason } });
           return { block: true, reason: `Blocked command: ${conflictReason} (ticket ${effectiveActive.ticketId})` };
         }
-        const explicitWds = extractAllToolWorkdirs(event.input).map((w) => resolve(baseCallCwd, w));
+        const explicitWds = extractAllToolWorkdirs(event.input).map(
+          (w) => resolveTargetPathCandidates(w, baseCallCwd).kernelAbs || resolve(baseCallCwd, w)
+        );
         const candidateWorkdirs =
           effectiveRoot !== activeCwd && explicitWds.length > 0
             ? explicitWds

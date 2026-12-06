@@ -88,6 +88,9 @@ function notice(message) {
 // cannot import @adlc/core, and a hand-kept copy is what drifted before.
 import { globMatch } from '../../../../packages/core/lib/glob.mjs';
 
+const resolveWorkdirBase = (base, wd) =>
+  wd ? (resolveTargetPathCandidates(wd, base).kernelAbs || resolve(base, wd)) : base;
+
 function collectStructuredTargets(
   value,
   defaultBase,
@@ -98,9 +101,9 @@ function collectStructuredTargets(
   const emitWithWorkdirs = (raw, workdirs) => {
     if (!raw.trim()) return;
     const [firstWorkdir] = workdirs;
-    const base = firstWorkdir ? resolve(defaultBase, firstWorkdir) : defaultBase;
+    const base = resolveWorkdirBase(defaultBase, firstWorkdir);
     const candidateBases =
-      workdirs.length > 0 ? workdirs.map((wd) => resolve(defaultBase, wd)) : [defaultBase];
+      workdirs.length > 0 ? workdirs.map((wd) => resolveWorkdirBase(defaultBase, wd)) : [defaultBase];
     out.push({
       raw,
       base,
@@ -636,7 +639,7 @@ for (const { commandText, workdirs } of shellInvocations) {
   collectShellPaths(commandText, sp);
   const candidateWorkdirs = workdirs && workdirs.length > 0 ? workdirs : [null];
   for (const wd of candidateWorkdirs) {
-    const shellBase = wd ? resolve(toolCwd, wd) : toolCwd;
+    const shellBase = resolveWorkdirBase(toolCwd, wd);
     shellProbePaths.push(shellBase);
     for (const p of sp) {
       for (const cand of resolveTargetPathCandidates(p, shellBase).candidates) {
@@ -712,7 +715,7 @@ if (!primaryState.active && nestedStates.size === 0) {
         }
         if (safety.verdict === 'check-paths') {
           const firstVerb = shellTokens(commandText)[0] ?? '';
-          const shellBaseCwd = workdir ? resolve(toolCwd, workdir) : toolCwd;
+          const shellBaseCwd = resolveWorkdirBase(toolCwd, workdir);
           for (const p of safety.paths) {
             if (p === '/dev/null' || (p === firstVerb && !looksPathLike(p))) continue;
             const wtHit = checkLinkedWorktreeTarget(p, {
@@ -811,7 +814,7 @@ if (shellTool) {
     }
     shellMutating = true;
     const firstVerb = shellTokens(commandText)[0] ?? '';
-    const shellBaseCwd = workdir ? resolve(toolCwd, workdir) : toolCwd;
+    const shellBaseCwd = resolveWorkdirBase(toolCwd, workdir);
     const cmdAncestorDir = isDirectoryDeletionCommand(commandText);
     for (const path of safety.paths) {
       resolvedTargets.push({
@@ -863,16 +866,29 @@ const targetInsideRoot = (target, dir) =>
 const delegatedRoots = Array.from(nestedRoots).filter(
   (nr) => isPathInside(nr, root) || nestedStates.has(nr)
 );
-const primaryTargets = resolvedTargets.filter((t) => !delegatedRoots.some((nr) => targetInsideRoot(t, nr)));
+const targetFullyDelegated = (target) =>
+  delegatedRoots.length > 0 &&
+  (target.candidates ?? [target.abs]).every((c) => delegatedRoots.some((nr) => isPathInside(c, nr)));
+const primaryTargets = resolvedTargets.filter((t) => !targetFullyDelegated(t));
 if (primaryState.active) {
   const blocked = [];
   for (const target of primaryTargets) {
-    const path = normalizePath(target.raw, target.base, root);
-    if (primaryState.rails.some((rail) => railMatchesPath(rail, path, { checkAncestorDir: target.checkAncestorDir }))) {
-      blocked.push(path);
+    const pathsToCheck = new Set();
+    if (!delegatedRoots.some((nr) => isPathInside(target.abs, nr))) {
+      pathsToCheck.add(normalizePath(target.raw, target.base, root));
+    }
+    for (const c of target.candidates ?? []) {
+      if (isPathInside(c, root) && !delegatedRoots.some((nr) => isPathInside(c, nr))) {
+        pathsToCheck.add(resolveRailPath(c, root));
+      }
+    }
+    for (const path of pathsToCheck) {
+      if (primaryState.rails.some((rail) => railMatchesPath(rail, path, { checkAncestorDir: target.checkAncestorDir }))) {
+        blocked.push(path);
+      }
     }
   }
-  if (blocked.length > 0) fail(`blocked rail edit for ${primaryState.ticketId}: ${blocked.join(', ')}`);
+  if (blocked.length > 0) fail(`blocked rail edit for ${primaryState.ticketId}: ${[...new Set(blocked)].join(', ')}`);
 }
 for (const [nr, st] of allNestedStates.entries()) {
   const nestedTargets = resolvedTargets.filter((t) => targetInsideRoot(t, nr));

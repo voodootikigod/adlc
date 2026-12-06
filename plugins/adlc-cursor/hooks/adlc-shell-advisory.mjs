@@ -26,6 +26,7 @@ import {
   evaluateShellCommandSafety,
   isDirectEntry,
   matchRailPath,
+  resolveTargetPathCandidates,
 } from '@adlc/hook-engine';
 
 // Field names the command string may arrive under. Cursor's docs name
@@ -131,22 +132,29 @@ export function adviseShell(payload, { root, env = process.env } = {}) {
 
     const hits = [];
     if (safety.verdict === 'check-paths') {
+      const anchorBases = [owningRoot];
+      if (typeof payload?.cwd === 'string' && isAbsolute(payload.cwd) && resolve(payload.cwd) !== resolve(owningRoot)) {
+        anchorBases.push(payload.cwd);
+      }
       for (const p of safety.paths) {
-        const wtHit = checkLinkedWorktreeTarget(p, {
-          baseDir: owningRoot,
-          currentRoot: owningRoot,
-          checkAncestorDir: safety.checkAncestorDir,
-          linkedActiveRoots: linkedActive,
-        });
-        if (wtHit.hit) {
-          hits.push(wtHit.worktreeAncestor ? `linked worktree ${wtHit.linkedWorktree}` : (wtHit.rail ?? `linked worktree ${wtHit.linkedWorktree}`));
-        }
-        if (rails.length > 0) {
-          const abs = isAbsolute(p) ? p : resolve(owningRoot, p);
-          const rel = resolveRailPath(abs, owningRoot);
-          for (const rail of rails) {
-            if (matchRailPath(rail, rel, { checkAncestorDir: safety.checkAncestorDir })) {
-              hits.push(rail);
+        for (const baseDir of anchorBases) {
+          const wtHit = checkLinkedWorktreeTarget(p, {
+            baseDir,
+            currentRoot: owningRoot,
+            checkAncestorDir: safety.checkAncestorDir,
+            linkedActiveRoots: linkedActive,
+          });
+          if (wtHit.hit) {
+            hits.push(wtHit.worktreeAncestor ? `linked worktree ${wtHit.linkedWorktree}` : (wtHit.rail ?? `linked worktree ${wtHit.linkedWorktree}`));
+          }
+          if (rails.length > 0) {
+            for (const cand of resolveTargetPathCandidates(p, baseDir).candidates) {
+              const rel = resolveRailPath(cand, owningRoot);
+              for (const rail of rails) {
+                if (matchRailPath(rail, rel, { checkAncestorDir: safety.checkAncestorDir })) {
+                  hits.push(rail);
+                }
+              }
             }
           }
         }

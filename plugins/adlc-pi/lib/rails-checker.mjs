@@ -368,11 +368,27 @@ export function pathInScope(filePath, ticket, root) {
  * Decision for a structured file mutation (pi `write`/`edit` — input.path per
  * the pinned v0.80.3 tool schemas). Rails first (symlink-aware), then scope.
  */
-export function checkStructuredWrite(filePath, ticket, root, { env = process.env } = {}) {
-  const { candidates } = resolveTargetPathCandidates(filePath, root);
+export function checkStructuredWrite(filePath, ticket, root, { baseDir = root, env = process.env } = {}) {
+  const effectiveBase = typeof baseDir === 'string' && baseDir.trim() !== '' ? baseDir : root;
+  const { candidates } = resolveTargetPathCandidates(filePath, effectiveBase);
   const canonPrimary = canonicalizeWorkspacePath(resolve(root));
+  const linkedActiveWorktrees = collectLinkedActiveWorktrees(root, env);
+  if (linkedActiveWorktrees.length > 0) {
+    const wtHit = checkLinkedWorktreeTarget(filePath, {
+      baseDir: effectiveBase,
+      currentRoot: root,
+      checkAncestorDir: false,
+      linkedActiveRoots: linkedActiveWorktrees,
+    });
+    if (wtHit.hit) {
+      return {
+        decision: 'deny',
+        reason: wtHit.error ?? `"${filePath}" matches frozen rail "${wtHit.rail}"`,
+      };
+    }
+  }
   const checkedOwning = new Set();
-  let handledInsideForeign = false;
+  const foreignHandledCands = new Set();
   for (const cand of candidates) {
     const owning = resolveOwningCheckoutRoot(cand, root, env);
     if (!owning) continue;
@@ -384,34 +400,48 @@ export function checkStructuredWrite(filePath, ticket, root, { env = process.env
         ? canonicalizeWorkspacePath(cand)
         : cand;
     const key = `${canonOwning}\0${targetForOwning}`;
-    if (checkedOwning.has(key)) continue;
-    checkedOwning.add(key);
-    const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
-    if (owningActive.error) {
-      return { decision: 'deny', reason: owningActive.error };
-    }
-    if (owningActive.ticket) {
-      const foreignHit = railHit(targetForOwning, owningActive.ticket, owning, { checkAncestorDir: false });
-      if (foreignHit) {
-        return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${foreignHit}"` };
+    if (!checkedOwning.has(key)) {
+      checkedOwning.add(key);
+      const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
+      if (owningActive.error) {
+        return { decision: 'deny', reason: owningActive.error };
       }
-      if (!pathInScope(targetForOwning, owningActive.ticket, owning)) {
-        return { decision: 'deny', reason: `"${filePath}" is out of the ticket's declared scope` };
+      if (owningActive.ticket) {
+        const foreignHit = railHit(targetForOwning, owningActive.ticket, owning, { checkAncestorDir: false });
+        if (foreignHit) {
+          return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${foreignHit}"` };
+        }
+        if (!pathInScope(targetForOwning, owningActive.ticket, owning)) {
+          return { decision: 'deny', reason: `"${filePath}" is out of the ticket's declared scope` };
+        }
+        if (isPathInside(owning, root) || !ticket) {
+          foreignHandledCands.add(cand);
+        }
       }
-      if (isPathInside(owning, root) || !ticket) {
-        handledInsideForeign = true;
-      }
+    } else if (isPathInside(owning, root) || !ticket) {
+      foreignHandledCands.add(cand);
     }
   }
-  if (handledInsideForeign || !ticket) {
+  if ((candidates.length > 0 && foreignHandledCands.size === candidates.length) || !ticket) {
     return { decision: 'allow', reason: 'target is neither a frozen rail nor out of scope' };
   }
-  const hit = railHit(filePath, ticket, root, { checkAncestorDir: false });
-  if (hit) {
-    return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${hit}"` };
+  const primaryCands = candidates.filter((c) => !foreignHandledCands.has(c));
+  if (effectiveBase === root) {
+    const rawHit = railHit(filePath, ticket, root, { checkAncestorDir: false });
+    if (rawHit) {
+      return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${rawHit}"` };
+    }
   }
-  if (!pathInScope(filePath, ticket, root)) {
-    return { decision: 'deny', reason: `"${filePath}" is out of the ticket's declared scope` };
+  for (const cand of primaryCands) {
+    const hit = railHit(cand, ticket, root, { checkAncestorDir: false });
+    if (hit) {
+      return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${hit}"` };
+    }
+  }
+  for (const cand of primaryCands) {
+    if (!pathInScope(cand, ticket, root)) {
+      return { decision: 'deny', reason: `"${filePath}" is out of the ticket's declared scope` };
+    }
   }
   return { decision: 'allow', reason: 'target is neither a frozen rail nor out of scope' };
 }
@@ -455,7 +485,9 @@ export function checkShellCommand(command, ticket, root, { workdir = null, workd
     (w) =>
       typeof w === 'string' &&
       w.trim() !== '' &&
-      canonicalizeWorkspacePath(resolve(root, w.trim())) !== canonicalRoot
+      resolveTargetPathCandidates(w.trim(), root).candidates.some(
+        (cand) => canonicalizeWorkspacePath(cand) !== canonicalRoot
+      )
   );
   // Strict fail-closed ladder: unsafe flags (`opaque || expands || changesCwd ||
   // writeOption || unterminated`) are checked BEFORE `readOnly` and `!mutating`.
@@ -506,8 +538,9 @@ export function checkShellCommand(command, ticket, root, { workdir = null, workd
           };
         }
       }
-      let handledBySecondary = false;
-      for (const cand of resolveTargetPathCandidates(target, root).candidates) {
+      const { candidates: targetCandidates } = resolveTargetPathCandidates(target, root);
+      const secondaryHandledCands = new Set();
+      for (const cand of targetCandidates) {
         const owning = resolveOwningCheckoutRoot(cand, root, env);
         if (owning && canonicalizeWorkspacePath(resolve(owning)) !== canonicalRoot) {
           const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
@@ -520,25 +553,33 @@ export function checkShellCommand(command, ticket, root, { workdir = null, workd
               return { decision: 'deny', mutating: true, readOnly: false, reason: `shell mutation targets frozen rail "${secondaryHit}"` };
             }
             if (isPathInside(owning, root) || !ticket) {
-              handledBySecondary = true;
+              secondaryHandledCands.add(cand);
             }
           }
         }
       }
-      if (handledBySecondary) continue;
-      if (ticket && !isPathInside(absTarget, root)) {
-        return {
-          decision: 'deny',
-          mutating: true,
-          readOnly: false,
-          reason: `shell mutation target "${target}" resolves outside the repository root; target paths cannot be verified against the frozen rails`,
-        };
-      }
-    }
-    if (ticket) {
-      const hit = railHit(target, ticket, root, { checkAncestorDir });
-      if (hit) {
-        return { decision: 'deny', mutating: true, readOnly: false, reason: `shell mutation targets frozen rail "${hit}"` };
+      if (targetCandidates.length > 0 && secondaryHandledCands.size === targetCandidates.length) continue;
+      if (ticket) {
+        const primaryCands = targetCandidates.filter((c) => !secondaryHandledCands.has(c));
+        const rawHit = railHit(target, ticket, root, { checkAncestorDir });
+        if (rawHit) {
+          return { decision: 'deny', mutating: true, readOnly: false, reason: `shell mutation targets frozen rail "${rawHit}"` };
+        }
+        for (const cand of primaryCands) {
+          if (!isPathInside(cand, root)) continue;
+          const hit = railHit(cand, ticket, root, { checkAncestorDir });
+          if (hit) {
+            return { decision: 'deny', mutating: true, readOnly: false, reason: `shell mutation targets frozen rail "${hit}"` };
+          }
+        }
+        if (!isPathInside(absTarget, root) || primaryCands.some((c) => !isPathInside(c, root))) {
+          return {
+            decision: 'deny',
+            mutating: true,
+            readOnly: false,
+            reason: `shell mutation target "${target}" resolves outside the repository root; target paths cannot be verified against the frozen rails`,
+          };
+        }
       }
     }
   }
@@ -628,14 +669,16 @@ export function checkCustomTool(toolName, input, ticket, root, { cwd = root, env
       };
     }
   }
-  const effectiveCwd = explicitWorkdirs.length > 0 ? resolve(baseCwd, explicitWorkdirs[0]) : baseCwd;
+  const effectiveCwd =
+    explicitWorkdirs.length > 0
+      ? (resolveTargetPathCandidates(explicitWorkdirs[0], baseCwd).kernelAbs || resolve(baseCwd, explicitWorkdirs[0]))
+      : baseCwd;
   const paths = new Set([
     ...extractToolPaths(input, root),
-    ...(effectiveCwd !== root
-      ? extractToolPaths(input, effectiveCwd).map((p) => (isAbsolute(p) ? p : resolve(effectiveCwd, p)))
-      : []),
+    ...(effectiveCwd !== root ? extractToolPaths(input, effectiveCwd) : []),
   ]);
   const linkedActiveWorktrees = collectLinkedActiveWorktrees(root, env);
+  const canonRoot = canonicalizeWorkspacePath(resolve(root));
   for (const path of paths) {
     const absPath = isAbsolute(path) ? resolve(path) : resolve(effectiveCwd, path);
     if (linkedActiveWorktrees.length > 0) {
@@ -654,12 +697,11 @@ export function checkCustomTool(toolName, input, ticket, root, { cwd = root, env
         };
       }
     }
-    for (const cand of resolveTargetPathCandidates(path, effectiveCwd).candidates) {
+    const { candidates } = resolveTargetPathCandidates(path, effectiveCwd);
+    const secondaryHandledCands = new Set();
+    for (const cand of candidates) {
       const owning = resolveOwningCheckoutRoot(cand, root, env);
-      if (
-        owning &&
-        canonicalizeWorkspacePath(resolve(owning)) !== canonicalizeWorkspacePath(resolve(root))
-      ) {
+      if (owning && canonicalizeWorkspacePath(resolve(owning)) !== canonRoot) {
         const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
         if (owningActive.error) return { decision: 'deny', reason: owningActive.error };
         if (owningActive.ticket) {
@@ -667,19 +709,33 @@ export function checkCustomTool(toolName, input, ticket, root, { cwd = root, env
           if (foreignHit) {
             return { decision: 'deny', reason: `custom tool "${toolName}" targets frozen rail "${foreignHit}" via "${path}"` };
           }
+          if (isPathInside(owning, root) || !ticket) {
+            secondaryHandledCands.add(cand);
+          }
         }
       }
     }
+    if (candidates.length > 0 && secondaryHandledCands.size === candidates.length) continue;
     if (ticket) {
-      if (!isPathInside(absPath, root)) {
+      const primaryCands = candidates.filter((c) => !secondaryHandledCands.has(c));
+      if (effectiveCwd === root) {
+        const rawHit = railHit(path, ticket, root);
+        if (rawHit) {
+          return { decision: 'deny', reason: `custom tool "${toolName}" targets frozen rail "${rawHit}" via "${path}"` };
+        }
+      }
+      for (const cand of primaryCands) {
+        if (!isPathInside(cand, root)) continue;
+        const hit = railHit(cand, ticket, root);
+        if (hit) {
+          return { decision: 'deny', reason: `custom tool "${toolName}" targets frozen rail "${hit}" via "${path}"` };
+        }
+      }
+      if (!isPathInside(absPath, root) || primaryCands.some((c) => !isPathInside(c, root))) {
         return {
           decision: 'deny',
           reason: `custom tool "${toolName}" targets path outside repository root via "${path}"`,
         };
-      }
-      const hit = railHit(path, ticket, root) ?? railHit(absPath, ticket, root);
-      if (hit) {
-        return { decision: 'deny', reason: `custom tool "${toolName}" targets frozen rail "${hit}" via "${path}"` };
       }
     }
   }

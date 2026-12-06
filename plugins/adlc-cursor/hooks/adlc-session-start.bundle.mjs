@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync9, openSync as openSync9, readSync as readSync5, realpathSync } from "node:fs";
-import { resolve as resolve6 } from "node:path";
+import { closeSync as closeSync9, openSync as openSync9, readSync as readSync5, realpathSync, statSync } from "node:fs";
+import { delimiter, isAbsolute as isAbsolute5, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -5462,6 +5462,11 @@ var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   ])
 ]);
 
+// packages/hook-engine/lib/gitattributes-glob.mjs
+var GITATTR_TARGET = ".gitattributes";
+var GITATTR_FULL_MASK = (1 << GITATTR_TARGET.length + 1) - 1;
+var GITATTR_ACCEPT_BIT = 1 << GITATTR_TARGET.length;
+
 // packages/hook-engine/lib/pretool.mjs
 var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "file_path",
@@ -5491,6 +5496,7 @@ var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "destFile",
   "destPath"
 ]);
+var EXTENDED_FILE_PATH_KEY_SET = new Set(EXTENDED_FILE_PATH_KEYS.map((k) => k.toLowerCase()));
 
 // packages/flail-detector/lib/signals.mjs
 var LOG_PREFIX = String.raw`(?:(?:\[[^\]\n]*\]|\d[\d:.,+\-TZ/]*|INFO|WARN|WARNING|DEBUG|TRACE|ERROR|NOTICE):?[ \t]+)*`;
@@ -5535,7 +5541,7 @@ var ZERO_MAC = "0".repeat(64);
 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { dirname as dirname11, isAbsolute as isAbsolute5, join as join16, parse, relative as relative3, resolve as resolve7 } from "node:path";
+import { dirname as dirname11, isAbsolute as isAbsolute6, join as join16, parse, relative as relative3, resolve as resolve7 } from "node:path";
 var PLUGIN_ROOT = dirname11(dirname11(fileURLToPath3(import.meta.url)));
 
 // plugins/adlc-cursor/lib/session-identity.mjs
@@ -5604,7 +5610,7 @@ function collectPayloadSessionIds(payload) {
 
 // plugins/adlc-cursor/lib/workspace-resolve.mjs
 import { existsSync as existsSync14, mkdirSync as mkdirSync7, readFileSync as readFileSync12, renameSync as renameSync4, writeFileSync as writeFileSync7 } from "node:fs";
-import { dirname as dirname13, isAbsolute as isAbsolute6, join as join18, normalize as normalize2, resolve as pathResolve } from "node:path";
+import { dirname as dirname13, isAbsolute as isAbsolute7, join as join18, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/constants.mjs
 var SESSION_TTL_MS = 30 * 60 * 1e3;
@@ -5701,7 +5707,7 @@ function normalizeRootPath(raw) {
     if (existsSync14(p)) return pathResolve(p);
   } catch {
   }
-  return isAbsolute6(p) ? p : null;
+  return isAbsolute7(p) ? p : null;
 }
 function isAdlcBearing(root, env = process.env) {
   if (!root) return false;

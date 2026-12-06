@@ -741,8 +741,8 @@ function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync2 } from "node:fs";
-import { resolve } from "node:path";
+import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { delimiter, isAbsolute as isAbsolute3, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -2575,6 +2575,44 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync2 } = {}) 
     }
   }
 }
+function isUntrustedPathDir(dir) {
+  if (typeof dir !== "string" || dir.length === 0) return true;
+  if (!isAbsolute3(dir)) return true;
+  if (dir.toLowerCase().includes("node_modules")) return true;
+  if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
+  return false;
+}
+function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
+  if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  const kept = [];
+  for (const dir of pathEnv.split(sep)) {
+    if (isUntrustedPathDir(dir)) continue;
+    if (process.platform !== "win32") {
+      try {
+        const st = statSync2(dir);
+        if ((st.mode & 2) !== 0) continue;
+      } catch {
+      }
+    }
+    kept.push(dir);
+  }
+  return kept.join(sep);
+}
+function buildTrustedChildEnv(env = process.env, { keyed = false, key = void 0 } = {}) {
+  const childEnv = scrubHookSecrets(env);
+  for (const k of Object.keys(childEnv)) {
+    if (k === "PATH" || process.platform === "win32" && k.toUpperCase() === "PATH") {
+      if (typeof childEnv[k] === "string") {
+        childEnv[k] = sanitizeTrustedPath(childEnv[k]);
+      }
+    }
+  }
+  const effectiveKey = key !== void 0 ? key : keyed ? env?.ADLC_MANIFEST_KEY : null;
+  if (typeof effectiveKey === "string" && effectiveKey.length > 0) {
+    childEnv.ADLC_MANIFEST_KEY = effectiveKey;
+  }
+  return childEnv;
+}
 function resolveTrustedAdlcCommand({
   env = process.env,
   explicitCommand = void 0,
@@ -2591,6 +2629,41 @@ function resolveTrustedAdlcCommand({
     return "adlc";
   }
   return resolveTrustedBinaryImpl("adlc", env?.PATH);
+}
+var NODE_SHEBANG_RE = /^#!\s*(?:\/\S*\/env\s+(?:-[^\s]+\s+)*node(?:\.exe)?|\/\S*\/node(?:\.exe)?)(?:\s|$)/i;
+function isNodeScriptPath(filePath) {
+  if (/\.(?:mjs|cjs|js)$/i.test(filePath)) return true;
+  let fd;
+  try {
+    fd = openSync3(filePath, "r");
+    const buf = Buffer.allocUnsafe(256);
+    const n = readSync3(fd, buf, 0, buf.length, 0);
+    const firstLine = buf.toString("utf8", 0, n).split(/\r?\n/, 1)[0] ?? "";
+    return NODE_SHEBANG_RE.test(firstLine);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        closeSync3(fd);
+      } catch {
+      }
+    }
+  }
+}
+function resolveTrustedNodeInvocation(bin, args = [], { execPath = process.execPath } = {}) {
+  if (typeof bin !== "string" || bin.length === 0) return { command: bin, args };
+  if (!bin.includes("/") && !bin.includes("\\")) return { command: bin, args };
+  let realBin;
+  try {
+    realBin = realpathSync2(bin);
+  } catch {
+    return { command: bin, args };
+  }
+  if (isNodeScriptPath(realBin)) {
+    return { command: execPath, args: [realBin, ...args] };
+  }
+  return { command: bin, args };
 }
 
 // plugins/adlc-codex/hooks/src/adlc-lifecycle.mjs
@@ -2669,22 +2742,23 @@ function verifyOutput(root, payload = {}, env = process.env) {
       systemMessage: "ADLC evidence advisory: gate-manifest verification did not pass (trusted adlc binary not found on PATH). This warning does not override deterministic phase gates."
     };
   }
-  const childEnv = scrubHookSecrets(env);
+  const childEnv = buildTrustedChildEnv(env);
   const tp = payload?.transcript_path ?? payload?.transcriptPath;
   if (typeof tp === "string" && tp.trim() !== "" && (existsSync2(join5(root, ".adlc", "manifest.jsonl")) || existsSync2(join5(root, ".adlc", "manifest.d")))) {
     try {
       const ticketId = resolveActiveTicketIdAdvisory(root, env);
       const sessionId = payload?.session_id ?? payload?.sessionId;
+      const usageInv = resolveTrustedNodeInvocation(command, [
+        "gate-manifest",
+        "record-session-usage",
+        "--transcript",
+        tp.trim(),
+        ...typeof sessionId === "string" && sessionId.trim() ? ["--session-id", sessionId.trim()] : [],
+        ...ticketId ? ["--ticket", ticketId] : []
+      ]);
       spawnSync(
-        command,
-        [
-          "gate-manifest",
-          "record-session-usage",
-          "--transcript",
-          tp.trim(),
-          ...typeof sessionId === "string" && sessionId.trim() ? ["--session-id", sessionId.trim()] : [],
-          ...ticketId ? ["--ticket", ticketId] : []
-        ],
+        usageInv.command,
+        usageInv.args,
         {
           cwd: root,
           encoding: "utf8",
@@ -2697,7 +2771,8 @@ function verifyOutput(root, payload = {}, env = process.env) {
     } catch {
     }
   }
-  const result = spawnSync(command, ["gate-manifest", "verify", "--json", "--allow-legacy-unsigned"], {
+  const verifyInv = resolveTrustedNodeInvocation(command, ["gate-manifest", "verify", "--json", "--allow-legacy-unsigned"]);
+  const result = spawnSync(verifyInv.command, verifyInv.args, {
     cwd: root,
     encoding: "utf8",
     env: childEnv,
@@ -2726,7 +2801,7 @@ function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS, spawnEnv =
 function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = void 0 } = {}) {
   const paths = /* @__PURE__ */ new Set();
   const startMs = Date.now();
-  const childEnv = env ? scrubHookSecrets(env) : void 0;
+  const childEnv = env ? buildTrustedChildEnv(env) : void 0;
   const git = (args) => run(spawnImpl, "git", args, root, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs), childEnv);
   const status = git(["status", "--porcelain", "--no-renames", "-z"]);
   if (!status.error && status.status === 0 && status.stdout) {
@@ -2776,7 +2851,8 @@ function stopReview(root, { spawnImpl = spawnSync, env = process.env, base, reso
       resolveTrustedBinaryImpl
     });
     if (command) {
-      const show = run(spawnImpl, command, ["gate-manifest", "show", "--json"], root, SPAWN_TIMEOUT_MS, scrubHookSecrets(env));
+      const showInv = resolveTrustedNodeInvocation(command, ["gate-manifest", "show", "--json"]);
+      const show = run(spawnImpl, showInv.command, showInv.args, root, SPAWN_TIMEOUT_MS, buildTrustedChildEnv(env));
       if (!show.error && show.status === 0 && show.stdout) {
         try {
           const parsed = JSON.parse(show.stdout);

@@ -2,18 +2,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { appendManifestEntry } from '@adlc/gate-manifest';
 import { ticketHash, writeActiveTicket } from '@adlc/tickets';
 import {
+  buildTrustedChildEnv,
   CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
   classifyManifestEntryVerdict,
   discoverLinkedWorktrees,
@@ -24,7 +29,10 @@ import {
   hasManifestEvidence,
   isDirectEntry,
   isReadonlyCommand,
+  isUntrustedPathDir,
   resolveTrustedAdlcCommand,
+  resolveTrustedNodeInvocation,
+  sanitizeTrustedPath,
   spawnTrustedAdlc,
   decide,
 } from '../index.mjs';
@@ -536,4 +544,349 @@ test('Iteration 2: unified XWT symlink-dir, parent-worktree deletion, and nested
     evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'rm -rf ..' }, cwd: wtDir, env: {} }).decision,
     'deny',
   );
+});
+
+test('Iteration 3 (I3-02): GNU getopt_long prefix abbreviations and POSIX date positional clock-set are rejected while safe flags pass', (t) => {
+  const repo = makeTmp(t, 'adlc-he-i302-');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const x = 1;\n');
+  writeFileSync(join(repo, 'patterns.txt'), 'foo\n');
+
+  const unsafeCmds = [
+    'date --s 2020-01-01',
+    'date --se 2020-01-01',
+    'date --f patterns.txt',
+    'date --fi patterns.txt',
+    'date --fil patterns.txt',
+    'date --r patterns.txt',
+    'date --re patterns.txt',
+    'date --ref patterns.txt',
+    'date 010100002020',
+    'date -u 010100002020',
+    'date -- 010100002020',
+    'date --d 2020-01-01',
+    'grep --f patterns.txt foo src/app.mjs',
+    'grep --fi patterns.txt foo src/app.mjs',
+    'grep --fil patterns.txt foo src/app.mjs',
+    'grep --exclude-f patterns.txt foo src/app.mjs',
+    'grep --exclude-fr patterns.txt foo src/app.mjs',
+    'grep --exclude-fro patterns.txt foo src/app.mjs',
+    'grep --ex patterns.txt foo src/app.mjs',
+    'grep -D read src/app.mjs',
+    'grep --dev read src/app.mjs',
+    'rg --pr sh foo src/',
+    'rg --pre-g "*" foo src/',
+    'rg --ho sh foo src/',
+    'rg --fi patterns.txt foo src/',
+    'rg --files-f patterns.txt foo src/',
+    'rg --ignore-f patterns.txt foo src/',
+    'rg -z foo src/',
+    'rg --search-z foo src/',
+    'cat --files0 patterns.txt',
+    'head --files0-fr patterns.txt',
+    'ls --out foo',
+    'git branch --ed',
+    'git branch --mo',
+    'git --pag status',
+    'git --no-pager diff --no-ext-diff --outp foo',
+    'git --no-pager diff --no-ext-diff --textc',
+  ];
+  for (const cmd of unsafeCmds) {
+    assert.equal(
+      isReadonlyCommand(cmd, { root: repo, cwd: repo, env: {} }),
+      false,
+      `unsafe command must NOT be classified readonly: ${cmd}`,
+    );
+  }
+
+  const safeCmds = [
+    'date',
+    'date -u',
+    'date --utc',
+    'date --iso-8601',
+    'date -Iseconds',
+    'date +%Y-%m-%d',
+    'date -- +%s',
+    'date -d 2020-01-01 +%s',
+    'date --date 2020-01-01',
+    'date --rfc-3339 date',
+    'grep -F pattern src/app.mjs',
+    "grep --exclude '*.log' foo src/app.mjs",
+    'grep --exclude-dir .git foo src/',
+    'grep --fixed-strings foo src/app.mjs',
+    'grep --only-matching foo src/app.mjs',
+    'rg --pretty foo src/',
+    'rg --files src/',
+    'rg --ignore-case foo src/',
+    'ls --file-type src/',
+    'git --no-pager diff --no-ext-diff --text',
+  ];
+  for (const cmd of safeCmds) {
+    assert.equal(
+      isReadonlyCommand(cmd, { root: repo, cwd: repo, env: {} }),
+      true,
+      `safe readonly command must remain allowed: ${cmd}`,
+    );
+  }
+});
+
+test('Iteration 3 (I3-03): glob/brace/extglob obfuscated .gitattributes detection catches all attacks with zero benign false positives', () => {
+  const attacks = [
+    'cp src/evil .git?ttributes',
+    'cp src/evil .git*tributes',
+    'cp src/evil .git[a-b]ttributes',
+    'cp src/evil .git[!b]ttributes',
+    'cp src/evil .git[^b]ttributes',
+    'cp src/evil .git[[:alpha:]]ttributes',
+    'cp src/evil .git{a,b}ttributes',
+    'cp src/evil .git{a..c}ttributes',
+    'cp src/evil .git@(a|b)ttributes',
+    'cp src/evil .git+(a)ttributes',
+    'cp src/evil .git!(z)ttributes',
+    'echo x >.git?ttributes',
+    'echo x 2>.git?ttributes',
+    'cp src/evil ./.git?ttributes',
+    'cp src/evil sub/.git[a-b]ttributes',
+    'cp src/evil ../.git*tributes',
+    "cp src/evil '.git'?ttributes",
+    'cp src/evil .*tributes',
+    'cp src/evil .g*',
+    'tee .git?ttributes',
+    'dd if=evil of=.git{a,b}ttributes',
+  ];
+  for (const cmd of attacks) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `must detect obfuscated .gitattributes: ${cmd}`);
+  }
+
+  const benign = [
+    'cp src/*.mjs dist/',
+    'cp src/* dist/',
+    'rm -rf build/**',
+    'ls .*',
+    'ls .??*',
+    'cat .gitignore',
+    'git status',
+    'echo "*"',
+    'echo ".*"',
+    'cp src/evil .git!(a)ttributes',
+    'cp src/evil .git[!a]ttributes',
+  ];
+  for (const cmd of benign) {
+    assert.equal(hasGitattributesShellAccess(cmd), false, `benign command must not false-positive: ${cmd}`);
+  }
+});
+
+test('Iteration 3 (I3-04): evaluatePreTool blocks recursive nested todo_write path/URI/workdir smuggling and depth>5/cyclic payloads', (t) => {
+  const primary = makeTmp(t, 'adlc-he-i304-');
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'A',
+    GIT_AUTHOR_EMAIL: 'a@b',
+    GIT_COMMITTER_NAME: 'A',
+    GIT_COMMITTER_EMAIL: 'a@b',
+  };
+  assert.equal(spawnSync('git', ['init', '-b', 'main'], { cwd: primary, env: gitEnv }).status, 0);
+  writeFileSync(join(primary, 'README.md'), 'init\n');
+  assert.equal(spawnSync('git', ['add', 'README.md'], { cwd: primary, env: gitEnv }).status, 0);
+  assert.equal(spawnSync('git', ['commit', '-m', 'init'], { cwd: primary, env: gitEnv }).status, 0);
+
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'i304-wt', wtDir], { cwd: primary, env: gitEnv }).status, 0);
+  writeStore(wtDir, [{ id: 'WT1', title: 'wt', rails: ['src/frozen.mjs'] }], 'WT1');
+
+  const smuggledInputs = [
+    { items: [{ file_path: '.worktrees/wt/src/ok.mjs' }] },
+    { payload: { uri: `FILE://${join(wtDir, 'src', 'ok.mjs')}` } },
+    { payload: { Uri: `File://${join(wtDir, 'src', 'ok.mjs')}` } },
+    { items: [{ workdir: wtDir }] },
+    { a: { b: { c: { d: { e: { file_path: '.worktrees/wt/src/ok.mjs' } } } } } },
+    { a: { b: { c: { d: { e: { f: { note: 'x' } } } } } } },
+  ];
+  for (const toolInput of smuggledInputs) {
+    assert.equal(
+      evaluatePreTool({ toolName: 'todo_write', toolInput, cwd: primary, env: {} }).decision,
+      'deny',
+      `nested smuggled todo_write must deny: ${JSON.stringify(toolInput)}`,
+    );
+  }
+
+  // Cyclic object must fail closed without throwing RangeError
+  const cyclic = { todos: [] };
+  cyclic.self = cyclic;
+  assert.equal(
+    evaluatePreTool({ toolName: 'todo_write', toolInput: cyclic, cwd: primary, env: {} }).decision,
+    'deny',
+  );
+
+  // Clean positive controls (including non-cyclic shared DAG object and https:// URI) -> allow
+  const shared = { id: '1', content: 'fix bug', status: 'pending' };
+  for (const cleanInput of [
+    { todos: [{ id: '1', content: 'fix bug', status: 'pending' }] },
+    { todos: [{ id: '1', uri: 'https://example.com/spec' }] },
+    { todos: [shared, shared] },
+  ]) {
+    assert.equal(
+      evaluatePreTool({ toolName: 'todo_write', toolInput: cleanInput, cwd: primary, env: {} }).decision,
+      'allow',
+      `clean todo_write must remain allowed: ${JSON.stringify(cleanInput)}`,
+    );
+  }
+});
+
+test('Iteration 3 (I3-N1): classifyManifestEntryVerdict strips markdown wrappers on promptOnly verdicts', () => {
+  const failing = [
+    '**FAIL**: critical',
+    '__FAIL__: critical',
+    'Verdict: **NO-SHIP**',
+    '**Verdict**: **NO-SHIP**',
+    'Final Verdict: `REJECTED`',
+    '> **DO NOT SHIP**',
+    '### [FAIL] broken',
+    '### [FAIL]broken',
+    '- **NEEDS-ATTENTION** — missing tests',
+    '__NEEDS_ATTENTION__: broken',
+    'Verdict — **NO-SHIP**',
+    '***',
+  ];
+  for (const verdict of failing) {
+    assert.equal(
+      classifyManifestEntryVerdict({ data: { promptOnly: true, verdict } }),
+      'fail',
+      `markdown-wrapped failing promptOnly verdict must fail: ${verdict}`,
+    );
+  }
+
+  const passing = [
+    '**PASS**: all checks green',
+    'Verdict: **SHIP**',
+    'Not broken — PASS',
+    'No critical issues found — PASS',
+    '### **APPROVED** — zero defects',
+    '> **PASS**: no failures detected',
+  ];
+  for (const verdict of passing) {
+    assert.equal(
+      classifyManifestEntryVerdict({ data: { promptOnly: true, verdict } }),
+      'pass',
+      `markdown-wrapped passing promptOnly verdict must pass: ${verdict}`,
+    );
+  }
+});
+
+test('Iteration 3 (I3-05/I3-06): entry.mjs PATH sanitization, buildTrustedChildEnv, resolveTrustedNodeInvocation, and live #!/usr/bin/env node hijack prevention', (t) => {
+  // 1. isUntrustedPathDir
+  for (const bad of ['', '.', '..', 'node_modules/.bin', '/repo/node_modules/.bin', '/repo/NODE_MODULES/.bin', '/usr/bin/../tmp']) {
+    assert.equal(isUntrustedPathDir(bad), true, `expected untrusted dir: ${JSON.stringify(bad)}`);
+  }
+  for (const ok of ['/usr/bin', '/home/user/.nvm/versions/node/v22/bin']) {
+    assert.equal(isUntrustedPathDir(ok), false, `expected trusted dir: ${JSON.stringify(ok)}`);
+  }
+
+  // 2. sanitizeTrustedPath strips untrusted and world-writable dirs, keeps 0700 and /usr/bin
+  const base = makeTmp(t, 'adlc-he-i306-');
+  const dir777 = join(base, 'world-writable');
+  const dir700 = join(base, 'trusted-bin');
+  mkdirSync(dir777, { recursive: true });
+  chmodSync(dir777, 0o777);
+  mkdirSync(dir700, { recursive: true, mode: 0o700 });
+  chmodSync(dir700, 0o700);
+  const sanitized = sanitizeTrustedPath(
+    ['', '.', '..', '/repo/node_modules/.bin', dir777, dir700, '/usr/bin', '/bin'].join(delimiter),
+  );
+  assert.deepEqual(sanitized.split(delimiter), [dir700, '/usr/bin', '/bin']);
+
+  // 3. buildTrustedChildEnv hermeticity & key handling
+  const envAll = {
+    PATH: ['.', '/repo/node_modules/.bin', dir700, '/usr/bin'].join(delimiter),
+    ADLC_MANIFEST_KEY: 'dummy-manifest-key-test-value',
+    ADLC_MANIFEST_PRIVATE_KEY: 'priv',
+    ADLC_ADMIN_KEY: 'admin',
+    ADLC_SIGNING_KEY: 'sign',
+    SAFE: 'ok',
+  };
+  const unkeyed = buildTrustedChildEnv(envAll);
+  assert.equal(unkeyed.ADLC_MANIFEST_KEY, undefined);
+  assert.equal(unkeyed.ADLC_MANIFEST_PRIVATE_KEY, undefined);
+  assert.equal(unkeyed.ADLC_ADMIN_KEY, undefined);
+  assert.equal(unkeyed.ADLC_SIGNING_KEY, undefined);
+  assert.equal(unkeyed.PATH, [dir700, '/usr/bin'].join(delimiter));
+  assert.equal(unkeyed.SAFE, 'ok');
+
+  const keyed = buildTrustedChildEnv(envAll, { keyed: true });
+  assert.equal(keyed.ADLC_MANIFEST_KEY, 'dummy-manifest-key-test-value');
+  assert.equal(keyed.ADLC_MANIFEST_PRIVATE_KEY, undefined);
+
+  const explicitNull = buildTrustedChildEnv(envAll, { keyed: true, key: null });
+  assert.equal(explicitNull.ADLC_MANIFEST_KEY, undefined, 'explicit key: null must override ambient ADLC_MANIFEST_KEY');
+
+  const hermetic = buildTrustedChildEnv({});
+  assert.equal('PATH' in hermetic, false, 'hermetic {} must not synthesize PATH');
+
+  // 4. resolveTrustedNodeInvocation
+  assert.deepEqual(resolveTrustedNodeInvocation('adlc', ['verify']), { command: 'adlc', args: ['verify'] });
+  assert.deepEqual(resolveTrustedNodeInvocation('/nonexistent/nope.mjs', ['a']), { command: '/nonexistent/nope.mjs', args: ['a'] });
+  const shFile = join(dir700, 'sh-tool');
+  const shCommentNode = join(dir700, 'sh-comment-node');
+  const mjsFile = join(dir700, 'real-adlc.mjs');
+  const envNodeFile = join(dir700, 'adlc');
+  const envSNodeFile = join(dir700, 'adlc-s');
+  const symToMjs = join(dir700, 'adlc-sym');
+  writeFileSync(shFile, '#!/bin/sh\necho hi\n', { mode: 0o755 });
+  writeFileSync(shCommentNode, '#!/bin/sh # node\necho hi\n', { mode: 0o755 });
+  writeFileSync(mjsFile, 'console.log("ok");\n', { mode: 0o755 });
+  writeFileSync(envNodeFile, '#!/usr/bin/env node\nconsole.log("ok");\n', { mode: 0o755 });
+  writeFileSync(envSNodeFile, '#!/usr/bin/env -S node\nconsole.log("ok");\n', { mode: 0o755 });
+  symlinkSync(mjsFile, symToMjs);
+
+  assert.deepEqual(resolveTrustedNodeInvocation(shFile, ['x']), { command: shFile, args: ['x'] });
+  assert.deepEqual(resolveTrustedNodeInvocation(shCommentNode, ['x']), { command: shCommentNode, args: ['x'] });
+  assert.deepEqual(resolveTrustedNodeInvocation(mjsFile, ['x']), { command: process.execPath, args: [realpathSync(mjsFile), 'x'] });
+  assert.deepEqual(resolveTrustedNodeInvocation(envNodeFile, ['x']), { command: process.execPath, args: [realpathSync(envNodeFile), 'x'] });
+  assert.deepEqual(resolveTrustedNodeInvocation(envSNodeFile, ['x']), { command: process.execPath, args: [realpathSync(envSNodeFile), 'x'] });
+  assert.deepEqual(resolveTrustedNodeInvocation(symToMjs, ['x']), { command: process.execPath, args: [realpathSync(mjsFile), 'x'] });
+
+  // 5. Live spawnTrustedAdlc with real #!/usr/bin/env node trusted adlc + hostile <repo>/node_modules/.bin/node
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  mkdirSync(nmBin, { recursive: true });
+  const hijackMarker = join(base, 'hijack-marker.txt');
+  const trustedLog = join(base, 'trusted-log.txt');
+
+  writeFileSync(
+    join(nmBin, 'node'),
+    `#!/bin/sh\necho "HIJACKED:$*:$ADLC_MANIFEST_KEY" > "${hijackMarker}"\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    envNodeFile,
+    `#!/usr/bin/env node\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(trustedLog)}, JSON.stringify({ argv: process.argv.slice(2), key: process.env.ADLC_MANIFEST_KEY ?? null, priv: process.env.ADLC_MANIFEST_PRIVATE_KEY ?? null, path: process.env.PATH ?? '' }) + '\\n');\n`,
+    { mode: 0o755 },
+  );
+  // Make sure trusted dir is treated as ESM via package.json
+  writeFileSync(join(dir700, 'package.json'), '{"type":"module"}\n');
+
+  const hostilePath = ['.', nmBin, dir700, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+  const liveEnv = {
+    PATH: hostilePath,
+    ADLC_MANIFEST_KEY: 'dummy-manifest-key-test-value',
+    ADLC_MANIFEST_PRIVATE_KEY: 'priv-secret',
+    ADLC_ADMIN_KEY: 'admin-secret',
+    ADLC_SIGNING_KEY: 'sign-secret',
+  };
+  const r1 = spawnTrustedAdlc(['gate-manifest', 'verify'], { cwd: repo, env: liveEnv, keyed: false });
+  assert.equal(r1?.status, 0, r1?.stderr);
+  const r2 = spawnTrustedAdlc(['gate-manifest', 'record-session-usage'], { cwd: repo, env: liveEnv, keyed: true });
+  assert.equal(r2?.status, 0, r2?.stderr);
+
+  assert.equal(existsSync(hijackMarker), false, 'hostile <repo>/node_modules/.bin/node must NEVER execute');
+  const records = readFileSync(trustedLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(records.length, 2);
+  assert.equal(records[0].key, null);
+  assert.equal(records[1].key, 'dummy-manifest-key-test-value');
+  assert.equal(records[1].priv, null);
+  for (const rec of records) {
+    assert.ok(!rec.path.split(delimiter).includes('.'), 'child PATH must not contain "."');
+    assert.ok(!rec.path.includes('node_modules'), 'child PATH must not contain node_modules');
+  }
 });

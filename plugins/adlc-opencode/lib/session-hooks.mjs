@@ -14,7 +14,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { classifyRiskTier, decideAdversarialReviewNotice, resolveTrustedBinary, ticketStoreExists } from '@adlc/core';
-import { gateSpawnEnv, resolveGateBin } from '../gate-bins.mjs';
+import { gateSpawnEnv, resolveGateBin, resolveTrustedNodeInvocation } from '../gate-bins.mjs';
 import { resolveActiveTicketId } from '../rails-checker.mjs';
 
 // These hooks run in-process inside the OpenCode host, where a synchronous
@@ -77,7 +77,8 @@ export function checkPreflight(root, { spawnImpl = spawnSync, env = process.env,
   if (!adlcBin) {
     warnings.push('`adlc` is not on PATH — install @adlc/cli (npm i -g @adlc/cli) before running gates.');
   } else {
-    const ver = run(spawnImpl, adlcBin, ['--version'], root, ADLC_CLI_TIMEOUT_MS, childEnv);
+    const verInv = resolveTrustedNodeInvocation(adlcBin, ['--version']);
+    const ver = run(spawnImpl, verInv.command, verInv.args, root, ADLC_CLI_TIMEOUT_MS, childEnv);
     if (ver.error || ver.status !== 0) {
       warnings.push('`adlc` is not on PATH — install @adlc/cli (npm i -g @adlc/cli) before running gates.');
     }
@@ -125,17 +126,18 @@ export function auditGateManifest(
   const childEnv = gateSpawnEnv(env);
   if (typeof transcriptPath === 'string' && transcriptPath.trim() !== '') {
     try {
+      const usageInv = resolveTrustedNodeInvocation(adlcBin, [
+        'gate-manifest',
+        'record-session-usage',
+        '--transcript',
+        transcriptPath.trim(),
+        ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
+        ...(typeof ticketId === 'string' && ticketId.trim() ? ['--ticket', ticketId.trim()] : []),
+      ]);
       run(
         spawnImpl,
-        adlcBin,
-        [
-          'gate-manifest',
-          'record-session-usage',
-          '--transcript',
-          transcriptPath.trim(),
-          ...(typeof sessionId === 'string' && sessionId.trim() ? ['--session-id', sessionId.trim()] : []),
-          ...(typeof ticketId === 'string' && ticketId.trim() ? ['--ticket', ticketId.trim()] : []),
-        ],
+        usageInv.command,
+        usageInv.args,
         root,
         ADLC_CLI_TIMEOUT_MS,
         childEnv,
@@ -145,7 +147,8 @@ export function auditGateManifest(
   // --allow-legacy-unsigned tolerates a repo's honest pre-signing history
   // without weakening detection of real tampering — see
   // packages/gate-manifest/lib/verify.mjs.
-  const res = run(spawnImpl, adlcBin, ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned'], root, ADLC_CLI_TIMEOUT_MS, childEnv);
+  const verifyInv = resolveTrustedNodeInvocation(adlcBin, ['gate-manifest', 'verify', '--json', '--allow-legacy-unsigned']);
+  const res = run(spawnImpl, verifyInv.command, verifyInv.args, root, ADLC_CLI_TIMEOUT_MS, childEnv);
   if (res.killed) {
     // It started and was stopped: the chain was NOT verified, which is not "ok".
     return { ok: false, skipped: false, warning: 'gate-manifest verify did not finish (timed out or killed) — the evidence chain was not verified.' };
@@ -316,7 +319,8 @@ export function auditAdversarialReview(root, { spawnImpl = spawnSync, env = proc
       resolveTrustedBinaryImpl,
     });
     if (adlcBin) {
-      const show = run(spawnImpl, adlcBin, ['gate-manifest', 'show', '--json'], root, ADLC_CLI_TIMEOUT_MS, gateSpawnEnv(env));
+      const showInv = resolveTrustedNodeInvocation(adlcBin, ['gate-manifest', 'show', '--json']);
+      const show = run(spawnImpl, showInv.command, showInv.args, root, ADLC_CLI_TIMEOUT_MS, gateSpawnEnv(env));
       if (!show.error && show.status === 0 && show.stdout) {
         try {
           const parsed = JSON.parse(show.stdout);

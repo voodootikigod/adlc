@@ -2,8 +2,8 @@
 // resolution/spawning shared across @adlc/hook-engine and all 8 plugins.
 
 import { spawnSync } from 'node:child_process';
-import { closeSync, openSync, readSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { delimiter, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
 
@@ -36,6 +36,85 @@ export function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync } 
       return false;
     }
   }
+}
+
+/**
+ * True when a single PATH directory entry is untrusted: empty (POSIX cwd),
+ * relative (resolves inside child cwd), inside `node_modules` (case-insensitive),
+ * or contains `.` / `..` dot segments. Strictly a superset of
+ * `@adlc/core`'s `candidateRejection` path-location checks.
+ *
+ * @param {unknown} dir
+ * @returns {boolean}
+ */
+export function isUntrustedPathDir(dir) {
+  if (typeof dir !== 'string' || dir.length === 0) return true;
+  if (!isAbsolute(dir)) return true;
+  if (dir.toLowerCase().includes('node_modules')) return true;
+  if (dir.split(/[\\/]/).some((seg) => seg === '.' || seg === '..')) return true;
+  return false;
+}
+
+/**
+ * Strip untrusted directories (empty, relative, `node_modules`, `.`/`..`
+ * segments, and existing POSIX world-writable dirs like `/tmp` or `0777`)
+ * from a PATH string so child processes and `#!/usr/bin/env` wrappers can
+ * never resolve repository-planted binaries like `<repo>/node_modules/.bin/node`.
+ *
+ * Uses `statSync` (follows symlinks so Debian `/bin -> usr/bin` checks
+ * `usr/bin`'s `0755`, NOT the symlink's `0777`), keeps `0700` `mkdtempSync`
+ * test dirs, keeps nonexistent absolute dirs (for pure unit tests), and
+ * skips POSIX mode bits on `win32`.
+ *
+ * @param {unknown} pathEnv
+ * @param {{ sep?: string }} [opts]
+ * @returns {string}
+ */
+export function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
+  if (typeof pathEnv !== 'string' || pathEnv.length === 0) return '';
+  const kept = [];
+  for (const dir of pathEnv.split(sep)) {
+    if (isUntrustedPathDir(dir)) continue;
+    if (process.platform !== 'win32') {
+      try {
+        const st = statSync(dir);
+        if ((st.mode & 0o002) !== 0) continue;
+      } catch {
+        // Keep nonexistent absolute directories so pure unit tests stay deterministic.
+      }
+    }
+    kept.push(dir);
+  }
+  return kept.join(sep);
+}
+
+/**
+ * Non-mutating child env builder:
+ * 1. Scrubs all 4 ADLC signing/admin secrets via `scrubHookSecrets(env)`.
+ * 2. Sanitizes `PATH` (and Windows case-insensitive `Path`) via
+ *    `sanitizeTrustedPath` whenever present (never synthesizes `PATH` on
+ *    hermetic `env: {}` inputs).
+ * 3. Re-attaches ONLY `ADLC_MANIFEST_KEY` when an explicit non-empty `key`
+ *    is passed, or when `keyed: true` and `env.ADLC_MANIFEST_KEY` is non-empty.
+ *
+ * @param {Record<string, string | undefined>} [env]
+ * @param {{ keyed?: boolean, key?: string | null }} [opts]
+ * @returns {Record<string, string | undefined>}
+ */
+export function buildTrustedChildEnv(env = process.env, { keyed = false, key = undefined } = {}) {
+  const childEnv = scrubHookSecrets(env);
+  for (const k of Object.keys(childEnv)) {
+    if (k === 'PATH' || (process.platform === 'win32' && k.toUpperCase() === 'PATH')) {
+      if (typeof childEnv[k] === 'string') {
+        childEnv[k] = sanitizeTrustedPath(childEnv[k]);
+      }
+    }
+  }
+  const effectiveKey = key !== undefined ? key : (keyed ? env?.ADLC_MANIFEST_KEY : null);
+  if (typeof effectiveKey === 'string' && effectiveKey.length > 0) {
+    childEnv.ADLC_MANIFEST_KEY = effectiveKey;
+  }
+  return childEnv;
 }
 
 /**
@@ -75,15 +154,18 @@ export function resolveTrustedAdlcCommand({
   return resolveTrustedBinaryImpl('adlc', env?.PATH);
 }
 
+const NODE_SHEBANG_RE =
+  /^#!\s*(?:\/\S*\/env\s+(?:-[^\s]+\s+)*node(?:\.exe)?|\/\S*\/node(?:\.exe)?)(?:\s|$)/i;
+
 function isNodeScriptPath(filePath) {
   if (/\.(?:mjs|cjs|js)$/i.test(filePath)) return true;
   let fd;
   try {
     fd = openSync(filePath, 'r');
-    const buf = Buffer.allocUnsafe(128);
+    const buf = Buffer.allocUnsafe(256);
     const n = readSync(fd, buf, 0, buf.length, 0);
     const firstLine = buf.toString('utf8', 0, n).split(/\r?\n/, 1)[0] ?? '';
-    return /^#!.*\bnode(?:\.exe)?(?:\s|$)/i.test(firstLine);
+    return NODE_SHEBANG_RE.test(firstLine);
   } catch {
     return false;
   } finally {
@@ -94,7 +176,40 @@ function isNodeScriptPath(filePath) {
 }
 
 /**
- * Spawn the trusted `adlc` CLI with scrubbed hook secrets by default.
+ * Convert a resolved `adlc` (or Node CLI) binary path into a direct
+ * `{ command: process.execPath, args: [realBin, ...args] }` invocation when
+ * `bin` is an existing file on disk whose realpath is a Node script
+ * (`.mjs`/`.cjs`/`.js` or `#!.../env node` / `#!.../node` shebang).
+ *
+ * Preserves ALL mock seams and non-Node binaries:
+ * - Bare command names without `/` or `\` (e.g. `'adlc'` from an injected
+ *   `spawnImpl`/`exec` mock seam) return `{ command: bin, args }` immediately
+ *   without touching the filesystem.
+ * - Nonexistent mock paths (e.g. `'/opt/mock/adlc'`) return `{ command: bin, args }`.
+ * - Non-Node executables / `#!/bin/sh` stubs return `{ command: bin, args }`.
+ *
+ * @param {string} bin
+ * @param {string[]} [args]
+ * @param {{ execPath?: string }} [opts]
+ * @returns {{ command: string, args: string[] }}
+ */
+export function resolveTrustedNodeInvocation(bin, args = [], { execPath = process.execPath } = {}) {
+  if (typeof bin !== 'string' || bin.length === 0) return { command: bin, args };
+  if (!bin.includes('/') && !bin.includes('\\')) return { command: bin, args };
+  let realBin;
+  try {
+    realBin = realpathSync(bin);
+  } catch {
+    return { command: bin, args };
+  }
+  if (isNodeScriptPath(realBin)) {
+    return { command: execPath, args: [realBin, ...args] };
+  }
+  return { command: bin, args };
+}
+
+/**
+ * Spawn the trusted `adlc` CLI with scrubbed hook secrets and sanitized PATH by default.
  * Returns `null` without spawning when no trusted `adlc` binary is available.
  *
  * @param {string[]} args
@@ -121,10 +236,7 @@ export function spawnTrustedAdlc(args, {
   });
   if (!bin) return null;
 
-  const childEnv = scrubHookSecrets(env);
-  if (keyed && typeof env?.ADLC_MANIFEST_KEY === 'string' && env.ADLC_MANIFEST_KEY.length > 0) {
-    childEnv.ADLC_MANIFEST_KEY = env.ADLC_MANIFEST_KEY;
-  }
+  const childEnv = buildTrustedChildEnv(env, { keyed });
   const spawnOpts = {
     ...(cwd !== undefined ? { cwd } : {}),
     encoding,
@@ -133,14 +245,6 @@ export function spawnTrustedAdlc(args, {
     killSignal,
     ...rest,
   };
-
-  if (spawnImpl === spawnSync && explicitCommand === undefined && !env?.ADLC_CLI_COMMAND) {
-    let realBin = bin;
-    try { realBin = realpathSync(bin); } catch {}
-    if (isNodeScriptPath(realBin)) {
-      return spawnImpl(process.execPath, [realBin, ...args], spawnOpts);
-    }
-  }
-
-  return spawnImpl(bin, args, spawnOpts);
+  const inv = resolveTrustedNodeInvocation(bin, args);
+  return spawnImpl(inv.command, inv.args, spawnOpts);
 }

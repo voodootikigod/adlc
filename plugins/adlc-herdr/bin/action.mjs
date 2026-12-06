@@ -8,7 +8,13 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runHerdr, runHerdrJson, paneInfoArgs } from '../lib/herdr.mjs';
 import { resolveRepoRoot } from '../lib/repo-root.mjs';
-import { isDirectEntry, readActiveTicket, resolveTrustedBinary, scrubHookSecrets } from '../lib/adlc-state.mjs';
+import {
+  buildTrustedChildEnv,
+  isDirectEntry,
+  readActiveTicket,
+  resolveTrustedBinary,
+  resolveTrustedNodeInvocation,
+} from '../lib/adlc-state.mjs';
 import { parseContext, resolveTarget, planAction, gateNotification, notifyArgs } from '../lib/actions.mjs';
 
 /**
@@ -37,8 +43,9 @@ function runGate(plan) {
   if (!bin) {
     return notify('ADLC', `cannot run gate: trusted ${rawBin} binary not found on PATH (${plan.echo})`);
   }
+  const inv = resolveTrustedNodeInvocation(bin, plan.argv.slice(1));
   return new Promise((resolve) => {
-    execFile(bin, plan.argv.slice(1), { cwd: plan.cwd, env: scrubHookSecrets(process.env), timeout: 30_000, shell: false }, (_error, stdout) => {
+    execFile(inv.command, inv.args, { cwd: plan.cwd, env: buildTrustedChildEnv(process.env), timeout: 30_000, shell: false }, (_error, stdout) => {
       // exit 2 = gate fail: stdout still carries the JSON verdict
       const note = gateNotification(stdout ?? '', plan.echo);
       notify(note.title, note.body, note.sound).then(resolve);
@@ -69,23 +76,30 @@ async function main() {
   }
   if (plan.kind === 'spawn-pane') {
     let herdrArgs = plan.herdrArgs;
+    const sepIdx = herdrArgs.indexOf('--');
     if (plan.requiresBin) {
       const resolved = resolveTrustedBinary(plan.requiresBin, process.env.PATH);
       if (!resolved) {
         await notify('ADLC', `cannot run ${actionId}: ${plan.requiresBin} not on PATH (${plan.echo})`);
         return;
       }
-      const sepIdx = herdrArgs.indexOf('--');
       if (sepIdx !== -1 && herdrArgs[sepIdx + 1] === plan.requiresBin) {
+        const inv = resolveTrustedNodeInvocation(resolved, herdrArgs.slice(sepIdx + 2));
         herdrArgs = [
           ...herdrArgs.slice(0, sepIdx + 1),
-          resolved,
-          ...herdrArgs.slice(sepIdx + 2),
+          inv.command,
+          ...inv.args,
         ];
       }
+    } else if (sepIdx !== -1 && herdrArgs[sepIdx + 1] === 'node') {
+      herdrArgs = [
+        ...herdrArgs.slice(0, sepIdx + 1),
+        process.execPath,
+        ...herdrArgs.slice(sepIdx + 2),
+      ];
     }
     await notify('ADLC', `starting ${actionId} — ${plan.echo}`, 'done'); // echo before acting
-    await runHerdr(herdrArgs, { timeoutMs: 15_000 });
+    await runHerdr(herdrArgs, { env: buildTrustedChildEnv(process.env), timeoutMs: 15_000 });
     return;
   }
   await notify('ADLC', 'internal error: unhandled action plan');

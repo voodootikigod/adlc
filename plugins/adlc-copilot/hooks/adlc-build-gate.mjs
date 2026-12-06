@@ -3,7 +3,7 @@
 // plugins/adlc-copilot/hooks/src/adlc-build-gate.mjs
 import { existsSync as existsSync3, readFileSync as readFileSync2, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, writeSync, realpathSync as realpathSync4, lstatSync as lstatSync5, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { isAbsolute as isAbsolute4, join as join6, dirname as dirname5, relative as relative2, resolve as resolve3 } from "node:path";
+import { isAbsolute as isAbsolute5, join as join6, dirname as dirname5, relative as relative2, resolve as resolve3 } from "node:path";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
@@ -331,8 +331,8 @@ function resolveActiveTicketId({ root = ".", env = process.env } = {}) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync3 } from "node:fs";
-import { resolve as resolve2 } from "node:path";
+import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
+import { delimiter, isAbsolute as isAbsolute4, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -2899,7 +2899,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
     requireStore: true,
     preserveSpelling: true
   }) : null;
-  if (isAbsolute4(trimmed2)) {
+  if (isAbsolute5(trimmed2)) {
     if (enclosing && isPathInside(trimmed2, enclosing) && !isPathInside(trimmed2, anchor)) {
       return null;
     }
@@ -2909,7 +2909,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
     return trimmed2;
   }
   const lexRel = relative2("/anchor", resolve3("/anchor", trimmed2));
-  const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute4(lexRel);
+  const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute5(lexRel);
   if (escapesLexically) {
     if (boundary && baseCwd) {
       const resolvedBase = resolve3(baseCwd);
@@ -2946,7 +2946,7 @@ function envForCheckout(checkoutRoot, outerRoot, processCwd, baseEnv = process.e
       const val = next[key];
       if (typeof val !== "string" || !val.trim()) continue;
       const trimmed2 = val.trim();
-      if (isAbsolute4(trimmed2)) continue;
+      if (isAbsolute5(trimmed2)) continue;
       const fromCheckout = resolve3(checkoutRoot, trimmed2);
       if (isPathInside(fromCheckout, checkoutRoot)) {
         if (!existsSync3(fromCheckout) && isPathInside(processCwd, checkoutRoot) && isPathInside(resolve3(processCwd, trimmed2), checkoutRoot) && existsSync3(resolve3(processCwd, trimmed2))) {
@@ -2970,14 +2970,14 @@ function envForCheckout(checkoutRoot, outerRoot, processCwd, baseEnv = process.e
     if (typeof val !== "string" || !val.trim()) continue;
     const trimmed2 = val.trim();
     const resolvedRel = resolve3(checkoutRoot, trimmed2);
-    const keepRelative = !isAbsolute4(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync3(resolvedRel);
-    const fromBaseCwd = sameAsPrimary && !isAbsolute4(trimmed2) && isPathInside(processCwd, checkoutRoot) && isPathInside(resolve3(processCwd, trimmed2), checkoutRoot) && existsSync3(resolve3(processCwd, trimmed2)) ? resolve3(processCwd, trimmed2) : null;
+    const keepRelative = !isAbsolute5(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync3(resolvedRel);
+    const fromBaseCwd = sameAsPrimary && !isAbsolute5(trimmed2) && isPathInside(processCwd, checkoutRoot) && isPathInside(resolve3(processCwd, trimmed2), checkoutRoot) && existsSync3(resolve3(processCwd, trimmed2)) ? resolve3(processCwd, trimmed2) : null;
     if (fromBaseCwd) {
       next[key] = fromBaseCwd;
       continue;
     }
     const outsideOuter = (sameAsPrimary || !isPathInside(trimmed2, outerRoot)) && (!enclosingCheckout || !isPathInside(trimmed2, enclosingCheckout) || isPathInside(trimmed2, checkoutRoot));
-    const keepExternal = isAbsolute4(trimmed2) && outsideOuter && !localStorePresent;
+    const keepExternal = isAbsolute5(trimmed2) && outsideOuter && !localStorePresent;
     if (!keepRelative && !keepExternal) {
       delete next[key];
     }
@@ -2990,8 +2990,8 @@ function resolveCandidateBuildGateRoots(outerRoot, dynamicPaths, storeOverride) 
     roots.add(outerRoot);
     return [...roots];
   }
-  const nestedProbeStoreOverride = storeOverride && (!isAbsolute4(storeOverride) && (!isPathInside(resolve3(outerRoot, storeOverride), outerRoot) || !existsSync3(resolve3(outerRoot, storeOverride))) || isAbsolute4(storeOverride) && isPathInside(storeOverride, outerRoot)) ? null : storeOverride;
-  const foreignStoreOverride = storeOverride && isAbsolute4(storeOverride) && !isPathInside(storeOverride, outerRoot) ? storeOverride : null;
+  const nestedProbeStoreOverride = storeOverride && (!isAbsolute5(storeOverride) && (!isPathInside(resolve3(outerRoot, storeOverride), outerRoot) || !existsSync3(resolve3(outerRoot, storeOverride))) || isAbsolute5(storeOverride) && isPathInside(storeOverride, outerRoot)) ? null : storeOverride;
+  const foreignStoreOverride = storeOverride && isAbsolute5(storeOverride) && !isPathInside(storeOverride, outerRoot) ? storeOverride : null;
   let anyOutsideNestedWorktree = false;
   for (const absTarget of dynamicPaths) {
     if (isPathInside(absTarget, outerRoot)) {

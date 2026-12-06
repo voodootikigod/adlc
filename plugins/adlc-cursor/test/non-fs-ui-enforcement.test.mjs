@@ -342,3 +342,44 @@ test('ALL 8 compiled Cursor hooks/*.bundle.mjs emit clean single-object Cursor J
   assert.equal(symShell.permission, 'allow');
   assert.match(symShell.agent_message, /ADVISORY/i);
 });
+
+test('Iteration 3 (I3-04): Cursor decide() and compiled adlc-pretool.bundle.mjs block nested todo_write path/URI/workdir/depth>5 smuggling', (t) => {
+  const boundRepo = stageCursorRepo(t, { withTicket: true });
+  const env = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' };
+  const pretoolPath = join(HOOKS_DIR, 'adlc-pretool.bundle.mjs');
+
+  const runPretool = (payload) => {
+    const res = spawnHook([pretoolPath], {
+      cwd: boundRepo,
+      input: JSON.stringify(payload),
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
+      timeout: 15_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+
+  const smuggled = [
+    { label: 'nested items[].file_path', tool_input: { items: [{ file_path: join(boundRepo, 'src', 'frozen.mjs') }] } },
+    { label: 'nested payload.uri uppercase FILE://', tool_input: { payload: { uri: `FILE://${join(boundRepo, 'src', 'frozen.mjs')}` } } },
+    { label: 'nested payload.Uri mixed File://', tool_input: { payload: { Uri: `File://${join(boundRepo, 'src', 'frozen.mjs')}` } } },
+    { label: 'nested items[].workdir', tool_input: { items: [{ workdir: boundRepo }] } },
+    { label: 'depth-5 nested file_path', tool_input: { a: { b: { c: { d: { file_path: 'src/frozen.mjs' } } } } } },
+    { label: 'depth-6 fail-closed', tool_input: { a: { b: { c: { d: { e: { f: { x: 1 } } } } } } } },
+  ];
+  for (const { label, tool_input } of smuggled) {
+    const payload = { tool_name: 'todo_write', tool_input, workspace_roots: [boundRepo], cwd: boundRepo };
+    assert.equal(decide(payload, { env }).permission, 'deny', `decide must deny ${label}`);
+    assert.equal(runPretool(payload).permission, 'deny', `compiled pretool bundle must deny ${label}`);
+  }
+
+  // Positive controls on active bound repo: clean todo_write with content and https:// URI remains allowed
+  for (const cleanInput of [
+    { todos: [{ id: '1', content: 'fix bug', status: 'pending' }] },
+    { todos: [{ id: '1', content: 'check spec', uri: 'https://example.com/spec' }] },
+  ]) {
+    const payload = { tool_name: 'todo_write', tool_input: cleanInput, workspace_roots: [boundRepo], cwd: boundRepo };
+    assert.equal(decide(payload, { env }).permission, 'allow');
+    assert.equal(runPretool(payload).permission, 'allow');
+  }
+});

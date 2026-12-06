@@ -13,8 +13,13 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
-import { isDirectEntry, resolveTrustedAdlcCommand } from '@adlc/hook-engine';
+import { resolveTrustedBinary } from '@adlc/core';
+import {
+  buildTrustedChildEnv,
+  isDirectEntry,
+  resolveTrustedAdlcCommand,
+  resolveTrustedNodeInvocation,
+} from '@adlc/hook-engine/entry';
 import { SESSION_TTL_MS, PREFLIGHT_MARKER_FILE } from '../constants.mjs';
 import { resolveOwning } from './adlc-rails-guard.mjs';
 
@@ -61,10 +66,11 @@ export function preflightOnce(root, {
     notices.push('`adlc` is not on PATH — install @adlc/cli (npm i -g @adlc/cli) before running gates.');
   } else {
     try {
-      const r = spawnImpl(adlcBin, ['preflight', '--json'], {
+      const inv = resolveTrustedNodeInvocation(adlcBin, ['preflight', '--json']);
+      const r = spawnImpl(inv.command, inv.args, {
         cwd: root,
         encoding: 'utf8',
-        env: scrubHookSecrets(env),
+        env: buildTrustedChildEnv(env),
         timeout: PREFLIGHT_TIMEOUT_MS,
         killSignal: 'SIGKILL',
       });

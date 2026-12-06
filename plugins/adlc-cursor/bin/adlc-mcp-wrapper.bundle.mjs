@@ -4,13 +4,17 @@
 var define_ADLC_MCP_BUILD_METADATA_default = { pluginVersion: "1.13.0", bundledDependencies: { "@adlc/core": "1.13.0", "@adlc/tickets": "1.13.0" }, esbuildVersion: "0.28.1" };
 
 // plugins/adlc-cursor/bin/adlc-mcp-wrapper.mjs
-import { realpathSync as realpathSync2 } from "node:fs";
-import { resolve as resolve6 } from "node:path";
+import { realpathSync as realpathSync3 } from "node:fs";
+import { resolve as resolve7 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // plugins/adlc-cursor/lib/mcp-roots-proxy.mjs
 import { spawn as spawn3 } from "node:child_process";
 import { createInterface as createInterface2 } from "node:readline";
+
+// packages/hook-engine/lib/entry.mjs
+import { closeSync as closeSync9, openSync as openSync9, readSync as readSync5, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { delimiter, isAbsolute as isAbsolute6, resolve as resolve6 } from "node:path";
 
 // packages/core/lib/cli-providers.mjs
 import { spawn } from "node:child_process";
@@ -88,7 +92,7 @@ function runCliCommand(bin, args, input, opts = {}) {
     } catch {
     }
   };
-  return new Promise((resolve7, reject) => {
+  return new Promise((resolve8, reject) => {
     let child;
     try {
       child = spawnFn(bin, args, {
@@ -142,7 +146,7 @@ function runCliCommand(bin, args, input, opts = {}) {
         if (code !== 0) {
           return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
         }
-        resolve7(stdout);
+        resolve8(stdout);
       });
       child.stdin.end(input);
     } catch (err) {
@@ -228,7 +232,7 @@ ${prompt}` : prompt;
   const effectiveNodeEnv = env && Object.prototype.hasOwnProperty.call(env, "NODE_ENV") ? env.NODE_ENV : process.env.NODE_ENV;
   const isTest = effectiveNodeEnv === "test";
   const spawnFn = isTest && typeof env?.__adlcCliSpawn === "function" ? env.__adlcCliSpawn : spawn2;
-  return new Promise((resolve7, reject) => {
+  return new Promise((resolve8, reject) => {
     let p;
     try {
       p = spawnFn(bin, args, { stdio: "pipe", env: sanitizeProviderEnv(env) });
@@ -273,7 +277,7 @@ ${prompt}` : prompt;
         if (isAgyTimeout(out)) {
           return reject(new Error("agy: timed out waiting for response"));
         }
-        resolve7({ text: out.trimEnd(), usage: null });
+        resolve8({ text: out.trimEnd(), usage: null });
       });
       p.stdin.end(input);
     } catch (e) {
@@ -5483,6 +5487,81 @@ var WORKDIR_CONTAINERS = Object.freeze([
   "arguments"
 ]);
 
+// packages/hook-engine/lib/entry.mjs
+function isUntrustedPathDir(dir) {
+  if (typeof dir !== "string" || dir.length === 0) return true;
+  if (!isAbsolute6(dir)) return true;
+  if (dir.toLowerCase().includes("node_modules")) return true;
+  if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
+  return false;
+}
+function sanitizeTrustedPath(pathEnv, { sep: sep2 = delimiter } = {}) {
+  if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  const kept = [];
+  for (const dir of pathEnv.split(sep2)) {
+    if (isUntrustedPathDir(dir)) continue;
+    if (process.platform !== "win32") {
+      try {
+        const st = statSync2(dir);
+        if ((st.mode & 2) !== 0) continue;
+      } catch {
+      }
+    }
+    kept.push(dir);
+  }
+  return kept.join(sep2);
+}
+function buildTrustedChildEnv(env = process.env, { keyed = false, key: key2 = void 0 } = {}) {
+  const childEnv = scrubHookSecrets(env);
+  for (const k of Object.keys(childEnv)) {
+    if (k === "PATH" || process.platform === "win32" && k.toUpperCase() === "PATH") {
+      if (typeof childEnv[k] === "string") {
+        childEnv[k] = sanitizeTrustedPath(childEnv[k]);
+      }
+    }
+  }
+  const effectiveKey = key2 !== void 0 ? key2 : keyed ? env?.ADLC_MANIFEST_KEY : null;
+  if (typeof effectiveKey === "string" && effectiveKey.length > 0) {
+    childEnv.ADLC_MANIFEST_KEY = effectiveKey;
+  }
+  return childEnv;
+}
+var NODE_SHEBANG_RE = /^#!\s*(?:\/\S*\/env\s+(?:-[^\s]+\s+)*node(?:\.exe)?|\/\S*\/node(?:\.exe)?)(?:\s|$)/i;
+function isNodeScriptPath(filePath) {
+  if (/\.(?:mjs|cjs|js)$/i.test(filePath)) return true;
+  let fd;
+  try {
+    fd = openSync9(filePath, "r");
+    const buf = Buffer.allocUnsafe(256);
+    const n = readSync5(fd, buf, 0, buf.length, 0);
+    const firstLine = buf.toString("utf8", 0, n).split(/\r?\n/, 1)[0] ?? "";
+    return NODE_SHEBANG_RE.test(firstLine);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        closeSync9(fd);
+      } catch {
+      }
+    }
+  }
+}
+function resolveTrustedNodeInvocation(bin, args = [], { execPath = process.execPath } = {}) {
+  if (typeof bin !== "string" || bin.length === 0) return { command: bin, args };
+  if (!bin.includes("/") && !bin.includes("\\")) return { command: bin, args };
+  let realBin;
+  try {
+    realBin = realpathSync2(bin);
+  } catch {
+    return { command: bin, args };
+  }
+  if (isNodeScriptPath(realBin)) {
+    return { command: execPath, args: [realBin, ...args] };
+  }
+  return { command: bin, args };
+}
+
 // plugins/adlc-cursor/lib/mcp-build-metadata.mjs
 var SOURCE_MCP_BUILD_METADATA = Object.freeze({
   pluginVersion: "1.13.0",
@@ -5496,7 +5575,7 @@ var MCP_BUILD_METADATA = typeof define_ADLC_MCP_BUILD_METADATA_default === "unde
 
 // plugins/adlc-cursor/lib/workspace-resolve.mjs
 import { existsSync as existsSync13, mkdirSync as mkdirSync6, readFileSync as readFileSync11, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
-import { dirname as dirname12, isAbsolute as isAbsolute6, join as join17, normalize as normalize2, resolve as pathResolve } from "node:path";
+import { dirname as dirname12, isAbsolute as isAbsolute7, join as join17, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/constants.mjs
 var SESSION_TTL_MS = 30 * 60 * 1e3;
@@ -5520,7 +5599,7 @@ function normalizeRootPath(raw) {
     if (existsSync13(p)) return pathResolve(p);
   } catch {
   }
-  return isAbsolute6(p) ? p : null;
+  return isAbsolute7(p) ? p : null;
 }
 function isAdlcBearing(root, env = process.env) {
   if (!root) return false;
@@ -5848,7 +5927,7 @@ function retireChildProcess(child, childReadline, timers, timeoutMs = 500, killT
   if (!child || child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve();
   }
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     let settled = false;
     const ownTimers = /* @__PURE__ */ new Set();
     const finish = () => {
@@ -5861,7 +5940,7 @@ function retireChildProcess(child, childReadline, timers, timeoutMs = 500, killT
         timers.delete(timer);
       }
       ownTimers.clear();
-      resolve7();
+      resolve8();
     };
     const schedule = (callback, delayMs) => {
       const timer = setTimeout(() => {
@@ -5903,11 +5982,11 @@ function retireChildProcess(child, childReadline, timers, timeoutMs = 500, killT
 }
 
 // plugins/adlc-cursor/lib/mcp-spawn.mjs
-import { accessSync, constants as constants2, statSync as statSync2 } from "node:fs";
+import { accessSync, constants as constants2, statSync as statSync3 } from "node:fs";
 import { dirname as dirname13, join as join18 } from "node:path";
 function isRunnableFile(path) {
   try {
-    const stat = statSync2(path);
+    const stat = statSync3(path);
     accessSync(path, constants2.R_OK);
     return stat.isFile() && stat.size > 0;
   } catch {
@@ -5986,9 +6065,10 @@ function resolveAdlcMcpSpawn(env = process.env, platform = process.platform, {
   if (platform !== "win32") {
     const trusted = resolveTrustedBinaryImpl("adlc", env.PATH);
     if (trusted) {
+      const inv = resolveTrustedNodeInvocation(trusted, ["mcp-server"], { execPath });
       return {
-        command: trusted,
-        args: ["mcp-server"],
+        command: inv.command,
+        args: inv.args,
         resolved: true,
         probed: [...probed, trusted]
       };
@@ -6133,7 +6213,7 @@ async function runRootsProxy({
     try {
       child = spawnImpl(target.command, target.args, {
         cwd: root,
-        env: { ...scrubHookSecrets(env), ADLC_CURSOR_MCP_BOUND_ROOT: root },
+        env: { ...buildTrustedChildEnv(env), ADLC_CURSOR_MCP_BOUND_ROOT: root },
         stdio: ["pipe", "pipe", "inherit"]
       });
     } catch (err) {
@@ -6626,9 +6706,9 @@ async function main() {
 }
 function canonicalPath(path) {
   try {
-    return realpathSync2(path);
+    return realpathSync3(path);
   } catch {
-    return resolve6(path);
+    return resolve7(path);
   }
 }
 if (process.argv[1] && canonicalPath(fileURLToPath2(import.meta.url)) === canonicalPath(process.argv[1])) {

@@ -13,7 +13,8 @@
 // callability end-to-end.
 
 import { isAbsolute, join } from 'node:path';
-import { loadTickets, maskRemovedSecrets, scrubHookSecrets } from '@adlc/core';
+import { loadTickets, maskRemovedSecrets } from '@adlc/core';
+import { buildTrustedChildEnv } from '@adlc/hook-engine';
 import { prosecute, defaultRunLens, renderSummary } from './prosecutor.mjs';
 import { resolvePiPeer } from './pi-resolve.mjs';
 
@@ -51,7 +52,7 @@ function enforcementBroken(active) {
 /** merge-base of HEAD and main (spec default base); '' if it cannot resolve. */
 async function mergeBaseWithMain(pi, root, env = process.env) {
   try {
-    const res = await pi.exec('git', ['merge-base', 'HEAD', 'main'], { cwd: root, env: scrubHookSecrets(env) });
+    const res = await pi.exec('git', ['merge-base', 'HEAD', 'main'], { cwd: root, env: buildTrustedChildEnv(env) });
     const ref = (res?.stdout ?? '').trim();
     return ref;
   } catch {
@@ -77,7 +78,7 @@ export async function validateBaseRef(pi, root, base, env = process.env) {
     throw new Error(`adlc_prosecute: refusing suspicious base ref "${base}"`);
   }
   try {
-    const res = await pi.exec('git', ['rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`], { cwd: root, env: scrubHookSecrets(env) });
+    const res = await pi.exec('git', ['rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`], { cwd: root, env: buildTrustedChildEnv(env) });
     const sha = (res?.stdout ?? '').trim();
     if (res?.code === 0 && /^[0-9a-f]{7,40}$/.test(sha)) return sha;
   } catch { /* fall through to reject */ }
@@ -101,7 +102,7 @@ const PLAIN_DIFF = ['--no-color', '--no-ext-diff'];
 async function collectDiff(pi, root, base, env = process.env) {
   const args = base ? ['diff', base, 'HEAD', ...PLAIN_DIFF, '--'] : ['diff', 'HEAD', ...PLAIN_DIFF, '--'];
   try {
-    const res = await pi.exec('git', args, { cwd: root, env: scrubHookSecrets(env) });
+    const res = await pi.exec('git', args, { cwd: root, env: buildTrustedChildEnv(env) });
     return maskRemovedSecrets(res?.stdout ?? '');
   } catch (err) {
     throw new Error(`could not collect the diff (git ${args.join(' ')}): ${err.message}`);

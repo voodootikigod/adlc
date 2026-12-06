@@ -72,7 +72,7 @@ const activeT1 = () => ({ ticketId: 'T1', ticket: TICKET, error: null });
 async function runGate(root, result) {
   const exec = fakeExec(result);
   const note = noteSpy();
-  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, exec, note });
+  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, env: {}, exec, note });
   return { exec, note, execute };
 }
 
