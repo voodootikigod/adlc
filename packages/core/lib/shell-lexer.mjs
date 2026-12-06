@@ -1,22 +1,12 @@
 // Pure POSIX shell lexical scanner and redirect target extractor.
 // Zero dependencies, single-pass linear-time scanners.
 
+import { scanBacktickSpan, scanDoubleQuotedSubst } from './shell-quotes.mjs';
 import {
-  endsWithOddBackslashes,
-  EXPANSION_DOLLAR_NEXT,
-  hasAnyBraceExpansion,
-  hasClosingBracket,
-  hasUnquotedHeredocExpansion,
-  isWordSeparator,
-  NON_POSIX_WHITESPACE_RE,
-  readLogicalCommandLine,
-  readShellWordAt,
-  stripShellLineContinuations,
-  stripUnquotedLineContinuations,
-  tokenizeCommandWords,
-  tokenizeCommandWordsDetailed,
-  tokenizeShellWords,
-  trimPosix,
+  endsWithOddBackslashes, EXPANSION_DOLLAR_NEXT, hasAnyBraceExpansion, hasClosingBracket,
+  hasUnquotedHeredocExpansion, isWordSeparator, NON_POSIX_WHITESPACE_RE, readLogicalCommandLine,
+  readShellWordAt, stripShellLineContinuations, stripUnquotedLineContinuations,
+  tokenizeCommandWords, tokenizeCommandWordsDetailed, tokenizeShellWords, trimPosix,
 } from './shell-words.mjs';
 import { hasAnyVarFdRedirect } from './shell-prefix.mjs';
 
@@ -39,28 +29,56 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
   let hasOpaqueSyntax = false;
   const memo = { noCloseBracketUntil: -1, checkedVarFd: false, checkedBraces: false };
 
+  const finish = (unterminated) => ({
+    unterminated, hasFileRedirect, hasInputRedirect, hasPipe, hasProcessSubstitution, hasExpansion, hasOpaqueSyntax,
+  });
+
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i];
-    if (quote === "'") {
-      if (c === "'") quote = null;
-      current += c;
-      continue;
-    }
+    if (quote === "'") { if (c === "'") quote = null; current += c; continue; }
     if (quote === '"') {
       if (c === '\\') { current += c + (line[i + 1] ?? ''); i += 1; continue; }
       if (c === '"') { quote = null; current += c; continue; }
-      if (c === '$') {
-        const next = line[i + 1];
-        if (next === '(' || next === '{' || next === '[' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
+      if (c === '$' || c === '`') {
+        const sub = scanDoubleQuotedSubst(line, i, false);
+        if (sub) {
           hasExpansion = true;
+          current += line.slice(i, sub.end);
+          if (!sub.closed) { segments.push(current); return finish(true); }
+          i = sub.end - 1;
+          continue;
         }
-      } else if (c === '`') {
-        hasExpansion = true;
+        const next = line[i + 1];
+        if (next === '[' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) hasExpansion = true;
       }
       current += c;
       continue;
     }
     if (c === '\\') { atWordStart = false; current += c + (line[i + 1] ?? ''); i += 1; continue; }
+    if (c === '$' && line[i + 1] === "'") {
+      hasExpansion = true;
+      atWordStart = false;
+      let k = i + 2;
+      let closed = false;
+      while (k < line.length) {
+        if (line[k] === '\\') { k += 2; continue; }
+        if (line[k] === "'") { k += 1; closed = true; break; }
+        k += 1;
+      }
+      current += line.slice(i, Math.min(k, line.length));
+      if (!closed) { segments.push(current); return finish(true); }
+      i = k - 1;
+      continue;
+    }
+    if (c === '`') {
+      hasExpansion = true;
+      atWordStart = false;
+      const bt = scanBacktickSpan(line, i, false);
+      current += line.slice(i, bt.end);
+      if (!bt.closed) { segments.push(current); return finish(true); }
+      i = bt.end - 1;
+      continue;
+    }
     if (c === "'" || c === '"') { atWordStart = false; quote = c; current += c; continue; }
     if ((c === '<' || c === '>') && line[i + 1] === '(') {
       hasProcessSubstitution = true;
@@ -147,7 +165,7 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       current += c;
       continue;
     }
-    if (c === '`' || c === '*' || c === '?') { hasExpansion = true; atWordStart = false; current += c; continue; }
+    if (c === '*' || c === '?') { hasExpansion = true; atWordStart = false; current += c; continue; }
     if (c === '[' && !hasExpansion && hasClosingBracket(line, i, memo)) {
       hasExpansion = true;
       atWordStart = false;
@@ -205,34 +223,25 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       i += 1;
       continue;
     }
-    if (c === '<' && arithStack.length === 0) {
-      hasInputRedirect = true;
-    }
+    if (c === '<' && arithStack.length === 0) hasInputRedirect = true;
     if ((c === '&' && line[i + 1] === '&') || (c === '|' && line[i + 1] === '|')) {
-      segments.push(current);
-      current = '';
-      atWordStart = true;
-      i += 1;
-      continue;
+      segments.push(current); current = ''; atWordStart = true; i += 1; continue;
     }
     if (c === ';' || c === '&' || c === '|') {
       if (c === '|') hasPipe = true;
-      segments.push(current);
-      current = '';
-      atWordStart = true;
-      continue;
+      segments.push(current); current = ''; atWordStart = true; continue;
     }
     atWordStart = isWordSeparator(c);
     current += c;
   }
 
   segments.push(current);
-  return { unterminated: quote !== null, hasFileRedirect, hasInputRedirect, hasPipe, hasProcessSubstitution, hasExpansion, hasOpaqueSyntax };
+  return finish(quote !== null);
 }
 
 /**
  * Single-pass POSIX quote/escape/heredoc scanner.
- * Normalizes `\<LF>` line continuations outside single quotes and `#` comments,
+ * Normalizes `\<LF>` line continuations outside `'...'`, `$'...'`, and `#` comments,
  * handles here-strings (`<<<`) before heredocs (`<<`), strips heredoc bodies
  * from `stripped`, splits command segments, and detects redirects, process
  * substitutions (`<(` / `>(`), shell expansions, and unterminated quotes.
@@ -241,29 +250,17 @@ export function scanShellStructure(text) {
   const s = String(text ?? '');
   const segments = [];
   const strippedLines = [];
-  let hasFileRedirect = false;
-  let hasInputRedirect = false;
-  let hasPipe = false;
-  let hasProcessSubstitution = false;
-  let hasExpansion = false;
-  let hasOpaqueSyntax = s.includes('\0');
-  let hadLineContinuation = false;
+  let hasFileRedirect = false, hasInputRedirect = false, hasPipe = false, hasProcessSubstitution = false;
+  let hasExpansion = false, hasOpaqueSyntax = s.includes('\0'), hadLineContinuation = false;
   const hasNonPosixWhitespace = NON_POSIX_WHITESPACE_RE.test(s);
   const arithStack = [];
   let idx = 0;
 
-  const unterminatedResult = () => ({
-    segments: null,
+  const makeResult = (unterminated) => ({
+    segments: unterminated ? null : segments,
     stripped: strippedLines.join('\n'),
-    unterminated: true,
-    hasFileRedirect,
-    hasInputRedirect,
-    hasPipe,
-    hasProcessSubstitution,
-    hasExpansion,
-    hasOpaqueSyntax,
-    hadLineContinuation,
-    hasNonPosixWhitespace,
+    unterminated, hasFileRedirect, hasInputRedirect, hasPipe, hasProcessSubstitution,
+    hasExpansion, hasOpaqueSyntax, hadLineContinuation, hasNonPosixWhitespace,
   });
 
   while (idx < s.length) {
@@ -281,10 +278,10 @@ export function scanShellStructure(text) {
     if (scanned.hasExpansion) hasExpansion = true;
     if (scanned.hasOpaqueSyntax) hasOpaqueSyntax = true;
 
-    if (logical.unterminatedQuote || scanned.unterminated) return unterminatedResult();
+    if (logical.unterminatedQuote || scanned.unterminated) return makeResult(true);
 
     if (pendingHeredocs.length > 0) {
-      if (!logical.endedWithNewline) return unterminatedResult();
+      if (!logical.endedWithNewline) return makeResult(true);
       for (let h = 0; h < pendingHeredocs.length; h += 1) {
         const { delim, stripTabs, quoted } = pendingHeredocs[h];
         const bodyLines = [];
@@ -307,28 +304,15 @@ export function scanShellStructure(text) {
           if (!quoted) bodyLines.push(rawLine);
         }
         if (!quoted && bodyLines.length > 0) {
-          const normalizedBody = stripUnquotedLineContinuations(bodyLines.join('\n'));
-          if (hasUnquotedHeredocExpansion(normalizedBody)) hasExpansion = true;
+          if (hasUnquotedHeredocExpansion(stripUnquotedLineContinuations(bodyLines.join('\n')))) hasExpansion = true;
         }
-        if (!matched) return unterminatedResult();
+        if (!matched) return makeResult(true);
       }
     }
   }
 
   if (segments.length === 0) segments.push('');
-  return {
-    segments,
-    stripped: strippedLines.join('\n'),
-    unterminated: false,
-    hasFileRedirect,
-    hasInputRedirect,
-    hasPipe,
-    hasProcessSubstitution,
-    hasExpansion,
-    hasOpaqueSyntax,
-    hadLineContinuation,
-    hasNonPosixWhitespace,
-  };
+  return makeResult(false);
 }
 
 /** Extract normalized target words immediately following unquoted output redirects. */
@@ -341,8 +325,13 @@ export function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
   for (let i = 0; i < s.length; i += 1) {
     const c = s[i];
     if (quote === "'") { if (c === "'") quote = null; continue; }
+    if (quote === "$'") { if (c === '\\') { i += 1; continue; } if (c === "'") quote = null; continue; }
     if (quote === '"') {
       if (c === '\\') { i += 1; continue; }
+      if (c === '$' || c === '`') {
+        const sub = scanDoubleQuotedSubst(s, i, false);
+        if (sub) { i = sub.end - 1; continue; }
+      }
       if (c === '"') quote = null;
       continue;
     }
@@ -352,6 +341,8 @@ export function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
       continue;
     }
     if (c === '\\') { atWordStart = false; i += 1; continue; }
+    if (c === '$' && s[i + 1] === "'") { atWordStart = false; quote = "$'"; i += 1; continue; }
+    if (c === '`') { atWordStart = false; i = scanBacktickSpan(s, i, false).end - 1; continue; }
     if (c === "'" || c === '"') { atWordStart = false; quote = c; continue; }
     if ((c === '<' || c === '>') && s[i + 1] === '(') { atWordStart = true; i += 1; continue; }
 
@@ -363,32 +354,17 @@ export function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
         let k = i + 2;
         while (s[k] === ' ' || s[k] === '\t') k += 1;
         const { word, nextIndex, obfuscated } = readShellWordAt(s, k);
-        if (word.length === 0 || (!obfuscated && FD_DUP_WORD_RE.test(word))) {
-          atWordStart = true;
-          i += 1;
-          continue;
-        }
-        targets.push(word);
-        atWordStart = false;
-        i = Math.max(i + 1, nextIndex - 1);
-        continue;
+        if (word.length === 0 || (!obfuscated && FD_DUP_WORD_RE.test(word))) { atWordStart = true; i += 1; continue; }
+        targets.push(word); atWordStart = false; i = Math.max(i + 1, nextIndex - 1); continue;
       }
       j = (s[i + 1] === '>' || s[i + 1] === '|') ? i + 2 : i + 1;
     }
-    if (j === -1) {
-      atWordStart = isWordSeparator(c);
-      continue;
-    }
+    if (j === -1) { atWordStart = isWordSeparator(c); continue; }
 
     while (s[j] === ' ' || s[j] === '\t') j += 1;
     const { word, nextIndex } = readShellWordAt(s, j);
-    if (word.length > 0) {
-      targets.push(word);
-      atWordStart = false;
-      i = Math.max(i, nextIndex - 1);
-    } else {
-      atWordStart = true;
-    }
+    if (word.length > 0) { targets.push(word); atWordStart = false; i = Math.max(i, nextIndex - 1); }
+    else atWordStart = true;
   }
 
   return targets;

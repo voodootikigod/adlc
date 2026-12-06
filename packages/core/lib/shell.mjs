@@ -73,8 +73,8 @@ function unwrapDetailed(seg, carry = null) {
     checkedTail: false, checkedCaseArm: false,
     inDoubleBracket: carry?.inDoubleBracket ?? false,
     arithDepth: carry?.arithDepth ?? 0,
-    inCase: carry?.inCase ?? false,
-    inCaseArm: carry?.inCaseArm ?? false,
+    caseDepth: carry?.caseDepth ?? 0,
+    caseArmDepth: carry?.caseArmDepth ?? 0,
   };
   return { words, detailed, unwrap: unwrapCommandPrefix(words, detailed, state) };
 }
@@ -83,23 +83,23 @@ function segmentEntries(scan) {
   const segs = scan.segments ?? [scan.stripped];
   const out = [];
   const seen = segs.length > 8 ? new Map() : null;
-  let carry = { inDoubleBracket: false, arithDepth: 0, inCase: false, inCaseArm: false };
+  let carry = { inDoubleBracket: false, arithDepth: 0, caseDepth: 0, caseArmDepth: 0 };
   for (const rawSeg of segs) {
     const seg = trimPosix(rawSeg);
     if (!seg) continue;
-    const key = `${carry.inDoubleBracket ? 1 : 0}:${carry.arithDepth}:${carry.inCase ? 1 : 0}${carry.inCaseArm ? 1 : 0}:${seg}`;
+    const key = `${carry.inDoubleBracket ? 1 : 0}:${carry.arithDepth}:${carry.caseDepth}:${carry.caseArmDepth}:${seg}`;
     if (seen?.has(key)) {
       const prev = seen.get(key);
       if (prev) {
         const u = prev.unwrap;
-        carry = { inDoubleBracket: u.unclosedBracket, arithDepth: u.arithDepth, inCase: u.inCase, inCaseArm: u.inCaseArm };
+        carry = { inDoubleBracket: u.unclosedBracket, arithDepth: u.arithDepth, caseDepth: u.caseDepth, caseArmDepth: u.caseArmDepth };
         if (out.length === 1) out.push(prev);
       }
       continue;
     }
     const parsed = unwrapDetailed(seg, carry);
     const u = parsed.unwrap;
-    carry = { inDoubleBracket: u.unclosedBracket, arithDepth: u.arithDepth, inCase: u.inCase, inCaseArm: u.inCaseArm };
+    carry = { inDoubleBracket: u.unclosedBracket, arithDepth: u.arithDepth, caseDepth: u.caseDepth, caseArmDepth: u.caseArmDepth };
     const entry = parsed.words.length > 0 ? { seg, ...parsed } : null;
     if (seen) seen.set(key, entry);
     if (entry) out.push(entry);

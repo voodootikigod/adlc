@@ -46,7 +46,7 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
   const wrapperWriteTargets = [];
   const wrapperCwdTargets = [];
   let changesCwd = false, opaque = false, usedEnvWrapper = false, mutating = false, allowShellPrefix = true, idx = 0;
-  const kwState = state ?? { checkedTail: false, checkedCaseArm: false, inDoubleBracket: false, arithDepth: 0, inCase: false, inCaseArm: false };
+  const kwState = state ?? { checkedTail: false, checkedCaseArm: false, inDoubleBracket: false, arithDepth: 0, caseDepth: 0, caseArmDepth: 0 };
   const isObf = (i) => Boolean(wordMeta?.[i]?.obfuscated);
   const recordEnvAssign = (token) => {
     const eq = token.indexOf('=');
@@ -274,7 +274,7 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
   return {
     rawVerb, verb: baseVerb(rawVerb), args: words.slice(idx + 1),
     envAssignments, changesCwd, opaque, usedEnvWrapper, mutating, wrapperWriteTargets, wrapperCwdTargets,
-    unclosedBracket: kwState.inDoubleBracket, arithDepth: kwState.arithDepth, inCase: kwState.inCase, inCaseArm: kwState.inCaseArm,
+    unclosedBracket: kwState.inDoubleBracket, arithDepth: kwState.arithDepth, caseDepth: kwState.caseDepth, caseArmDepth: kwState.caseArmDepth,
     verbObfuscated: isObf(idx),
     argObfuscated: wordMeta ? wordMeta.slice(idx + 1).map((m) => Boolean(m.obfuscated)) : [],
   };

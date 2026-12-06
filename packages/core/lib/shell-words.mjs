@@ -1,5 +1,14 @@
 // Pure POSIX shell character, line-continuation, and word-tokenization helpers.
-// Leaf module with zero dependencies.
+// Internal helper module importing pure leaf quote scanners from shell-quotes.mjs.
+
+import {
+  isWordSeparator,
+  scanBacktickSpan,
+  scanDoubleQuotedSubst,
+  skipLineContinuations,
+} from './shell-quotes.mjs';
+
+export { isWordSeparator };
 
 export const NON_POSIX_WHITESPACE_RE =
   /[\r\v\f\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]/;
@@ -11,14 +20,6 @@ export function trimPosix(text) {
   while (start < end && (s[start] === ' ' || s[start] === '\t' || s[start] === '\n')) start += 1;
   while (end > start && (s[end - 1] === ' ' || s[end - 1] === '\t' || s[end - 1] === '\n')) end -= 1;
   return start === 0 && end === s.length ? s : s.slice(start, end);
-}
-
-export function isWordSeparator(ch) {
-  return (
-    ch === ' ' || ch === '\t' || ch === '\n' ||
-    ch === ';' || ch === '&' || ch === '|' ||
-    ch === '<' || ch === '>' || ch === '(' || ch === ')'
-  );
 }
 
 /**
@@ -39,15 +40,32 @@ export function readShellWordAt(s, start) {
       j += 1;
       continue;
     }
+    if (quote === "$'") {
+      if (ch === '\\' && j + 1 < s.length) {
+        if (j > chunkStart) word += s.slice(chunkStart, j);
+        const next = s[j + 1];
+        word += (next === "'" || next === '\\' || next === '"') ? next : '\\' + next;
+        j += 2;
+        chunkStart = j;
+        continue;
+      }
+      if (ch === "'") { if (j > chunkStart) word += s.slice(chunkStart, j); quote = null; chunkStart = j + 1; }
+      j += 1;
+      continue;
+    }
     if (quote === '"') {
       if (ch === '\\' && j + 1 < s.length) {
-        word += s.slice(chunkStart, j);
+        if (j > chunkStart) word += s.slice(chunkStart, j);
         const next = s[j + 1];
         if (next === '"' || next === '\\' || next === '$' || next === '`') word += next;
         else if (next !== '\n') word += '\\' + next;
         j += 2;
         chunkStart = j;
         continue;
+      }
+      if (ch === '$' || ch === '`') {
+        const sub = scanDoubleQuotedSubst(s, j, false);
+        if (sub) { j = sub.end; continue; }
       }
       if (ch === '"') { word += s.slice(chunkStart, j); quote = null; chunkStart = j + 1; }
       j += 1;
@@ -60,6 +78,19 @@ export function readShellWordAt(s, start) {
       if (s[j + 1] !== '\n') word += s[j + 1];
       j += 2;
       chunkStart = j;
+      continue;
+    }
+    if (ch === '$' && s[j + 1] === "'") {
+      word += s.slice(chunkStart, j);
+      obfuscated = true;
+      quote = "$'";
+      j += 2;
+      chunkStart = j;
+      continue;
+    }
+    if (ch === '`') {
+      obfuscated = true;
+      j = scanBacktickSpan(s, j, false).end;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -108,7 +139,9 @@ export function stripShellLineContinuations(text) {
   let atWordStart = true;
   for (let i = 0; i < s.length; i += 1) {
     const c = s[i];
-    if (quote === "'") {
+    if (quote === "'") { if (c === "'") quote = null; out += c; continue; }
+    if (quote === "$'") {
+      if (c === '\\') { out += c + (s[i + 1] ?? ''); i += 1; continue; }
       if (c === "'") quote = null;
       out += c;
       continue;
@@ -119,6 +152,10 @@ export function stripShellLineContinuations(text) {
         out += c + (s[i + 1] ?? '');
         i += 1;
         continue;
+      }
+      if (c === '$' || c === '`') {
+        const sub = scanDoubleQuotedSubst(s, i, true);
+        if (sub) { out += sub.text; i = sub.end - 1; continue; }
       }
       if (c === '"') quote = null;
       out += c;
@@ -139,12 +176,18 @@ export function stripShellLineContinuations(text) {
       i += 1;
       continue;
     }
-    if (c === "'" || c === '"') {
+    if (c === '$') {
+      const p = skipLineContinuations(s, i + 1);
+      if (s[p] === "'") { atWordStart = false; quote = "$'"; out += "$'"; i = p; continue; }
+    }
+    if (c === '`') {
       atWordStart = false;
-      quote = c;
-      out += c;
+      const bt = scanBacktickSpan(s, i, true);
+      out += bt.text;
+      i = bt.end - 1;
       continue;
     }
+    if (c === "'" || c === '"') { atWordStart = false; quote = c; out += c; continue; }
     atWordStart = isWordSeparator(c);
     out += c;
   }
@@ -153,9 +196,9 @@ export function stripShellLineContinuations(text) {
 
 /**
  * Read one logical POSIX command line starting at `start`:
- * - Deletes `\<LF>` continuations outside single quotes and `#` comments.
+ * - Deletes `\<LF>` continuations outside `'...'`, `$'...'`, and `#` comments.
  * - Drops `#` comments starting at word boundaries through the physical newline.
- * - Keeps newlines inside `'...'` and `"..."` as part of the logical line.
+ * - Keeps newlines inside `'...'`, `$'...'`, `"..."`, and `` `...` `` on the logical line.
  */
 export function readLogicalCommandLine(s, start) {
   let out = '';
@@ -166,7 +209,9 @@ export function readLogicalCommandLine(s, start) {
   let i = start;
   while (i < s.length) {
     const c = s[i];
-    if (quote === "'") {
+    if (quote === "'") { if (c === "'") quote = null; i += 1; continue; }
+    if (quote === "$'") {
+      if (c === '\\') { i += 2; continue; }
       if (c === "'") quote = null;
       i += 1;
       continue;
@@ -177,6 +222,21 @@ export function readLogicalCommandLine(s, start) {
         i += 2;
         continue;
       }
+      if (c === '$' || c === '`') {
+        const sub = scanDoubleQuotedSubst(s, i, true);
+        if (sub) {
+          if (sub.hadLineContinuation) {
+            out += s.slice(chunkStart, i) + sub.text;
+            hadLineContinuation = true;
+            chunkStart = sub.end;
+          }
+          i = sub.end;
+          if (!sub.closed) {
+            return { line: out + s.slice(chunkStart, s.length), nextIndex: s.length, endedWithNewline: false, unterminatedQuote: true, hadLineContinuation };
+          }
+          continue;
+        }
+      }
       if (c === '"') quote = null;
       i += 1;
       continue;
@@ -184,9 +244,7 @@ export function readLogicalCommandLine(s, start) {
     if (c === '#' && atWordStart) {
       const line = out + s.slice(chunkStart, i);
       const nl = s.indexOf('\n', i + 1);
-      if (nl === -1) {
-        return { line, nextIndex: s.length, endedWithNewline: false, unterminatedQuote: false, hadLineContinuation };
-      }
+      if (nl === -1) return { line, nextIndex: s.length, endedWithNewline: false, unterminatedQuote: false, hadLineContinuation };
       return { line, nextIndex: nl + 1, endedWithNewline: true, unterminatedQuote: false, hadLineContinuation };
     }
     if (c === '\\') {
@@ -195,12 +253,31 @@ export function readLogicalCommandLine(s, start) {
       i += 2;
       continue;
     }
-    if (c === "'" || c === '"') {
+    if (c === '$') {
+      const p = skipLineContinuations(s, i + 1);
+      if (s[p] === "'") {
+        if (p > i + 1) { out += s.slice(chunkStart, i + 1); hadLineContinuation = true; chunkStart = p; }
+        atWordStart = false;
+        quote = "$'";
+        i = p + 1;
+        continue;
+      }
+    }
+    if (c === '`') {
       atWordStart = false;
-      quote = c;
-      i += 1;
+      const bt = scanBacktickSpan(s, i, true);
+      if (bt.hadLineContinuation) {
+        out += s.slice(chunkStart, i) + bt.text;
+        hadLineContinuation = true;
+        chunkStart = bt.end;
+      }
+      i = bt.end;
+      if (!bt.closed) {
+        return { line: out + s.slice(chunkStart, s.length), nextIndex: s.length, endedWithNewline: false, unterminatedQuote: true, hadLineContinuation };
+      }
       continue;
     }
+    if (c === "'" || c === '"') { atWordStart = false; quote = c; i += 1; continue; }
     if (c === '\n') {
       return { line: out + s.slice(chunkStart, i), nextIndex: i + 1, endedWithNewline: true, unterminatedQuote: false, hadLineContinuation };
     }
@@ -285,100 +362,11 @@ export function tokenizeCommandWords(text, { keepEmpty = false } = {}) {
   return tokenizeCommandWordsDetailed(text, { keepEmpty }).map((entry) => entry.word);
 }
 
-export const EXPANSION_DOLLAR_NEXT = /^[A-Za-z_@*#?$!0-9-]$/;
-
-export function hasClosingBracket(s, openIdx, memo = null) {
-  if (memo && openIdx < memo.noCloseBracketUntil) return false;
-  let inner = 0;
-  let quote = null;
-  for (let j = openIdx + 1; j < s.length; j += 1) {
-    const ch = s[j];
-    if (quote !== null) {
-      if (quote === '"' && ch === '\\') { j += 1; inner += 1; continue; }
-      if (ch === quote) { quote = null; continue; }
-      inner += 1;
-      continue;
-    }
-    if (ch === '\n') {
-      if (memo && j > memo.noCloseBracketUntil) memo.noCloseBracketUntil = j;
-      return false;
-    }
-    if (ch === '\\') { j += 1; inner += 1; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === ']' && inner > 0) return true;
-    inner += 1;
-  }
-  if (memo && s.length > memo.noCloseBracketUntil) memo.noCloseBracketUntil = s.length;
-  return false;
-}
-
-export function hasBraceExpansion(s, openIdx) {
-  let depth = 1;
-  let sawTopLevelSplit = false;
-  let quote = null;
-  for (let j = openIdx + 1; j < s.length; j += 1) {
-    const ch = s[j];
-    if (quote !== null) {
-      if (quote === '"' && ch === '\\') { j += 1; continue; }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '\n') return false;
-    if (ch === '\\') { j += 1; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === '{') { depth += 1; continue; }
-    if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) return sawTopLevelSplit;
-      continue;
-    }
-    if (depth === 1 && (ch === ',' || (ch === '.' && s[j + 1] === '.'))) sawTopLevelSplit = true;
-  }
-  return false;
-}
-
-export function hasAnyBraceExpansion(s, startIdx = 0) {
-  const stack = [];
-  let quote = null;
-  for (let j = startIdx; j < s.length; j += 1) {
-    const ch = s[j];
-    if (quote !== null) {
-      if (quote === '"' && ch === '\\') { j += 1; continue; }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '\n') { stack.length = 0; continue; }
-    if (ch === '\\') { j += 1; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === '{') { stack.push(false); continue; }
-    if (ch === '}') {
-      if (stack.length > 0 && stack.pop()) return true;
-      continue;
-    }
-    if (stack.length > 0 && (ch === ',' || (ch === '.' && s[j + 1] === '.'))) {
-      stack[stack.length - 1] = true;
-    }
-  }
-  return false;
-}
-
-export function hasUnquotedHeredocExpansion(body) {
-  for (let k = 0; k < body.length; k += 1) {
-    const ch = body[k];
-    if (ch === '\\') { k += 1; continue; }
-    if (ch === '`') return true;
-    if (ch === '$') {
-      const next = body[k + 1];
-      if (next === '(' || next === '{' || next === '[' || (next !== undefined && EXPANSION_DOLLAR_NEXT.test(next))) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-export function endsWithOddBackslashes(line) {
-  let count = 0;
-  for (let p = line.length - 1; p >= 0 && line[p] === '\\'; p -= 1) count += 1;
-  return (count & 1) === 1;
-}
+export {
+  endsWithOddBackslashes,
+  EXPANSION_DOLLAR_NEXT,
+  hasAnyBraceExpansion,
+  hasBraceExpansion,
+  hasClosingBracket,
+  hasUnquotedHeredocExpansion,
+} from './shell-expansions.mjs';

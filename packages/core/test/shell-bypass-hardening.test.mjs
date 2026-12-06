@@ -13,7 +13,7 @@ import {
   shellIsPositivelyReadOnly,
   shellTokens,
 } from '../lib/shell.mjs';
-import { extractRedirectTargets } from '../lib/shell-lexer.mjs';
+import { extractRedirectTargets, scanShellStructure } from '../lib/shell-lexer.mjs';
 
 test('classifyShellCommand enforces readOnly=false whenever expansion, process substitution, opaque, cwd change, writeOption, or unterminated quote is present', () => {
   for (const cmd of [
@@ -2131,6 +2131,16 @@ test('parenthesized split arithmetic clauses, keyword-prefixed bracket clauses, 
     `shopt -s extglob\ncase b in a) :;; @(a|b)) rm ${lane1} ;; esac`,
     `case b in $(echo b|cat)) rm ${lane1} ;; esac`,
     `case b in $(echo a | tr a b)) rm ${lane1} ;; esac`,
+    `case "a foo" in $(echo $(echo a | cat) foo)) rm ${lane1} ;; esac`,
+    `shopt -s extglob\ncase "ab" in @(x|@(y|a)b)) rm ${lane1} ;; esac`,
+    `shopt -s extglob\ncase "ab" in a|@(x|@(y|a)b)) rm ${lane1} ;; esac`,
+    `case "ab" in a|$(echo $(echo a | cat)b)) rm ${lane1} ;; esac`,
+    `shopt -s extglob\ncase b in a) case x in x) :;; esac ;; @(a|b)) rm ${lane1} ;; esac`,
+    `shopt -s extglob\ncase "ab" in a) :;; @(x|@(y|a)b)) rm ${lane1} ;; esac`,
+    `case 2 in $(( (1 & 1) + 1 ))) rm ${lane1} ;; esac`,
+    `case b in $( (echo a | cat); echo b )) rm ${lane1} ;; esac`,
+    `case esac in a|esac) rm ${lane1} ;; esac`,
+    `if case x in esac then rm ${lane1}; fi`,
   ]) {
     const c = classifyShellCommand(cmd);
     assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
@@ -2139,11 +2149,92 @@ test('parenthesized split arithmetic clauses, keyword-prefixed bracket clauses, 
     assert.ok(c.paths.includes(lane1), `expected target in paths for: ${cmd}`);
   }
 
-  // Negated subshells preserve non-mutating classification
+  // Negated subshells and empty-case followers preserve non-mutating classification
   for (const cmd of ['! ( ls )', '! ( ( ls ) )', '( ls )', '( ( ls ) )']) {
     const c = classifyShellCommand(cmd);
     assert.equal(c.mutating, false, `expected mutating=false for: ${cmd}`);
     assert.equal(c.opaque, false, `expected opaque=false for: ${cmd}`);
+  }
+  assert.equal(classifyShellCommand('case x in esac; echo x)) rm f').mutating, false);
+});
+
+test('ANSI-C quoting, nested double-quoted substitutions, and backticks preserve quote polarity across segments', () => {
+  const target = '.worktrees/lane1/src/frozen.mjs';
+
+  const vectors = [
+    // ANSI-C quoting with escaped single quotes and newlines
+    [`echo $'a\\''; rm ${target}; echo \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: false, psub: false, path: target }],
+    [`echo $'a\\''; sh -c "rm ${target}"; echo \\'`, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: false, path: null }],
+    [`echo $'a\\''; echo pwn > ${target}; echo \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: true, psub: false, path: target }],
+    [`echo $'a\\''; env -C .worktrees/lane1 rm src/frozen.mjs; echo \\'`, { segs: 3, mut: true, opq: false, cwd: true, redir: false, psub: false, path: '.worktrees/lane1' }],
+    [`echo $'a\\''; cat <(rm ${target}); echo \\'`, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: true, path: target }],
+    [`echo $'a\\''\nrm ${target}\necho \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: false, psub: false, path: target }],
+    [`echo ok > safe.txt; echo $'a\\''; rm ${target}; echo \\'`, { segs: 4, mut: true, opq: false, cwd: false, redir: true, psub: false, path: target }],
+    // Even and triple backslashes before closing single quote in ANSI-C strings
+    [`echo $'a\\\\'; rm ${target}`, { segs: 2, mut: true, opq: false, cwd: false, redir: false, psub: false, path: target }],
+    [`echo $'a\\\\\\''; rm ${target}; echo \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: false, psub: false, path: target }],
+    // Nested quoting inside double-quoted $(...), ${...}, and `...`
+    [`echo "$(echo '"')"; rm ${target}; echo \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: false, psub: false, path: target }],
+    [`echo "$(echo '"')"; sh -c "rm ${target}"; echo \\'`, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: false, path: null }],
+    [`echo "$(echo '"')"; echo pwn > ${target}; echo \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: true, psub: false, path: target }],
+    [`echo "$(echo '"')"; env -C .worktrees/lane1 rm src/frozen.mjs; echo \\'`, { segs: 3, mut: true, opq: false, cwd: true, redir: false, psub: false, path: '.worktrees/lane1' }],
+    [`echo "$(echo '"')"; cat <(rm ${target}); echo \\'`, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: true, path: target }],
+    [`echo "\${x:-"'" }"; rm ${target}; echo \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: false, psub: false, path: target }],
+    [`echo "\`echo '"'\`"; rm ${target}; echo \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: false, psub: false, path: target }],
+    [`echo "\`echo '\\"'\`"; rm ${target}; echo \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: false, psub: false, path: target }],
+    // Multi-level nesting, case/heredoc inside double-quoted $(), continuations, and unquoted backticks
+    [`echo "$(echo "$(echo '"')")"; sh -c "rm ${target}"; echo \\'`, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: false, path: null }],
+    [`echo "$(case x in x) echo '"';; esac)"; sh -c "rm ${target}"; echo \\'`, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: false, path: null }],
+    [`echo "$(cat <<'EOF'\n)"'\nEOF\n)"; sh -c "rm ${target}"; echo \\'`, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: false, path: null }],
+    [`echo "$(cat <<'EOF'\n)"'\nEOF\n)"; rm ${target}; echo \\'`, { segs: 3, mut: true, opq: false, cwd: false, redir: false, psub: false, path: target }],
+    [`echo "$\\\n(echo '"')"; sh -c "rm ${target}"; echo \\'`, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: false, path: null }],
+    [`echo $\\\n'a\\''; sh -c "rm ${target}"; echo \\'`, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: false, path: null }],
+    [`echo \`echo "\`; sh -c "rm ${target}"; echo \`echo "\``, { segs: 3, mut: false, opq: true, cwd: false, redir: false, psub: false, path: null }],
+  ];
+
+  for (const [cmd, exp] of vectors) {
+    const scan = scanShellStructure(cmd);
+    const c = classifyShellCommand(cmd);
+    assert.equal(scan.unterminated, false, `expected balanced scan for: ${cmd}`);
+    assert.equal(scan.segments?.length, exp.segs, `expected ${exp.segs} segments for: ${cmd}`);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
+    assert.equal(c.expands, true, `expected expands=true for: ${cmd}`);
+    assert.equal(c.mutating, exp.mut, `expected mutating=${exp.mut} for: ${cmd}`);
+    assert.equal(c.opaque, exp.opq, `expected opaque=${exp.opq} for: ${cmd}`);
+    assert.equal(c.changesCwd, exp.cwd, `expected changesCwd=${exp.cwd} for: ${cmd}`);
+    assert.equal(hasUnquotedFileRedirect(cmd), exp.redir, `expected redirect=${exp.redir} for: ${cmd}`);
+    assert.equal(shellHasProcessSubstitution(cmd), exp.psub, `expected procsub=${exp.psub} for: ${cmd}`);
+    if (exp.path) {
+      assert.ok(c.paths.includes(exp.path), `expected ${exp.path} in ${JSON.stringify(c.paths)} for: ${cmd}`);
+      const collected = new Set();
+      collectShellPaths(cmd, collected);
+      assert.ok(collected.has(exp.path), `collectShellPaths missed ${exp.path} for: ${cmd}`);
+    }
+  }
+
+  // Unterminated ANSI-C strings, nested substitutions, and unclosed nested heredocs fail closed
+  for (const unterminated of [
+    "echo $'a\\'",
+    'echo "$(echo hi"',
+    'echo "${x:-a"',
+    'echo "`echo hi"',
+    "echo \"$(cat <<'EOF'\nhi\nEOF)\"; rm src/frozen.mjs",
+  ]) {
+    const c = classifyShellCommand(unterminated);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${unterminated}`);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${unterminated}`);
+  }
+
+  // Bracket and brace globs stay balanced across ANSI-C and double-quoted substitutions
+  for (const globCmd of [
+    "rm src/[$'\\''f]rozen.mjs",
+    "rm src/{$'a\\'',frozen.mjs}",
+    'rm src/["$(echo \'"\')"f]rozen.mjs',
+    'rm src/{"$(echo \'"\')",frozen.mjs}',
+  ]) {
+    const c = classifyShellCommand(globCmd);
+    assert.equal(c.readOnly, false, globCmd);
+    assert.equal(c.expands, true, `expected expands=true for: ${globCmd}`);
   }
 });
 
@@ -2187,6 +2278,13 @@ test('path extraction and compound keyword scanners stay strictly O(N) CPU and <
     ['400KB redirect attached+eq+colon', `sh -c "echo x" > "-ab./x=y/:a/${pad400k}' w'"`, 2500, false],
     ['400KB param expansion spaced', `rm "\${_u:-a/${pad400k} w}"`, 2500, false],
     ['400KB node single long slash token', `node -e "${'a/'.repeat(200_000)}"`, 2500, false],
+    ['50KB ANSI-C escaped quote storm', `echo $'${"\\'".repeat(25_000)}'; rm ${target}`, 500, true],
+    ['400KB ANSI-C escaped quote storm', `echo $'${"\\'".repeat(200_000)}'; rm ${target}`, 2500, true],
+    ['50KB double-quoted nested cmdsub', `echo "${'$('.repeat(16_000)}${')'.repeat(16_000)}"; rm ${target}`, 500, true],
+    ['400KB double-quoted unclosed cmdsub', `echo "${'$('.repeat(200_000)}`, 2500, false],
+    ['400KB double-quoted nested param', `echo "${'${x:-'.repeat(65_000)}${'}'.repeat(65_000)}"; rm ${target}`, 2500, true],
+    ['400KB double-quoted backtick escapes', `echo "\`${'\\\\'.repeat(200_000)}\`"; rm ${target}`, 2500, true],
+    ['50KB nested case-in-case storm', `${'case b in a) '.repeat(2_000)}rm ${target}${' ;; esac'.repeat(2_000)}`, 500, true],
   ];
 
   for (const [label, cmd, maxMs, expectTarget] of cases) {

@@ -4904,6 +4904,17 @@ var LENSES = [
 var VERIFIER = { key: "verifier", agent: "prosecutor-verifier", focus: "reproduce/refute a finding" };
 var ALL_AGENTS = [...LENSES.map((l) => l.agent), VERIFIER.agent];
 
+// packages/core/lib/shell-quotes.mjs
+var B_CMD_POS = 1 << 3;
+var B_WORD_START = 1 << 4;
+var B_CASE_PAT = 1 << 5;
+var B_PAT_OPEN = 1 << 6;
+var B_ARITH = 1 << 7;
+var NEED_IN_SHIFT = 8;
+var NEED_IN_MASK = 3 << NEED_IN_SHIFT;
+var CASE_DEPTH_SHIFT = 10;
+var CASE_DEPTH_UNIT = 1 << CASE_DEPTH_SHIFT;
+
 // packages/core/lib/shell-targets.mjs
 var IS_WIN32 = process.platform === "win32";
 
