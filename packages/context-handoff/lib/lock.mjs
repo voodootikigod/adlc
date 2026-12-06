@@ -36,9 +36,9 @@ export function isLockOwnerAlive(lock, { alive = isPidAlive, procStartTime = pro
   const pid = Number(lock?.pid);
   if (!alive(pid)) return false;
   const recordedStart = lock?.pid_start_time;
-  if (typeof recordedStart === 'string' && recordedStart.length > 0 && typeof procStartTime === 'function') {
+  if (recordedStart != null && String(recordedStart).length > 0 && typeof procStartTime === 'function') {
     const liveStart = procStartTime(pid);
-    if (typeof liveStart === 'string' && liveStart.length > 0 && liveStart !== recordedStart) {
+    if (liveStart != null && String(liveStart).length > 0 && String(liveStart) !== String(recordedStart)) {
       return false;
     }
   }

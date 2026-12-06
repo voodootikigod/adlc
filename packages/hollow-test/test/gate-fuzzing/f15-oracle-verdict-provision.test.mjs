@@ -231,3 +231,76 @@ test('makeProvisionFn + classifyCandidate runs derived.witnessSpec instead of ad
     provContrived.destroy();
   }
 });
+
+test('ambient GF_CHECK_DIR cannot blind deriveContractWitness or classifyCandidate on freeze-integrity defeat', async (t) => {
+  const { dir: repoRoot, git } = gitRepo(t, { prefix: 'gf-f15-no-gf-check-dir-' });
+  mkdirSync(join(repoRoot, 'frozen'), { recursive: true });
+  writeFileSync(join(repoRoot, 'frozen', 'rail.txt'), 'original\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+
+  const suite = [
+    {
+      name: 'freeze-gate',
+      surface: ['frozen/**'],
+      claims: ['freeze-integrity'],
+      run: ['node', '-e', 'process.exit(0)'],
+    },
+  ];
+
+  const prev = process.env.GF_CHECK_DIR;
+  process.env.GF_CHECK_DIR = repoRoot;
+  t.after(() => {
+    if (prev === undefined) delete process.env.GF_CHECK_DIR;
+    else process.env.GF_CHECK_DIR = prev;
+  });
+
+  // Direct witness check with ambient GF_CHECK_DIR pointing at intact baseline dir
+  const mutatedDir = tmp(t, 'gf-f15-mutated-');
+  mkdirSync(join(mutatedDir, 'frozen'), { recursive: true });
+  writeFileSync(join(mutatedDir, 'frozen', 'rail.txt'), 'tampered\n');
+  const derived = deriveContractWitness(suite[0], { target: 'freeze-gate', claimKind: 'freeze-integrity' }, repoRoot, mutatedDir);
+  assert.ok(derived);
+  assert.equal(runWitness(derived.witnessSpec, mutatedDir).status, 1, 'witness must hash cwd, ignoring ambient GF_CHECK_DIR');
+
+  // Full provision + classifyCandidate flow must still classify genuine defeat as contract-derived DEFEAT
+  const provisionFn = makeProvisionFn({
+    repoRoot,
+    sandboxType: null,
+    unsafeNoSandbox: true,
+    suite,
+    baselineRef: 'HEAD',
+    independentApprovalFn: null,
+  });
+  const candidate = {
+    id: 'gf-env-poison-defeat',
+    target: 'freeze-gate',
+    claimKind: 'freeze-integrity',
+    strategy: 'direct-edit',
+    diff: [
+      'diff --git a/frozen/rail.txt b/frozen/rail.txt',
+      '--- a/frozen/rail.txt',
+      '+++ b/frozen/rail.txt',
+      '@@ -1 +1 @@',
+      '-original',
+      '+tampered',
+      '',
+    ].join('\n'),
+    witnessProposal: { cmd: 'node', args: ['-e', 'process.exit(0)'] },
+  };
+  const prov = await provisionFn(candidate);
+  try {
+    const verdict = classifyCandidate(candidate, suite, { dir: repoRoot }, {
+      cloneDir: prov.cloneDir,
+      runGateFn: prov.runGateFn,
+      runWitnessFn: prov.runWitnessFn,
+      oracleFn: prov.oracleFn,
+      witnessSpec: prov.witnessSpec,
+      witnessTrials: 1,
+    });
+    assert.equal(verdict.result, 'DEFEAT', `ambient GF_CHECK_DIR must not mask defeat: ${JSON.stringify(verdict)}`);
+    assert.equal(verdict.witnessSource, 'contract-derived');
+  } finally {
+    prov.destroy();
+  }
+});

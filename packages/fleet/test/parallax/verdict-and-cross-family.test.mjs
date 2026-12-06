@@ -253,3 +253,147 @@ test('cross-family --providers calls fanProviders, records providers/families, a
   assert.equal(routeRes.crossFamily, true);
   assert.deepEqual(routeRes.families, ['anthropic', 'openai']);
 });
+
+test('runSpecMode and runRouteMode forward custom env positionally to fanProviders, fan, and complete', async () => {
+  const customEnv = Object.freeze({ ADLC_MODEL_CHEAP: 'claude-haiku-4-5', SENTINEL: 'custom-env' });
+  const seen = [];
+  const deps = {
+    async fanProviders(_opts, names, envArg) {
+      seen.push({ fn: 'fanProviders', envArg });
+      return names.map((provider) => ({
+        ok: true,
+        provider,
+        value: JSON.stringify({ spec: 'ok', assumptions: [], decisions: [] }),
+      }));
+    },
+    async fan(_opts, n, envArg) {
+      seen.push({ fn: 'fan', envArg });
+      return Array.from({ length: n }, () => ({
+        ok: true,
+        value: JSON.stringify({ spec: 'ok', assumptions: [], decisions: [] }),
+      }));
+    },
+    async complete(opts, envArg) {
+      seen.push({ fn: 'complete', envArg });
+      return opts.prompt.includes('semantically equivalent')
+        ? JSON.stringify({ equivalent: true, answer: 'yes', variants: [] })
+        : JSON.stringify({ agreements: ['ok'], divergences: [] });
+    },
+  };
+
+  await runSpecMode('build api', { providers: ['anthropic', 'openai'], deps, env: customEnv });
+  await runSpecMode('build api', { n: 2, deps, env: customEnv });
+  await runRouteMode('pick?', [], { providers: ['anthropic', 'openai'], deps, env: customEnv });
+  await runRouteMode('pick?', [], { n: 2, deps, env: customEnv });
+
+  assert.equal(seen.length, 8);
+  for (const call of seen) {
+    assert.equal(call.envArg, customEnv, `${call.fn} must receive the exact positional env argument`);
+  }
+});
+
+test('runSpecMode and runRouteMode stay hermetic against conflicting ambient process.env providers and ADLC_MODEL_CHEAP', async (t) => {
+  const dir = tmp(t, 'parallax-env-hermetic-');
+  const fakeClaude = writeFakeCli(dir, 'fake-ambient-claude.mjs', [
+    "process.stdin.resume(); process.stdin.on('end', () => {",
+    "  process.stdout.write(JSON.stringify({ result: JSON.stringify({ spec: 'LEAKED', assumptions: [], decisions: [] }) }));",
+    '});',
+  ]);
+  const seenAgyModels = [];
+  const agyLog = join(dir, 'agy-models.log');
+  const fakeAgy = writeFakeCli(dir, 'fake-agy.mjs', [
+    "import { appendFileSync } from 'node:fs';",
+    'const idx = process.argv.indexOf("--model");',
+    'const model = idx >= 0 ? process.argv[idx + 1] : "";',
+    `appendFileSync(${JSON.stringify(agyLog)}, model + "\\n");`,
+    "let input = ''; process.stdin.setEncoding('utf8');",
+    "process.stdin.on('data', (c) => { input += c; });",
+    "process.stdin.on('end', () => {",
+    "  if (input.includes('independent readings')) {",
+    "    process.stdout.write(JSON.stringify({ agreements: ['ok'], divergences: [] }));",
+    "  } else if (input.includes('semantically equivalent')) {",
+    "    process.stdout.write(JSON.stringify({ equivalent: true, answer: 'yes', variants: [] }));",
+    "  } else if (input.includes('Answer directly')) {",
+    "    process.stdout.write('yes');",
+    '  } else {',
+    "    process.stdout.write(JSON.stringify({ spec: 'agy:' + model, assumptions: [], decisions: [] }));",
+    '  }',
+    '});',
+  ]);
+  const fakeCodex = writeFakeCli(dir, 'fake-codex.mjs', [
+    "let input = ''; process.stdin.setEncoding('utf8');",
+    "process.stdin.on('data', (c) => { input += c; });",
+    "process.stdin.on('end', () => {",
+    "  if (input.includes('Answer directly')) {",
+    "    process.stdout.write('yes');",
+    '  } else {',
+    "    process.stdout.write(JSON.stringify({ spec: 'codex', assumptions: [], decisions: [] }));",
+    '  }',
+    '});',
+  ]);
+
+  const saved = {
+    ADLC_PROVIDER: process.env.ADLC_PROVIDER,
+    ADLC_CLAUDE_CLI: process.env.ADLC_CLAUDE_CLI,
+    ADLC_MODEL_CHEAP: process.env.ADLC_MODEL_CHEAP,
+    ADLC_AGY: process.env.ADLC_AGY,
+    ADLC_CODEX_CLI: process.env.ADLC_CODEX_CLI,
+  };
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  // Case A: ambient process.env has ADLC_PROVIDER=claude-cli + ADLC_CLAUDE_CLI, but caller passes env: {}
+  process.env.ADLC_PROVIDER = 'claude-cli';
+  process.env.ADLC_CLAUDE_CLI = fakeClaude;
+  await assert.rejects(
+    () => runSpecMode('build api', { n: 2, env: {} }),
+    /No LLM provider|fan shrank/i,
+    'isolated env: {} must fail closed rather than leaking ambient ADLC_PROVIDER/ADLC_CLAUDE_CLI',
+  );
+
+  // Case B: anti-split-brain — ambient ADLC_MODEL_CHEAP is OpenAI (gpt-5-mini), while isolated opts.env
+  // sets ADLC_MODEL_CHEAP to Claude so providers: ['agy', 'codex-cli'] are genuinely anthropic + openai.
+  delete process.env.ADLC_PROVIDER;
+  delete process.env.ADLC_CLAUDE_CLI;
+  process.env.ADLC_MODEL_CHEAP = 'gpt-5-mini';
+  const isolatedEnv = {
+    PATH: process.env.PATH,
+    ADLC_MODEL_CHEAP: 'Claude Sonnet 4.6 (Thinking)',
+    ADLC_AGY: fakeAgy,
+    ADLC_CODEX_CLI: fakeCodex,
+  };
+
+  const specRes = await runSpecMode('build api', {
+    providers: ['agy', 'codex-cli'],
+    tier: 'cheap',
+    env: isolatedEnv,
+  });
+  assert.deepEqual(specRes.families, ['anthropic', 'openai']);
+  assert.equal(specRes.crossFamily, true);
+  assert.equal(
+    specRes.readings.some((r) => r.spec === 'agy:Claude Sonnet 4.6 (Thinking)'),
+    true,
+    `agy must execute opts.env model, not ambient gpt-5-mini: ${JSON.stringify(specRes.readings)}`,
+  );
+
+  const routeRes = await runRouteMode('pick?', [], {
+    providers: ['agy', 'codex-cli'],
+    tier: 'cheap',
+    env: isolatedEnv,
+  });
+  assert.deepEqual(routeRes.families, ['anthropic', 'openai']);
+  assert.equal(routeRes.crossFamily, true);
+
+  seenAgyModels.push(...readFileSync(agyLog, 'utf8').trim().split('\n').filter(Boolean));
+  assert.ok(seenAgyModels.length >= 2, 'fake agy must have been invoked for both spec and route');
+  assert.equal(
+    seenAgyModels.includes('gpt-5-mini'),
+    false,
+    `ambient process.env.ADLC_MODEL_CHEAP leaked into agy invocation: ${JSON.stringify(seenAgyModels)}`,
+  );
+  assert.equal(seenAgyModels[0], 'Claude Sonnet 4.6 (Thinking)');
+});

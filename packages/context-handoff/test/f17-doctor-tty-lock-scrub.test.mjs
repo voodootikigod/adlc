@@ -11,7 +11,7 @@ import { tmp } from '@adlc/core/test-kit';
 import { doctorClear, ORPHAN_MIN_AGE_MS } from '../lib/doctor.mjs';
 import { ensureDenyMarker, loadDenyRecords } from '../lib/deny-marker.mjs';
 import { nodeSpawner } from '../lib/supervise-runtime.mjs';
-import { acquireSessionLock, releaseSessionLock, unlockSession } from '../lib/lock.mjs';
+import { acquireSessionLock, isLockOwnerAlive, releaseSessionLock, unlockSession } from '../lib/lock.mjs';
 import { lockPath } from '../lib/paths.mjs';
 import { HOOK_SECRET_ENV_VARS, scrubHookSecrets } from '../lib/secret-scrub.mjs';
 import { CHILD_SECRET_ENV_VARS, superviseChildEnv } from '../lib/supervise.mjs';
@@ -219,4 +219,23 @@ test('secret-scrub and superviseChildEnv share @adlc/core HOOK_SECRET_ENV_VARS i
   for (const k of CORE_HOOK_SECRET_ENV_VARS) {
     assert.equal(env[k], undefined);
   }
+});
+
+test('isLockOwnerAlive compares pid_start_time via String coercion consistently across string and numeric values', () => {
+  assert.equal(
+    isLockOwnerAlive({ pid: 42, pid_start_time: '1001' }, { alive: () => true, procStartTime: () => 1001 }),
+    true,
+  );
+  assert.equal(
+    isLockOwnerAlive({ pid: 42, pid_start_time: '1001' }, { alive: () => true, procStartTime: () => 2002 }),
+    false,
+  );
+  assert.equal(
+    isLockOwnerAlive({ pid: 42, pid_start_time: 1001 }, { alive: () => true, procStartTime: () => '2002' }),
+    false,
+  );
+  assert.equal(
+    isLockOwnerAlive({ pid: 42, pid_start_time: '1001' }, { alive: () => true, procStartTime: () => null }),
+    true,
+  );
 });

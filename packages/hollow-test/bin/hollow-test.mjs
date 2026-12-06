@@ -32,6 +32,7 @@ try {
     base,
     cwd: args.cwd,
     root,
+    rootReal,
     testGlobs: args.testGlobs,
     sourceGlobs: args.sourceGlobs,
     excludeGlobs: args.excludeGlobs,
@@ -88,6 +89,7 @@ try {
     changedLines,
     maxMutants: args.maxMutants,
     root,
+    rootReal,
   });
 
   validateTargetSyntax(fileTargets, {

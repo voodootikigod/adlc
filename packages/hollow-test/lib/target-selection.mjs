@@ -58,7 +58,7 @@ export function resolveBaseAndRealRoot(root, cwd, baseArg) {
 }
 
 export function selectDiffTargets({
-  base, cwd, root, testGlobs, sourceGlobs, excludeGlobs, polyglot, generatedFiles, useJson,
+  base, cwd, root, rootReal, testGlobs, sourceGlobs, excludeGlobs, polyglot, generatedFiles, useJson,
 }) {
   let diff;
   try {
@@ -69,6 +69,11 @@ export function selectDiffTargets({
 
   const changedLines = mutate.changedLinesFromDiff(diff);
   const diffEligibleFilesAll = filterTargetFiles(changedLines, { testGlobs, sourceGlobs, excludeGlobs, polyglot });
+  const effectiveRootReal = rootReal ?? realpathSync(root);
+
+  for (const f of diffEligibleFilesAll) {
+    assertWithinRoot(resolve(root, f), `diff target ${f}`, root, effectiveRootReal);
+  }
 
   const deletedLines = deletedLinesFromDiff(diff);
   const readGit = (args) => git(args, { cwd, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -91,7 +96,10 @@ export function selectDiffTargets({
     try { return JSON.parse(source).version; } catch { return undefined; }
   };
   const fromVersion = projectVersion(readOldSource(readGit, base, 'package.json'));
-  const toVersion = projectVersion(readFileSafe(resolve(root, 'package.json')));
+  const pkgPath = resolve(root, 'package.json');
+  const toVersion = symlinkEscapesRoot(pkgPath, effectiveRootReal) === null
+    ? projectVersion(readFileSafe(pkgPath))
+    : undefined;
   const versionOnlyFiles = diffEligibleFilesAll.filter((f) => {
     if (commentOnly.has(f) || !generatedFiles.has(f)) return false;
     const oldSide = deletedLines[f];
@@ -149,22 +157,24 @@ function symlinkEscapesRoot(absolutePath, rootReal) {
   return escapesRoot(rel) ? real : null;
 }
 
+function assertWithinRoot(absolutePath, label, root, rootReal) {
+  const rel = relative(root, absolutePath);
+  if (escapesRoot(rel)) {
+    opError(`${label} resolves outside the repository root (${root}) — refusing to read or mutate it`);
+  }
+  const realEscape = symlinkEscapesRoot(absolutePath, rootReal);
+  if (realEscape !== null) {
+    opError(
+      `${label} resolves inside the repository root textually but escapes it via a ` +
+      `symlink (real path: ${realEscape}) — refusing to read or mutate it`
+    );
+  }
+  return rel;
+}
+
 export function resolveExplicitTargets({ targets, rails, cwd, root, rootReal, polyglot }) {
   const explicitTargets = targets.map((t) => {
-    const abs = resolve(cwd, t);
-    const rel = relative(root, abs);
-    if (escapesRoot(rel)) {
-      opError(
-        `--target ${t} resolves outside the repository root (${root}) — refusing to read or mutate it`
-      );
-    }
-    const realEscape = symlinkEscapesRoot(abs, rootReal);
-    if (realEscape !== null) {
-      opError(
-        `--target ${t} resolves inside the repository root textually but escapes it via a ` +
-        `symlink (real path: ${realEscape}) — refusing to read or mutate it`
-      );
-    }
+    const rel = assertWithinRoot(resolve(cwd, t), `--target ${t}`, root, rootReal);
     return normalizeRepoRelativePath(rel);
   });
 
@@ -195,13 +205,7 @@ export function resolveExplicitTargets({ targets, rails, cwd, root, rootReal, po
       opError(`--rails declared globs matched no tracked files: ${railsGlobs.join(', ')}`);
     }
     for (const f of railsFiles) {
-      const realEscape = symlinkEscapesRoot(resolve(root, f), rootReal);
-      if (realEscape !== null) {
-        opError(
-          `--rails matched ${f}, which resolves inside the repository root textually but ` +
-          `escapes it via a symlink (real path: ${realEscape}) — refusing to read or mutate it`
-        );
-      }
+      assertWithinRoot(resolve(root, f), `--rails matched ${f}`, root, rootReal);
     }
   }
 
@@ -224,7 +228,7 @@ export function resolveExplicitTargets({ targets, rails, cwd, root, rootReal, po
 
 export function buildValidatedFileTargets({
   diffEligibleFiles, explicitTargets, railsFiles, explicitFiles, mutableExplicitFiles,
-  isSupportedTarget, changedLines, maxMutants, root,
+  isSupportedTarget, changedLines, maxMutants, root, rootReal,
 }) {
   const effectiveChangedLines = { ...changedLines };
   for (const f of explicitFiles) delete effectiveChangedLines[f];
@@ -255,6 +259,11 @@ export function buildValidatedFileTargets({
   }
 
   const allTargetFiles = [...new Set([...diffEligibleFiles, ...mutableExplicitFiles])];
+  const effectiveRootReal = rootReal ?? realpathSync(root);
+  for (const f of allTargetFiles) {
+    assertWithinRoot(resolve(root, f), `mutation target ${f}`, root, effectiveRootReal);
+  }
+
   const fileTargets = buildFileTargets(allTargetFiles, effectiveChangedLines, maxMutants, root, mutableExplicitFiles);
 
   const starvedByBudget = fileTargets.filter(

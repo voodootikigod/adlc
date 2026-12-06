@@ -177,10 +177,10 @@ export async function runDivergenceAnalysis(
     if (typeof llm.fanProviders !== 'function') {
       throw new Error('cross-family parallax requires fanProviders');
     }
-    fanResults = await llm.fanProviders({ prompt: fanPrompt, tier, ...metaOpt }, fanList);
+    fanResults = await llm.fanProviders({ prompt: fanPrompt, tier, ...metaOpt }, fanList, env);
   } else {
     requested = n ?? 3;
-    fanResults = await llm.fan({ prompt: fanPrompt, tier, ...metaOpt }, requested);
+    fanResults = await llm.fan({ prompt: fanPrompt, tier, ...metaOpt }, requested, env);
   }
 
   const readings = [];
@@ -229,7 +229,7 @@ export async function runDivergenceAnalysis(
     tier: divergenceTier,
     ...judgeProviderOpt,
     ...metaOpt,
-  });
+  }, env);
   const divergenceResult = extractJson(divergenceRaw);
 
   const payloadError = divergencePayloadError(divergenceResult);
@@ -303,10 +303,10 @@ export async function runRouteMode(question, contextFiles = [], opts = {}) {
     if (typeof llm.fanProviders !== 'function') {
       throw new Error('cross-family parallax requires fanProviders');
     }
-    fanResults = await llm.fanProviders({ prompt: answerPrompt, tier, ...metaOpt }, fanList);
+    fanResults = await llm.fanProviders({ prompt: answerPrompt, tier, ...metaOpt }, fanList, env);
   } else {
     requested = n ?? 3;
-    fanResults = await llm.fan({ prompt: answerPrompt, tier, ...metaOpt }, requested);
+    fanResults = await llm.fan({ prompt: answerPrompt, tier, ...metaOpt }, requested, env);
   }
 
   const rawAnswers = [];
@@ -350,7 +350,7 @@ export async function runRouteMode(question, contextFiles = [], opts = {}) {
     tier,
     ...judgeProviderOpt,
     ...metaOpt,
-  });
+  }, env);
   const judgeResult = extractJson(judgeRaw);
 
   const payloadError = judgePayloadError(judgeResult);

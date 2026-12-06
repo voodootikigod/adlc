@@ -4,10 +4,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gitRepo } from '@adlc/core/test-kit';
+import { gitRepo, tmp } from '@adlc/core/test-kit';
 import { writeRecord, recordPathFor, clearRecordIfOwned, readRecord } from '../lib/inflight.mjs';
 import { LOCK_DIRNAME } from '../lib/inflight-session.mjs';
 
@@ -155,6 +155,66 @@ test('multi-file diff fails closed on dangling unreadable file, while comment-on
   assert.equal(brokenRes.status, 1, `dangling symlink in multi-file diff must fail closed\nstdout:${brokenRes.stdout}\nstderr:${brokenRes.stderr}`);
   assert.match(brokenRes.stderr, /broken\.mjs/);
   assert.match(brokenRes.stderr, /could not be read/);
+});
+
+test('diff-derived symlink pointing outside repo root fails closed without reading, replacing, or mutating external target', (t) => {
+  const { dir, git } = gitRepo(t, { prefix: 'ht-diff-symlink-escape-' });
+  const outsideDir = tmp(t, 'ht-outside-victim-');
+  const victimPath = join(outsideDir, 'victim.mjs');
+  const markerPath = join(outsideDir, 'test-cmd-ran.flag');
+  const victimOriginal = 'export const secret = 1 + 2;\n';
+  writeFileSync(victimPath, victimOriginal, 'utf8');
+  const inoBefore = statSync(victimPath).ino;
+
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(join(dir, 'src', 'base.mjs'), 'export const ok = (x) => x + 1;\n', 'utf8');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+
+  symlinkSync(victimPath, join(dir, 'src', 'escape.mjs'));
+  git('add', '-A');
+  git('commit', '-q', '-m', 'commit escaping symlink');
+
+  const testCmd = `node -e "import('node:fs').then(fs => fs.writeFileSync(${JSON.stringify(markerPath)}, 'ran'))"`;
+  const res = spawnHollowTest(['--base', 'HEAD~1', '--test-cmd', testCmd, '--max', '4'], dir);
+
+  assert.equal(res.status, 1, `diff-derived escaping symlink must fail closed\nstdout:${res.stdout}\nstderr:${res.stderr}`);
+  assert.match(res.stderr, /escapes it via a symlink/i);
+  assert.equal(existsSync(markerPath), false, 'test command must not even execute after symlink containment failure');
+  assert.equal(statSync(victimPath).ino, inoBefore, 'external victim inode must not be atomically replaced');
+  assert.equal(readFileSync(victimPath, 'utf8'), victimOriginal, 'external victim contents must remain completely untouched');
+});
+
+test('live-PID inflight record fails closed even when the recorded target file is missing', (t) => {
+  const { dir, git } = gitRepo(t, { prefix: 'ht-live-missing-target-' });
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(join(dir, 'src', 'a.mjs'), 'export const add = (x, y) => x + y;\n', 'utf8');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+
+  writeFileSync(join(dir, 'src', 'a.mjs'), 'export const add = (x, y) => x + y + 1;\n', 'utf8');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'change a');
+
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'ignore' });
+  t.after(() => { try { sleeper.kill('SIGKILL'); } catch {} });
+
+  const recPath = recordPathFor(join(dir, '.git'));
+  writeRecord(recPath, {
+    pid: sleeper.pid,
+    relFile: 'src/missing-file.mjs',
+    original: 'export const x = 1;\n',
+    mutated: 'export const x = 2;\n',
+    token: 'live-missing-tok',
+  });
+
+  const res = spawnHollowTest(
+    ['--base', 'HEAD~1', '--test-cmd', 'node -e "process.exit(0)"', '--max', '1'],
+    dir,
+  );
+  assert.equal(res.status, 1, `must fail closed even when target file is absent\nstdout:${res.stdout}\nstderr:${res.stderr}`);
+  assert.match(res.stderr, /active in-flight record/i);
+  assert.equal(readRecord(recPath)?.token, 'live-missing-tok', 'live inflight record must stay intact');
 });
 
 test('all F15 refactored and new hollow-test production modules are strictly under 400 lines', () => {

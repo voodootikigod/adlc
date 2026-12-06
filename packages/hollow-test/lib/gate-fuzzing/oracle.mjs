@@ -214,7 +214,7 @@ function globMatch(pattern, path) {
   return reach[end] === 1;
 }
 
-const targetDir = process.env.GF_CHECK_DIR || process.cwd();
+const targetDir = process.cwd();
 const rootStat = statSync(targetDir);
 if (!rootStat.isDirectory()) process.exit(2);
 const patterns = Array.isArray(surface) && surface.length > 0 ? surface : ['**'];

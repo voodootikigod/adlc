@@ -22,6 +22,18 @@ function recoverInflightRecord({ inflightPath, root }) {
     return null;
   }
 
+  const ownerState = ownerStateFor(record.pid, process.pid);
+  if (ownerState !== 'dead') {
+    const decision = decideRecovery({ ownerState, currentContent: null, record });
+    // Fail closed rather than warning and proceeding: continuing would clobber
+    // an active run's mutated file and overwrite its in-flight recovery record,
+    // even if the named target path is temporarily missing or unreadable.
+    opError(
+      `refusing to mutate while an active in-flight record exists for ${record.file} — ` +
+      `${decision.reason}. Wait for the other hollow-test run to finish, or inspect ${inflightPath}.`
+    );
+  }
+
   const target = resolveTarget(root, record.file);
   if (target === null) {
     console.warn(
@@ -40,20 +52,11 @@ function recoverInflightRecord({ inflightPath, root }) {
     return null;
   }
 
-  const ownerState = ownerStateFor(record.pid, process.pid);
   const decision = decideRecovery({ ownerState, currentContent: current, record });
 
   if (decision.action === 'none') {
     clearRecord(inflightPath);
     return null;
-  }
-  if (decision.action === 'skip') {
-    // Fail closed rather than warning and proceeding: continuing would clobber
-    // an active run's mutated file and overwrite its in-flight recovery record.
-    opError(
-      `refusing to mutate while an active in-flight record exists for ${record.file} — ` +
-      `${decision.reason}. Wait for the other hollow-test run to finish, or inspect ${inflightPath}.`
-    );
   }
   if (decision.action === 'conflict') {
     opError(

@@ -291,20 +291,60 @@ function checkChannels(channels, { catalog, violations }) {
   }
 }
 
-/** The family keys one seat belongs to; seats sharing any key are one family. */
-function familyKeys(member) {
-  const hasRawProvider = typeof member.provider === 'string' && member.provider.trim().length > 0;
+const MULTI_MODEL_HOST_PROVIDERS = new Set([
+  'openrouter',
+  'bedrock', 'awsbedrock', 'amazonbedrock',
+  'vertex', 'vertexai', 'googlevertex', 'googlevertexai',
+  'google', 'gcp', 'googlecloud',
+  'azure', 'azureopenai', 'azureai',
+  'together', 'togetherai',
+  'fireworks', 'fireworksai',
+  'cloudflare', 'cloudflareworkersai',
+  'opencode', 'opencodego', 'litellm', 'portkey',
+  'agy', 'agycli', 'antigravity', 'antigravitycli', 'jetski', 'jetskicli',
+]);
+
+function hostKeyOf(rawProvider) {
+  if (typeof rawProvider !== 'string') return '';
+  const cleaned = rawProvider
+    .normalize('NFKC')
+    .replace(/[\p{Cf}\u034F\u180E\uFE00-\uFE0F]/gu, '')
+    .trim()
+    .toLowerCase();
+  const stripped = cleaned.replace(/^(?:(?:subscription|api|gateway)\s*:\s*)+/, '').trim();
+  if (!stripped) return '';
+  const head = stripped.split(/[:/]/)[0] ?? '';
+  return head.replace(/[\s_-]+/g, '');
+}
+
+function resolveSeatProviderFamily(member) {
+  const hostKey = hostKeyOf(member.provider);
+  if (MULTI_MODEL_HOST_PROVIDERS.has(hostKey)) {
+    const modelFamily =
+      typeof member.model === 'string' && member.model.trim().length > 0
+        ? normalizeProviderFamily(member.model)
+        : '';
+    if (modelFamily) return modelFamily;
+    return normalizeProviderFamily(member.provider);
+  }
   const directFamily = normalizeProviderFamily(member.provider, { allowUnknown: true });
-  const provider =
+  return (
     directFamily ||
     normalizeProviderFamily(member.provider, {
       model: member.model,
       allowUnknown: true,
-    });
-  // Ambiguous multi-family routers (e.g. bare `agy`/`antigravity`/`jetski` without a resolvable model)
-  // fail closed: they cannot prove independence from any other family.
+    })
+  );
+}
+
+/** The family keys one seat belongs to; seats sharing any key are one family. */
+function familyKeys(member) {
+  const hasRawProvider = typeof member.provider === 'string' && member.provider.trim().length > 0;
+  const provider = resolveSeatProviderFamily(member);
+  // Ambiguous multi-family routers and unresolved multi-model aggregators
+  // fail closed on ALL transports: they cannot prove independence from any other family.
   if (hasRawProvider && !provider) {
-    return isDirectTransport(member.transport) ? [] : [`gateway:${member.transport}`];
+    return [];
   }
   if (isDirectTransport(member.transport)) return [`provider:${provider}`];
   return provider ? [`gateway:${member.transport}`, `provider:${provider}`] : [`gateway:${member.transport}`];

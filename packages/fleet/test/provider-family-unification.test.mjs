@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inferProviderFamily, inferBuilderFamily, resolveProsecutorConfig } from '../lib/prosecutor-config.mjs';
-import { familyCapacity, validateRegistry } from '../lib/quartermaster/registry.mjs';
+import { adapterCatalog } from '../lib/adapters/index.mjs';
+import { familyCapacity, validateRegistry, RegistryValidationError } from '../lib/quartermaster/registry.mjs';
 import { normalizeProviderName, isNormalizedProvider } from '../lib/quartermaster/provider.mjs';
 
 test('prosecutor-config fails closed on ambiguous bare routers and disambiguates by model', () => {
@@ -129,4 +130,115 @@ test('validateRegistry rejects quorum-2 reviewer group composed of codex + opena
     () => validateRegistry(registry, { adapters }),
     /quorum|distinct|normal/i,
   );
+});
+
+test('quartermaster familyCapacity fails closed on gateway ambiguous routers and resolves model family on multi-model hosts', () => {
+  assert.equal(
+    familyCapacity([
+      { transport: 'api:anthropic', provider: 'anthropic' },
+      { transport: 'gateway:openrouter', provider: 'agy' },
+    ]),
+    1,
+    'bare agy on gateway:* transport must not add an independent family',
+  );
+  assert.equal(
+    familyCapacity([
+      { transport: 'gateway:gw-a', provider: 'agy' },
+      { transport: 'gateway:gw-b', provider: 'jetski' },
+    ]),
+    0,
+    'two bare ambiguous routers on distinct gateways must yield 0 independent families',
+  );
+  assert.equal(
+    familyCapacity([
+      { transport: 'api:anthropic', provider: 'anthropic', model: 'claude-opus-4-8' },
+      { transport: 'api:vertex', provider: 'vertex', model: 'claude-sonnet-4-6' },
+    ]),
+    1,
+    'vertex running Claude + direct anthropic must count as 1 family',
+  );
+  assert.equal(
+    familyCapacity([
+      { transport: 'api:anthropic', provider: 'anthropic', model: 'claude-opus-4-8' },
+      { transport: 'gateway:openrouter', provider: 'openrouter', model: 'anthropic/claude-opus-5' },
+    ]),
+    1,
+    'openrouter running anthropic/claude-* + direct anthropic must count as 1 family',
+  );
+  assert.equal(
+    familyCapacity([
+      { transport: 'api:anthropic', provider: 'anthropic', model: 'claude-opus-4-8' },
+      { transport: 'api:bedrock', provider: 'bedrock', model: 'claude-sonnet-4-6' },
+    ]),
+    1,
+    'bedrock running Claude + direct anthropic must count as 1 family',
+  );
+  assert.equal(
+    familyCapacity([
+      { transport: 'api:anthropic', provider: 'anthropic', model: 'claude-opus-4-8' },
+      { transport: 'api:google', provider: 'google', model: 'claude-sonnet-4-6' },
+    ]),
+    1,
+    'google hosting Claude + direct anthropic must count as 1 family',
+  );
+  assert.equal(
+    familyCapacity([
+      { transport: 'api:anthropic', provider: 'anthropic', model: 'claude-opus-4-8' },
+      { transport: 'gateway:openrouter', provider: 'openrouter' },
+    ]),
+    1,
+    'bare unresolved pure aggregator openrouter must fail closed and add 0 families',
+  );
+  assert.equal(
+    familyCapacity([
+      { transport: 'api:anthropic', provider: 'anthropic', model: 'claude-opus-4-8' },
+      { transport: 'api:vertex', provider: 'vertex', model: 'gemini-2.5-pro' },
+    ]),
+    2,
+    'vertex running Gemini + direct anthropic are 2 distinct families',
+  );
+});
+
+test('validateRegistry rejects quorum-2 cross-model-trust-root of direct anthropic + openrouter anthropic/claude-opus-5', () => {
+  const adapters = adapterCatalog();
+  const makeReg = (gatewayModel, gatewayProvider) => ({
+    version: 3,
+    channels: {
+      frontier: { adapter: 'claude-code', model: 'claude-opus-5', transport: 'subscription:anthropic-max', provider: 'anthropic' },
+      'frontier-metered': { adapter: 'claude-code', model: 'claude-opus-5', transport: 'api:anthropic-batch', provider: 'anthropic' },
+      mid: { adapter: 'opencode', model: 'zai/glm-5.2', transport: 'gateway:opencode-go', provider: 'zai', rateWindow: '5h' },
+      cheap: { adapter: 'opencode', model: 'deepseek/v4-flash', transport: 'gateway:opencode-go', provider: 'deepseek', rateWindow: '5h' },
+    },
+    reviewerGroups: {
+      'cross-model-routine': {
+        quorum: 1,
+        members: [{ adapter: 'opencode', model: 'qwen/qwen3.7-coder', transport: 'gateway:opencode-go', provider: 'alibaba' }],
+      },
+      'cross-model-trust-root': {
+        quorum: 2,
+        members: [
+          { adapter: 'claude-code', model: 'claude-opus-5', transport: 'subscription:anthropic-max', provider: 'anthropic', directAuth: true },
+          { adapter: 'opencode', model: gatewayModel, transport: 'gateway:openrouter', provider: gatewayProvider },
+        ],
+      },
+    },
+    modelProviders: {
+      'claude-code': { 'claude-opus-5': 'anthropic' },
+      opencode: {
+        'zai/glm-5.2': 'zai',
+        'deepseek/v4-flash': 'deepseek',
+        'qwen/qwen3.7-coder': 'alibaba',
+        [gatewayModel]: gatewayProvider,
+      },
+    },
+  });
+
+  // Same-family Claude behind gateway:openrouter with provider: 'openrouter' MUST be rejected
+  assert.throws(
+    () => validateRegistry(makeReg('anthropic/claude-opus-5', 'openrouter'), { adapters }),
+    (err) => err instanceof RegistryValidationError && /only 1 independent family/.test(err.message),
+  );
+
+  // Positive control: distinct concrete vendor model (openai/gpt-5.3-codex) behind openrouter validates
+  assert.doesNotThrow(() => validateRegistry(makeReg('openai/gpt-5.3-codex', 'openrouter'), { adapters }));
 });
