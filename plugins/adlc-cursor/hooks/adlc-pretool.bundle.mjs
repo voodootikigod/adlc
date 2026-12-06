@@ -971,7 +971,7 @@ var init_secret_shapes = __esm({
       [INLINE_ASSIGNMENT, "an inline credential assignment"],
       [/\beyJ[A-Za-z0-9_-]{10,256}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, "a JWT"]
     ];
-    TOKEN_SEPARATORS = /[\s"'`(){}\[\],:]+/;
+    TOKEN_SEPARATORS = /[\s"'`(){}\[\],:;=]+/;
   }
 });
 

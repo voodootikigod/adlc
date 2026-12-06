@@ -1201,25 +1201,28 @@ var SHELL_CONTROL_KEYWORDS = /* @__PURE__ */ new Set(["if", "then", "elif", "els
 var SHELL_COMPOUND_CLOSERS = /* @__PURE__ */ new Set(["}", "fi", "done", "esac"]);
 var ARITH_BODY_OPENERS = /* @__PURE__ */ new Set(["then", "do", "{"]);
 var COND_BODY_OPENERS = /* @__PURE__ */ new Set(["then", "do"]);
-function findBalancedDoubleParenEnd(words, openIdx, isObf) {
+var MAX_ARITH_DEPTH = 64;
+function scanDoubleParen(words, openIdx, isObf) {
   let depth = 2;
   for (let k = openIdx + 1; k < words.length; k += 1) {
     if (isObf(k)) continue;
     const w = words[k];
     if (w === "((") {
-      depth += 2;
+      depth = Math.min(depth + 2, MAX_ARITH_DEPTH);
       continue;
     }
     if (w === "(") {
-      depth += 1;
+      depth = Math.min(depth + 1, MAX_ARITH_DEPTH);
       continue;
     }
     if (w === ")") {
       depth -= 1;
-      if (depth === 0) return k > openIdx + 1 && words[k - 1] === ")" && !isObf(k - 1) ? k : -1;
+      if (depth === 0) {
+        return { end: k > openIdx + 1 && words[k - 1] === ")" && !isObf(k - 1) ? k : -1, depth: 0 };
+      }
     }
   }
-  return -1;
+  return { end: -1, depth };
 }
 function findDoubleBracketEnd(words, openIdx, isObf) {
   for (let k = openIdx + 1; k < words.length; k += 1) {
@@ -1268,7 +1271,7 @@ function findCaseArmClose(words, startIdx, isObf) {
   }
   return -1;
 }
-function findSplitCompoundTail(words, startIdx, isObf, inDoubleBracket, inArithHeader) {
+function findSplitCaseArmClose(words, startIdx, isObf) {
   let depth = 0;
   for (let k = startIdx; k < words.length; k += 1) {
     if (isObf(k)) continue;
@@ -1286,39 +1289,93 @@ function findSplitCompoundTail(words, startIdx, isObf, inDoubleBracket, inArithH
         depth -= 1;
         continue;
       }
-      if (inArithHeader && words[k + 1] === ")" && !isObf(k + 1)) {
-        if (k + 2 < words.length && !isObf(k + 2) && ARITH_BODY_OPENERS.has(words[k + 2])) {
-          return { kind: "arith", nextIdx: k + 2 };
+      let end = k + 1;
+      while (end < words.length && words[end] === ")" && !isObf(end)) end += 1;
+      return end;
+    }
+  }
+  return -1;
+}
+function findSplitCompoundTail(words, startIdx, isObf, inDoubleBracket, arithDepth) {
+  let aDepth = arithDepth;
+  let bDepth = 0;
+  for (let k = startIdx; k < words.length; k += 1) {
+    if (isObf(k)) continue;
+    const w = words[k];
+    if (aDepth > 0) {
+      if (w === "((") {
+        aDepth = Math.min(aDepth + 2, MAX_ARITH_DEPTH);
+        continue;
+      }
+      if (w === "(") {
+        aDepth = Math.min(aDepth + 1, MAX_ARITH_DEPTH);
+        continue;
+      }
+      if (w === ")") {
+        aDepth -= 1;
+        if (aDepth === 0) {
+          let end = k + 1;
+          while (end < words.length && words[end] === ")" && !isObf(end)) end += 1;
+          if (end >= startIdx + 2 && words[end - 1] === ")" && !isObf(end - 1) && words[end - 2] === ")" && !isObf(end - 2) && end < words.length && !isObf(end) && ARITH_BODY_OPENERS.has(words[end])) {
+            return { kind: "arith", nextIdx: end, arithDepth: 0 };
+          }
+          return { kind: "arith-close", arithDepth: 0 };
         }
-        return { kind: "arith-close" };
       }
       continue;
     }
-    if (inDoubleBracket && depth === 0 && w === "]]") {
-      if (k + 1 < words.length && !isObf(k + 1) && COND_BODY_OPENERS.has(words[k + 1])) {
-        return { kind: "bracket", nextIdx: k + 1 };
+    if (inDoubleBracket) {
+      if (w === "((") {
+        bDepth += 2;
+        continue;
       }
-      return { kind: "bracket-close" };
+      if (w === "(") {
+        bDepth += 1;
+        continue;
+      }
+      if (w === ")") {
+        if (bDepth > 0) bDepth -= 1;
+        continue;
+      }
+      if (bDepth === 0 && w === "]]") {
+        if (k + 1 < words.length && !isObf(k + 1) && COND_BODY_OPENERS.has(words[k + 1])) {
+          return { kind: "bracket", nextIdx: k + 1 };
+        }
+        return { kind: "bracket-close" };
+      }
     }
   }
-  return null;
+  return aDepth > 0 ? { kind: "arith-cont", arithDepth: aDepth } : null;
 }
 function tryUnwrapShellKeyword(words, idx, isObf, state) {
   const tok = words[idx];
   const unquoted = !isObf(idx);
-  if (!state.checkedTail && (state.inDoubleBracket || state.inArithHeader)) {
-    const hit = findSplitCompoundTail(words, idx, isObf, state.inDoubleBracket, state.inArithHeader);
+  if (unquoted && tok === "esac") {
+    state.inCase = false;
+    state.inCaseArm = false;
+  }
+  if (!state.checkedTail && (state.inDoubleBracket || state.arithDepth > 0)) {
+    const hit = findSplitCompoundTail(words, idx, isObf, state.inDoubleBracket, state.arithDepth);
     if (hit?.kind === "arith") {
-      state.inArithHeader = false;
+      state.arithDepth = 0;
       return { action: "continue", nextIdx: hit.nextIdx, opaque: true };
     }
     if (hit?.kind === "bracket") {
       state.inDoubleBracket = false;
       return { action: "continue", nextIdx: hit.nextIdx, opaque: true };
     }
-    if (hit?.kind === "arith-close") state.inArithHeader = false;
+    if (hit?.kind === "arith-close") state.arithDepth = 0;
+    else if (hit?.kind === "arith-cont") state.arithDepth = hit.arithDepth;
     else if (hit?.kind === "bracket-close") state.inDoubleBracket = false;
     state.checkedTail = true;
+  }
+  if (!state.checkedCaseArm && state.inCaseArm) {
+    const end = findSplitCaseArmClose(words, idx, isObf);
+    if (end !== -1) {
+      state.inCaseArm = false;
+      return end < words.length ? { action: "continue", nextIdx: end, opaque: true } : { action: "break", opaque: true };
+    }
+    state.checkedCaseArm = true;
   }
   if ((tok !== "(" && tok !== ")" || !unquoted) && words[idx + 1] === ")" && !isObf(idx + 1) && idx + 2 < words.length && words[idx + 2] !== ")") {
     return { action: "continue", nextIdx: idx + 2, opaque: true };
@@ -1328,6 +1385,7 @@ function tryUnwrapShellKeyword(words, idx, isObf, state) {
     if (closeIdx !== -1 && closeIdx + 1 < words.length && words[closeIdx + 1] !== ")") {
       return { action: "continue", nextIdx: closeIdx + 1, opaque: true };
     }
+    if (closeIdx === -1 && state.inCase) state.inCaseArm = true;
     state.checkedCaseArm = true;
   }
   if (unquoted) {
@@ -1341,9 +1399,9 @@ function tryUnwrapShellKeyword(words, idx, isObf, state) {
       return { action: "continue", nextIdx: idx + 1, opaque: true };
     }
     if (tok === "((") {
-      const end = findBalancedDoubleParenEnd(words, idx, isObf);
+      const { end, depth } = scanDoubleParen(words, idx, isObf);
       if (end === -1) {
-        state.inArithHeader = true;
+        if (state.arithDepth === 0) state.arithDepth = depth;
         return { action: "break", opaque: true };
       }
       if (end + 1 < words.length && !isObf(end + 1) && ARITH_BODY_OPENERS.has(words[end + 1])) {
@@ -1376,9 +1434,9 @@ function tryUnwrapShellKeyword(words, idx, isObf, state) {
     }
     if (tok === "for" || tok === "select") {
       if (tok === "for" && words[idx + 1] === "((" && !isObf(idx + 1)) {
-        const end = findBalancedDoubleParenEnd(words, idx + 1, isObf);
+        const { end, depth } = scanDoubleParen(words, idx + 1, isObf);
         if (end === -1) {
-          state.inArithHeader = true;
+          if (state.arithDepth === 0) state.arithDepth = depth;
           return { action: "break", opaque: true };
         }
         if (end + 1 < words.length && !isObf(end + 1) && (words[end + 1] === "do" || words[end + 1] === "{")) {
@@ -1392,12 +1450,15 @@ function tryUnwrapShellKeyword(words, idx, isObf, state) {
       return { action: "break", opaque: true };
     }
     if (tok === "case") {
+      state.inCase = true;
       const inIdx = findCaseInKeyword(words, idx, isObf);
       if (inIdx === -1) return { action: "break", opaque: true };
       let patStart = inIdx + 1;
+      if (patStart >= words.length) return { action: "break", opaque: true };
       if (words[patStart] === "(" && !isObf(patStart)) patStart += 1;
       const closeIdx = findCaseArmClose(words, patStart, isObf);
       if (closeIdx !== -1) return { action: "continue", nextIdx: closeIdx + 1, opaque: true };
+      state.inCaseArm = true;
       return { action: "break", opaque: true };
     }
     if (!tok.includes("$") && words[idx + 1] === "(" && words[idx + 2] === ")" && !isObf(idx + 1) && !isObf(idx + 2)) {
@@ -1520,7 +1581,7 @@ function unwrapCommandPrefix(words, wordMeta = null, state = null) {
   const wrapperWriteTargets = [];
   const wrapperCwdTargets = [];
   let changesCwd = false, opaque = false, usedEnvWrapper = false, mutating = false, allowShellPrefix = true, idx = 0;
-  const kwState = state ?? { checkedTail: false, checkedCaseArm: false, inDoubleBracket: false, inArithHeader: false };
+  const kwState = state ?? { checkedTail: false, checkedCaseArm: false, inDoubleBracket: false, arithDepth: 0, inCase: false, inCaseArm: false };
   const isObf = (i) => Boolean(wordMeta?.[i]?.obfuscated);
   const recordEnvAssign = (token) => {
     const eq = token.indexOf("=");
@@ -1878,7 +1939,9 @@ function unwrapCommandPrefix(words, wordMeta = null, state = null) {
     wrapperWriteTargets,
     wrapperCwdTargets,
     unclosedBracket: kwState.inDoubleBracket,
-    unclosedArith: kwState.inArithHeader,
+    arithDepth: kwState.arithDepth,
+    inCase: kwState.inCase,
+    inCaseArm: kwState.inCaseArm,
     verbObfuscated: isObf(idx),
     argObfuscated: wordMeta ? wordMeta.slice(idx + 1).map((m) => Boolean(m.obfuscated)) : []
   };
@@ -4145,14 +4208,7 @@ function keyValuePath(value) {
   const path = match[1].replace(/^["']|["']$/g, "");
   return looksPathLike(path) ? path : null;
 }
-var SPACED_PATH_PREFIX_RE = /^(?:\/|\.\.?\/|[A-Za-z0-9_.][A-Za-z0-9_. -]*\/)/;
-var SPACED_PATH_FORBIDDEN_RE = /[\r\n\0;|&()<>='"`]/;
-var SPACED_BARE_DIR_RE = /^[A-Za-z0-9_.][A-Za-z0-9_. -]*$/;
-var SIMPLE_VAR_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.+)$/;
-var PERL_Q_DELIMS = "@+-_%.#!^~";
-var MAX_TRACKED_VARS = 32;
-var MAX_TRACKED_VAR_LEN = 2048;
-var DIR_KV_KEYS = /* @__PURE__ */ new Set([
+var BARE_KV_KEYS = /* @__PURE__ */ new Set([
   "--chdir",
   "--work-tree",
   "--git-dir",
@@ -4160,364 +4216,74 @@ var DIR_KV_KEYS = /* @__PURE__ */ new Set([
   "--chroot",
   "GIT_WORK_TREE",
   "GIT_DIR",
-  "-C",
-  "-D",
-  "-R"
-]);
-var DEEP_DIR_EXPECT_WORDS = /* @__PURE__ */ new Set([
-  "cd",
-  "pushd",
+  "CDPATH",
   "-C",
   "-D",
   "-R",
-  "--chdir",
-  "--work-tree",
-  "--git-dir",
-  "--directory",
-  "--chroot"
+  "--output",
+  "--output-file",
+  "--test-reporter-destination",
+  "--reporter-destination",
+  "--out-file"
 ]);
-var CD_SKIP_FLAGS = /* @__PURE__ */ new Set(["-L", "-P", "-e", "-@", "--"]);
-var isAsciiLetter = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122;
-var isDirFlagChar = (ch) => ch === "C" || ch === "D" || ch === "R";
-var isFileFlagChar = (ch) => ch === "o" || ch === "O" || ch === "f" || ch === "d";
-var isStmtSeparator = (c) => c === 10 || c === 13 || c === 38 || c === 40 || c === 41 || c === 59 || c === 124;
-var isDirKvKey = (key) => DIR_KV_KEYS.has(key) || key.length >= 3 && "--chdir".startsWith(key) || key.length >= 5 && "--chroot".startsWith(key);
-function isSubTokenDelimiter(code) {
-  return code <= 32 || code === 33 || code === 34 || code === 35 || code === 36 || code === 38 || code === 39 || code === 40 || code === 41 || code === 42 || code === 44 || code === 59 || code === 60 || code === 62 || code === 63 || code === 91 || code === 92 || code === 93 || code === 94 || code === 96 || code === 123 || code === 124 || code === 125 || code === 126;
+function isBareKvKey(key) {
+  return BARE_KV_KEYS.has(key) || key.length >= 3 && "--chdir".startsWith(key) || key.length >= 5 && "--chroot".startsWith(key);
 }
-function stripFileUrl(raw) {
-  if (!raw.startsWith("file://")) return null;
-  let rest = raw.startsWith("file://localhost/") ? raw.slice("file://localhost".length) : raw.slice("file://".length);
-  if (rest.includes("%")) {
-    try {
-      rest = decodeURIComponent(rest);
-    } catch {
+function createBoundedPathSink(out, maxBytes) {
+  let emittedBytes = 0;
+  return {
+    add(value) {
+      if (!value || out.has(value) || emittedBytes + value.length > maxBytes) return false;
+      out.add(value);
+      emittedBytes += value.length;
+      return true;
+    },
+    has(value) {
+      return out.has(value);
+    },
+    get remaining() {
+      return Math.max(0, maxBytes - emittedBytes);
     }
-  }
-  return rest;
+  };
 }
-function unwrapPerlQuote(sub) {
-  if (sub.length < 4 || sub.charCodeAt(0) !== 113) return null;
-  const c1 = sub[1];
-  const dIdx = c1 === "q" || c1 === "r" || c1 === "x" || c1 === "w" ? 2 : 1;
-  if (sub.length < dIdx + 3) return null;
-  const delim = sub[dIdx];
-  return PERL_Q_DELIMS.includes(delim) && sub[sub.length - 1] === delim ? sub.slice(dIdx + 1, -1) : null;
-}
-function trimSpacedCandidate(raw) {
-  let start = 0;
-  let end = raw.length;
-  while (start < end && raw.charCodeAt(start) === 32) start += 1;
-  while (end > start && (raw.charCodeAt(end - 1) === 32 || raw.charCodeAt(end - 1) === 44)) end -= 1;
-  return start === 0 && end === raw.length ? raw : raw.slice(start, end);
-}
-function emitSpacedPath(raw, out, seen, allowBareDir = false) {
-  const clean = trimSpacedCandidate(stripFileUrl(raw) ?? raw);
-  if (clean.length < 2 || clean.charCodeAt(0) === 45 || seen.has(clean) || SPACED_PATH_FORBIDDEN_RE.test(clean)) return false;
-  const matches = clean.includes("/") ? SPACED_PATH_PREFIX_RE.test(clean) : allowBareDir && SPACED_BARE_DIR_RE.test(clean);
-  if (!matches) return false;
-  seen.add(clean);
-  out.add(clean);
-  return true;
-}
-function emitPathOrSpaced(raw, out, seen, allowBareDir = false) {
-  if (!raw) return false;
-  const normalized = stripFileUrl(raw) ?? raw;
-  if (looksPathLike(normalized) || allowBareDir && looksBarePathLike(normalized)) {
-    out.add(normalized);
-    if (seen) seen.add(normalized);
-    return true;
-  }
-  return Boolean(seen && normalized.includes(" ") && emitSpacedPath(normalized, out, seen, allowBareDir));
-}
-function emitAttachedShortFlagPaths(token, out, seen = null) {
-  if (token.length <= 2 || token.charCodeAt(0) !== 45 || token.charCodeAt(1) === 45) return;
-  if (!isAsciiLetter(token.charCodeAt(1))) return;
-  const c1 = token[1];
-  const singleTail = token.slice(2);
-  if (singleTail.startsWith("file://")) {
-    emitPathOrSpaced(singleTail, out, seen, isDirFlagChar(c1));
-    return;
-  }
-  let runEnd = 2;
-  while (runEnd < token.length && isAsciiLetter(token.charCodeAt(runEnd))) runEnd += 1;
-  if (runEnd === 2 || isDirFlagChar(c1)) {
-    emitPathOrSpaced(singleTail, out, seen, isDirFlagChar(c1));
-    return;
-  }
-  const nextCh = runEnd < token.length ? token[runEnd] : "";
-  if ((c1 === "o" || c1 === "f") && !(nextCh === "." && (token[runEnd - 1] === "f" || token[runEnd - 1] === "o"))) {
-    emitPathOrSpaced(singleTail, out, seen, false);
-    return;
-  }
-  for (let k = 2; k < runEnd; k += 1) {
-    if (isDirFlagChar(token[k]) && k + 1 < token.length) {
-      emitPathOrSpaced(token.slice(k + 1), out, seen, true);
-      return;
-    }
-  }
-  if (nextCh === "." || nextCh === "\\") {
-    emitPathOrSpaced(token.slice(runEnd), out, seen, false);
-    return;
-  }
-  if (nextCh === "/" && isFileFlagChar(token[runEnd - 1])) {
-    emitPathOrSpaced(token.slice(runEnd), out, seen, false);
-    return;
-  }
-  for (let k = 2; k < runEnd; k += 1) {
-    if (isFileFlagChar(token[k]) && k + 1 < token.length) {
-      const tail = token.slice(k + 1);
-      if (tail.includes("/")) {
-        emitPathOrSpaced(tail, out, seen, false);
-        return;
-      }
-    }
-  }
-  if (nextCh === "/") {
-    emitPathOrSpaced(token.slice(runEnd), out, seen, false);
-    return;
-  }
-  emitPathOrSpaced(singleTail, out, seen, false);
-}
-function emitKvRhs(raw, out, seen) {
-  const eq = raw.indexOf("=");
-  if (eq < 0 || eq + 1 >= raw.length) return false;
-  const rhs = raw.slice(eq + 1).replace(/^["']|["']$/g, "");
-  return rhs ? emitPathOrSpaced(rhs, out, seen, isDirKvKey(raw.slice(0, eq))) : false;
-}
-function emitDeepSpacedCandidate(raw, out, seen) {
-  if (raw.length < 2) return;
-  if (raw.startsWith("file://")) {
-    emitPathOrSpaced(raw, out, seen, false);
-    return;
-  }
-  if (emitSpacedPath(raw, out, seen)) return;
-  if (raw.includes("=") && emitKvRhs(raw, out, seen)) return;
-  const colon = raw.indexOf(":");
-  if (colon > 0 && !raw.includes("://") && !raw.slice(0, colon).includes("/")) {
-    if (emitPathOrSpaced(raw.slice(colon + 1), out, seen, false)) return;
-  }
-  emitAttachedShortFlagPaths(raw, out, seen);
-}
-function emitCandidateSubToken(sub, out, seen) {
-  if (sub.length < 2 || seen.has(sub)) return;
-  seen.add(sub);
-  if (sub.startsWith("file://")) {
-    emitPathOrSpaced(sub, out, seen, false);
-    return;
-  }
-  const perlInner = unwrapPerlQuote(sub);
-  if (perlInner !== null) {
-    emitPathOrSpaced(perlInner, out, seen, false);
-    return;
-  }
-  if (sub.includes(":") && !sub.includes("://")) {
-    for (const part of sub.split(":")) {
-      if (part.length < 2 || seen.has(part)) continue;
-      seen.add(part);
-      if (part.includes("=") && emitKvRhs(part, out, seen)) continue;
-      const p0 = part[0];
-      if ((p0 === "-" || p0 === "=" || p0 === "+" || p0 === "?") && part.length >= 3) {
-        if (emitPathOrSpaced(part.slice(1), out, seen, false)) continue;
-      }
-      if (looksPathLike(part)) out.add(part);
-    }
-    return;
-  }
-  if (sub.includes("=")) {
-    emitKvRhs(sub, out, seen);
-    return;
-  }
-  if (looksPathLike(sub)) {
-    out.add(sub);
-    return;
-  }
-  emitAttachedShortFlagPaths(sub, out, seen);
-}
-function recordSimpleVarAssign(token, assignedVars) {
-  if (!assignedVars || assignedVars.size >= MAX_TRACKED_VARS || token.length > MAX_TRACKED_VAR_LEN || !token.includes("=")) return;
-  const m = SIMPLE_VAR_ASSIGN_RE.exec(token);
-  if (m) assignedVars.set(m[1], m[2].replace(/^["']|["']$/g, ""));
-}
-function emitParamOperand(operand, out, seen) {
-  if (!operand || operand.length < 2) return;
-  const clean = operand.replace(/^["']|["']$/g, "");
-  if (!clean) return;
-  if (clean.includes(" ") || clean.startsWith("file://") || clean.includes(":")) emitDeepSpacedCandidate(clean, out, seen);
-  else emitCandidateSubToken(clean, out, seen);
-}
-function emitParamExpansionBody(body, out, seen, assignedVars) {
-  if (body.length < 2) return;
-  const c0 = body.charCodeAt(0);
-  if (!isAsciiLetter(c0) && c0 !== 95) return;
-  let nameEnd = 1;
-  while (nameEnd < body.length) {
-    const c = body.charCodeAt(nameEnd);
-    if (isAsciiLetter(c) || c >= 48 && c <= 57 || c === 95) nameEnd += 1;
-    else break;
-  }
-  if (nameEnd >= body.length) return;
-  const varName = body.slice(0, nameEnd);
-  const rest = body.slice(nameEnd);
-  const r0 = rest[0];
-  if (r0 === ":" && (rest[1] === "-" || rest[1] === "=" || rest[1] === "+" || rest[1] === "?")) {
-    emitParamOperand(rest.slice(2), out, seen);
-    return;
-  }
-  if (r0 === "-" || r0 === "=" || r0 === "+" || r0 === "?") {
-    emitParamOperand(rest.slice(1), out, seen);
-    return;
-  }
-  if (r0 === "/") {
-    const isAll = rest[1] === "/";
-    const sep2 = rest.indexOf("/", isAll ? 2 : 1);
-    if (sep2 === -1) return;
-    const pat = rest.slice(isAll ? 2 : 1, sep2);
-    const rep = rest.slice(sep2 + 1);
-    emitParamOperand(rep, out, seen);
-    if (assignedVars?.has(varName) && pat && rep.length <= MAX_TRACKED_VAR_LEN) {
-      const val = assignedVars.get(varName);
-      if (val.length + rep.length <= MAX_TRACKED_VAR_LEN * 2) {
-        emitParamOperand(isAll ? val.split(pat).join(rep) : val.replace(pat, () => rep), out, seen);
-      }
-    }
-    return;
-  }
-  if (r0 === "#" || r0 === "%") {
-    const pat = rest.slice(rest[1] === r0 ? 2 : 1);
-    emitParamOperand(pat, out, seen);
-    if (assignedVars?.has(varName) && pat) {
-      const val = assignedVars.get(varName);
-      if (r0 === "#" && val.startsWith(pat)) emitParamOperand(val.slice(pat.length), out, seen);
-      else if (r0 === "%" && val.endsWith(pat)) emitParamOperand(val.slice(0, val.length - pat.length), out, seen);
-    }
-  }
-}
-function scanParamExpansions(s, out, seen, assignedVars) {
-  let nextClose = -1;
-  let nextNl = -1;
-  for (let pos = 0; pos < s.length; ) {
-    const open = s.indexOf("${", pos);
-    if (open === -1) break;
-    if (nextClose < open + 2) {
-      nextClose = s.indexOf("}", open + 2);
-      if (nextClose === -1) break;
-    }
-    if (nextNl !== -2 && nextNl < open + 2) {
-      const foundNl = s.indexOf("\n", open + 2);
-      nextNl = foundNl === -1 ? -2 : foundNl;
-    }
-    if (nextNl >= 0 && nextNl < nextClose) {
-      pos = nextNl + 1;
-      continue;
-    }
-    emitParamExpansionBody(s.slice(open + 2, nextClose), out, seen, assignedVars);
-    pos = nextClose + 1;
-  }
-}
-function scanQuotedLiteralSpans(s, out, seen) {
-  let quote = 0;
-  let start = 0;
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code === 10 || code === 13) {
-      quote = 0;
-      continue;
-    }
-    if (quote === 0) {
-      if (code === 34 || code === 39 || code === 96) {
-        quote = code;
-        start = i + 1;
-      }
-      continue;
-    }
-    if (code === 92) {
-      if (i + 1 < s.length && s.charCodeAt(i + 1) !== 10 && s.charCodeAt(i + 1) !== 13) i += 1;
-      continue;
-    }
-    if (code === quote) {
-      if (i - start >= 2) {
-        const span = s.slice(start, i);
-        if (span.includes(" ") || span.startsWith("file://") || span.includes(":")) emitDeepSpacedCandidate(span, out, seen);
-        else emitCandidateSubToken(span, out, seen);
-      }
-      quote = 0;
-    }
-  }
-}
-function collectDeepTextPaths(text, out, seen = /* @__PURE__ */ new Set(), assignedVars = null) {
-  const s = String(text ?? "");
-  const vars = assignedVars ?? /* @__PURE__ */ new Map();
-  let start = -1, hasQuote = false, hasQuoteOrEscape = false, hasParamExp = false, expectBareDir = false;
-  for (let i = 0; i <= s.length; i += 1) {
-    const code = i < s.length ? s.charCodeAt(i) : 32;
-    if (code === 34 || code === 39 || code === 96) {
-      hasQuote = true;
-      hasQuoteOrEscape = true;
-    } else if (code === 92) hasQuoteOrEscape = true;
-    else if (code === 36 && i + 1 < s.length && s.charCodeAt(i + 1) === 123) hasParamExp = true;
-    if (isSubTokenDelimiter(code)) {
-      if (start !== -1) {
-        const sub = s.slice(start, i);
-        if (sub.includes("=")) recordSimpleVarAssign(sub, vars);
-        if (expectBareDir && !CD_SKIP_FLAGS.has(sub)) {
-          if (sub !== "-" && looksBarePathLike(sub)) out.add(sub);
-          expectBareDir = false;
-        }
-        if (DEEP_DIR_EXPECT_WORDS.has(sub)) expectBareDir = true;
-        emitCandidateSubToken(sub, out, seen);
-        start = -1;
-      }
-      if (isStmtSeparator(code)) expectBareDir = false;
-    } else if (start === -1) {
-      start = i;
-    }
-  }
-  if (hasParamExp) scanParamExpansions(s, out, seen, vars);
-  if (hasQuote) scanQuotedLiteralSpans(s, out, seen);
-  if (!hasQuoteOrEscape) return;
-  let passBExpectDir = false;
-  for (const w of tokenizeShellWords(s, { keepEmpty: false })) {
-    if (passBExpectDir && !CD_SKIP_FLAGS.has(w)) {
-      if (w !== "-") emitPathOrSpaced(w, out, seen, true);
-      passBExpectDir = false;
-    }
-    if (DEEP_DIR_EXPECT_WORDS.has(w)) passBExpectDir = true;
-    if (w.length < 2 || seen.has(w)) continue;
-    if (w.includes(" ")) {
-      emitDeepSpacedCandidate(w, out, seen);
-      if (w.includes('"') || w.includes("'") || w.includes("`")) scanQuotedLiteralSpans(w, out, seen);
-      seen.add(w);
-      continue;
-    }
-    emitCandidateSubToken(w, out, seen);
-  }
-}
-function collectTokenAndQuotedPaths(stripped, out, { rawText = null, deep = false, hasHeredoc = false } = {}) {
-  const deepSeen = deep ? /* @__PURE__ */ new Set() : null;
-  const assignedVars = deep ? /* @__PURE__ */ new Map() : null;
+function collectTokenAndQuotedPaths(stripped, out, { maxBytes } = {}) {
+  const budget = maxBytes ?? stripped.length * 2 + 256;
+  let emittedBytes = 0;
+  const addBounded2 = (val) => {
+    if (!val || out.has(val) || emittedBytes + val.length > budget) return;
+    out.add(val);
+    emittedBytes += val.length;
+  };
   const quotedPathPattern = /["'`]([^"'`\n/\\]*[/\\][^"'`\n]*)["'`]/g;
   let quoted;
   while ((quoted = quotedPathPattern.exec(stripped)) !== null) {
-    if (looksPathLike(quoted[1])) out.add(quoted[1]);
-    else if (deep) emitDeepSpacedCandidate(quoted[1], out, deepSeen);
+    if (looksPathLike(quoted[1])) addBounded2(quoted[1]);
   }
   const seenTokens = /* @__PURE__ */ new Set();
   for (const token of tokenizeShellWords(stripped, { keepEmpty: false })) {
-    if (deep) recordSimpleVarAssign(token, assignedVars);
     if (seenTokens.has(token)) continue;
     seenTokens.add(token);
     const path = keyValuePath(token);
-    if (path) out.add(path);
-    else if (looksPathLike(token) || looksBarePathLike(token)) out.add(token);
-    else if (deep) {
-      if (token.includes(" ")) emitDeepSpacedCandidate(token, out, deepSeen);
-      else emitAttachedShortFlagPaths(token, out, deepSeen);
-      collectDeepTextPaths(token, out, deepSeen, assignedVars);
+    if (path) {
+      addBounded2(path);
+      continue;
     }
-  }
-  if (deep && hasHeredoc && rawText !== null && rawText.length > stripped.length) {
-    collectDeepTextPaths(rawText, out, deepSeen, assignedVars);
+    const eq = token.indexOf("=");
+    if (eq > 0 && eq + 1 < token.length) {
+      const key = token.slice(0, eq);
+      if (isBareKvKey(key)) {
+        const rhs = token.slice(eq + 1).replace(/^["']|["']$/g, "");
+        if (key === "CDPATH") {
+          for (const entry of rhs.split(":")) {
+            if (looksPathLike(entry) || looksBarePathLike(entry)) addBounded2(entry);
+          }
+        } else if (looksPathLike(rhs) || looksBarePathLike(rhs)) {
+          addBounded2(rhs);
+        }
+      }
+      continue;
+    }
+    if (looksPathLike(token) || looksBarePathLike(token)) addBounded2(token);
   }
 }
 
@@ -4591,37 +4357,40 @@ var KNOWN_TRANSPARENT_VERBS = /* @__PURE__ */ new Set([
   ""
 ]);
 var WRITE_OPTION_WORD_RE = /^--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob|hostname-bin)(?:=(.+)|$)/;
-function unwrapDetailed(seg, inDoubleBracket = false, inArithHeader = false) {
+function unwrapDetailed(seg, carry = null) {
   const detailed = tokenizeCommandWordsDetailed(seg, { keepEmpty: true });
   const words = detailed.map((d) => d.word);
-  return {
-    words,
-    detailed,
-    unwrap: unwrapCommandPrefix(words, detailed, { checkedTail: false, checkedCaseArm: false, inDoubleBracket, inArithHeader })
+  const state = {
+    checkedTail: false,
+    checkedCaseArm: false,
+    inDoubleBracket: carry?.inDoubleBracket ?? false,
+    arithDepth: carry?.arithDepth ?? 0,
+    inCase: carry?.inCase ?? false,
+    inCaseArm: carry?.inCaseArm ?? false
   };
+  return { words, detailed, unwrap: unwrapCommandPrefix(words, detailed, state) };
 }
 function segmentEntries(scan) {
   const segs = scan.segments ?? [scan.stripped];
   const out = [];
   const seen = segs.length > 8 ? /* @__PURE__ */ new Map() : null;
-  let inDoubleBracket = false;
-  let inArithHeader = false;
+  let carry = { inDoubleBracket: false, arithDepth: 0, inCase: false, inCaseArm: false };
   for (const rawSeg of segs) {
     const seg = trimPosix(rawSeg);
     if (!seg) continue;
-    const key = `${inDoubleBracket ? 1 : 0}${inArithHeader ? 1 : 0}:${seg}`;
+    const key = `${carry.inDoubleBracket ? 1 : 0}:${carry.arithDepth}:${carry.inCase ? 1 : 0}${carry.inCaseArm ? 1 : 0}:${seg}`;
     if (seen?.has(key)) {
       const prev = seen.get(key);
       if (prev) {
-        inDoubleBracket = prev.unwrap.unclosedBracket;
-        inArithHeader = prev.unwrap.unclosedArith;
+        const u2 = prev.unwrap;
+        carry = { inDoubleBracket: u2.unclosedBracket, arithDepth: u2.arithDepth, inCase: u2.inCase, inCaseArm: u2.inCaseArm };
         if (out.length === 1) out.push(prev);
       }
       continue;
     }
-    const parsed = unwrapDetailed(seg, inDoubleBracket, inArithHeader);
-    inDoubleBracket = parsed.unwrap.unclosedBracket;
-    inArithHeader = parsed.unwrap.unclosedArith;
+    const parsed = unwrapDetailed(seg, carry);
+    const u = parsed.unwrap;
+    carry = { inDoubleBracket: u.unclosedBracket, arithDepth: u.arithDepth, inCase: u.inCase, inCaseArm: u.inCaseArm };
     const entry = parsed.words.length > 0 ? { seg, ...parsed } : null;
     if (seen) seen.set(key, entry);
     if (entry) out.push(entry);
@@ -4825,19 +4594,20 @@ function extractGitCwdTargets(args, out) {
     if (!tok.startsWith("-")) break;
   }
 }
-function collectShellPathsFromScan(scan, entries, out, { rawText = null, deep = false } = {}) {
+function collectShellPathsFromScan(scan, entries, out, rawLen) {
   const s = scan.stripped;
+  const sink = createBoundedPathSink(out, rawLen * 2 + 256);
   const interpTarget = singleLiteralInterpreterWriteTarget(s);
-  if (interpTarget) out.add(interpTarget);
-  for (const target of extractRedirectTargets(s, { alreadyStripped: true })) out.add(target);
+  if (interpTarget) sink.add(interpTarget);
+  for (const target of extractRedirectTargets(s, { alreadyStripped: true })) sink.add(target);
   for (const { unwrap: u } of entries) {
     if (u.wrapperWriteTargets?.length) {
-      for (const target of u.wrapperWriteTargets) out.add(target);
+      for (const target of u.wrapperWriteTargets) sink.add(target);
     }
     if (u.wrapperCwdTargets?.length) {
-      for (const target of u.wrapperCwdTargets) out.add(target);
+      for (const target of u.wrapperCwdTargets) sink.add(target);
     }
-    if (u.verb === "git") extractGitCwdTargets(u.args, out);
+    if (u.verb === "git") extractGitCwdTargets(u.args, sink);
     if (u.verb === "cd" || u.verb === "pushd") {
       let afterDd = false;
       for (const arg of u.args) {
@@ -4846,19 +4616,23 @@ function collectShellPathsFromScan(scan, entries, out, { rawText = null, deep = 
           afterDd = true;
           continue;
         }
-        if (!afterDd && arg.startsWith("-")) continue;
-        if (arg !== "-") out.add(arg);
+        if (!afterDd && /^-[LPe@]+$/.test(arg)) continue;
+        if (!afterDd && arg.startsWith("-")) {
+          if (arg === "-") break;
+          continue;
+        }
+        sink.add(arg);
         break;
       }
     }
     if (u.verb === "sed") {
       const sedInfo = analyzeSedSegment(u.args);
       for (const target of sedInfo.writeTargets) {
-        if (target) out.add(target);
+        if (target) sink.add(target);
       }
       if (sedInfo.inPlace) {
         for (const file of sedInfo.files) {
-          if (file) out.add(file);
+          if (file) sink.add(file);
         }
       }
     }
@@ -4866,21 +4640,18 @@ function collectShellPathsFromScan(scan, entries, out, { rawText = null, deep = 
       const awkInfo = analyzeAwkSegment(u.args);
       if (awkInfo.inPlace) {
         for (const file of awkInfo.files) {
-          if (file) out.add(file);
+          if (file) sink.add(file);
         }
       }
     }
-    extractVerbTargetPaths(u, out, MUTATING_VERBS);
+    extractVerbTargetPaths(u, sink, MUTATING_VERBS);
   }
-  const hasHeredoc = scan.hasInputRedirect && s.includes("<<");
-  collectTokenAndQuotedPaths(s, out, { rawText, deep, hasHeredoc });
+  collectTokenAndQuotedPaths(s, sink, { maxBytes: sink.remaining });
 }
 function collectShellPaths(text, out) {
   const command = String(text ?? "");
   const scan = scanShellStructure(command);
-  const entries = segmentEntries(scan);
-  const deep = !hasMutationFromScan(scan, entries) || hasOpaqueMutationFromScan(scan, entries) || changesCwdFromScan(scan, entries) || scan.hasExpansion;
-  collectShellPathsFromScan(scan, entries, out, { rawText: command, deep });
+  collectShellPathsFromScan(scan, segmentEntries(scan), out, command.length);
 }
 function classifyShellCommand(text) {
   const command = String(text ?? "");
@@ -4894,10 +4665,7 @@ function classifyShellCommand(text) {
   const writeOption = hasWriteOptionFromScan(scan);
   const readOnly = !mutating && !opaque && !expands && !changesCwd && !writeOption && !scan.hasProcessSubstitution && !scan.unterminated && !scan.hasOpaqueSyntax && !scan.hasNonPosixWhitespace && isPositivelyReadOnlyFromScan(normalized, scan, entries, { mutating, opaque, changesCwd });
   const paths = /* @__PURE__ */ new Set();
-  if (!readOnly) {
-    const deep = !mutating || opaque || changesCwd || expands;
-    collectShellPathsFromScan(scan, entries, paths, { rawText: command, deep });
-  }
+  if (!readOnly) collectShellPathsFromScan(scan, entries, paths, command.length);
   return { readOnly, mutating, opaque, changesCwd, expands, writeOption, paths: [...paths] };
 }
 

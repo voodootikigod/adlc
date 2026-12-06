@@ -8,20 +8,24 @@ const SHELL_COMPOUND_CLOSERS = new Set(['}', 'fi', 'done', 'esac']);
 const ARITH_BODY_OPENERS = new Set(['then', 'do', '{']);
 const COND_BODY_OPENERS = new Set(['then', 'do']);
 
-/** Single-pass balanced scan from unquoted `((` at `openIdx` to its matching unquoted `))` (returns 2nd `)` index or -1). */
-function findBalancedDoubleParenEnd(words, openIdx, isObf) {
+const MAX_ARITH_DEPTH = 64;
+
+/** Single-pass balanced scan from unquoted `((` at `openIdx` to its matching unquoted `))`. */
+function scanDoubleParen(words, openIdx, isObf) {
   let depth = 2;
   for (let k = openIdx + 1; k < words.length; k += 1) {
     if (isObf(k)) continue;
     const w = words[k];
-    if (w === '((') { depth += 2; continue; }
-    if (w === '(') { depth += 1; continue; }
+    if (w === '((') { depth = Math.min(depth + 2, MAX_ARITH_DEPTH); continue; }
+    if (w === '(') { depth = Math.min(depth + 1, MAX_ARITH_DEPTH); continue; }
     if (w === ')') {
       depth -= 1;
-      if (depth === 0) return k > openIdx + 1 && words[k - 1] === ')' && !isObf(k - 1) ? k : -1;
+      if (depth === 0) {
+        return { end: k > openIdx + 1 && words[k - 1] === ')' && !isObf(k - 1) ? k : -1, depth: 0 };
+      }
     }
   }
-  return -1;
+  return { end: -1, depth };
 }
 
 /** Single-pass scan from unquoted `[[` at `openIdx` to the first unquoted `]]` (or -1). */
@@ -65,14 +69,8 @@ function findCaseArmClose(words, startIdx, isObf) {
   return -1;
 }
 
-/**
- * Single-pass scan for a split-segment compound tail starting at `startIdx`:
- * - When `inArithHeader` is true: unmatched depth-0 unquoted `')', ')'` followed by unquoted
- *   `'then' | 'do' | '{'` (arithmetic `for ((...)) do|{` or `if (( a && b )) then`).
- * - When `inDoubleBracket` is true: depth-0 unquoted `']]'` followed by unquoted `'then' | 'do'`
- *   (conditional `if [[ a && b ]] then`).
- */
-function findSplitCompoundTail(words, startIdx, isObf, inDoubleBracket, inArithHeader) {
+/** Single-pass scan for the closing `)` run of a `|`-split `case` arm continuation. */
+function findSplitCaseArmClose(words, startIdx, isObf) {
   let depth = 0;
   for (let k = startIdx; k < words.length; k += 1) {
     if (isObf(k)) continue;
@@ -81,49 +79,106 @@ function findSplitCompoundTail(words, startIdx, isObf, inDoubleBracket, inArithH
     if (w === '(') { depth += 1; continue; }
     if (w === ')') {
       if (depth > 0) { depth -= 1; continue; }
-      if (inArithHeader && words[k + 1] === ')' && !isObf(k + 1)) {
-        if (k + 2 < words.length && !isObf(k + 2) && ARITH_BODY_OPENERS.has(words[k + 2])) {
-          return { kind: 'arith', nextIdx: k + 2 };
+      let end = k + 1;
+      while (end < words.length && words[end] === ')' && !isObf(end)) end += 1;
+      return end;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Single-pass scan for a split-segment compound tail starting at `startIdx`:
+ * - When `arithDepth > 0`: tracks nested `(`/`)` across segments until depth reaches 0,
+ *   advances past any consecutive unquoted `)` run, and checks for `'then' | 'do' | '{'`.
+ * - When `inDoubleBracket` is true: depth-0 unquoted `']]'` followed by unquoted `'then' | 'do'`.
+ */
+function findSplitCompoundTail(words, startIdx, isObf, inDoubleBracket, arithDepth) {
+  let aDepth = arithDepth;
+  let bDepth = 0;
+  for (let k = startIdx; k < words.length; k += 1) {
+    if (isObf(k)) continue;
+    const w = words[k];
+    if (aDepth > 0) {
+      if (w === '((') { aDepth = Math.min(aDepth + 2, MAX_ARITH_DEPTH); continue; }
+      if (w === '(') { aDepth = Math.min(aDepth + 1, MAX_ARITH_DEPTH); continue; }
+      if (w === ')') {
+        aDepth -= 1;
+        if (aDepth === 0) {
+          let end = k + 1;
+          while (end < words.length && words[end] === ')' && !isObf(end)) end += 1;
+          if (
+            end >= startIdx + 2 &&
+            words[end - 1] === ')' && !isObf(end - 1) &&
+            words[end - 2] === ')' && !isObf(end - 2) &&
+            end < words.length && !isObf(end) &&
+            ARITH_BODY_OPENERS.has(words[end])
+          ) {
+            return { kind: 'arith', nextIdx: end, arithDepth: 0 };
+          }
+          return { kind: 'arith-close', arithDepth: 0 };
         }
-        return { kind: 'arith-close' };
       }
       continue;
     }
-    if (inDoubleBracket && depth === 0 && w === ']]') {
-      if (k + 1 < words.length && !isObf(k + 1) && COND_BODY_OPENERS.has(words[k + 1])) {
-        return { kind: 'bracket', nextIdx: k + 1 };
+    if (inDoubleBracket) {
+      if (w === '((') { bDepth += 2; continue; }
+      if (w === '(') { bDepth += 1; continue; }
+      if (w === ')') { if (bDepth > 0) bDepth -= 1; continue; }
+      if (bDepth === 0 && w === ']]') {
+        if (k + 1 < words.length && !isObf(k + 1) && COND_BODY_OPENERS.has(words[k + 1])) {
+          return { kind: 'bracket', nextIdx: k + 1 };
+        }
+        return { kind: 'bracket-close' };
       }
-      return { kind: 'bracket-close' };
     }
   }
-  return null;
+  return aDepth > 0 ? { kind: 'arith-cont', arithDepth: aDepth } : null;
 }
 
 /**
  * Attempt one shell-keyword / compound-header / case-arm unwrap step at `idx`
- * when `allowShellPrefix` is active. Mutates `state.checkedTail` / `state.inDoubleBracket`
- * / `state.inArithHeader` monotonically to guarantee strict linear total work per segment.
+ * when `allowShellPrefix` is active. Mutates `state` monotonically to guarantee
+ * strict linear total work per segment.
  */
 export function tryUnwrapShellKeyword(words, idx, isObf, state) {
   const tok = words[idx];
   const unquoted = !isObf(idx);
 
+  if (unquoted && tok === 'esac') {
+    state.inCase = false;
+    state.inCaseArm = false;
+  }
+
   // Single-shot split-segment compound tail scan (strictly <= 1N across entire segment).
   // Runs before grouping/keyword dispatch so parenthesized or keyword-prefixed split
   // clauses inside `((...))` or `[[...]]` preserve paren depth and unwrap cleanly.
-  if (!state.checkedTail && (state.inDoubleBracket || state.inArithHeader)) {
-    const hit = findSplitCompoundTail(words, idx, isObf, state.inDoubleBracket, state.inArithHeader);
+  if (!state.checkedTail && (state.inDoubleBracket || state.arithDepth > 0)) {
+    const hit = findSplitCompoundTail(words, idx, isObf, state.inDoubleBracket, state.arithDepth);
     if (hit?.kind === 'arith') {
-      state.inArithHeader = false;
+      state.arithDepth = 0;
       return { action: 'continue', nextIdx: hit.nextIdx, opaque: true };
     }
     if (hit?.kind === 'bracket') {
       state.inDoubleBracket = false;
       return { action: 'continue', nextIdx: hit.nextIdx, opaque: true };
     }
-    if (hit?.kind === 'arith-close') state.inArithHeader = false;
+    if (hit?.kind === 'arith-close') state.arithDepth = 0;
+    else if (hit?.kind === 'arith-cont') state.arithDepth = hit.arithDepth;
     else if (hit?.kind === 'bracket-close') state.inDoubleBracket = false;
     state.checkedTail = true;
+  }
+
+  // Single-shot continuation for `|`-split `case` arms (e.g., `@(a|b)) rm ...`, `$(echo b|cat)) rm ...`).
+  if (!state.checkedCaseArm && state.inCaseArm) {
+    const end = findSplitCaseArmClose(words, idx, isObf);
+    if (end !== -1) {
+      state.inCaseArm = false;
+      return end < words.length
+        ? { action: 'continue', nextIdx: end, opaque: true }
+        : { action: 'break', opaque: true };
+    }
+    state.checkedCaseArm = true;
   }
 
   // Quoted, unquoted, or reserved-word continuation `case` arm: `<pattern>) <cmd>`.
@@ -139,6 +194,7 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
     if (closeIdx !== -1 && closeIdx + 1 < words.length && words[closeIdx + 1] !== ')') {
       return { action: 'continue', nextIdx: closeIdx + 1, opaque: true };
     }
+    if (closeIdx === -1 && state.inCase) state.inCaseArm = true;
     state.checkedCaseArm = true;
   }
 
@@ -153,8 +209,11 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
       return { action: 'continue', nextIdx: idx + 1, opaque: true };
     }
     if (tok === '((') {
-      const end = findBalancedDoubleParenEnd(words, idx, isObf);
-      if (end === -1) { state.inArithHeader = true; return { action: 'break', opaque: true }; }
+      const { end, depth } = scanDoubleParen(words, idx, isObf);
+      if (end === -1) {
+        if (state.arithDepth === 0) state.arithDepth = depth;
+        return { action: 'break', opaque: true };
+      }
       if (end + 1 < words.length && !isObf(end + 1) && ARITH_BODY_OPENERS.has(words[end + 1])) {
         return { action: 'continue', nextIdx: end + 1, opaque: true };
       }
@@ -182,8 +241,11 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
     }
     if (tok === 'for' || tok === 'select') {
       if (tok === 'for' && words[idx + 1] === '((' && !isObf(idx + 1)) {
-        const end = findBalancedDoubleParenEnd(words, idx + 1, isObf);
-        if (end === -1) { state.inArithHeader = true; return { action: 'break', opaque: true }; }
+        const { end, depth } = scanDoubleParen(words, idx + 1, isObf);
+        if (end === -1) {
+          if (state.arithDepth === 0) state.arithDepth = depth;
+          return { action: 'break', opaque: true };
+        }
         if (end + 1 < words.length && !isObf(end + 1) && (words[end + 1] === 'do' || words[end + 1] === '{')) {
           return { action: 'continue', nextIdx: end + 1, opaque: true };
         }
@@ -195,12 +257,15 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
       return { action: 'break', opaque: true };
     }
     if (tok === 'case') {
+      state.inCase = true;
       const inIdx = findCaseInKeyword(words, idx, isObf);
       if (inIdx === -1) return { action: 'break', opaque: true };
       let patStart = inIdx + 1;
+      if (patStart >= words.length) return { action: 'break', opaque: true };
       if (words[patStart] === '(' && !isObf(patStart)) patStart += 1;
       const closeIdx = findCaseArmClose(words, patStart, isObf);
       if (closeIdx !== -1) return { action: 'continue', nextIdx: closeIdx + 1, opaque: true };
+      state.inCaseArm = true;
       return { action: 'break', opaque: true };
     }
     if (!tok.includes('$') && words[idx + 1] === '(' && words[idx + 2] === ')' && !isObf(idx + 1) && !isObf(idx + 2)) {

@@ -32,7 +32,7 @@ import {
   singleLiteralInterpreterWriteTarget,
 } from './shell-targets.mjs';
 import {
-  collectPatchPaths, collectTokenAndQuotedPaths, keyValuePath, looksBarePathLike, looksPathLike,
+  collectPatchPaths, collectTokenAndQuotedPaths, createBoundedPathSink, keyValuePath, looksBarePathLike, looksPathLike,
 } from './shell-paths.mjs';
 
 export { collectPatchPaths, keyValuePath, looksBarePathLike, looksPathLike };
@@ -66,38 +66,40 @@ const KNOWN_TRANSPARENT_VERBS = new Set([
 ]);
 const WRITE_OPTION_WORD_RE = /^--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob|hostname-bin)(?:=(.+)|$)/;
 
-function unwrapDetailed(seg, inDoubleBracket = false, inArithHeader = false) {
+function unwrapDetailed(seg, carry = null) {
   const detailed = tokenizeCommandWordsDetailed(seg, { keepEmpty: true });
   const words = detailed.map((d) => d.word);
-  return {
-    words,
-    detailed,
-    unwrap: unwrapCommandPrefix(words, detailed, { checkedTail: false, checkedCaseArm: false, inDoubleBracket, inArithHeader }),
+  const state = {
+    checkedTail: false, checkedCaseArm: false,
+    inDoubleBracket: carry?.inDoubleBracket ?? false,
+    arithDepth: carry?.arithDepth ?? 0,
+    inCase: carry?.inCase ?? false,
+    inCaseArm: carry?.inCaseArm ?? false,
   };
+  return { words, detailed, unwrap: unwrapCommandPrefix(words, detailed, state) };
 }
 
 function segmentEntries(scan) {
   const segs = scan.segments ?? [scan.stripped];
   const out = [];
   const seen = segs.length > 8 ? new Map() : null;
-  let inDoubleBracket = false;
-  let inArithHeader = false;
+  let carry = { inDoubleBracket: false, arithDepth: 0, inCase: false, inCaseArm: false };
   for (const rawSeg of segs) {
     const seg = trimPosix(rawSeg);
     if (!seg) continue;
-    const key = `${inDoubleBracket ? 1 : 0}${inArithHeader ? 1 : 0}:${seg}`;
+    const key = `${carry.inDoubleBracket ? 1 : 0}:${carry.arithDepth}:${carry.inCase ? 1 : 0}${carry.inCaseArm ? 1 : 0}:${seg}`;
     if (seen?.has(key)) {
       const prev = seen.get(key);
       if (prev) {
-        inDoubleBracket = prev.unwrap.unclosedBracket;
-        inArithHeader = prev.unwrap.unclosedArith;
+        const u = prev.unwrap;
+        carry = { inDoubleBracket: u.unclosedBracket, arithDepth: u.arithDepth, inCase: u.inCase, inCaseArm: u.inCaseArm };
         if (out.length === 1) out.push(prev);
       }
       continue;
     }
-    const parsed = unwrapDetailed(seg, inDoubleBracket, inArithHeader);
-    inDoubleBracket = parsed.unwrap.unclosedBracket;
-    inArithHeader = parsed.unwrap.unclosedArith;
+    const parsed = unwrapDetailed(seg, carry);
+    const u = parsed.unwrap;
+    carry = { inDoubleBracket: u.unclosedBracket, arithDepth: u.arithDepth, inCase: u.inCase, inCaseArm: u.inCaseArm };
     const entry = parsed.words.length > 0 ? { seg, ...parsed } : null;
     if (seen) seen.set(key, entry);
     if (entry) out.push(entry);
@@ -316,50 +318,45 @@ function extractGitCwdTargets(args, out) {
   }
 }
 
-function collectShellPathsFromScan(scan, entries, out, { rawText = null, deep = false } = {}) {
+function collectShellPathsFromScan(scan, entries, out, rawLen) {
   const s = scan.stripped;
+  const sink = createBoundedPathSink(out, rawLen * 2 + 256);
   const interpTarget = singleLiteralInterpreterWriteTarget(s);
-  if (interpTarget) out.add(interpTarget);
-  for (const target of extractRedirectTargets(s, { alreadyStripped: true })) out.add(target);
+  if (interpTarget) sink.add(interpTarget);
+  for (const target of extractRedirectTargets(s, { alreadyStripped: true })) sink.add(target);
   for (const { unwrap: u } of entries) {
-    if (u.wrapperWriteTargets?.length) { for (const target of u.wrapperWriteTargets) out.add(target); }
-    if (u.wrapperCwdTargets?.length) { for (const target of u.wrapperCwdTargets) out.add(target); }
-    if (u.verb === 'git') extractGitCwdTargets(u.args, out);
+    if (u.wrapperWriteTargets?.length) { for (const target of u.wrapperWriteTargets) sink.add(target); }
+    if (u.wrapperCwdTargets?.length) { for (const target of u.wrapperCwdTargets) sink.add(target); }
+    if (u.verb === 'git') extractGitCwdTargets(u.args, sink);
     if (u.verb === 'cd' || u.verb === 'pushd') {
       let afterDd = false;
       for (const arg of u.args) {
         if (!arg || arg === '(' || arg === ')') continue;
         if (!afterDd && arg === '--') { afterDd = true; continue; }
-        if (!afterDd && arg.startsWith('-')) continue;
-        if (arg !== '-') out.add(arg);
+        if (!afterDd && /^-[LPe@]+$/.test(arg)) continue;
+        if (!afterDd && arg.startsWith('-')) { if (arg === '-') break; continue; }
+        sink.add(arg);
         break;
       }
     }
     if (u.verb === 'sed') {
       const sedInfo = analyzeSedSegment(u.args);
-      for (const target of sedInfo.writeTargets) { if (target) out.add(target); }
-      if (sedInfo.inPlace) { for (const file of sedInfo.files) { if (file) out.add(file); } }
+      for (const target of sedInfo.writeTargets) { if (target) sink.add(target); }
+      if (sedInfo.inPlace) { for (const file of sedInfo.files) { if (file) sink.add(file); } }
     }
     if (AWK_VERBS.has(u.verb)) {
       const awkInfo = analyzeAwkSegment(u.args);
-      if (awkInfo.inPlace) { for (const file of awkInfo.files) { if (file) out.add(file); } }
+      if (awkInfo.inPlace) { for (const file of awkInfo.files) { if (file) sink.add(file); } }
     }
-    extractVerbTargetPaths(u, out, MUTATING_VERBS);
+    extractVerbTargetPaths(u, sink, MUTATING_VERBS);
   }
-  const hasHeredoc = scan.hasInputRedirect && s.includes('<<');
-  collectTokenAndQuotedPaths(s, out, { rawText, deep, hasHeredoc });
+  collectTokenAndQuotedPaths(s, sink, { maxBytes: sink.remaining });
 }
 
 export function collectShellPaths(text, out) {
   const command = String(text ?? '');
   const scan = scanShellStructure(command);
-  const entries = segmentEntries(scan);
-  const deep =
-    !hasMutationFromScan(scan, entries) ||
-    hasOpaqueMutationFromScan(scan, entries) ||
-    changesCwdFromScan(scan, entries) ||
-    scan.hasExpansion;
-  collectShellPathsFromScan(scan, entries, out, { rawText: command, deep });
+  collectShellPathsFromScan(scan, segmentEntries(scan), out, command.length);
 }
 
 export function classifyShellCommand(text) {
@@ -377,9 +374,6 @@ export function classifyShellCommand(text) {
     !scan.hasProcessSubstitution && !scan.unterminated && !scan.hasOpaqueSyntax && !scan.hasNonPosixWhitespace &&
     isPositivelyReadOnlyFromScan(normalized, scan, entries, { mutating, opaque, changesCwd });
   const paths = new Set();
-  if (!readOnly) {
-    const deep = !mutating || opaque || changesCwd || expands;
-    collectShellPathsFromScan(scan, entries, paths, { rawText: command, deep });
-  }
+  if (!readOnly) collectShellPathsFromScan(scan, entries, paths, command.length);
   return { readOnly, mutating, opaque, changesCwd, expands, writeOption, paths: [...paths] };
 }

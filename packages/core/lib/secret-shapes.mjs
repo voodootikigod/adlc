@@ -41,7 +41,7 @@ function tokenEntropy(s) {
 }
 
 // Splits text into the candidate tokens isRandomSecretToken judges.
-export const TOKEN_SEPARATORS = /[\s"'`(){}\[\],:]+/;
+export const TOKEN_SEPARATORS = /[\s"'`(){}\[\],:;=]+/;
 
 // A long, high-entropy, mixed-case+digit run with no whitespace is almost certainly a
 // key/token, not curated prose. Deliberately conservative — hex-only runs (git shas,

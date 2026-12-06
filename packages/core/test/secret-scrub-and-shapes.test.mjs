@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import {
   HOOK_SECRET_ENV_VARS,
   scrubHookSecrets,
@@ -7,7 +8,8 @@ import {
 } from '../lib/trusted-binary.mjs';
 import { assertPublishableFinding } from '../lib/ledger.mjs';
 import { redactSecrets } from '../lib/primitives.mjs';
-import { maskSecretText } from '../lib/diff-mask.mjs';
+import { maskRemovedSecrets, maskSecretText } from '../lib/diff-mask.mjs';
+import { looksLikeRandomSecret } from '../lib/secret-shapes.mjs';
 
 test('HOOK_SECRET_ENV_VARS is frozen and lists all four ADLC signing/admin secret env vars', () => {
   assert.equal(Object.isFrozen(HOOK_SECRET_ENV_VARS), true);
@@ -156,4 +158,56 @@ test('JWT secret pattern detects hyphen-prefixed and short JWTs, ignores mid-ide
     const msAssert = performance.now() - t1;
     assert.ok(msAssert < 500, `${label} assertPublishableFinding took ${msAssert.toFixed(1)}ms (expected <500ms)`);
   }
+});
+
+test('TOKEN_SEPARATORS splits on = and ; so unquoted 64-hex assignments and random keys are rejected and masked while 40-char SHAs stay exempt', () => {
+  const detHex = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08';
+  const sha40 = '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b';
+
+  for (const [sample, expectedMasked] of [
+    [`key=${detHex}`, 'key=[redacted]'],
+    [`k=${detHex};`, 'k=[redacted];'],
+    [`foo=${detHex}`, 'foo=[redacted]'],
+  ]) {
+    assert.equal(looksLikeRandomSecret(sample), true, `looksLikeRandomSecret missed: ${sample}`);
+    assert.throws(
+      () => assertPublishableFinding({ file: 'a.mjs', desc: `saw ${sample}` }),
+      /high-entropy|secret/i,
+      `assertPublishableFinding allowed: ${sample}`,
+    );
+    assert.equal(maskSecretText(sample), expectedMasked, `maskSecretText failed for: ${sample}`);
+    const diff = ['diff --git a/a.env b/a.env', '@@ -1,1 +1,0 @@', `-${sample}`].join('\n');
+    assert.equal(maskRemovedSecrets(diff).split('\n')[2], `-${expectedMasked}`, `maskRemovedSecrets failed for: ${sample}`);
+  }
+
+  for (let i = 0; i < 100; i += 1) {
+    const hex = randomBytes(32).toString('hex');
+    const line = `hmac_key=${hex}`;
+    assert.equal(looksLikeRandomSecret(line), true, `trial ${i}: looksLikeRandomSecret missed hmac_key`);
+    assert.throws(
+      () => assertPublishableFinding({ file: 'a.mjs', desc: `leaked ${line}` }),
+      /high-entropy|secret/i,
+      `trial ${i}: assertPublishableFinding allowed hmac_key`,
+    );
+    const diff = ['diff --git a/a.env b/a.env', '@@ -1,1 +1,0 @@', `-${line}`].join('\n');
+    assert.equal(maskRemovedSecrets(diff).split('\n')[2], '-hmac_key=[redacted]', `trial ${i}: maskRemovedSecrets leaked hmac_key`);
+  }
+
+  // 40-char git SHAs remain exempt even after = or before ;
+  assert.equal(looksLikeRandomSecret(`commit=${sha40};`), false);
+  assert.doesNotThrow(() => assertPublishableFinding({ file: 'a.mjs', desc: `commit=${sha40};` }));
+  assert.equal(maskSecretText(`commit=${sha40};`), `commit=${sha40};`);
+
+  // Base64 tokens ending in = / == remain detected and masked
+  const b64One = 'Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7A1b3=';
+  const b64Two = 'Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7A1b==';
+  assert.equal(looksLikeRandomSecret(`val=${b64One}`), true);
+  assert.equal(looksLikeRandomSecret(`val=${b64Two}`), true);
+  assert.throws(() => assertPublishableFinding({ file: 'a.mjs', desc: `val=${b64One}` }), /high-entropy|secret/i);
+  assert.throws(() => assertPublishableFinding({ file: 'a.mjs', desc: `val=${b64Two}` }), /high-entropy|secret/i);
+  assert.equal(maskSecretText(`val=${b64One}`), 'val=[redacted]=');
+  assert.equal(maskSecretText(`val=${b64Two}`), 'val=[redacted]==');
+  assert.equal(maskSecretText('Authorization: Basic dXNlcjpwYXNzd29yZDEyMw=='), 'Authorization: Basic [redacted]');
+  assert.equal(maskSecretText('Authorization: Bearer Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr=='), 'Authorization: [redacted]');
+  assert.equal(maskSecretText('password=dGVzdA=='), 'password=[redacted]');
 });

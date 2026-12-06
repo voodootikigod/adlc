@@ -240,3 +240,26 @@ test('URL userinfo masking handles compound and punctuated prefixes, removed dif
   assert.equal(masked, diff);
   assert.ok(ms < 500, `50x1998B hyphenated removed lines took ${ms.toFixed(1)}ms (expected <500ms)`);
 });
+
+test('unquoted 64-char hex assignments and semicolon-terminated secrets are masked while preserving prefixes and base64 rules', () => {
+  const hex64 = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08';
+  const diff = fileDiff('cfg.env', [
+    `-key=${hex64}`,
+    `-k=${hex64};`,
+    `-foo=${hex64}`,
+    `-commit=${SHA};`,
+    '-Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==',
+    '-password=dGVzdA==',
+    '-val=Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7A1b==',
+  ]);
+  const lines = maskRemovedSecrets(diff).split('\n').slice(5);
+  assert.deepEqual(lines, [
+    `-key=${MASKED_SECRET}`,
+    `-k=${MASKED_SECRET};`,
+    `-foo=${MASKED_SECRET}`,
+    `-commit=${SHA};`,
+    `-Authorization: Basic ${MASKED_SECRET}`,
+    `-password=${MASKED_SECRET}`,
+    `-val=${MASKED_SECRET}==`,
+  ]);
+});
