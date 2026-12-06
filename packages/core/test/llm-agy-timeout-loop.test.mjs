@@ -235,3 +235,35 @@ test('extractJson handles nested/prose/unclosed-quote edge cases and stays linea
   }
 });
 
+test('extractJson recovers unclosed/even-parity quote and first-in-order nested JSON cases in linear time', () => {
+  assert.deepEqual(extractJson('{ "x" { "unclosed {"ok": 1}'), { ok: 1 });
+  assert.deepEqual(extractJson('Step 1: {"bad": x} Step 2: { "unclosed {"ok": 1}'), { ok: 1 });
+  assert.deepEqual(extractJson('[ "a" [ "unclosed {"ok": 1}'), { ok: 1 });
+  assert.deepEqual(extractJson('{ "unclosed {"ok": 1} "tail'), { ok: 1 });
+  assert.deepEqual(extractJson('{ note "quoted: {"ok": 1} and "more'), { ok: 1 });
+  assert.deepEqual(extractJson('{ bad {"inner": 1} } {"second": 2}'), { inner: 1 });
+  assert.deepEqual(extractJson('{ "not" json } { "unclosed {"ok": true}'), { ok: true });
+  assert.deepEqual(extractJson('{ "unclosed {"ok": 1} "tail }'), { ok: 1 });
+  assert.deepEqual(extractJson('Step 1: {"bad": x} Step 2: { "unclosed {"msg": "a } b", "ok": 1}'), { msg: 'a } b', ok: 1 });
+  assert.deepEqual(extractJson('{ "x" { "unclosed {"msg": "a { b } c", "ok": 1}'), { msg: 'a { b } c', ok: 1 });
+  assert.deepEqual(extractJson('Here\'s "quoted: {"msg": "a } b", "ok": 1}'), { msg: 'a } b', ok: 1 });
+  assert.throws(() => extractJson('{"bad": 1, }'), SyntaxError);
+  assert.throws(() => extractJson('{ "bad": "unclosed }'), /unbalanced/);
+
+  for (const [label, input] of [
+    ['50KB unclosed quote + opener', '{ "'.repeat(16_500)],
+    ['50KB nested unclosed + quote', '{"a": "'.repeat(7_000)],
+    ['50KB deep invalid + trailing valid', `${'{ bad '.repeat(5_000)}${'}'.repeat(5_000)} {"tail": true}`],
+  ]) {
+    const t0 = performance.now();
+    if (label.includes('trailing valid')) {
+      assert.deepEqual(extractJson(input), { tail: true }, label);
+    } else {
+      assert.throws(() => extractJson(input), /unbalanced/, label);
+    }
+    const ms = performance.now() - t0;
+    assert.ok(ms < 100, `${label} took ${ms.toFixed(1)}ms (expected <100ms)`);
+  }
+});
+
+

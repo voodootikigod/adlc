@@ -393,3 +393,41 @@ test('mutate-tuning and dropObjectArgKey complete in linear time (<500ms) on 50K
   }
 });
 
+test('parseTernary runs in linear time (<100ms) on 50KB block-comment, object-literal, and string ternaries while preserving valid swaps', () => {
+  const ternOp = OPERATORS.find((o) => o.name === 'ternary-swap');
+  assert.equal(ternOp.apply('const x = cond ? /* c */ a : b;'), 'const x = cond ? b : a;');
+  assert.equal(ternOp.apply('const x = cond ? a /* c */ : b;'), 'const x = cond ? b : a;');
+  assert.equal(ternOp.apply('const x = a?.b ? c : d;'), 'const x = a?.b ? d : c;');
+  assert.equal(ternOp.apply('const x = a ? { b: 1 } : c ? d : e;'), 'const x = a ? { b: 1 } : c ? e : d;');
+  assert.equal(ternOp.apply('const x = a ? b?.c : d;'), null);
+  assert.equal(ternOp.apply('const x = a ? b : c ? d : e;'), null);
+
+  for (const [label, code] of [
+    ['50KB multiline block-comment ternary', `const x = cond\n  ? /*${'a'.repeat(50_000)}*/ y\n  : z;\n`],
+    ['50KB same-line block-comment before obj ternary', `const x = cond ? /*${'a'.repeat(50_000)}*/ { a: 1 } : null;\n`],
+    ['50KB multiline string ternary', `const x = cond\n  ? "${'a'.repeat(50_000)}" + y\n  : z;\n`],
+  ]) {
+    const t0 = performance.now();
+    generateMutants(code);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 100, `${label} took ${ms.toFixed(1)}ms (expected <100ms)`);
+  }
+});
+
+test('dropObjectArgKey does not falsely exempt computed keys and runs in linear time (<100ms) on 50KB nested computed-key calls', () => {
+  assert.equal(dropObjectArgKey('fn({ [key + timeout_]: y, force: z })'), 'fn({ force: z })');
+  assert.equal(dropObjectArgKey("fn({ [key + delay]: y, encoding: 'utf8' })"), "fn({ encoding: 'utf8' })");
+  assert.equal(dropObjectArgKey('fn({ timeoutMs: 100, force: true })'), null);
+  assert.equal(dropObjectArgKey("fn({ 'timeoutMs': 100, 'force': true })"), null);
+  assert.equal(dropObjectArgKey('fn({ " delay ": 100, "recursive": true })'), null);
+  assert.equal(dropObjectArgKey("fn({ ['timeoutMs']: 100, force: true })"), 'fn({ force: true })');
+
+  const nestedComputed = `${'fn({ ['.repeat(1500)}x${' + timeout_]: y, force: z })'.repeat(1500)}`;
+  const t0 = performance.now();
+  const mutants = generateMutants(nestedComputed, { includeStructural: true });
+  const ms = performance.now() - t0;
+  assert.ok(ms < 100, `50KB nested computed-key generateMutants took ${ms.toFixed(1)}ms (expected <100ms)`);
+  assert.ok(mutants.some((m) => m.operator === 'object-arg-key-drop'), 'expected structural mutant on nested computed key');
+});
+
+

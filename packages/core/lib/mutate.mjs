@@ -56,7 +56,40 @@ function splitMaskedArrayItems(line, codeMask, innerStart, innerEnd) {
   return items;
 }
 
-const TERNARY_HEAD_RE = /^(.*?)((?<!\?)\?(?![.?])\s*)([^?:{}]+?)(\s*:\s*)/;
+function isWsChar(ch) {
+  return ch === ' ' || ch === '\t' || /\s/.test(ch);
+}
+
+function findTernaryHead(codeMask) {
+  const len = codeMask.length;
+  for (let q = 0; q < len; q += 1) {
+    if (codeMask[q] !== '?') continue;
+    if ((q > 0 && codeMask[q - 1] === '?') || codeMask[q + 1] === '?' || codeMask[q + 1] === '.') continue;
+    let trueStart = q + 1;
+    while (trueStart < len && isWsChar(codeMask[trueStart])) trueStart += 1;
+    let colon = -1;
+    let k = trueStart;
+    for (; k < len; k += 1) {
+      const ch = codeMask[k];
+      if (ch === ':') { colon = k; break; }
+      if (ch === '?' || ch === '{' || ch === '}') break;
+    }
+    if (colon === -1) {
+      q = k < len && codeMask[k] === '?' ? k - 1 : k;
+      continue;
+    }
+    let trueEnd = colon;
+    while (trueEnd > trueStart && isWsChar(codeMask[trueEnd - 1])) trueEnd -= 1;
+    if (trueEnd <= trueStart) {
+      q = colon;
+      continue;
+    }
+    let falseStart = colon + 1;
+    while (falseStart < len && isWsChar(codeMask[falseStart])) falseStart += 1;
+    return { prefixEnd: q, trueStart, trueEnd, falseStart };
+  }
+  return null;
+}
 
 function findTernaryEnd(rest) {
   let depth = 0;
@@ -78,12 +111,9 @@ function findTernaryEnd(rest) {
 
 function parseTernary(line, ctx) {
   const codeMask = getCodeMask(line, ctx);
-  const head = codeMask.match(TERNARY_HEAD_RE);
+  const head = findTernaryHead(codeMask);
   if (!head) return null;
-  const prefixEnd = head[1].length;
-  const trueStart = prefixEnd + head[2].length;
-  const trueEnd = trueStart + head[3].length;
-  const falseStart = head[0].length;
+  const { prefixEnd, trueStart, trueEnd, falseStart } = head;
   const restMasked = codeMask.slice(falseStart);
   const end = findTernaryEnd(restMasked);
   const whenFalseMasked = restMasked.slice(0, end);

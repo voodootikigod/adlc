@@ -51,8 +51,11 @@ const CHMOD_CHOWN_SAFE_SHORT = 'fvc';
 const COPY_MOVE_MAX_DIR_LEN = 4096;
 const COPY_MOVE_MAX_SYNTH_BYTES = 262_144;
 
+const IS_WIN32 = process.platform === 'win32';
+
 function normalizePosixPath(p) {
-  const s = String(p ?? '').replace(/\\/g, '/');
+  const raw = String(p ?? '');
+  const s = IS_WIN32 ? raw.replace(/\\/g, '/') : raw;
   let end = s.length;
   while (end > 0 && s.charCodeAt(end - 1) === 47) end -= 1;
   return end === s.length ? s : s.slice(0, end);

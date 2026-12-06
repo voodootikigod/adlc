@@ -104,41 +104,47 @@ export function agySend({ apiKey, model, system, prompt, timeoutMs }, env = proc
   });
 }
 
-function collectBalancedJsonSpans(cleaned, startAt = 0) {
+function collectBalancedJsonSpans(cleaned, startAt = 0, { respectStrings = true } = {}) {
   const spans = [];
   const stack = [];
   let braceCount = 0;
   let bracketCount = 0;
   let sawOpener = false;
   let sawUnbalanced = false;
+  let sawQuoteInStack = false;
   let inString = false;
   let escaped = false;
-  let firstQuotePos = -1;
   let openStringPos = -1;
+  let lastSwallowedQuotePos = -1;
 
   for (let i = startAt; i < cleaned.length; i += 1) {
     const ch = cleaned[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"' && stack.length > 0) {
-      if (firstQuotePos === -1) firstQuotePos = i;
-      inString = true;
-      openStringPos = i;
-      continue;
+    if (respectStrings) {
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        else if (ch === '{' || ch === '[') lastSwallowedQuotePos = openStringPos;
+        continue;
+      }
+      if (ch === '"' && stack.length > 0) {
+        sawQuoteInStack = true;
+        const top = stack[stack.length - 1];
+        if (top.firstQuote === -1) top.firstQuote = i;
+        inString = true;
+        openStringPos = i;
+        continue;
+      }
     }
     if (ch === '{') {
       sawOpener = true;
-      stack.push({ open: '{', idx: i });
+      stack.push({ open: '{', idx: i, firstQuote: -1 });
       braceCount += 1;
       continue;
     }
     if (ch === '[') {
       sawOpener = true;
-      stack.push({ open: '[', idx: i });
+      stack.push({ open: '[', idx: i, firstQuote: -1 });
       bracketCount += 1;
       continue;
     }
@@ -159,54 +165,79 @@ function collectBalancedJsonSpans(cleaned, startAt = 0) {
     }
   }
 
-  if (stack.length > 0) sawUnbalanced = true;
-  return { spans, sawOpener, sawUnbalanced, firstQuotePos, unclosedStringPos: inString ? openStringPos : -1 };
+  let unclosedFrameQuote = -1;
+  if (stack.length > 0) {
+    sawUnbalanced = true;
+    for (let s = stack.length - 1; s >= 0; s -= 1) {
+      if (stack[s].firstQuote !== -1) {
+        unclosedFrameQuote = stack[s].firstQuote;
+        break;
+      }
+    }
+  }
+  return {
+    spans,
+    sawOpener,
+    sawUnbalanced,
+    sawQuoteInStack,
+    unclosedFrameQuote,
+    lastSwallowedQuotePos,
+    unclosedStringPos: inString ? openStringPos : -1,
+  };
 }
 
-function scanBalancedJson(cleaned) {
-  const pass1 = collectBalancedJsonSpans(cleaned, 0);
-  const spans = pass1.spans;
-  let sawOpener = pass1.sawOpener;
-  let sawUnbalanced = pass1.sawUnbalanced;
-
-  // An unclosed quote inside an early unmatched opener flips string parity to EOF;
-  // one trailing O(N) pass starting past the first quote recovers later valid JSON.
-  if (pass1.unclosedStringPos !== -1) {
-    const retryStart = pass1.firstQuotePos !== -1 ? pass1.firstQuotePos + 1 : pass1.unclosedStringPos + 1;
-    const pass2 = collectBalancedJsonSpans(cleaned, retryStart);
-    if (pass2.sawOpener) sawOpener = true;
-    if (pass2.sawUnbalanced) sawUnbalanced = true;
-    for (let i = 0; i < pass2.spans.length; i += 1) spans.push(pass2.spans[i]);
-  }
-
-  if (spans.length === 0) {
-    return { ok: false, sawOpener, sawUnbalanced, lastParseError: null };
-  }
-
+function tryParseSpans(cleaned, spans) {
+  if (spans.length === 0) return { ok: false, lastParseError: null };
   spans.sort((a, b) => a.start - b.start);
+  let nestedBudget = cleaned.length * 2 + 65_536;
   let lastParseError = null;
   for (let i = 0; i < spans.length; i += 1) {
     const sp = spans[i];
-    if (!sp.topLevel) continue;
+    if (!sp.topLevel) {
+      const spanLen = sp.end - sp.start + 1;
+      if (spanLen > nestedBudget) continue;
+      nestedBudget -= spanLen;
+    }
     try {
       return { ok: true, value: JSON.parse(cleaned.slice(sp.start, sp.end + 1)) };
     } catch (err) {
       lastParseError = err;
     }
   }
+  return { ok: false, lastParseError };
+}
 
-  let nestedBudget = cleaned.length * 2 + 65_536;
-  for (let i = 0; i < spans.length; i += 1) {
-    const sp = spans[i];
-    if (sp.topLevel) continue;
-    const spanLen = sp.end - sp.start + 1;
-    if (spanLen > nestedBudget) continue;
-    nestedBudget -= spanLen;
-    try {
-      return { ok: true, value: JSON.parse(cleaned.slice(sp.start, sp.end + 1)) };
-    } catch (err) {
-      lastParseError = err;
-    }
+function scanBalancedJson(cleaned) {
+  const pass1 = collectBalancedJsonSpans(cleaned, 0, { respectStrings: true });
+  const res1 = tryParseSpans(cleaned, pass1.spans);
+  if (res1.ok) return res1;
+
+  let sawOpener = pass1.sawOpener;
+  let sawUnbalanced = pass1.sawUnbalanced;
+  let lastParseError = res1.lastParseError;
+
+  // An unclosed or parity-flipping quote inside an opener can swallow later valid
+  // JSON; retry once past the unclosed frame's or swallowed opener's quote.
+  const retryQuote = pass1.unclosedFrameQuote !== -1
+    ? pass1.unclosedFrameQuote
+    : (pass1.lastSwallowedQuotePos !== -1 ? pass1.lastSwallowedQuotePos : pass1.unclosedStringPos);
+  const retryStart = retryQuote !== -1 ? retryQuote + 1 : -1;
+  if (retryStart > 0 && retryStart < cleaned.length) {
+    const pass2 = collectBalancedJsonSpans(cleaned, retryStart, { respectStrings: true });
+    if (pass2.sawOpener) sawOpener = true;
+    if (pass2.sawUnbalanced) sawUnbalanced = true;
+    const res2 = tryParseSpans(cleaned, pass2.spans);
+    if (res2.ok) return res2;
+    if (res2.lastParseError) lastParseError = res2.lastParseError;
+  }
+
+  // Single O(N) quote-agnostic fallback recovers valid JSON wrapped in even-parity
+  // unclosed prose quotes (e.g. `{ note "quoted: {"ok": 1} and "more`).
+  if (pass1.sawQuoteInStack) {
+    const pass3 = collectBalancedJsonSpans(cleaned, 0, { respectStrings: false });
+    const res3 = tryParseSpans(cleaned, pass3.spans);
+    if (res3.ok) return res3;
+    if (res3.lastParseError && !lastParseError) lastParseError = res3.lastParseError;
   }
 
   return { ok: false, sawOpener, sawUnbalanced, lastParseError };

@@ -1383,10 +1383,12 @@ test('interpreter mutation detection is scoped to interpreter verbs and strict S
 
 test('analyzeCopyMoveArgs enforces O(N) time and memory on single long destinations, duplicate sources, and long slash prefixes', () => {
   const srcs = Array.from({ length: 4500 }, (_, i) => `f${i}`).join(' ');
+  const isWin32 = process.platform === 'win32';
   for (const [label, cmd, expectOpaque] of [
     ['cp long positional dest', `cp ${srcs} ${'d'.repeat(25_000)}`, true],
     ['cp long -t dest', `cp -t ${'d'.repeat(25_000)} ${srcs}`, true],
-    ['cp dup sources + backslash dest', `cp ${'a '.repeat(12_500)}${'\\\\'.repeat(12_500)}`, false],
+    ['cp dup sources + trailing slash dest', `cp ${'a '.repeat(12_500)}${'/'.repeat(12_500)}`, false],
+    ['cp dup sources + backslash dest', `cp ${'a '.repeat(12_500)}${'\\\\'.repeat(12_500)}`, !isWin32],
     ['cp long leading-slash source', `cp ${'/'.repeat(25_000)}a b`, false],
   ]) {
     const t0 = performance.now();
@@ -1398,4 +1400,60 @@ test('analyzeCopyMoveArgs enforces O(N) time and memory on single long destinati
     assert.ok(totalPathBytes < 1_000_000, `${label} path bytes=${totalPathBytes} exceeded O(N) bound`);
   }
 });
+
+test('isReadOnlyNodeCheck and isReadOnlyNodeTest reject positional-before-flag and flag-after-positional invocations', () => {
+  for (const cmd of [
+    'node safe.mjs --check',
+    'node safe.mjs -c',
+    'node safe.mjs --no-warnings --check',
+    'node safe.mjs --input-type=module -c',
+    'node --experimental-strip-types safe.mjs --check',
+    'node -- safe.mjs --check',
+    'node --check safe.mjs --no-warnings',
+    'node safe.mjs --check > safe2.txt',
+    'node safe.mjs -c && touch safe2.txt',
+    'node --che""ck safe.mjs',
+    'node safe.mjs --test',
+    'node --no-warnings safe.mjs --test',
+    'node --test test/a.test.mjs --test-only',
+    'node --test test/a.test.mjs --test-name-pattern foo',
+    'node --te""st test/a.test.mjs',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+  }
+
+  for (const cmd of [
+    'node --check safe.mjs',
+    'node -c safe.mjs',
+    'node --no-warnings --check safe.mjs',
+    'node --check -- safe.mjs',
+    'node --check --input-type=module safe.mjs',
+    'node --test foo.test.mjs',
+    'node --test --test-name-pattern foo bar.test.mjs',
+    'node --test -- foo.test.mjs',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, true, `expected readOnly=true for: ${cmd}`);
+    assert.equal(c.opaque, false, `expected opaque=false for: ${cmd}`);
+  }
+});
+
+test('cp/mv target synthesis preserves POSIX literal backslashes and drive-shaped directory names', () => {
+  if (process.platform === 'win32') return;
+  const cpBs = classifyShellCommand("cp frozen.mjs 'a\\b'");
+  assert.equal(cpBs.mutating, true);
+  assert.ok(cpBs.paths.includes('a\\b/frozen.mjs'), `expected literal a\\b/frozen.mjs in ${JSON.stringify(cpBs.paths)}`);
+
+  const cpBsSlash = classifyShellCommand("cp frozen.mjs 'a\\b/'");
+  assert.ok(cpBsSlash.paths.includes('a\\b/frozen.mjs'), `expected a\\b/frozen.mjs in ${JSON.stringify(cpBsSlash.paths)}`);
+
+  const cpSrcBs = classifyShellCommand("cp 'foo\\bar.mjs' src");
+  assert.ok(cpSrcBs.paths.includes('src/foo\\bar.mjs'), `expected src/foo\\bar.mjs in ${JSON.stringify(cpSrcBs.paths)}`);
+
+  const cpDrive = classifyShellCommand("cp frozen.mjs 'C:'");
+  assert.ok(cpDrive.paths.includes('C:/frozen.mjs'), `expected C:/frozen.mjs in ${JSON.stringify(cpDrive.paths)}`);
+});
+
 

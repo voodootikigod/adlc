@@ -616,6 +616,9 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
   return options.preserveSpelling ? trimmedOuter : canonicalizePath(trimmedOuter);
 }
 
+// packages/core/lib/shell-targets.mjs
+var IS_WIN32 = process.platform === "win32";
+
 // packages/core/lib/shell.mjs
 function collectPatchPaths(text, out) {
   for (const line of String(text ?? "").split(/\r?\n/)) {

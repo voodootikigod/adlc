@@ -2436,61 +2436,74 @@ function isReadOnlyGitSegment(segment, unwrap) {
 }
 function isReadOnlyNodeTest(segment) {
   if (!/^node[ \t]+--test(?=$|[ \t])/.test(segment)) return false;
-  const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
-  if (tokens[0] !== "node" || tokens[1] !== "--test") return false;
-  const rest = tokens.slice(2);
-  for (let i = 0; i < rest.length; i += 1) {
-    const tok = rest[i];
-    if (tok.startsWith("-")) {
+  const detailed = tokenizeCommandWordsDetailed(segment, { keepEmpty: true });
+  const tokens = detailed.map((d) => d.word);
+  if (tokens[0] !== "node" || tokens[1] !== "--test" || detailed[0]?.obfuscated || detailed[1]?.obfuscated) return false;
+  let sawPositional = false;
+  let afterDoubleDash = false;
+  for (let i = 2; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!sawPositional && !afterDoubleDash && tok === "--") {
+      if (detailed[i]?.obfuscated) return false;
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!sawPositional && !afterDoubleDash && tok.startsWith("-")) {
       const eqIdx = tok.indexOf("=");
       const flag = eqIdx === -1 ? tok : tok.slice(0, eqIdx);
       const inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
+      if (inlineVal === null && detailed[i]?.obfuscated) return false;
       if (NODE_TEST_SAFE_BOOL_FLAGS.has(flag)) {
         if (inlineVal !== null) return false;
         continue;
       }
       if (flag === "--test-reporter") {
-        const val = inlineVal !== null ? inlineVal : rest[++i];
+        const val = inlineVal !== null ? inlineVal : tokens[++i];
         if (!val || !SAFE_TEST_REPORTERS.has(val)) return false;
         continue;
       }
       if (flag === "--test-reporter-destination") {
-        const val = inlineVal !== null ? inlineVal : rest[++i];
+        const val = inlineVal !== null ? inlineVal : tokens[++i];
         if (!val) return false;
         continue;
       }
       if (NODE_TEST_SAFE_VALUE_FLAGS.has(flag)) {
-        const val = inlineVal !== null ? inlineVal : rest[++i];
+        const val = inlineVal !== null ? inlineVal : tokens[++i];
         if (val === void 0 || val === "") return false;
         continue;
       }
       return false;
     }
+    if (!afterDoubleDash && tok.startsWith("-")) return false;
     if (!isSafeRepoRelativePath(tok) || !SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, "/"))) return false;
+    sawPositional = true;
   }
   return true;
 }
 function isReadOnlyNodeCheck(segment) {
   if (!/^node[ \t]+/.test(segment)) return false;
-  const tokens = tokenizeCommandWords(segment, { keepEmpty: true });
-  if (tokens[0] !== "node") return false;
-  const rest = tokens.slice(1);
+  const detailed = tokenizeCommandWordsDetailed(segment, { keepEmpty: true });
+  const tokens = detailed.map((d) => d.word);
+  if (tokens[0] !== "node" || detailed[0]?.obfuscated) return false;
   let sawCheck = false;
+  let sawPositional = false;
   let afterDoubleDash = false;
-  for (let i = 0; i < rest.length; i += 1) {
-    const tok = rest[i];
-    if (!afterDoubleDash && tok === "--") {
+  for (let i = 1; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!sawPositional && !afterDoubleDash && tok === "--") {
+      if (detailed[i]?.obfuscated || !sawCheck) return false;
       afterDoubleDash = true;
       continue;
     }
-    if (!afterDoubleDash && tok.startsWith("-")) {
+    if (!sawPositional && !afterDoubleDash && tok.startsWith("-")) {
       if (NODE_CHECK_SAFE_BOOL_FLAGS.has(tok)) {
+        if (detailed[i]?.obfuscated) return false;
         if (tok === "--check" || tok === "-c") sawCheck = true;
         continue;
       }
       if (tok === "--input-type") {
-        const val = rest[++i];
-        if (!NODE_CHECK_SAFE_INPUT_TYPES.has(val)) return false;
+        if (detailed[i]?.obfuscated) return false;
+        if (!NODE_CHECK_SAFE_INPUT_TYPES.has(tokens[++i])) return false;
         continue;
       }
       if (tok.startsWith("--input-type=")) {
@@ -2499,7 +2512,10 @@ function isReadOnlyNodeCheck(segment) {
       }
       return false;
     }
+    if (!sawCheck) return false;
+    if (!afterDoubleDash && tok.startsWith("-")) return false;
     if (!isSafeRepoRelativePath(tok)) return false;
+    sawPositional = true;
   }
   return sawCheck;
 }
@@ -3155,8 +3171,10 @@ var CHMOD_CHOWN_SAFE_LONG = /* @__PURE__ */ new Set(["--silent", "--quiet", "--v
 var CHMOD_CHOWN_SAFE_SHORT = "fvc";
 var COPY_MOVE_MAX_DIR_LEN = 4096;
 var COPY_MOVE_MAX_SYNTH_BYTES = 262144;
+var IS_WIN32 = process.platform === "win32";
 function normalizePosixPath(p) {
-  const s = String(p ?? "").replace(/\\/g, "/");
+  const raw = String(p ?? "");
+  const s = IS_WIN32 ? raw.replace(/\\/g, "/") : raw;
   let end = s.length;
   while (end > 0 && s.charCodeAt(end - 1) === 47) end -= 1;
   return end === s.length ? s : s.slice(0, end);

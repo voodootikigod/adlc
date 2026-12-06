@@ -8,11 +8,12 @@
 // cannot be resolved.
 
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, parse, relative } from 'node:path';
+import { isAbsolute, join, parse, relative, sep } from 'node:path';
 import { globMatch } from './glob.mjs';
 
 // The kernel's own bound on symlink hops per lookup (Linux MAXSYMLINKS).
 const MAX_SYMLINK_HOPS = 40;
+const IS_WIN32 = process.platform === 'win32';
 
 function realpathOr(p) {
   try { return realpathSync(p); } catch { return p; }
@@ -20,6 +21,10 @@ function realpathOr(p) {
 
 export function segmentsOf(p) {
   return p.replace(/^[A-Za-z]:[\\/]?/, '').split(/[\\/]+/).filter(Boolean);
+}
+
+function nativeSegmentsOf(p) {
+  return IS_WIN32 ? segmentsOf(p) : p.split('/').filter(Boolean);
 }
 
 function lstatOrNull(p) {
@@ -33,19 +38,21 @@ function readlinkOrNull(p) {
 /**
  * Walk `segments` from the real directory `start` in kernel order: left to right,
  * expanding each symlink (including a dangling one) before the next segment, so
- * a `..` applies to the resolved prefix it follows. Always calls `lstat` on every
- * segment so `nonexistent/../symlink` still resolves `symlink` once `..` steps
- * back into an existing directory. Returns null on a symlink loop or vanished link.
+ * a `..` applies to the resolved prefix it follows. Tracks `missingDepth` to skip
+ * redundant `lstat` calls beneath nonexistent directories while preserving exact
+ * `..` backtracking into existing directories and symlinks. Returns null on a
+ * symlink loop or vanished link.
  */
 function walk(start, segments) {
   const stack = [];
   for (let i = segments.length - 1; i >= 0; i -= 1) stack.push(segments[i]);
   let rootPrefix = parse(start).root;
-  const curParts = segmentsOf(start);
+  const curParts = nativeSegmentsOf(start);
   let missingDepth = 0;
   let hops = 0;
 
-  const curPath = () => (curParts.length === 0 ? rootPrefix : join(rootPrefix, curParts.join('/')));
+  const curPathAt = (len) => (len === 0 ? rootPrefix : join(rootPrefix, curParts.slice(0, len).join(sep)));
+  const curPath = () => (curParts.length === 0 ? rootPrefix : join(rootPrefix, curParts.join(sep)));
 
   while (stack.length > 0) {
     const seg = stack.pop();
@@ -74,11 +81,12 @@ function walk(start, segments) {
         rootPrefix = parse(target).root;
         curParts.length = 0;
       }
-      const targetSegs = segmentsOf(target);
+      const targetSegs = nativeSegmentsOf(target);
       for (let i = targetSegs.length - 1; i >= 0; i -= 1) stack.push(targetSegs[i]);
     }
   }
-  return curPath();
+  const existingPath = missingDepth === 0 ? curPath() : curPathAt(curParts.length - missingDepth);
+  return { path: curPath(), existingPath };
 }
 
 /**
@@ -91,9 +99,15 @@ function walk(start, segments) {
 export function resolveRailPath(filePath, root) {
   const realRoot = realpathOr(root);
   const start = isAbsolute(filePath) ? parse(filePath).root : realRoot;
-  const final = walk(start, segmentsOf(filePath))
-    ?? (isAbsolute(filePath) ? filePath : join(realRoot, filePath));
-  return relative(realRoot, final).split('\\').join('/');
+  const walked = walk(start, nativeSegmentsOf(filePath));
+  const final = walked?.path ?? (isAbsolute(filePath) ? filePath : join(realRoot, filePath));
+  const rel = relative(realRoot, final);
+  if (IS_WIN32) return rel.split('\\').join('/');
+  if (!rel.includes('\\')) return rel;
+  const backedByDisk = walked !== null
+    ? relative(realRoot, walked.existingPath).includes('\\')
+    : lstatOrNull(final) !== null;
+  return backedByDisk ? rel : rel.split('\\').join('/');
 }
 
 function normalizeRailInput(p) {

@@ -4923,10 +4923,14 @@ var LENSES = [
 var VERIFIER = { key: "verifier", agent: "prosecutor-verifier", focus: "reproduce/refute a finding" };
 var ALL_AGENTS = [...LENSES.map((l) => l.agent), VERIFIER.agent];
 
+// packages/core/lib/shell-targets.mjs
+var IS_WIN32 = process.platform === "win32";
+
 // packages/core/lib/railpath.mjs
 import { lstatSync as lstatSync11, readlinkSync, realpathSync } from "node:fs";
-import { isAbsolute as isAbsolute5, join as join16, parse, relative as relative3 } from "node:path";
+import { isAbsolute as isAbsolute5, join as join16, parse, relative as relative3, sep as sep2 } from "node:path";
 var MAX_SYMLINK_HOPS = 40;
+var IS_WIN322 = process.platform === "win32";
 function realpathOr(p) {
   try {
     return realpathSync(p);
@@ -4936,6 +4940,9 @@ function realpathOr(p) {
 }
 function segmentsOf(p) {
   return p.replace(/^[A-Za-z]:[\\/]?/, "").split(/[\\/]+/).filter(Boolean);
+}
+function nativeSegmentsOf(p) {
+  return IS_WIN322 ? segmentsOf(p) : p.split("/").filter(Boolean);
 }
 function lstatOrNull(p) {
   try {
@@ -4955,10 +4962,11 @@ function walk(start, segments) {
   const stack = [];
   for (let i = segments.length - 1; i >= 0; i -= 1) stack.push(segments[i]);
   let rootPrefix = parse(start).root;
-  const curParts = segmentsOf(start);
+  const curParts = nativeSegmentsOf(start);
   let missingDepth = 0;
   let hops = 0;
-  const curPath = () => curParts.length === 0 ? rootPrefix : join16(rootPrefix, curParts.join("/"));
+  const curPathAt = (len) => len === 0 ? rootPrefix : join16(rootPrefix, curParts.slice(0, len).join(sep2));
+  const curPath = () => curParts.length === 0 ? rootPrefix : join16(rootPrefix, curParts.join(sep2));
   while (stack.length > 0) {
     const seg = stack.pop();
     if (seg === ".") continue;
@@ -4986,17 +4994,23 @@ function walk(start, segments) {
         rootPrefix = parse(target).root;
         curParts.length = 0;
       }
-      const targetSegs = segmentsOf(target);
+      const targetSegs = nativeSegmentsOf(target);
       for (let i = targetSegs.length - 1; i >= 0; i -= 1) stack.push(targetSegs[i]);
     }
   }
-  return curPath();
+  const existingPath = missingDepth === 0 ? curPath() : curPathAt(curParts.length - missingDepth);
+  return { path: curPath(), existingPath };
 }
 function resolveRailPath(filePath, root) {
   const realRoot = realpathOr(root);
   const start = isAbsolute5(filePath) ? parse(filePath).root : realRoot;
-  const final = walk(start, segmentsOf(filePath)) ?? (isAbsolute5(filePath) ? filePath : join16(realRoot, filePath));
-  return relative3(realRoot, final).split("\\").join("/");
+  const walked = walk(start, nativeSegmentsOf(filePath));
+  const final = walked?.path ?? (isAbsolute5(filePath) ? filePath : join16(realRoot, filePath));
+  const rel = relative3(realRoot, final);
+  if (IS_WIN322) return rel.split("\\").join("/");
+  if (!rel.includes("\\")) return rel;
+  const backedByDisk = walked !== null ? relative3(realRoot, walked.existingPath).includes("\\") : lstatOrNull(final) !== null;
+  return backedByDisk ? rel : rel.split("\\").join("/");
 }
 
 // packages/core/lib/mutate-tuning.mjs
@@ -5157,6 +5171,27 @@ function trailingWordBefore(str, endExclusive) {
   if (!isIdentStartCode(str.charCodeAt(start))) return { endIdx: end, endChar, word: "" };
   return { endIdx: end, endChar, word: str.slice(start, end + 1) };
 }
+function extractSimplePropKey(commentFree, pStart, keyEnd) {
+  let ks = pStart;
+  while (ks < keyEnd && isWs(commentFree[ks])) ks += 1;
+  let ke = keyEnd;
+  while (ke > ks && isWs(commentFree[ke - 1])) ke -= 1;
+  if (ks >= ke) return "";
+  const first = commentFree[ks];
+  if (first === "'" || first === '"' || first === "`") {
+    if (ke - ks < 3 || commentFree[ke - 1] !== first) return "";
+    ks += 1;
+    ke -= 1;
+    while (ks < ke && isWs(commentFree[ks])) ks += 1;
+    while (ke > ks && isWs(commentFree[ke - 1])) ke -= 1;
+    if (ks >= ke) return "";
+  }
+  if (!isIdentStartCode(commentFree.charCodeAt(ks))) return "";
+  for (let i = ks + 1; i < ke; i += 1) {
+    if (!isIdentCharCode(commentFree.charCodeAt(i))) return "";
+  }
+  return commentFree.slice(ks, ke);
+}
 function dropObjectArgKey(line, ctx) {
   if (typeof line !== "string") return null;
   if (line.includes("\n") || line.includes("\r")) return null;
@@ -5247,8 +5282,7 @@ function dropObjectArgKey(line, ctx) {
           }
         }
         const keyEnd = colonIdx !== -1 ? colonIdx : pEnd;
-        const rawKey = commentFree.slice(pStart, keyEnd).trim();
-        const key = rawKey.replace(/^['"`](.*)['"`]$/, "$1").trim();
+        const key = extractSimplePropKey(commentFree, pStart, keyEnd);
         props.push({ start: pStart, end: pEnd, key });
       }
       segStart = segEnd + 1;
@@ -5257,7 +5291,7 @@ function dropObjectArgKey(line, ctx) {
     const nonExemptIndices = [];
     for (let pIdx = 0; pIdx < props.length; pIdx += 1) {
       const k = props[pIdx].key;
-      if (!EXEMPT_KEYS.has(k) && !isTuningIdentifier(k)) nonExemptIndices.push(pIdx);
+      if (!k || !EXEMPT_KEYS.has(k) && !isTuningIdentifier(k)) nonExemptIndices.push(pIdx);
     }
     if (nonExemptIndices.length < 1) continue;
     const dropIdx = nonExemptIndices[nonExemptIndices.length - 1];

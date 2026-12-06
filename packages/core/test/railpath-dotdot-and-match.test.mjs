@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { tmp } from '@adlc/core/test-kit';
 import { isAncestorDirOfRail, isRailMatch, resolveRailPath } from '../lib/railpath.mjs';
 
@@ -82,4 +82,44 @@ test('resolveRailPath stays linear (<500ms) on 25,000 nonexistent segments while
   assert.equal(resolved, deep);
   assert.ok(ms < 500, `resolveRailPath 25K segments took ${ms.toFixed(1)}ms (expected <500ms)`);
 });
+
+test('resolveRailPath resolves POSIX backslash and drive-letter-shaped symlinks without splitting literal filenames', (t) => {
+  if (process.platform === 'win32') return;
+  const root = realpathSync(tmp(t, 'railpath-posix-special-'));
+  const repoName = basename(root);
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(join(root, 'src/frozen.mjs'), 'export const frozen = true;\n');
+
+  // Backslash symlink `a\b -> src` and chained `plain_link -> a\b/frozen.mjs`
+  symlinkSync('src', join(root, 'a\\b'));
+  symlinkSync('a\\b/frozen.mjs', join(root, 'plain_link'));
+  assert.equal(resolveRailPath('a\\b/frozen.mjs', root), 'src/frozen.mjs');
+  assert.equal(resolveRailPath(join(root, 'a\\b/frozen.mjs'), root), 'src/frozen.mjs');
+  assert.equal(resolveRailPath('plain_link', root), 'src/frozen.mjs');
+  assert.equal(resolveRailPath(join(root, 'plain_link'), root), 'src/frozen.mjs');
+
+  // Backslash parent-escape symlink `esc\dir -> ..`
+  symlinkSync('..', join(root, 'esc\\dir'));
+  assert.equal(resolveRailPath(`esc\\dir/${repoName}/src/frozen.mjs`, root), 'src/frozen.mjs');
+
+  // Drive-letter-shaped symlinks `C: -> src`, `link_drive -> C:/frozen.mjs`, and `D: -> ..` + `plain_d -> D:/<repo>/src/frozen.mjs`
+  symlinkSync('src', join(root, 'C:'));
+  symlinkSync('C:/frozen.mjs', join(root, 'link_drive'));
+  assert.equal(resolveRailPath('C:/frozen.mjs', root), 'src/frozen.mjs');
+  assert.equal(resolveRailPath('link_drive', root), 'src/frozen.mjs');
+  assert.equal(resolveRailPath(join(root, 'link_drive'), root), 'src/frozen.mjs');
+
+  symlinkSync('..', join(root, 'D:'));
+  symlinkSync(`D:/${repoName}/src/frozen.mjs`, join(root, 'plain_d'));
+  assert.equal(resolveRailPath('plain_d', root), 'src/frozen.mjs');
+  assert.equal(resolveRailPath(join(root, 'plain_d'), root), 'src/frozen.mjs');
+
+  // Real literal-backslash directory preserves literal `\` on POSIX while nonexistent Windows-style lexical input stays forward-slash
+  mkdirSync(join(root, 'lit\\dir'), { recursive: true });
+  writeFileSync(join(root, 'lit\\dir/file.mjs'), 'export {};\n');
+  assert.equal(resolveRailPath('lit\\dir/file.mjs', root), 'lit\\dir/file.mjs');
+  assert.equal(resolveRailPath('lit\\dir/new.mjs', root), 'lit\\dir/new.mjs');
+  assert.equal(resolveRailPath('src\\frozen.mjs', root), 'src/frozen.mjs');
+});
+
 
