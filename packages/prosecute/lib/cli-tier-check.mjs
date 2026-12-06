@@ -51,7 +51,7 @@ export function runMirrorAttestationsCli(values) {
   } else {
     console.log(`mirror-attestations: appended ${appended} new cross-model attestation(s) to ${values['attestation-store']}`);
   }
-  process.exit(0);
+  return 0;
 }
 
 export function runTierCheckCli(values) {
@@ -93,7 +93,7 @@ export function runTierCheckCli(values) {
     } else {
       console.log('tier-check: NOT trust-root tier — no cross-model review required.');
     }
-    process.exit(0);
+    return 0;
   }
 
   console.error('tier-check: TRUST-ROOT tier — a distinct-provider cross-model approve is REQUIRED. Reasons:');
@@ -142,7 +142,7 @@ export function runTierCheckCli(values) {
     } else {
       console.error(`tier-check: ADLC_MANIFEST_KEY is not available (and no trusted admin.pub was found), so cross-model attestations cannot be signature-verified — an unverifiable attestation is forgeable, so NONE is trusted. This required trust-root gate FAILS CLOSED for revision ${revision}. Provide a trusted admin.pub or ADLC_MANIFEST_KEY and re-record the attestation with it.`);
     }
-    process.exit(2);
+    return 2;
   }
 
   const attestationStorePath = values['attestation-store'];
@@ -191,11 +191,11 @@ export function runTierCheckCli(values) {
       truncationDetected,
       skippedOwnRails,
     });
-    process.exit(satisfied ? 0 : 2);
+    return satisfied ? 0 : 2;
   }
   if (satisfied) {
     console.log(`tier-check: cross-model approve found for revision ${revision} (reviewer distinct from author ${authorProvider}). PASS.`);
-    process.exit(0);
+    return 0;
   }
   if (!chainTrustworthy) {
     const reason = manifestChainBreakReason(values.dir, key, { publicKey });
@@ -210,19 +210,19 @@ export function runTierCheckCli(values) {
       causeLine +
       `Diagnose with: adlc gate-manifest verify --allow-legacy-unsigned`
     );
-    process.exit(2);
+    return 2;
   }
   if (truncationDetected) {
     console.error(
       `tier-check: ROLLBACK/TRUNCATION DETECTED for revision ${revision} — the attestation store at ${attestationStorePath} holds a signed cross-model entry for this revision that is MISSING from this tree's manifest. This required check FAILS CLOSED.\n` +
       `This is NOT a missing attestation and recording a new one will not clear it: a signed entry (commonly a needs-attention revocation) was dropped from .adlc/manifest.jsonl after a trusted run observed it. Restore the dropped entry rather than overwriting it.`
     );
-    process.exit(2);
+    return 2;
   }
   console.error(
     `tier-check: NO SIGNATURE-VERIFIED cross-model attestation for revision ${revision} (author ${authorProvider}). This required check FAILS.\n` +
     `Record one AFTER a distinct-provider adversarial review, with ADLC_MANIFEST_KEY set so the entry is signed (an unsigned/forged entry is rejected):\n` +
     `  ADLC_MANIFEST_KEY=<key> adlc-prosecute record-cross-model --ticket <id> --provider <distinct-provider> --author-provider ${authorProvider} --verdict approve --revision ${revision}`
   );
-  process.exit(2);
+  return 2;
 }

@@ -1,7 +1,7 @@
 // maintenance-cli.mjs — CLI verb handlers for forest lifecycle, compaction,
 // and Ed25519 epoch cutover commands in `gate-manifest`.
 
-import { pass, gateFail, opError, printJson } from '@adlc/core';
+import { opError, printJson } from '@adlc/core';
 import {
   compactManifestSegments,
   buildEd25519EpochCheckpointData,
@@ -33,6 +33,9 @@ function parseNonNegativeInt(raw, flagName) {
   return Number.parseInt(trimmed, 10);
 }
 
+const ok = (msg) => { if (msg) console.log(msg); return 0; };
+const fail = (msg) => { console.error(msg); return 2; };
+
 export function runEnableVerb(flags) {
   if (getKey(process.env) === null && !flags['allow-keyless']) {
     const keylessReason = 'no ADLC_MANIFEST_KEY is configured. Keyless forest mode is single-checkout only, PERMANENTLY: '
@@ -44,10 +47,10 @@ export function runEnableVerb(flags) {
         : [];
     if (flags.json) {
       printJson({ decision: 'refuse-keyless', reason: keylessReason, ...(keylessWarnings.length ? { warnings: keylessWarnings } : {}) });
-      process.exit(2);
+      return 2;
     }
     for (const warning of keylessWarnings) console.log(`warning [${warning.code}]: ${warning.message}`);
-    gateFail(`enable refused: ${keylessReason}`);
+    return fail(`enable refused: ${keylessReason}`);
   }
   let out;
   try {
@@ -58,13 +61,13 @@ export function runEnableVerb(flags) {
   const refused = out.decision.startsWith('refuse-');
   if (flags.json) {
     printJson(out);
-    process.exit(refused ? 2 : 0);
+    return refused ? 2 : 0;
   }
   for (const warning of out.warnings ?? []) console.log(`warning [${warning.code}]: ${warning.message}`);
-  if (refused) gateFail(`enable refused: ${out.reason}`);
-  if (out.decision === 'already-enabled') pass(out.reason);
-  if (out.written) pass(`forest mode enabled — wrote ${out.markerPath}`);
-  pass(`dry-run: would write ${out.markerPath} to enable forest mode — re-run with --write to apply`);
+  if (refused) return fail(`enable refused: ${out.reason}`);
+  if (out.decision === 'already-enabled') return ok(out.reason);
+  if (out.written) return ok(`forest mode enabled — wrote ${out.markerPath}`);
+  return ok(`dry-run: would write ${out.markerPath} to enable forest mode — re-run with --write to apply`);
 }
 
 export function runMigrateVerb(flags) {
@@ -82,20 +85,20 @@ export function runMigrateVerb(flags) {
   const refused = out.decision.startsWith('refuse-');
   if (flags.json) {
     printJson(out);
-    process.exit(refused ? 2 : 0);
+    return refused ? 2 : 0;
   }
-  if (refused) gateFail(`migrate refused: ${out.reason}`);
+  if (refused) return fail(`migrate refused: ${out.reason}`);
   const sealsLine = `${out.seals.length} standing approve${out.seals.length === 1 ? '' : 's'} sealed`;
   if (out.written) {
     console.log(`cutover applied: ${sealsLine}; backup at ${out.backupPath}; marker at ${out.markerPath}`);
     for (const step of out.followUps) console.log(`  next: ${step}`);
-    pass();
+    return ok();
   }
   console.log(`dry-run plan: ${sealsLine}; cutover reason "${out.cutover.reason}"; backup would be ${out.backupPath}`);
   for (const seal of out.seals) {
     console.log(`  seal: provider ${seal.provider}, revision ${seal.revision}${seal.ticket ? `, ticket ${seal.ticket}` : ''}`);
   }
-  pass('re-run with --write to apply');
+  return ok('re-run with --write to apply');
 }
 
 export function runMigrateBranchVerb(flags) {
@@ -114,16 +117,16 @@ export function runMigrateBranchVerb(flags) {
   const refused = out.decision.startsWith('refuse-');
   if (flags.json) {
     printJson(out);
-    process.exit(refused ? 2 : 0);
+    return refused ? 2 : 0;
   }
-  if (refused) gateFail(`migrate-branch refused: ${out.reason}`);
+  if (refused) return fail(`migrate-branch refused: ${out.reason}`);
   const line = `${out.entries.length} entr${out.entries.length === 1 ? 'y' : 'ies'} from ${out.sourceRef} (${out.sourceSha.slice(0, 12)}) for branch ${out.branch}`;
   if (out.written) {
     console.log(`salvaged ${line} into ${out.segment}`);
-    pass('re-record or carry-forward revision-bound attestations next — the salvaged approves are findable again');
+    return ok('re-record or carry-forward revision-bound attestations next — the salvaged approves are findable again');
   }
   console.log(`dry-run plan: would salvage ${line}`);
-  pass('re-run with --write to apply');
+  return ok('re-run with --write to apply');
 }
 
 export function runAdoptVerb(flags, positionals) {
@@ -141,19 +144,19 @@ export function runAdoptVerb(flags, positionals) {
   const refused = out.decision.startsWith('refuse-');
   if (flags.json) {
     printJson(out);
-    process.exit(refused ? 2 : 0);
+    return refused ? 2 : 0;
   }
-  if (refused) gateFail(`adopt refused: ${out.reason}`);
+  if (refused) return fail(`adopt refused: ${out.reason}`);
   if (out.decision === 'list') {
-    if (out.candidates.length === 0) pass(`no committed segments declare branch ${out.branch} — nothing to adopt`);
+    if (out.candidates.length === 0) return ok(`no committed segments declare branch ${out.branch} — nothing to adopt`);
     console.log(`candidate lineages for branch ${out.branch}:`);
     for (const c of out.candidates) {
       console.log(`  ${c.name}  entries=${c.entries}  first=${c.firstTs ?? '?'}  last=${c.lastTs ?? '?'}  authenticated=${c.authenticated}`);
     }
-    pass('choose one and re-run: gate-manifest adopt <segment> --write');
+    return ok('choose one and re-run: gate-manifest adopt <segment> --write');
   }
-  if (out.written) pass(`adopted ${out.segment} — this checkout now extends that lineage`);
-  pass(`dry-run: would adopt ${out.segment} for branch ${out.branch} — re-run with --write to apply`);
+  if (out.written) return ok(`adopted ${out.segment} — this checkout now extends that lineage`);
+  return ok(`dry-run: would adopt ${out.segment} for branch ${out.branch} — re-run with --write to apply`);
 }
 
 export function runCompactVerb(flags) {
@@ -188,24 +191,24 @@ export function runCompactVerb(flags) {
 
   if (flags.json) {
     printJson(result);
-    pass();
+    return ok();
   }
   if (!result.targetSegment) {
     console.log(`compact (${result.reason}): 0 segments compacted, ${result.retainedSegmentCount} retained`);
-    pass();
+    return ok();
   }
   if (result.applied) {
     console.log(
       `compacted ${result.compactedSegmentCount} segment(s) into ${result.targetSegment} `
       + `(${result.retainedSegmentCount} retained, ${result.bytesReclaimed} bytes reclaimed)`,
     );
-    pass();
+    return ok();
   }
   console.log(
     `dry-run plan: would compact ${result.compactedSegmentCount} segment(s) into ${result.targetSegment} `
     + `(${result.retainedSegmentCount} retained, ${result.bytesReclaimed} bytes reclaimed)`,
   );
-  pass('re-run with --write to apply');
+  return ok('re-run with --write to apply');
 }
 
 export function runEd25519CutoverVerb(flags) {
@@ -241,14 +244,14 @@ export function runEd25519CutoverVerb(flags) {
     }
     if (flags.json) {
       printJson(result);
-      pass();
+      return ok();
     }
     console.log(
       `dry-run plan: would attest ${result.data.rootLines} root line(s) and `
       + `${Object.keys(result.data.segments).length} pre-Ed25519 segment(s) `
       + `(admin.pub ${result.adminPubPresent ? 'present' : 'absent'})`,
     );
-    pass('re-run with --write to apply');
+    return ok('re-run with --write to apply');
   }
 
   if (!key || !isEd25519PrivateKey(key)) {
@@ -267,11 +270,11 @@ export function runEd25519CutoverVerb(flags) {
   }
   if (flags.json) {
     printJson(result);
-    pass();
+    return ok();
   }
   console.log(
     `ed25519 cutover checkpoint written to ${result.segment} `
     + `(${result.data.rootLines} root line(s), ${Object.keys(result.data.segments).length} segment(s) attested)`,
   );
-  pass();
+  return ok();
 }

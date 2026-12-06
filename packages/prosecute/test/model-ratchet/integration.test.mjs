@@ -494,4 +494,33 @@ describe('documentation and --help contract (#692, #691)', () => {
     assert.doesNotMatch(readme, /@adlc\/adversarial-review/);
     assert.doesNotMatch(readme, /adversarial-review --file/);
   });
+
+  it('C2-I4-B2: model-ratchet --dry-run --json drains > 250KB piped JSON without truncation', () => {
+    const bin = resolve(__dirname, '../../bin/model-ratchet.mjs');
+    const dirPrefix = [
+      'src',
+      'drain-test-segment-alpha-0123456789abcdef',
+      'drain-test-segment-beta-0123456789abcdef',
+      'drain-test-segment-gamma-0123456789abcdef',
+      'drain-test-segment-delta-0123456789abcdef',
+      'drain-test-segment-epsilon-0123456789abcd',
+      'drain-test-segment-zeta-0123456789abcdef',
+    ].join('/');
+    const changes = [];
+    for (let i = 0; i < 800; i += 1) {
+      changes.push([`${dirPrefix}/mod-${String(i).padStart(4, '0')}.mjs`, `export const v = ${i};\n`]);
+    }
+    const repo = makeRepo([changes]);
+    const res = spawnSync(process.execPath, [bin, '--top', '1000', '--dry-run', '--json'], {
+      cwd: repo,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 15_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(Buffer.byteLength(res.stdout) > 250_000, `expected > 250KB stdout, got ${Buffer.byteLength(res.stdout)}`);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.mode, 'plan');
+    assert.equal(parsed.files.length, 800);
+  });
 });

@@ -211,7 +211,19 @@ describe('F12 runner evidence & contract hardening', () => {
     assert.equal(failAudit.ok, false);
     assert.match(failAudit.errors[0], /rail-audit/);
 
-    appendManifestEntry({ gate: 'rail-audit', ticket: 'T1', data: { ok: true, audited: 1, violations: [] } }, dir, { cwd, key: null });
+    // NB-C2-I4-1: P1/P3 parity — reject data.pass === false, latest.pass === false, latest.passed === false
+    for (const badEntry of [
+      { gate: 'rail-audit', ticket: 'T1', data: { pass: false, violations: [] } },
+      { gate: 'rail-audit', ticket: 'T1', pass: false, data: { violations: [] } },
+      { gate: 'rail-audit', ticket: 'T1', passed: false, data: { violations: [] } },
+    ]) {
+      appendManifestEntry(badEntry, dir, { cwd, key: null });
+      const badRes = assertPhase('p3', { dir, ticket: 'T1', cwd });
+      assert.equal(badRes.ok, false, `expected rejection for ${JSON.stringify(badEntry)}`);
+      assert.match(badRes.errors[0], /rail-audit/);
+    }
+
+    appendManifestEntry({ gate: 'rail-audit', ticket: 'T1', data: { ok: true, pass: true, audited: 1, violations: [] } }, dir, { cwd, key: null });
     assert.equal(assertPhase('p3', { dir, ticket: 'T1', cwd }).ok, true);
 
     // Legacy clean hollow-test still satisfies P3, while surviving mutants fail P3/P4/P5

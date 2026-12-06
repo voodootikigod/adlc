@@ -28,11 +28,8 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   parseArgs,
-  pass,
-  gateFail,
   opError,
   printJson,
-  promptOnly,
   isDirty,
   complete,
   resolveModel,
@@ -68,6 +65,7 @@ const { values } = parseArgs({
   },
 });
 
+async function main() {
 // Validate required args.
 if (!values['test-cmd']) opError('--test-cmd is required');
 if (!values['files']) opError('--files is required');
@@ -198,8 +196,11 @@ if (values['prompt-only']) {
     snapshot,
     customLenses,
   });
-  promptOnly(Array.from({ length: fanWidth }, () => prompt));
-  // promptOnly exits 0
+  for (let i = 0; i < fanWidth; i += 1) {
+    if (fanWidth > 1) console.log(`--- prompt ${i + 1} of ${fanWidth} ---`);
+    console.log(prompt);
+  }
+  return 0;
 }
 
 // Safety: refuse dirty tree unless --allow-dirty.
@@ -374,10 +375,12 @@ if (values['json']) {
 }
 
 // Exit codes.
-if (survivors.length === 0) {
-  gateFail('no candidates survived — gate fails');
+process.off('SIGINT', handleSignal);
+process.off('SIGTERM', handleSignal);
+process.off('SIGHUP', handleSignal);
+if (survivors.length === 0) { console.error('no candidates survived — gate fails'); return 2; }
+if (allDivergent) { console.error('all-divergent: spec ambiguity — escalate'); return 2; }
+return 0;
 }
-if (allDivergent) {
-  gateFail('all-divergent: spec ambiguity — escalate');
-}
-pass();
+
+process.exitCode = await main();

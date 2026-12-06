@@ -2,6 +2,7 @@
 // @adlc/core's scanJsLexemes and single-pass precomputed context indexing.
 
 import { scanJsLexemes } from '@adlc/core';
+import { reconcileLexedJs } from './js-lex-reconcile.mjs';
 import { indexSuppressionLiterals } from './js-string-decode.mjs';
 import { buildJsMaskIndex } from './js-context-index.mjs';
 import { scanDecodedIdents } from './js-ident-decode.mjs';
@@ -21,8 +22,8 @@ import {
   isGlobalSuppressionCall,
   isTestFile,
   matchLiteralEntry,
-  resolveSplitLineSuppression,
 } from './js-suppression-syntax.mjs';
+import { resolveSplitLineSuppression } from './js-split-line.mjs';
 
 export { isTestFile };
 
@@ -94,7 +95,7 @@ function buildRunContexts(file, entries) {
       j += 1;
     }
     const joined = run.map((e) => e.content).join('\n');
-    const lexed = scanJsLexemes(joined);
+    const lexed = reconcileLexedJs(joined, scanJsLexemes(joined), isTs);
     const maskIndex = buildJsMaskIndex(lexed.codeMask, joined, { spans: lexed.spans, isTs });
     const offsets = computeLineOffsets(lexed.codeMask);
     const { byLine: spansByLine, byEnd: spansByEnd } = indexSuppressionLiterals(lexed.spans, OPTION_KEYS);
@@ -143,8 +144,9 @@ export function buildJsScanContext(addedLines, readFile = null) {
       }
     }
     if (src !== null) {
-      const lexed = scanJsLexemes(src);
-      const maskIndex = buildJsMaskIndex(lexed.codeMask, src, { spans: lexed.spans, isTs: isTsFile(file) });
+      const isTs = isTsFile(file);
+      const lexed = reconcileLexedJs(src, scanJsLexemes(src), isTs);
+      const maskIndex = buildJsMaskIndex(lexed.codeMask, src, { spans: lexed.spans, isTs });
       const offsets = computeLineOffsets(lexed.codeMask);
       const { byLine: spansByLine, byEnd: spansByEnd } = indexSuppressionLiterals(lexed.spans, OPTION_KEYS);
       const byLine = new Map();

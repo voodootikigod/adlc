@@ -75,6 +75,133 @@ export function skipTypeArgsBack(ctx, closeAngleIdx) {
   return -1;
 }
 
+export function skipTemplateTypeForward(ctx, openTick) {
+  const { mask, len, matchBracket } = ctx;
+  let p = nextNonWsIdx(ctx, openTick + 1);
+  while (p < len) {
+    const ch = mask[p];
+    if (ch === '`') return p;
+    if (ch === '$' && p + 1 < len && mask[p + 1] === '{') {
+      const closeBrace = matchBracket[p + 1];
+      if (closeBrace < 0) return -1;
+      p = nextNonWsIdx(ctx, closeBrace + 1);
+      continue;
+    }
+    return -1;
+  }
+  return -1;
+}
+
+/**
+ * Stack-memoized O(N)-total forward scanner for TS type arguments/parameters `<...>`.
+ * Unbounded in length while guaranteeing every `<` is scanned at most once.
+ */
+export function skipTypeArgsForward(ctx, openAngleIdx) {
+  if (!ctx.isTs || openAngleIdx < 0 || openAngleIdx >= ctx.len || ctx.mask[openAngleIdx] !== '<') {
+    return -1;
+  }
+  const cache = ctx.tsTypeArgCloseCache;
+  if (cache.has(openAngleIdx)) return cache.get(openAngleIdx);
+
+  const { mask, len, matchBracket } = ctx;
+  if (openAngleIdx + 1 < len && mask[openAngleIdx + 1] === '=') {
+    cache.set(openAngleIdx, -1);
+    return -1;
+  }
+
+  const stack = [openAngleIdx];
+  let p = nextNonWsIdx(ctx, openAngleIdx + 1);
+  const failAll = () => {
+    for (let i = 0; i < stack.length; i += 1) cache.set(stack[i], -1);
+    return -1;
+  };
+
+  while (p < len) {
+    const ch = mask[p];
+    if (ch === '>') {
+      const top = stack.pop();
+      if (nextNonWsIdx(ctx, top + 1) === p) {
+        cache.set(top, -1);
+        return failAll();
+      }
+      cache.set(top, p);
+      if (stack.length === 0) return p;
+      p = nextNonWsIdx(ctx, p + 1);
+      continue;
+    }
+    if (ch === '<') {
+      if (p + 1 < len && mask[p + 1] === '=') return failAll();
+      if (cache.has(p)) {
+        const known = cache.get(p);
+        if (known < 0) return failAll();
+        p = nextNonWsIdx(ctx, known + 1);
+        continue;
+      }
+      stack.push(p);
+      p = nextNonWsIdx(ctx, p + 1);
+      continue;
+    }
+    if (ch === '=' && p + 1 < len && mask[p + 1] === '>') {
+      p = nextNonWsIdx(ctx, p + 2);
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{') {
+      const close = matchBracket[p];
+      if (close < 0) return failAll();
+      p = nextNonWsIdx(ctx, close + 1);
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      const closeQ = nextNonWsIdx(ctx, p + 1);
+      if (closeQ >= len || mask[closeQ] !== ch) return failAll();
+      p = nextNonWsIdx(ctx, closeQ + 1);
+      continue;
+    }
+    if (ch === '`') {
+      const closeT = skipTemplateTypeForward(ctx, p);
+      if (closeT < 0) return failAll();
+      p = nextNonWsIdx(ctx, closeT + 1);
+      continue;
+    }
+    if (isIdentCharCode(mask, p)) {
+      const end = scanWordEnd(ctx, p);
+      const word = end - p + 1 <= 16 ? mask.slice(p, end + 1) : '';
+      if (word !== '' && NON_TS_RETURN_TYPE_WORDS.has(word)) {
+        if (word === 'const') {
+          const pr = prevNonWsIdx(ctx, p - 1);
+          if (pr >= 0 && (mask[pr] === '<' || mask[pr] === ',')) {
+            p = nextNonWsIdx(ctx, end + 1);
+            continue;
+          }
+        }
+        return failAll();
+      }
+      p = nextNonWsIdx(ctx, end + 1);
+      continue;
+    }
+    if (ch === ',' || ch === '.' || ch === ':') {
+      p = nextNonWsIdx(ctx, p + 1);
+      continue;
+    }
+    if (ch === '|' || ch === '&' || ch === '?') {
+      if (p + 1 < len && mask[p + 1] === ch) return failAll();
+      p = nextNonWsIdx(ctx, p + 1);
+      continue;
+    }
+    if (ch === '=') {
+      if (p + 1 < len && mask[p + 1] === '=') return failAll();
+      p = nextNonWsIdx(ctx, p + 1);
+      continue;
+    }
+    if (ch === '-' && p + 1 < len && mask.charCodeAt(p + 1) >= 48 && mask.charCodeAt(p + 1) <= 57) {
+      p = nextNonWsIdx(ctx, p + 1);
+      continue;
+    }
+    return failAll();
+  }
+  return failAll();
+}
+
 /** True iff `openBraceIdx` opens a TS `type Name[<T>] = { ... }` alias body. */
 export function isTsTypeLiteralBrace(ctx, openBraceIdx) {
   if (!ctx.isTs || openBraceIdx < 0 || ctx.mask[openBraceIdx] !== '{') return false;

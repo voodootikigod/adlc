@@ -27,6 +27,7 @@ const { values } = parseArgs({
   },
 });
 
+function main() {
 if (values.help) {
   console.log(`model-ratchet [--top <n>] [--review-cmd <cmd>] [--findings-exit-code <n>] [--timeout-ms <n>] [--churn-limit <n>] [--dry-run] [--allow-empty] [--json]
 
@@ -89,7 +90,7 @@ Examples:
   # Cron: run monthly
   model-ratchet --review-cmd "node scripts/review-file.mjs {file}" --json
 `);
-  process.exit(0);
+  return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,7 +175,7 @@ if (dryRun) {
   } else {
     console.log(formatPlan(selected));
   }
-  process.exit(0);
+  return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -197,7 +198,7 @@ if (selected.length === 0 && !values['allow-empty']) {
     });
   }
   process.stderr.write('warning: no source files selected for review\n');
-  process.exit(2);
+  return 2;
 }
 
 const fileResults = [];
@@ -280,4 +281,7 @@ if (values.json) {
 // Exit
 // ---------------------------------------------------------------------------
 
-process.exitCode = operationalError ? 1 : 0;
+return operationalError ? 1 : 0;
+}
+
+process.exitCode = main();

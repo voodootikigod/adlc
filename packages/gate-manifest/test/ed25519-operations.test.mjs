@@ -317,4 +317,32 @@ describe('F09 Ed25519 operations in gate-manifest', () => {
     assert.deepEqual(segFiles, []);
     assert.equal(verify(dir, { key: null, requireSignatures: true }).valid, true);
   });
+
+  it('C2-I4-B2: gate-manifest show --json drains > 250KB piped JSON without truncation', (t) => {
+    const cwd = tmp(t, 'adlc-gm-show-drain-');
+    const dir = join(cwd, '.adlc');
+    mkdirSync(dir, { recursive: true });
+    const note = 'x'.repeat(1000);
+    const lines = [];
+    for (let i = 1; i <= 300; i += 1) {
+      lines.push(JSON.stringify({
+        seq: i,
+        ts: '2026-01-01T00:00:00.000Z',
+        gate: 'p4',
+        ticket: 'T1',
+        data: { note },
+      }));
+    }
+    writeFileSync(join(dir, 'manifest.jsonl'), `${lines.join('\n')}\n`);
+    const res = spawnSync(process.execPath, [BIN, 'show', '--dir', dir, '--json'], {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 15_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(Buffer.byteLength(res.stdout) > 250_000, `expected > 250KB stdout, got ${Buffer.byteLength(res.stdout)}`);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.entries.length, 300);
+  });
 });

@@ -1,28 +1,33 @@
 // js-suppression-syntax.mjs — O(N)-preserving option-object, method/getter
-// shorthand, static literal, and split-line diff suppression matchers.
+// shorthand, shadowed-undefined, and computed-bracket suppression matchers.
 
 import {
+  enclosingBraceOpen,
   isIdentCharCode,
   nextNonWsIdx,
   nextWordAt,
   prevNonWsIdx,
   prevWordAt,
 } from './js-context-index.mjs';
-import { isUnicodeEscapeIdentEnd, prevDecodedIdentAt } from './js-ident-decode.mjs';
+import { isUnicodeEscapeIdentEnd, scanDecodedIdents } from './js-ident-decode.mjs';
 import { decodeSuppressionLiteral } from './js-string-decode.mjs';
-import { isTsReturnTypeBeforeBrace } from './js-ts-types.mjs';
-import { isInsideNodeTestCall, isObjectLiteralContext } from './js-context-classify.mjs';
+import { isGroupingParenOpen, isMemberBefore } from './js-decl-headers.mjs';
+import { isTsReturnTypeBeforeBrace, skipTypeArgsForward } from './js-ts-types.mjs';
+import { isForHeaderParen, isSimpleAssignAt, isSpreadAt } from './js-brace-classify.mjs';
 import {
-  GLOBAL_NAMES,
+  isBraceDestructuring,
+  isBraceObjectLiteral,
+  isBracketDestructuring,
+  isInsideNodeTestCall,
+  isObjectLiteralContext,
+  isParamParen,
+} from './js-context-classify.mjs';
+import {
   OPTION_KEYS,
   isComputedMethodDefinition,
   isDotMemberAccess,
-  isGlobalSuppressionCall,
-  isGroupingParenOpen,
   isTestFile,
   resolveCallTarget,
-  stepBackOverIndirectMethod,
-  unwrapSurroundingParens,
 } from './js-call-syntax.mjs';
 
 export {
@@ -43,15 +48,109 @@ export {
 } from './js-call-syntax.mjs';
 
 // Real node:test skips on `0` and `""` (checks `!== undefined && !== false`),
-// so only `false`, `null`, and `undefined` are inert option values.
-const INERT_OPTION_VALUES = new Set(['false', 'null', 'undefined']);
+// so only `false`, `null`, and unshadowed `undefined` are inert option values.
+export const INERT_OPTION_VALUES = new Set(['false', 'null', 'undefined']);
 const LABEL_KEYWORDS = new Set(['for', 'while', 'do', 'switch']);
+const UNDEFINED_SET = new Set(['undefined']);
+const UNDEFINED_BIND_WORDS = new Set(['const', 'let', 'var', 'function', 'class', 'import']);
+
+function isUndefinedBindingAt(ctx, uStart, uEnd) {
+  const { mask, len } = ctx;
+  const before = prevNonWsIdx(ctx, uStart - 1);
+  if (before >= 0 && (mask[before] === '.' || mask[before] === '#')) return false;
+  const after = nextNonWsIdx(ctx, uEnd);
+
+  // Rule S1: assignment (`undefined = ...`, `(undefined = true) =>`) or single-param arrow (`undefined =>`).
+  if (after < len && mask[after] === '=' && (after + 1 >= len || mask[after + 1] !== '=')) return true;
+  // Exclude default-value expressions (`const { k = undefined } = {}`, `function f(a = undefined) {}`).
+  if (before >= 0 && isSimpleAssignAt(mask, before)) return false;
+
+  const enc = ctx.enclosingDelim[uStart];
+  // Rule S2: declaration keyword or `import { x as undefined }` / `import * as undefined`.
+  if (before >= 0) {
+    const bw = prevWordAt(mask, before, 16);
+    if (UNDEFINED_BIND_WORDS.has(bw) && !isMemberBefore(ctx, before - bw.length + 1)) return true;
+    if (mask[before] === '*') {
+      const fnEnd = prevNonWsIdx(ctx, before - 1);
+      if (prevWordAt(mask, fnEnd, 16) === 'function' && !isMemberBefore(ctx, fnEnd - 7)) return true;
+    }
+    if (bw === 'as' && !isMemberBefore(ctx, before - 1)) {
+      const beforeAs = prevNonWsIdx(ctx, before - 2);
+      if (beforeAs >= 0 && mask[beforeAs] === '*') return true;
+      if (enc >= 0 && mask[enc] === '{') {
+        const beforeEnc = prevNonWsIdx(ctx, enc - 1);
+        const ew = prevWordAt(mask, beforeEnc, 16);
+        if (ew === 'import' && !isMemberBefore(ctx, beforeEnc - 5)) return true;
+        if (ew === 'type') {
+          const bType = prevNonWsIdx(ctx, beforeEnc - 4);
+          if (prevWordAt(mask, bType, 16) === 'import' && !isMemberBefore(ctx, bType - 5)) return true;
+        }
+      }
+    }
+  }
+
+  // Rule S3: parameter position (`(undefined) =>`, `catch (undefined)`, `(...undefined)`) or `for (undefined of/in ...)`.
+  if (enc >= 0 && mask[enc] === '(') {
+    if (before === enc && isForHeaderParen(ctx, enc)) {
+      const aw = nextWordAt(mask, after, 4);
+      if (aw === 'of' || aw === 'in') return true;
+    }
+    if (before >= 0 && (mask[before] === '(' || mask[before] === ',' || isSpreadAt(mask, before))
+      && isParamParen(ctx, enc)) {
+      return true;
+    }
+  }
+
+  // Rule S4: destructuring target inside `{ ... }` or `[ ... ]` (excluding `{ undefined: x } = o`).
+  if (enc >= 0 && mask[enc] === '{' && before >= 0 && isBraceDestructuring(ctx, enc)) {
+    if (mask[before] === ':') return true;
+    if ((before === enc || mask[before] === ',' || isSpreadAt(mask, before))
+      && !(after < len && mask[after] === ':')) {
+      return true;
+    }
+  }
+  if (enc >= 0 && mask[enc] === '[' && before >= 0
+    && (before === enc || mask[before] === ',' || isSpreadAt(mask, before))
+    && isBracketDestructuring(ctx, enc)) {
+    return true;
+  }
+  return false;
+}
+
+/** Lazy O(N) check: true iff `undefined` is locally shadowed/rebound in this file. */
+export function hasShadowedUndefined(ctx) {
+  if (ctx.shadowsUndefined !== null) return ctx.shadowsUndefined;
+  const { mask, len } = ctx;
+  let shadowed = false;
+  let pos = mask.indexOf('undefined');
+  while (pos !== -1) {
+    const end = pos + 9;
+    const okLeft = pos === 0 || !isIdentCharCode(mask, pos - 1);
+    const okRight = end >= len || !isIdentCharCode(mask, end);
+    if (okLeft && okRight && isUndefinedBindingAt(ctx, pos, end)) {
+      shadowed = true;
+      break;
+    }
+    pos = mask.indexOf('undefined', end);
+  }
+  if (!shadowed && mask.includes('\\u')) {
+    for (const hit of scanDecodedIdents(mask, UNDEFINED_SET, 16)) {
+      if (isUndefinedBindingAt(ctx, hit.start, hit.end)) {
+        shadowed = true;
+        break;
+      }
+    }
+  }
+  ctx.shadowsUndefined = shadowed;
+  return shadowed;
+}
 
 function isInertOptionValue(ctx, colonIdx) {
   const valStart = nextNonWsIdx(ctx, colonIdx + 1);
   if (valStart >= ctx.len) return false;
   const word = nextWordAt(ctx.mask, valStart, 16);
   if (!INERT_OPTION_VALUES.has(word)) return false;
+  if (word === 'undefined' && hasShadowedUndefined(ctx)) return false;
   const afterVal = nextNonWsIdx(ctx, valStart + word.length);
   return afterVal < ctx.len && (ctx.mask[afterVal] === ',' || ctx.mask[afterVal] === '}');
 }
@@ -73,14 +172,21 @@ export function isOperativeOptionKey(file, ctx, keyStart, colonIdx) {
   const prevIdx = prevNonWsIdx(ctx, keyStart - 1);
   const prevChar = prevIdx >= 0 ? ctx.mask[prevIdx] : '';
   if (prevChar === '{' || prevChar === ',') {
+    const braceIdx = enclosingBraceOpen(ctx, keyStart);
+    if (braceIdx >= 0 && !isBraceObjectLiteral(ctx, braceIdx)) return false;
     return isTestFile(file) || isInsideNodeTestCall(ctx, keyStart);
   }
   return prevIdx < 0 && isTestFile(file);
 }
 
-/** True for truthy object-literal method/getter options (`skip()`, `async`, `*`, `async *`, `get`). */
+/** True for truthy object-literal method/getter options (`skip()`, `skip<T>()`, `async`, `*`, `get`). */
 export function isOperativeMethodOrGetterOption(file, ctx, keyStart, keyEnd) {
-  const openParen = nextNonWsIdx(ctx, keyEnd);
+  let openParen = nextNonWsIdx(ctx, keyEnd);
+  if (ctx.isTs && openParen < ctx.len && ctx.mask[openParen] === '<') {
+    const closeAngle = skipTypeArgsForward(ctx, openParen);
+    if (closeAngle < 0) return false;
+    openParen = nextNonWsIdx(ctx, closeAngle + 1);
+  }
   if (openParen >= ctx.len || ctx.mask[openParen] !== '(') return false;
   const closeParen = ctx.matchBracket[openParen];
   if (closeParen >= 0) {
@@ -122,10 +228,70 @@ export function evaluateOptionIdent(file, ctx, key, absStart, absEnd) {
     && nextIdx < ctx.len && (ctx.mask[nextIdx] === ',' || ctx.mask[nextIdx] === '}')) {
     if (isOperativeShorthandOption(file, ctx, absStart)) return `{ ${key}:`;
   }
-  if (nextIdx < ctx.len && ctx.mask[nextIdx] === '(') {
+  if (nextIdx < ctx.len && (ctx.mask[nextIdx] === '(' || (ctx.isTs && ctx.mask[nextIdx] === '<'))) {
     if (isOperativeMethodOrGetterOption(file, ctx, absStart, absEnd)) return `{ ${key}:`;
   }
   return null;
+}
+
+function isValuePosBefore(mask, idx) {
+  if (idx < 0) return false;
+  const ch = mask[idx];
+  if (ch === '[' || ch === '(' || ch === ',' || ch === '?' || ch === ':') return true;
+  if (idx > 0) {
+    const prev = mask[idx - 1];
+    if ((ch === '&' && prev === '&') || (ch === '|' && prev === '|')) return true;
+  }
+  return false;
+}
+
+function isValuePosAfter(mask, idx, len) {
+  if (idx >= len) return false;
+  const ch = mask[idx];
+  if (ch === ']' || ch === ')' || ch === ':') return true;
+  if (idx + 1 < len) {
+    const next = mask[idx + 1];
+    if ((ch === '|' && next === '|') || (ch === '?' && next === '?')) return true;
+  }
+  return false;
+}
+
+/**
+ * Memoized O(N)-total helper: returns the enclosing `[` index iff the literal
+ * at `[start, end)` sits in value/operand position of a computed bracket
+ * expression (`[0, 'skip']`, `[(0, 'skip')]`, `[true && 'skip']`, `[c ? 'skip' : 'x']`).
+ */
+export function findEnclosingBracketForExpr(ctx, start, end) {
+  const { mask, len, matchBracket, enclosingDelim } = ctx;
+  const before = prevNonWsIdx(ctx, start - 1);
+  const after = nextNonWsIdx(ctx, end);
+  if (!isValuePosBefore(mask, before) || !isValuePosAfter(mask, after, len)) return -1;
+
+  let d = enclosingDelim[start];
+  if (d < 0) return -1;
+  if (mask[d] === '[') return d;
+  if (mask[d] !== '(') return -1;
+
+  const cache = ctx.enclosingBracketCache
+    ?? (ctx.enclosingBracketCache = new Int32Array(len).fill(-2));
+  const chain = [];
+  let res = -1;
+  while (d >= 0) {
+    const ch = mask[d];
+    if (ch === '[') { res = d; break; }
+    if (ch !== '(') break;
+    const cached = cache[d];
+    if (cached !== -2) { res = cached; break; }
+    const closeP = matchBracket[d];
+    if (closeP < 0 || !isGroupingParenOpen(ctx, d)) break;
+    const pb = prevNonWsIdx(ctx, d - 1);
+    const pa = nextNonWsIdx(ctx, closeP + 1);
+    if (!isValuePosBefore(mask, pb) || !isValuePosAfter(mask, pa, len)) break;
+    chain.push(d);
+    d = enclosingDelim[d];
+  }
+  for (let i = 0; i < chain.length; i += 1) cache[chain[i]] = res;
+  return res;
 }
 
 export function evaluateLiteralSuppression(file, ctx, span, decoded) {
@@ -140,12 +306,9 @@ export function evaluateLiteralSuppression(file, ctx, span, decoded) {
     }
   }
 
-  const { start: innerStart, end: innerEnd } = unwrapSurroundingParens(ctx, span.start, span.end);
-  const openBracket = prevNonWsIdx(ctx, innerStart - 1);
-  const closeBracket = nextNonWsIdx(ctx, innerEnd);
-  if (openBracket >= 0 && mask[openBracket] === '['
-    && closeBracket < len && mask[closeBracket] === ']'
-    && ctx.matchBracket[openBracket] === closeBracket) {
+  const openBracket = findEnclosingBracketForExpr(ctx, span.start, span.end);
+  const closeBracket = openBracket >= 0 ? ctx.matchBracket[openBracket] : -1;
+  if (openBracket >= 0 && closeBracket > openBracket) {
     const afterBracket = nextNonWsIdx(ctx, closeBracket + 1);
     if (afterBracket < len && mask[afterBracket] === ':') {
       if (isOperativeOptionKey(file, ctx, openBracket, afterBracket)) return `{ ${decoded}:`;
@@ -162,6 +325,7 @@ export function evaluateLiteralSuppression(file, ctx, span, decoded) {
           || ch === '.' || ch === ')' || ch === ']'
           || isUnicodeEscapeIdentEnd(mask, beforeBracket);
         if (isReceiver && !(target.unwrappedParens === 0 && !target.isIndirect && !target.isOptionalCall
+          && !target.isTaggedTemplate && !target.hasTsAssertion
           && isComputedMethodDefinition(ctx, openBracket, target.parenIdx))) {
           return `.${decoded}(`;
         }
@@ -180,117 +344,4 @@ export function matchLiteralEntry(file, ctx, item) {
   }
   const decoded = decodeSuppressionLiteral(item, OPTION_KEYS);
   return decoded ? evaluateLiteralSuppression(file, ctx, item, decoded) : null;
-}
-
-function lookupBracketSpanEntry(ctx, closeBracketIdx, spansByEnd) {
-  if (!spansByEnd) return null;
-  const openBracket = ctx.matchBracket[closeBracketIdx];
-  if (openBracket < 0) return null;
-  let lo = nextNonWsIdx(ctx, openBracket + 1);
-  let hi = prevNonWsIdx(ctx, closeBracketIdx - 1);
-  while (lo < hi && ctx.mask[lo] === '(' && ctx.mask[hi] === ')' && ctx.matchBracket[lo] === hi) {
-    lo = nextNonWsIdx(ctx, lo + 1);
-    hi = prevNonWsIdx(ctx, hi - 1);
-  }
-  const entry = spansByEnd.get(hi);
-  return entry && entry.span.start === lo ? entry : null;
-}
-
-function resolveOptionKeyBeforeColon(file, ctx, colonAbs, spansByEnd) {
-  const keyEnd = prevNonWsIdx(ctx, colonAbs - 1);
-  if (keyEnd < 0) return null;
-  const endCh = ctx.mask[keyEnd];
-  if (endCh === '\'' || endCh === '"') {
-    const entry = spansByEnd?.get(keyEnd);
-    return entry?.span.kind === 'string' ? matchLiteralEntry(file, ctx, entry) : null;
-  }
-  if (endCh === ']') {
-    const entry = lookupBracketSpanEntry(ctx, keyEnd, spansByEnd);
-    return entry ? matchLiteralEntry(file, ctx, entry) : null;
-  }
-  const ident = prevDecodedIdentAt(ctx.mask, keyEnd, 16);
-  if (ident && OPTION_KEYS.has(ident.word)) {
-    return isOperativeOptionKey(file, ctx, ident.start, colonAbs) ? `{ ${ident.word}:` : null;
-  }
-  return null;
-}
-
-/** Detect split-line diffs: colon below key, value flip below `key:`, or call/method continuation. */
-export function resolveSplitLineSuppression(file, ctx, codeLine, lineStartOffset, spansByEnd) {
-  const { mask, matchBracket } = ctx;
-
-  // Pattern A: `:` on added line with option key on an earlier unchanged line.
-  for (let i = 0; i < codeLine.length; i += 1) {
-    if (codeLine.charCodeAt(i) !== 58) continue;
-    const colonAbs = lineStartOffset + i;
-    const prevIdx = prevNonWsIdx(ctx, colonAbs - 1);
-    if (prevIdx >= 0 && prevIdx < lineStartOffset) {
-      const matched = resolveOptionKeyBeforeColon(file, ctx, colonAbs, spansByEnd);
-      if (matched) return matched;
-    }
-  }
-
-  const lineEndOffset = lineStartOffset + codeLine.length;
-  const firstCode = nextNonWsIdx(ctx, lineStartOffset);
-  if (firstCode >= lineEndOffset) return null;
-  const firstCh = mask[firstCode];
-
-  // Pattern B: non-inert value or `|| true` continuation below unchanged `key:`.
-  if (firstCh !== '}' && firstCh !== ',') {
-    const prevBeforeLine = prevNonWsIdx(ctx, lineStartOffset - 1);
-    if (prevBeforeLine >= 0) {
-      let colonAbs = -1;
-      if (mask[prevBeforeLine] === ':') {
-        colonAbs = prevBeforeLine;
-      } else {
-        const prevWord = prevWordAt(mask, prevBeforeLine, 16);
-        if (INERT_OPTION_VALUES.has(prevWord)) {
-          const beforeInert = prevNonWsIdx(ctx, prevBeforeLine - prevWord.length);
-          if (beforeInert >= 0 && mask[beforeInert] === ':') colonAbs = beforeInert;
-        }
-      }
-      if (colonAbs >= 0) {
-        const matched = resolveOptionKeyBeforeColon(file, ctx, colonAbs, spansByEnd);
-        if (matched) return matched;
-      }
-    }
-  }
-
-  // Pattern C: split-line call, indirect `.call`/`.apply`/`.bind`, or method continuation.
-  const isCallCont = firstCh === '(' || firstCh === '.' || firstCh === '['
-    || (firstCh === '?' && mask[firstCode + 1] === '.')
-    || (firstCh === ')' && matchBracket[firstCode] >= 0 && isGroupingParenOpen(ctx, matchBracket[firstCode]));
-  if (isCallCont) {
-    let prevIdx = prevNonWsIdx(ctx, lineStartOffset - 1);
-    if (firstCh === '(' || (firstCh === '?' && mask[firstCode + 1] === '.')) {
-      prevIdx = stepBackOverIndirectMethod(ctx, prevIdx);
-    }
-    while (prevIdx >= 0 && mask[prevIdx] === ')') {
-      const open = matchBracket[prevIdx];
-      if (open < 0 || !isGroupingParenOpen(ctx, open)) break;
-      prevIdx = prevNonWsIdx(ctx, prevIdx - 1);
-    }
-    if (prevIdx >= 0 && prevIdx < lineStartOffset) {
-      const pCh = mask[prevIdx];
-      if (pCh === '\'' || pCh === '"') {
-        const entry = spansByEnd?.get(prevIdx);
-        if (entry?.span.kind === 'string') return matchLiteralEntry(file, ctx, entry);
-      } else if (pCh === ']') {
-        const entry = lookupBracketSpanEntry(ctx, prevIdx, spansByEnd);
-        if (entry) return matchLiteralEntry(file, ctx, entry);
-      } else {
-        const ident = prevDecodedIdentAt(mask, prevIdx, 16);
-        if (ident) {
-          if (OPTION_KEYS.has(ident.word)) {
-            return evaluateOptionIdent(file, ctx, ident.word, ident.start, prevIdx + 1);
-          }
-          if (GLOBAL_NAMES.has(ident.word)) {
-            return isGlobalSuppressionCall(ctx, ident.start, prevIdx + 1) ? `${ident.word}(` : null;
-          }
-        }
-      }
-    }
-  }
-
-  return null;
 }

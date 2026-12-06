@@ -75,7 +75,7 @@ export function runReviewArtifactCli(values) {
     } else {
       console.error(`review-artifact: NO signature-verified approval for ${kind} (${rev.gate}) ticket ${values.ticket} @ ${rev.revision}`);
     }
-    process.exit(approved ? 0 : 2);
+    return approved ? 0 : 2;
   }
 
   loadManifestKeyFromEnvLocal();
@@ -112,7 +112,7 @@ export function runReviewArtifactCli(values) {
   if (!signed) {
     console.error(`review-artifact: recorded UNSIGNED ${entry.gate} ${entry.data.verdict} for ${values.ticket} @ ${entry.data.revision}`);
   }
-  process.exit(0);
+  return 0;
 }
 
 export function runRecordCrossModelCli(values) {
@@ -136,7 +136,7 @@ export function runRecordCrossModelCli(values) {
         (near.length > 0 ? `\n  Near-miss store id(s):\n${near.map((id) => `    ${id}`).join('\n')}` : '') +
         '\n  For a deliberately store-external id (e.g. issue-number reference), pass --allow-unknown-ticket.'
       );
-      process.exit(2);
+      return 2;
     }
   }
 
@@ -205,7 +205,7 @@ export function runRecordCrossModelCli(values) {
     } else {
       console.log(`carried forward cross-model ${carried.data.verdict} for ${values.ticket} @ ${revision} (depth ${carried.data.carryDepth}, from ${carried.data.carriedFrom})`);
     }
-    process.exit(0);
+    return 0;
   }
 
   let usage;
@@ -246,5 +246,5 @@ export function runRecordCrossModelCli(values) {
       'Set ADLC_MANIFEST_KEY and re-record if this was not deliberate; the unsigned entry stays in the append-only manifest either way.'
     );
   }
-  process.exit(0);
+  return 0;
 }

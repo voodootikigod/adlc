@@ -866,4 +866,23 @@ describe('F11 prosecute security & ergonomics hardening', () => {
     assert.equal(r3.exitCode, 0, r3.errors?.join('; '));
     assert.deepEqual(callsHealed, [{ cmd: 'repro-custom-timeout', timeoutMs: 5000 }]);
   });
+
+  it('C2-I4-B2: adlc-prosecute lenses --json drains > 250KB piped JSON without truncation', (t) => {
+    const cwd = tmp(t, 'adlc-pros-lenses-drain-');
+    const lensesDir = join(cwd, '.adlc', 'lenses');
+    mkdirSync(lensesDir, { recursive: true });
+    for (let i = 0; i < 6; i += 1) {
+      writeFileSync(join(lensesDir, `l${i}.md`), `# Lens ${i}\n` + '- check line '.repeat(3500) + '\n');
+    }
+    const res = spawnSync(process.execPath, [CLI_BIN, 'lenses', '--json'], {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 15_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(Buffer.byteLength(res.stdout) > 250_000, `expected > 250KB stdout, got ${Buffer.byteLength(res.stdout)}`);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.lenses.length, 6);
+  });
 });

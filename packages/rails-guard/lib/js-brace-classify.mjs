@@ -14,9 +14,9 @@ import {
 } from './js-context-index.mjs';
 import {
   getDeclBodyKind,
-  isAsiStatementLabelColon,
   isMemberBefore,
   isPropertyColonOfBrace,
+  isStatementOrCaseLabelColon,
   isTemplateInterpOpen,
 } from './js-decl-headers.mjs';
 import { isTsTypeLiteralBrace } from './js-ts-types.mjs';
@@ -25,6 +25,9 @@ const DECL_BIND_WORDS = new Set(['const', 'let', 'var']);
 const IMPORT_EXPORT_WORDS = new Set(['import', 'export']);
 const STATEMENT_BLOCK_WORDS = new Set(['else', 'try', 'catch', 'finally', 'do', 'static']);
 const EXPR_BRACE_KEYWORDS = new Set(['return', 'throw', 'yield', 'await']);
+const BRACKET_ASSIGN_WORDS = new Set(['return', 'throw', 'yield', 'else', 'do', 'case', 'of']);
+const CTRL_BLOCK_PAREN_WORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
+const ARROW_PREDECESSOR_WORDS = new Set(['return', 'throw', 'yield', 'await', 'case']);
 
 export function isSpreadAt(mask, idx) {
   return idx >= 2 && mask[idx] === '.' && mask[idx - 1] === '.' && mask[idx - 2] === '.';
@@ -37,7 +40,7 @@ export function isSimpleAssignAt(mask, idx) {
   return p !== '=' && p !== '!' && p !== '<' && p !== '>';
 }
 
-function isForHeaderParen(ctx, openParenIdx) {
+export function isForHeaderParen(ctx, openParenIdx) {
   const before = prevNonWsIdx(ctx, openParenIdx - 1);
   if (before < 0) return false;
   const word = prevWordAt(ctx.mask, before, 16);
@@ -45,6 +48,31 @@ function isForHeaderParen(ctx, openParenIdx) {
   if (word === 'await') {
     const beforeAwait = prevNonWsIdx(ctx, before - 5);
     return prevWordAt(ctx.mask, beforeAwait, 16) === 'for' && !isMemberBefore(ctx, beforeAwait - 2);
+  }
+  return false;
+}
+
+export function isArrowPredecessor(ctx, idx) {
+  if (idx < 0) return true;
+  const { mask } = ctx;
+  const ch = mask[idx];
+  if (ch === '(' || ch === '[' || ch === ',' || ch === ':' || ch === '?'
+    || ch === ';' || ch === '{' || ch === '}') {
+    return true;
+  }
+  if (isSimpleAssignAt(mask, idx)) return true;
+  if (ch === '>' && idx > 0 && mask[idx - 1] === '=') return true;
+  if ((ch === '&' && idx > 0 && mask[idx - 1] === '&')
+    || (ch === '|' && idx > 0 && mask[idx - 1] === '|')) {
+    return true;
+  }
+  const word = prevWordAt(mask, idx, 16);
+  if (word !== '' && ARROW_PREDECESSOR_WORDS.has(word)) {
+    return !isMemberBefore(ctx, idx - word.length + 1);
+  }
+  if (word === 'default') {
+    const beforeDef = prevNonWsIdx(ctx, idx - 7);
+    return prevWordAt(mask, beforeDef, 16) === 'export' && !isMemberBefore(ctx, beforeDef - 5);
   }
   return false;
 }
@@ -57,6 +85,55 @@ export function isStatementBlockOpen(ctx, openBraceIdx) {
   if (ch === '>' && beforeIdx > 0 && ctx.mask[beforeIdx - 1] === '=') return true;
   const word = prevWordAt(ctx.mask, beforeIdx, 16);
   return word !== '' && STATEMENT_BLOCK_WORDS.has(word) && !isMemberBefore(ctx, beforeIdx - word.length + 1);
+}
+
+function canStartBracketDestructuringAssign(ctx, openBracketIdx, beforeIdx) {
+  if (beforeIdx < 0) return true;
+  const { mask, matchBracket } = ctx;
+  const ch = mask[beforeIdx];
+  if (ch === ';' || ch === '{' || ch === '(' || ch === '[' || ch === ',' || ch === '?' || ch === ':'
+    || isSimpleAssignAt(mask, beforeIdx)
+    || (ch === '>' && beforeIdx > 0 && mask[beforeIdx - 1] === '=')
+    || isSpreadAt(mask, beforeIdx)) {
+    return true;
+  }
+  if (ch === ')') {
+    const openP = matchBracket[beforeIdx];
+    if (openP < 0) return false;
+    if (isForHeaderParen(ctx, openP)) return true;
+    const bp = prevNonWsIdx(ctx, openP - 1);
+    const pw = prevWordAt(mask, bp, 16);
+    return (pw === 'if' || pw === 'while' || pw === 'with') && !isMemberBefore(ctx, bp - pw.length + 1);
+  }
+  if (ch === '}') {
+    const openB = matchBracket[beforeIdx];
+    if (openB < 0 || isTemplateInterpOpen(ctx, openB)) return false;
+    const beforeOpen = prevNonWsIdx(ctx, openB - 1);
+    if (beforeOpen < 0) return false;
+    if (mask[beforeOpen] === ')') {
+      const openP = matchBracket[beforeOpen];
+      if (openP < 0) return false;
+      if (isForHeaderParen(ctx, openP)) return true;
+      const bp = prevNonWsIdx(ctx, openP - 1);
+      const pw = prevWordAt(mask, bp, 16);
+      return CTRL_BLOCK_PAREN_WORDS.has(pw) && !isMemberBefore(ctx, bp - pw.length + 1);
+    }
+    if (mask[beforeOpen] === '>' && beforeOpen > 0 && mask[beforeOpen - 1] === '=') {
+      return hasLineTerminatorBetween(ctx, beforeIdx, openBracketIdx);
+    }
+    const bw = prevWordAt(mask, beforeOpen, 16);
+    return bw !== '' && bw !== 'static' && STATEMENT_BLOCK_WORDS.has(bw)
+      && !isMemberBefore(ctx, beforeOpen - bw.length + 1);
+  }
+  const word = prevWordAt(mask, beforeIdx, 16);
+  if (word !== '' && BRACKET_ASSIGN_WORDS.has(word)) {
+    return !isMemberBefore(ctx, beforeIdx - word.length + 1);
+  }
+  if (word === 'default') {
+    const beforeDef = prevNonWsIdx(ctx, beforeIdx - 7);
+    return prevWordAt(mask, beforeDef, 16) === 'export' && !isMemberBefore(ctx, beforeDef - 5);
+  }
+  return false;
 }
 
 /** Populate `ctx.destructuringCache[openBracketIdx]` using explicit positive rules. */
@@ -73,7 +150,8 @@ export function computeBracketDestructuring(ctx, openBracketIdx) {
     const bw = prevWordAt(mask, beforeIdx, 16);
     if (DECL_BIND_WORDS.has(bw) && !isMemberBefore(ctx, beforeIdx - bw.length + 1)) result = 1;
   }
-  if (result !== 1 && afterChar === '=' && mask[afterIdx + 1] !== '=' && mask[afterIdx + 1] !== '>') {
+  if (result !== 1 && afterChar === '=' && mask[afterIdx + 1] !== '=' && mask[afterIdx + 1] !== '>'
+    && canStartBracketDestructuringAssign(ctx, openBracketIdx, beforeIdx)) {
     result = 1;
   }
   if (result !== 1 && beforeChar === '(') {
@@ -213,7 +291,7 @@ export function computeExpressionPositionBrace(ctx, braceIdx) {
     if (parent >= 0 && mask[parent] === '{' && ctx.exprBraceCache[parent] === 1
       && isPropertyColonOfBrace(ctx, beforeIdx, parent)) {
       result = 1;
-    } else if (ctx.isTernaryColon[beforeIdx] === 1 && !isAsiStatementLabelColon(ctx, beforeIdx)) {
+    } else if (ctx.isTernaryColon[beforeIdx] === 1 && !isStatementOrCaseLabelColon(ctx, beforeIdx)) {
       result = 1;
     }
   } else {

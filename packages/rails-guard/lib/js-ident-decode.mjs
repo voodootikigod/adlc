@@ -152,7 +152,9 @@ export function prevDecodedIdentAt(mask, endIdx, maxDecodedLen = 16) {
 
   if (isWordCharCode(endCode)) {
     let start = endIdx;
-    while (start > 0 && isWordCharCode(mask.charCodeAt(start - 1))) start -= 1;
+    const floor = Math.max(0, endIdx - (maxDecodedLen + 4));
+    while (start > floor && isWordCharCode(mask.charCodeAt(start - 1))) start -= 1;
+    if (start > 0 && isWordCharCode(mask.charCodeAt(start - 1))) return null;
     const prevCode = start > 0 ? mask.charCodeAt(start - 1) : 0;
     const needsSlow = prevCode === 92
       || prevCode === 125
@@ -167,6 +169,7 @@ export function prevDecodedIdentAt(mask, endIdx, maxDecodedLen = 16) {
   }
 
   let p = endIdx;
+  let decodedCount = 0;
   while (p >= 0) {
     const chCode = mask.charCodeAt(p);
     if (chCode === 125) {
@@ -174,16 +177,23 @@ export function prevDecodedIdentAt(mask, endIdx, maxDecodedLen = 16) {
       while (q >= 0 && isHexCharCode(mask.charCodeAt(q))) q -= 1;
       if (q < p - 1 && q >= 2 && mask.charCodeAt(q) === 123
         && mask.charCodeAt(q - 1) === 117 && mask.charCodeAt(q - 2) === 92) {
+        decodedCount += 1;
+        if (decodedCount > maxDecodedLen) return null;
         p = q - 3;
         continue;
       }
       break;
     }
-    if (chCode === 92 && p + 1 <= endIdx && mask.charCodeAt(p + 1) === 117) {
+    if (chCode === 92 && p + 5 <= endIdx && mask.charCodeAt(p + 1) === 117
+      && isHexCharCode(mask.charCodeAt(p + 2)) && isHexCharCode(mask.charCodeAt(p + 3))
+      && isHexCharCode(mask.charCodeAt(p + 4)) && isHexCharCode(mask.charCodeAt(p + 5))) {
+      decodedCount -= 4;
       p -= 1;
       continue;
     }
     if (isIdentCharAt(mask, p)) {
+      decodedCount += 1;
+      if (decodedCount > maxDecodedLen + 4) return null;
       p -= 1;
       continue;
     }
@@ -204,38 +214,37 @@ export function nextDecodedIdentAt(mask, startIdx, maxDecodedLen = 16) {
 
   if (isWordCharCode(startCode)) {
     let end = startIdx + 1;
-    while (end < mask.length && isWordCharCode(mask.charCodeAt(end))) end += 1;
+    const ceil = Math.min(mask.length, startIdx + maxDecodedLen + 1);
+    while (end < ceil && isWordCharCode(mask.charCodeAt(end))) end += 1;
+    if (end - startIdx > maxDecodedLen) return null;
     const nextCode = end < mask.length ? mask.charCodeAt(end) : 0;
     const needsSlow = nextCode === 92 || (nextCode >= 128 && !/\s/.test(mask[end]));
     if (!needsSlow) {
-      return end - startIdx <= maxDecodedLen ? { word: mask.slice(startIdx, end), end } : null;
+      return { word: mask.slice(startIdx, end), end };
     }
   }
 
   let i = startIdx;
   let decoded = '';
-  let tooLong = false;
   while (i < mask.length) {
     if (mask.charCodeAt(i) === 92) {
       const esc = parseUnicodeEscapeAt(mask, i);
       if (!esc || !isDecodedIdentChar(esc.ch)) break;
-      if (decoded.length + esc.ch.length > maxDecodedLen) tooLong = true;
-      else decoded += esc.ch;
+      if (decoded.length + esc.ch.length > maxDecodedLen) return null;
+      decoded += esc.ch;
       i = esc.next;
       continue;
     }
     if (isIdentCharAt(mask, i)) {
-      if (!tooLong) {
-        if (decoded.length + 1 > maxDecodedLen) tooLong = true;
-        else decoded += mask[i];
-      }
+      if (decoded.length + 1 > maxDecodedLen) return null;
+      decoded += mask[i];
       i += 1;
       continue;
     }
     break;
   }
 
-  if (i === startIdx || tooLong || decoded.length === 0 || isDigitCode(decoded.charCodeAt(0))) {
+  if (i === startIdx || decoded.length === 0 || isDigitCode(decoded.charCodeAt(0))) {
     return null;
   }
   return { word: decoded, end: i };

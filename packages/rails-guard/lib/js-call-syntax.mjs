@@ -1,20 +1,34 @@
 // js-call-syntax.mjs — O(N)-preserving call-target resolution (direct, optional,
-// grouping parens, `.call`/`.apply`/`.bind`), spread vs dot checks, global
-// suppression calls, and computed method-definition guards.
+// grouping parens, chained indirect `.call`/`.apply`/`.bind`, tagged templates,
+// TS `!`/`<T>`/`as`/`satisfies`), global suppression calls, and computed methods.
 
 import {
   enclosingBraceOpen,
   hasLineTerminatorBetween,
-  isWordCharCode,
   nextNonWsIdx,
+  nextWordAt,
   prevNonWsIdx,
   prevWordAt,
 } from './js-context-index.mjs';
-import { nextDecodedIdentAt, prevDecodedIdentAt } from './js-ident-decode.mjs';
+import { nextDecodedIdentAt } from './js-ident-decode.mjs';
 import { decodeJsLiteral } from './js-string-decode.mjs';
-import { getDeclBodyKind } from './js-decl-headers.mjs';
-import { isTsTypeLiteralBrace, scanTsReturnTypeEnd } from './js-ts-types.mjs';
-import { isMethodContainerBrace, isMethodNamePosition } from './js-context-classify.mjs';
+import {
+  getDeclBodyKind,
+  isGroupingParenOpen,
+  isMemberBefore,
+} from './js-decl-headers.mjs';
+import {
+  isTsTypeLiteralBrace,
+  scanTsReturnTypeEnd,
+  skipTypeArgsForward,
+} from './js-ts-types.mjs';
+import { skipTsTypeExprForward } from './js-ts-call-wrappers.mjs';
+import {
+  isMethodContainerBrace,
+  isMethodNamePosition,
+} from './js-context-classify.mjs';
+
+export { isGroupingParenOpen };
 
 export const K_SKIP = 'sk' + 'ip';
 export const K_ONLY = 'on' + 'ly';
@@ -30,12 +44,8 @@ export const G_FDESCRIBE = 'f' + 'describe';
 export const GLOBAL_NAMES = new Set([G_XIT, G_XTEST, G_XDESCRIBE, G_FIT, G_FTEST, G_FDESCRIBE]);
 export const ALL_TARGET_IDENTS = new Set([...OPTION_KEYS, ...GLOBAL_NAMES]);
 
-const INDIRECT_CALL_METHODS = new Set(['call', 'apply', 'bind']);
-const GROUPING_PAREN_WORDS = new Set([
-  'return', 'throw', 'yield', 'await', 'typeof', 'void', 'delete',
-  'new', 'in', 'instanceof', 'of', 'case', 'else', 'do', 'export', 'default',
-]);
-const CTRL_PAREN_WORDS = new Set(['if', 'while', 'for', 'with']);
+export const INDIRECT_CALL_METHODS = new Set(['call', 'apply', 'bind']);
+const GLOBAL_RECEIVERS = new Set(['globalThis', 'global']);
 
 export function isTestFile(file) {
   if (typeof file !== 'string') return false;
@@ -50,215 +60,291 @@ export function isDotMemberAccess(mask, dotIdx) {
   return !(dotIdx >= 2 && mask[dotIdx - 1] === '.' && mask[dotIdx - 2] === '.');
 }
 
-/** Unwrap balanced grouping `(...)` directly surrounding `[start, end)`. */
-export function unwrapSurroundingParens(ctx, start, end) {
-  let lo = start;
-  let hi = end;
-  while (true) {
-    const prev = prevNonWsIdx(ctx, lo - 1);
-    const next = nextNonWsIdx(ctx, hi);
-    if (prev >= 0 && ctx.mask[prev] === '('
-      && next < ctx.len && ctx.mask[next] === ')'
-      && ctx.matchBracket[prev] === next) {
-      lo = prev;
-      hi = next + 1;
+function isIndirectValuePrefix(mask, idx, floor) {
+  if (idx < floor) return true;
+  const ch = mask[idx];
+  if (ch === '[' || ch === '(' || ch === ',' || ch === '?' || ch === ':') return true;
+  return idx > 0 && ((ch === '&' && mask[idx - 1] === '&') || (ch === '|' && mask[idx - 1] === '|'));
+}
+
+function matchesIndirectMethodLiteral(ctx, litStart, litEnd) {
+  if (litStart < 0 || litEnd <= litStart) return false;
+  const raw = ctx.raw;
+  const q = raw[litStart];
+  if ((q !== '\'' && q !== '"' && q !== '`') || raw[litEnd] !== q) return false;
+  let hasEscape = false;
+  for (let k = litStart + 1; k < litEnd; k += 1) {
+    const c = raw.charCodeAt(k);
+    if (q === '`' && c === 36 && k + 1 < litEnd && raw.charCodeAt(k + 1) === 123) return false;
+    if (c === 92) { hasEscape = true; break; }
+  }
+  if (!hasEscape) {
+    const rawLen = litEnd - litStart + 1;
+    return rawLen >= 6 && rawLen <= 7 && INDIRECT_CALL_METHODS.has(raw.slice(litStart + 1, litEnd));
+  }
+  const decoded = decodeJsLiteral(raw.slice(litStart, litEnd + 1));
+  return decoded !== null && INDIRECT_CALL_METHODS.has(decoded);
+}
+
+/** Walk backward inside `[lo, curHi]` to the previous ternary `:` or `||`/`??` branch end. */
+export function prevBracketBranchEnd(ctx, lo, curHi) {
+  const { mask, matchBracket } = ctx;
+  let p = curHi;
+  for (let steps = 0; p >= lo && steps < 64; steps += 1) {
+    const ch = mask[p];
+    if (ch === ',' || ch === ';') return -1;
+    if (ch === ')' || ch === ']' || ch === '}') {
+      const op = matchBracket[p];
+      if (op < lo) return -1;
+      p = prevNonWsIdx(ctx, op - 1);
       continue;
     }
-    break;
+    if (ch === ':' && ctx.isTernaryColon[p] === 1) return prevNonWsIdx(ctx, p - 1);
+    if ((ch === '|' || ch === '?') && p > lo && mask[p - 1] === ch) return prevNonWsIdx(ctx, p - 2);
+    p = prevNonWsIdx(ctx, p - 1);
   }
-  return { start: lo, end: hi };
+  return -1;
 }
 
-export function isGroupingParenOpen(ctx, openParenIdx) {
-  const before = prevNonWsIdx(ctx, openParenIdx - 1);
-  if (before < 0) return true;
-  const ch = ctx.mask[before];
-  if (ch === ']' || ch === '`') return false;
-  if (ch === ')') {
-    const prevOpen = ctx.matchBracket[before];
-    if (prevOpen < 0) return false;
-    const beforePrev = prevNonWsIdx(ctx, prevOpen - 1);
-    return beforePrev >= 0 && CTRL_PAREN_WORDS.has(prevWordAt(ctx.mask, beforePrev, 16));
-  }
-  if (isWordCharCode(ctx.mask.charCodeAt(before))) {
-    return GROUPING_PAREN_WORDS.has(prevWordAt(ctx.mask, before, 16));
-  }
-  return true;
-}
-
+/** True iff `[openBracket..closeBracket]` evaluates to `'call'`, `'apply'`, or `'bind'`. */
 export function isBracketIndirectMethod(ctx, openBracket, closeBracket) {
-  if (closeBracket <= openBracket || closeBracket - openBracket > 64) return false;
+  if (openBracket < 0 || closeBracket <= openBracket) return false;
+  const { mask, matchBracket } = ctx;
   let lo = nextNonWsIdx(ctx, openBracket + 1);
   let hi = prevNonWsIdx(ctx, closeBracket - 1);
-  while (lo < hi && ctx.mask[lo] === '(' && ctx.mask[hi] === ')' && ctx.matchBracket[lo] === hi) {
+  while (lo < hi && mask[lo] === '(' && mask[hi] === ')' && matchBracket[lo] === hi) {
     lo = nextNonWsIdx(ctx, lo + 1);
     hi = prevNonWsIdx(ctx, hi - 1);
   }
   if (lo >= hi) return false;
-  const decoded = decodeJsLiteral(ctx.raw.slice(lo, hi + 1));
-  return decoded !== null && INDIRECT_CALL_METHODS.has(decoded);
+
+  let curHi = hi;
+  for (let branch = 0; branch < 8 && curHi >= lo; branch += 1) {
+    let effHi = curHi;
+    let effLo = lo;
+    while (effHi > effLo && mask[effHi] === ')') {
+      const openP = matchBracket[effHi];
+      if (openP < effLo || !isGroupingParenOpen(ctx, openP)) break;
+      effLo = nextNonWsIdx(ctx, openP + 1);
+      effHi = prevNonWsIdx(ctx, effHi - 1);
+    }
+    const q = mask[effHi];
+    if (q === '\'' || q === '"' || q === '`') {
+      const litStart = prevNonWsIdx(ctx, effHi - 1);
+      if (litStart >= effLo && litStart < effHi && mask[litStart] === q
+        && isIndirectValuePrefix(mask, prevNonWsIdx(ctx, litStart - 1), effLo)
+        && matchesIndirectMethodLiteral(ctx, litStart, effHi)) {
+        return true;
+      }
+    }
+    curHi = prevBracketBranchEnd(ctx, lo, curHi);
+  }
+  return false;
 }
 
-/** Resolve direct, optional (`?.(`), parenthesized, or `.call`/`.apply`/`.bind` invocation. */
+function makeTerminalTarget(parenIdx, isOptionalCall, isTaggedTemplate, hasTsTypeArgs) {
+  return {
+    parenIdx, unwrappedParens: 0, isIndirect: false,
+    isOptionalCall, isTaggedTemplate, hasTsAssertion: false, hasTsTypeArgs,
+  };
+}
+
+/**
+ * Memoized O(N)-total call-target resolver supporting direct calls, optional
+ * calls (`?.(`, `?.<T>(`), tagged templates, arbitrarily nested grouping parens,
+ * chained `.call`/`.apply`/`.bind`/`['call']`, and TS `!`/`<T>`/`as`/`satisfies`.
+ */
 export function resolveCallTarget(ctx, fromIdx) {
+  const cache = ctx.callTargetCache;
+  if (cache.has(fromIdx)) return cache.get(fromIdx);
+
   const { mask, len, matchBracket } = ctx;
+  const steps = [];
   let pos = fromIdx;
-  let unwrappedParens = 0;
-  let isIndirect = false;
+  let result = null;
 
   while (pos < len) {
+    if (cache.has(pos)) { result = cache.get(pos); break; }
     const idx = nextNonWsIdx(ctx, pos);
-    if (idx >= len) return null;
+    if (idx >= len) break;
     const ch = mask[idx];
-    if (ch === '(') return { parenIdx: idx, unwrappedParens, isIndirect, isOptionalCall: false };
+
+    if (ch === '(') { result = makeTerminalTarget(idx, false, false, false); cache.set(pos, result); break; }
+    if (ch === '`') { result = makeTerminalTarget(-1, false, true, false); cache.set(pos, result); break; }
     if (ch === '?' && mask[idx + 1] === '.') {
       const afterOpt = nextNonWsIdx(ctx, idx + 2);
-      if (afterOpt >= len) return null;
+      if (afterOpt >= len) break;
       if (mask[afterOpt] === '(') {
-        return { parenIdx: afterOpt, unwrappedParens, isIndirect, isOptionalCall: true };
+        result = makeTerminalTarget(afterOpt, true, false, false);
+        cache.set(pos, result);
+        break;
       }
-      if (!isIndirect) {
-        if (mask[afterOpt] === '[') {
-          const closeBr = matchBracket[afterOpt];
-          if (isBracketIndirectMethod(ctx, afterOpt, closeBr)) {
-            isIndirect = true;
-            pos = closeBr + 1;
-            continue;
-          }
-        } else {
-          const ident = nextDecodedIdentAt(mask, afterOpt, 16);
-          if (ident && INDIRECT_CALL_METHODS.has(ident.word)) {
-            isIndirect = true;
-            pos = ident.end;
-            continue;
-          }
+      if (ctx.isTs && mask[afterOpt] === '<') {
+        const closeAngle = skipTypeArgsForward(ctx, afterOpt);
+        const afterArgs = closeAngle >= 0 ? nextNonWsIdx(ctx, closeAngle + 1) : len;
+        if (afterArgs < len && mask[afterArgs] === '(') {
+          result = makeTerminalTarget(afterArgs, true, false, true);
+          cache.set(pos, result);
+        }
+        break;
+      }
+      if (mask[afterOpt] === '[') {
+        const closeBr = matchBracket[afterOpt];
+        if (isBracketIndirectMethod(ctx, afterOpt, closeBr)) {
+          steps.push({ pos, dParen: 0, dInd: true, dAssert: false, dArgs: false });
+          pos = closeBr + 1;
+          continue;
+        }
+      } else {
+        const ident = nextDecodedIdentAt(mask, afterOpt, 16);
+        if (ident && INDIRECT_CALL_METHODS.has(ident.word)) {
+          steps.push({ pos, dParen: 0, dInd: true, dAssert: false, dArgs: false });
+          pos = ident.end;
+          continue;
         }
       }
-      return null;
+      break;
     }
     if (ch === ')') {
       const open = matchBracket[idx];
-      if (open < 0 || !isGroupingParenOpen(ctx, open)) return null;
-      unwrappedParens += 1;
+      if (open < 0 || !isGroupingParenOpen(ctx, open)) break;
+      steps.push({ pos, dParen: 1, dInd: false, dAssert: false, dArgs: false });
       pos = idx + 1;
       continue;
     }
-    if (!isIndirect && ch === '.' && mask[idx + 1] !== '.') {
+    if (ch === '.' && mask[idx + 1] !== '.') {
       const ident = nextDecodedIdentAt(mask, nextNonWsIdx(ctx, idx + 1), 16);
       if (ident && INDIRECT_CALL_METHODS.has(ident.word)) {
-        isIndirect = true;
+        steps.push({ pos, dParen: 0, dInd: true, dAssert: false, dArgs: false });
         pos = ident.end;
         continue;
       }
-      return null;
+      break;
     }
-    if (!isIndirect && ch === '[') {
+    if (ch === '[') {
       const closeBr = matchBracket[idx];
       if (isBracketIndirectMethod(ctx, idx, closeBr)) {
-        isIndirect = true;
+        steps.push({ pos, dParen: 0, dInd: true, dAssert: false, dArgs: false });
         pos = closeBr + 1;
         continue;
       }
-      return null;
+      break;
     }
-    return null;
-  }
-  return null;
-}
-
-/** True for operative global `xit`/`fit`/`xtest`/`ftest`/`xdescribe`/`fdescribe` invocations. */
-export function isGlobalSuppressionCall(ctx, absStart, absEnd) {
-  const prevIdx = prevNonWsIdx(ctx, absStart - 1);
-  if (prevIdx >= 0) {
-    const prevChar = ctx.mask[prevIdx];
-    if (isDotMemberAccess(ctx.mask, prevIdx) || prevChar === '#') return false;
-    const kwEnd = prevChar === '*' ? prevNonWsIdx(ctx, prevIdx - 1) : prevIdx;
-    if (prevWordAt(ctx.mask, kwEnd, 16) === 'function') return false;
-  }
-
-  const target = resolveCallTarget(ctx, absEnd);
-  if (!target) return false;
-  if (target.unwrappedParens > 0 || target.isIndirect || target.isOptionalCall) return true;
-
-  const closeParenIdx = ctx.matchBracket[target.parenIdx];
-  if (closeParenIdx >= 0) {
-    const afterParenIdx = nextNonWsIdx(ctx, closeParenIdx + 1);
-    if (afterParenIdx < ctx.len) {
-      const afterCh = ctx.mask[afterParenIdx];
-      const braceIdx = enclosingBraceOpen(ctx, absStart);
-      if (afterCh === '{') {
-        const sameLine = !hasLineTerminatorBetween(ctx, closeParenIdx, afterParenIdx);
-        if (isMethodNamePosition(ctx, absStart, braceIdx)
-          && (braceIdx >= 0 ? isMethodContainerBrace(ctx, braceIdx) : sameLine)) {
-          return false;
+    if (ctx.isTs) {
+      if (ch === '!' && mask[idx + 1] !== '='
+        && !hasLineTerminatorBetween(ctx, prevNonWsIdx(ctx, pos - 1), idx)) {
+        steps.push({ pos, dParen: 0, dInd: false, dAssert: true, dArgs: false });
+        pos = idx + 1;
+        continue;
+      }
+      if (ch === '<') {
+        const closeAngle = skipTypeArgsForward(ctx, idx);
+        if (closeAngle >= 0) {
+          steps.push({ pos, dParen: 0, dInd: false, dAssert: false, dArgs: true });
+          pos = closeAngle + 1;
+          continue;
         }
-      } else if (afterCh === ':' && ctx.isTs && !ctx.isTernaryColon[afterParenIdx]) {
-        if (isMethodNamePosition(ctx, absStart, braceIdx)) {
-          const retEnd = scanTsReturnTypeEnd(ctx, afterParenIdx);
-          if (retEnd?.kind === 'brace'
-            && (braceIdx >= 0 ? isMethodContainerBrace(ctx, braceIdx)
-              : !hasLineTerminatorBetween(ctx, closeParenIdx, retEnd.idx))) {
-            return false;
-          }
+      }
+      const kw = nextWordAt(mask, idx, 16);
+      if ((kw === 'as' || kw === 'satisfies')
+        && !hasLineTerminatorBetween(ctx, prevNonWsIdx(ctx, pos - 1), idx)) {
+        const typeEnd = skipTsTypeExprForward(ctx, nextNonWsIdx(ctx, idx + kw.length));
+        if (typeEnd > idx) {
+          steps.push({ pos, dParen: 0, dInd: false, dAssert: true, dArgs: false });
+          pos = typeEnd;
+          continue;
         }
       }
     }
+    break;
   }
-  return true;
+
+  let cur = result;
+  if (steps.length === 0) { cache.set(fromIdx, cur); return cur; }
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const s = steps[i];
+    if (cur !== null) {
+      cur = {
+        parenIdx: cur.parenIdx,
+        unwrappedParens: cur.unwrappedParens + s.dParen,
+        isIndirect: cur.isIndirect || s.dInd,
+        isOptionalCall: cur.isOptionalCall,
+        isTaggedTemplate: cur.isTaggedTemplate,
+        hasTsAssertion: cur.hasTsAssertion || s.dAssert,
+        hasTsTypeArgs: cur.hasTsTypeArgs || s.dArgs,
+      };
+    }
+    cache.set(s.pos, cur);
+  }
+  return cur;
 }
 
-/** True when `[...](...)` is a class/object/interface computed method definition rather than a call. */
-export function isComputedMethodDefinition(ctx, openBracket, parenIdx) {
+function isMethodDeclAfterParen(ctx, nameStart, parenIdx) {
   const closeParen = ctx.matchBracket[parenIdx];
   if (closeParen < 0) return false;
   const afterParen = nextNonWsIdx(ctx, closeParen + 1);
   if (afterParen >= ctx.len) return false;
-  const braceIdx = enclosingBraceOpen(ctx, openBracket);
-  if (!isMethodNamePosition(ctx, openBracket, braceIdx)) return false;
+  const braceIdx = enclosingBraceOpen(ctx, nameStart);
+  if (!isMethodNamePosition(ctx, nameStart, braceIdx)) return false;
 
   const afterCh = ctx.mask[afterParen];
   if (afterCh === '{') {
     return braceIdx >= 0 ? isMethodContainerBrace(ctx, braceIdx)
       : !hasLineTerminatorBetween(ctx, closeParen, afterParen);
   }
-  if (afterCh === ':' && ctx.isTs && !ctx.isTernaryColon[afterParen]) {
+  if (afterCh === ':' && ctx.isTs) {
+    const declKind = braceIdx >= 0 ? getDeclBodyKind(ctx, braceIdx) : -1;
+    const isTypeLit = braceIdx >= 0 && declKind < 0 && isTsTypeLiteralBrace(ctx, braceIdx);
+    const allowColon = !ctx.isTernaryColon[afterParen]
+      || declKind === 2 || isTypeLit || declKind === 1;
+    if (!allowColon) return false;
     const retEnd = scanTsReturnTypeEnd(ctx, afterParen);
     if (!retEnd) return false;
     if (retEnd.kind === 'brace') {
       return braceIdx >= 0 ? isMethodContainerBrace(ctx, braceIdx)
         : !hasLineTerminatorBetween(ctx, closeParen, retEnd.idx);
     }
-    if (braceIdx >= 0) {
-      const declKind = getDeclBodyKind(ctx, braceIdx);
-      const isTypeLit = declKind < 0 && isTsTypeLiteralBrace(ctx, braceIdx);
+    if (braceIdx >= 0 && retEnd.kind !== 'arrow') {
       return declKind === 2 || isTypeLit || (declKind === 1 && retEnd.kind !== 'comma');
     }
   }
   return false;
 }
 
-export function stepBackOverIndirectMethod(ctx, idx) {
-  const { mask, matchBracket } = ctx;
-  if (idx < 0) return idx;
-  if (mask[idx] === ']') {
-    const open = matchBracket[idx];
-    if (open >= 0 && isBracketIndirectMethod(ctx, open, idx)) {
-      let before = prevNonWsIdx(ctx, open - 1);
-      if (before >= 1 && mask[before] === '.' && mask[before - 1] === '?') {
-        before = prevNonWsIdx(ctx, before - 2);
+/** True for operative global `xit`/`fit`/`xtest`/`ftest`/`xdescribe`/`fdescribe` invocations. */
+export function isGlobalSuppressionCall(ctx, absStart, absEnd) {
+  const prevIdx = prevNonWsIdx(ctx, absStart - 1);
+  let isGlobalReceiver = false;
+  if (prevIdx >= 0) {
+    const prevChar = ctx.mask[prevIdx];
+    if (prevChar === '#') return false;
+    if (isDotMemberAccess(ctx.mask, prevIdx)) {
+      let beforeDot = prevNonWsIdx(ctx, prevIdx - 1);
+      if (beforeDot >= 0 && ctx.mask[beforeDot] === '?') beforeDot = prevNonWsIdx(ctx, beforeDot - 1);
+      const recv = beforeDot >= 0 ? prevWordAt(ctx.mask, beforeDot, 16) : '';
+      if (GLOBAL_RECEIVERS.has(recv) && !isMemberBefore(ctx, beforeDot - recv.length + 1)) {
+        isGlobalReceiver = true;
+      } else {
+        return false;
       }
-      return before;
-    }
-    return idx;
-  }
-  const ident = prevDecodedIdentAt(mask, idx, 16);
-  if (ident && INDIRECT_CALL_METHODS.has(ident.word)) {
-    const dot = prevNonWsIdx(ctx, ident.start - 1);
-    if (isDotMemberAccess(mask, dot)) {
-      let before = prevNonWsIdx(ctx, dot - 1);
-      if (before >= 0 && mask[before] === '?') before = prevNonWsIdx(ctx, before - 1);
-      return before;
+    } else {
+      const kwEnd = prevChar === '*' ? prevNonWsIdx(ctx, prevIdx - 1) : prevIdx;
+      if (prevWordAt(ctx.mask, kwEnd, 16) === 'function' && !isMemberBefore(ctx, kwEnd - 7)) {
+        return false;
+      }
     }
   }
-  return idx;
+
+  const target = resolveCallTarget(ctx, absEnd);
+  if (!target) return false;
+  if (isGlobalReceiver || target.unwrappedParens > 0 || target.isIndirect
+    || target.isOptionalCall || target.isTaggedTemplate || target.hasTsAssertion) {
+    return true;
+  }
+  return !isMethodDeclAfterParen(ctx, absStart, target.parenIdx);
+}
+
+/** True when `[...](...)` is a class/object/interface computed method definition rather than a call. */
+export function isComputedMethodDefinition(ctx, openBracket, parenIdx) {
+  return isMethodDeclAfterParen(ctx, openBracket, parenIdx);
 }

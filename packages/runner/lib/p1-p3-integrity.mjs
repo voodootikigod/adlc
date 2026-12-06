@@ -175,7 +175,8 @@ export function railAuditIntegrityErrors(entries, ticket, revision) {
     .at(-1);
   if (!latest) return [];
   const data = latest.data && typeof latest.data === 'object' && !Array.isArray(latest.data) ? latest.data : latest;
-  if (data.ok === false || data.passed === false || latest.ok === false) {
+  if (data.ok === false || data.passed === false || data.pass === false
+    || latest.ok === false || latest.passed === false || latest.pass === false) {
     return ['P3 evidence is rejected: rail-audit reported ok=false'];
   }
   if (Array.isArray(data.violations) && data.violations.length > 0) {

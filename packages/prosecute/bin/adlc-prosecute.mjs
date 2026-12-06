@@ -69,9 +69,10 @@ const { values, positionals } = parseArgs({
 
 if (values.base === undefined) values.base = 'main';
 
+function main() {
 if (values.help) {
   console.log(PROSECUTE_HELP);
-  process.exit(0);
+  return 0;
 }
 
 if (positionals[0] === 'verify-repro') {
@@ -93,7 +94,7 @@ if (positionals[0] === 'verify-repro') {
   } else {
     console.error(`verify-repro: repro refuted (reproduced: false, status: ${repro.status})`);
   }
-  process.exit(repro.exitCode);
+  return repro.exitCode;
 }
 
 if (positionals[0] === 'lenses') {
@@ -110,13 +111,13 @@ if (positionals[0] === 'lenses') {
   } else {
     console.log(formatCustomLensesSection(lenses));
   }
-  process.exit(0);
+  return 0;
 }
 
-if (positionals[0] === 'review-artifact') runReviewArtifactCli(values);
-if (positionals[0] === 'record-cross-model') runRecordCrossModelCli(values);
-if (positionals[0] === 'mirror-attestations') runMirrorAttestationsCli(values);
-if (positionals[0] === 'tier-check') runTierCheckCli(values);
+if (positionals[0] === 'review-artifact') return runReviewArtifactCli(values);
+if (positionals[0] === 'record-cross-model') return runRecordCrossModelCli(values);
+if (positionals[0] === 'mirror-attestations') return runMirrorAttestationsCli(values);
+if (positionals[0] === 'tier-check') return runTierCheckCli(values);
 
 // --- record-finding mode (P5 -> P7 bridge) ---
 if (values['record-finding']) {
@@ -146,7 +147,7 @@ if (values['record-finding']) {
   } else {
     console.log(`recorded finding → ${values.dir}/findings.jsonl (${entry.category}, ${entry.file})`);
   }
-  process.exit(0);
+  return 0;
 }
 
 if (!values.input) opError('usage: adlc-prosecute --input <passes.json> --ticket id');
@@ -237,4 +238,7 @@ if (values.json) {
   if (result.errors) console.error(result.errors.join('\n'));
 }
 
-process.exitCode = result.exitCode;
+return result.exitCode;
+}
+
+process.exitCode = main();

@@ -39,6 +39,7 @@ const { values } = parseArgs({
   },
 });
 
+function main() {
 if (values.help) {
   console.log(`rails-guard [--base <ref>] [--ticket <id>] [--tickets <path>] [--rails <glob>...] [--record] [--json]
 
@@ -73,7 +74,7 @@ Exit codes:
   1  Operational error (not a git repo, bad input, no rails resolvable)
   2  Gate fails (violations found)
 `);
-  process.exit(0);
+  return 0;
 }
 
 // --- git check ---
@@ -328,4 +329,7 @@ if (values.record && violations.length === 0) {
 }
 
 // --- exit ---
-process.exitCode = violations.length > 0 ? 2 : 0;
+return violations.length > 0 ? 2 : 0;
+}
+
+process.exitCode = main();

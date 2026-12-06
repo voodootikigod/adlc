@@ -692,4 +692,309 @@ describe('F10.2 lexical JS/TS suppression detection', () => {
       assert.equal(JSON.parse(res.stdout).suppressionsClean, false);
     }
   });
+
+  it('Iter 5 closures: post-lex reconciliation, bracket subscripts, TS ternaries/generics/assertions, indirect chains, computed exprs, split diffs, shadowed undefined, and non-test calls with 0 FPs', (t) => {
+    const XIT = 'x' + 'it';
+    const FIT = 'f' + 'it';
+    const U_SKIP = '\\u0073' + 'kip';
+    const U_UNDEF = '\\u0075' + 'ndefined';
+
+    const mustCatch = [
+      // Category A: BLOCKER-I4-1 (ECMAScript LineTerminators & expression-position `}` before `/`)
+      { file: 'test/a.test.mjs', code: `// c\rtest.${K_SKIP}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `// c\u2028test.${K_SKIP}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `// c\u2028test('b', { ${K_SKIP}: true }, () => {});` },
+      { file: 'test/a.test.mjs', code: `// c\u2029test.${K_TODO}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `#!node\u2028test.${K_SKIP}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `// a\u2028// b\rtest.${K_ONLY}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `// c\u2028const x = \`hi\n\`; test.${K_SKIP}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `({} / test.${K_SKIP}('b', () => {}) / 1);` },
+      { file: 'test/a.test.mjs', code: `({} / test('b', { ${K_SKIP}: true }, () => {}) / 1);` },
+      { file: 'test/a.test.mjs', code: `(function(){} / test.${K_SKIP}('b', () => {}) / 1);` },
+      { file: 'test/a.test.mjs', code: `(class {} / test.${K_ONLY}('b', () => {}) / 1);` },
+      { file: 'test/a.test.ts', code: `(function(): { a: number } {} / test.${K_SKIP}('b', () => {}) / 1);` },
+      { file: 'test/a.test.mjs', code: `({} / "a/" + "b" + test.${K_SKIP}('b', () => {}) / 1);` },
+      { file: 'test/a.test.mjs', code: `({} / \`a/\`\n + test.${K_SKIP}('b', () => {}) + \`\`);` },
+      { file: 'test/a.test.mjs', code: `\`\${ {} / test.${K_SKIP}('b', () => {}) / 1 }\`;` },
+
+      // Category B: computed member subscripts (R2-I4-B1/BLOCKER-I4-2), namespace exprs (R2-I4-B4),
+      // TS ternary arrow return colons & class/fn* (R2-I4-B3/R1-I4-B2), JSX labels/switch (BLOCKER-I4-6b), NB-Iter4-1
+      { file: 'test/a.test.mjs', code: `sink[{ ${K_SKIP}, toString() { return 'k'; } }] = 1;` },
+      { file: 'test/a.test.mjs', code: `sink[{ get ${K_SKIP}() { return true; }, toString() { return 'k'; } }] = 1;` },
+      { file: 'test/a.test.mjs', code: `sink[{ ${K_SKIP}() {}, toString() { return 'k'; } }] = 1;` },
+      { file: 'test/a.test.mjs', code: `({})[{ ${K_SKIP}, toString() { return 'k'; } }] = 1;` },
+      { file: 'test/a.test.mjs', code: `class {}[{ ${K_SKIP} }] = 1;` },
+      { file: 'test/a.test.mjs', code: `getObj()[{ ${K_SKIP} }] = 1;` },
+      { file: 'test/a.test.ts', code: `x![{ ${K_SKIP} }] = 1;` },
+      { file: 'test/a.test.mjs', code: `[({})[{ ${K_SKIP} }] = 1] = [];` },
+      { file: 'test/a.test.ts', code: `const o = namespace && ok && { ${K_SKIP} };` },
+      { file: 'test/a.test.ts', code: `const o = (namespace, ok, { get ${K_SKIP}() { return true; } });` },
+      { file: 'test/a.test.ts', code: `const o = (namespace || 0 || { ${K_SKIP} });` },
+      { file: 'test/a.test.ts', code: `const g = true ? (): any => ({ ${K_SKIP} }) : x => x;` },
+      { file: 'test/a.test.ts', code: `const g = true ? (): any => ({ get ${K_SKIP}() { return true; } }) : x => x;` },
+      { file: 'test/a.test.ts', code: `const g = a ? b ? (): any => ({ ${K_SKIP} }) : (): any => ({ ${K_ONLY} }) : x => x;` },
+      { file: 'test/a.test.ts', code: `class C { static run = true ? (): any => class {} * test('c3b', { ${K_SKIP} }, () => {}) : void {}; }` },
+      { file: 'test/a.test.ts', code: `class C { static run = true ? (): any => class {} * ${XIT}('c3c', () => {}) : void {}; }` },
+      { file: 'test/a.test.ts', code: `class C { static run = true ? (): any => function() {} * ${XIT}('c3d', () => {}) : void {}; }` },
+      { file: 'test/a.test.tsx', code: `const el = <div>hello? <span>x</span></div>\nif (true) lbl: {\n  ${XIT}('b', () => {})\n  {}\n}` },
+      { file: 'test/a.test.tsx', code: `switch (x) { case 0: <div>why? me</div> case 1: {\n  ${XIT}('b', () => {})\n  {}\n} }` },
+      { file: 'src/helper.mjs', code: `(test)('b', { ${K_SKIP}: true }, () => {});` },
+      { file: 'src/helper.mjs', code: `test.call(null, 'b', { ${K_SKIP}: true }, () => {});` },
+      { file: 'src/helper.mjs', code: `test.apply(null, ['b', { ${K_SKIP}: true }, () => {}]);` },
+      { file: 'src/helper.mjs', code: `test.bind(null)('b', { ${K_SKIP}: true }, () => {});` },
+      { file: 'src/helper.mjs', code: `test('b', ...[{ ${K_SKIP}: true }], () => {});` },
+
+      // Category C: IV4-1..4, IV4-6, R1-I4-B1/B3, R2-I4-B2, BLOCKER-I4-3/6a
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}[/* ${'x'.repeat(70)} */ 'call'](test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}[${' '.repeat(70)}'call'](test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}['\\u{${'0'.repeat(70)}63}all'](test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}[0, 'call'](test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}[(0, 'call')](test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}[true && 'call'](test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}[true ? 'call' : 'x'](test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}.call.call(test.${K_SKIP}, test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}.call.apply(test.${K_SKIP}, [test, 'b', () => {}]);` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}.bind.call(test.${K_SKIP}, test)('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test['${K_SKIP}'].call.call(test['${K_SKIP}'], test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}['call']['call'](test.${K_SKIP}, test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}?.call?.call(test.${K_SKIP}, test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `(test.${K_SKIP}.call).call(test.${K_SKIP}, test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `${XIT}.call.call(${XIT}, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `debugger\n(test.${K_SKIP})('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `debugger\n(test['${K_SKIP}'])('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `for await (const _ of [1]) (test.${K_SKIP})('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `for await (const _ of [1]) (${XIT})('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `if (false) break\n(test.${K_SKIP})('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `if (false) continue\n(test.${K_SKIP})('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `const o = { function: 1 }; o.function * ${XIT}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `o.function\n${XIT}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `class C { #function = 2; run() { return this.#function * ${XIT}('b', () => {}); } }` },
+      { file: 'test/a.test.mjs', code: `globalThis.${XIT}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `global.${FIT}('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}\`b\${() => {}}\`;` },
+      { file: 'test/a.test.mjs', code: `test.${K_TODO}\`b\`;` },
+      { file: 'test/a.test.mjs', code: `${XIT}\`b\`;` },
+      { file: 'test/a.test.mjs', code: `test['${K_SKIP}']\`b\`;` },
+      { file: 'test/a.test.ts', code: `test.${K_SKIP}!('b', () => {});` },
+      { file: 'test/a.test.ts', code: `test['${K_SKIP}']!('b', () => {});` },
+      { file: 'test/a.test.ts', code: `${XIT}!('b', () => {});` },
+      { file: 'test/a.test.ts', code: `test.${K_SKIP}!?.('b', () => {});` },
+      { file: 'test/a.test.ts', code: `(test.${K_SKIP}!)('b', () => {});` },
+      { file: 'test/a.test.ts', code: `test.${K_SKIP}<void>('b', () => {});` },
+      { file: 'test/a.test.ts', code: `test.${K_SKIP}?.<void>('b', () => {});` },
+      { file: 'test/a.test.ts', code: `(test.${K_SKIP} as any)('b', () => {});` },
+      { file: 'test/a.test.ts', code: `(test.${K_SKIP} as typeof test)('b', () => {});` },
+      { file: 'test/a.test.ts', code: `(test.${K_SKIP} as unknown as typeof test)('b', () => {});` },
+      { file: 'test/a.test.ts', code: `(test.${K_SKIP} as const)('b', () => {});` },
+      { file: 'test/a.test.ts', code: `(test.${K_SKIP} satisfies Function)('b', () => {});` },
+
+      // Category D: TS generic method options (R1-I4-B4/R2-I4-B5), computed bracket exprs (BLOCKER-I4-4), shadowed undefined (BLOCKER-I4-7c)
+      { file: 'test/a.test.ts', code: `test('b', { ${K_SKIP}<T>() {} }, () => {});` },
+      { file: 'test/a.test.ts', code: `test('b', { async ${K_SKIP}<T>() {} }, () => {});` },
+      { file: 'test/a.test.ts', code: `test('b', { *${K_SKIP}<T>() {} }, () => {});` },
+      { file: 'test/a.test.ts', code: `test('b', { '${K_SKIP}'<T>() {} }, () => {});` },
+      { file: 'test/a.test.ts', code: `test('b', { ['${K_SKIP}']<T>() {} }, () => {});` },
+      { file: 'test/a.test.ts', code: `test('b', { ${K_SKIP}<const T>() {} }, () => {});` },
+      { file: 'test/a.test.mjs', code: `test[0, '${K_SKIP}']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test[(0, '${K_SKIP}')]('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test[true && '${K_SKIP}']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test[false || '${K_SKIP}']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test[null ?? '${K_SKIP}']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test[true ? '${K_SKIP}' : 'x']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test('b', { [(0, '${K_SKIP}')]: true }, () => {});` },
+      { file: 'test/a.test.mjs', code: `test('b', { [(0, '${K_SKIP}')]() {} }, () => {});` },
+      { file: 'test/a.test.mjs', code: `test('b', { get [(0, '${K_SKIP}')]() { return true; } }, () => {});` },
+      { file: 'test/a.test.mjs', code: `test('b', { [true && '${K_SKIP}']: true }, () => {});` },
+      { file: 'test/a.test.mjs', code: `test('b', { [true ? '${K_SKIP}' : 'x']: true }, () => {});` },
+      { file: 'test/a.test.mjs', code: `(() => { const undefined = true; test('b', { ${K_SKIP}: undefined }, () => {}); })();` },
+      { file: 'test/a.test.mjs', code: `((undefined = true) => test('b', { ${K_SKIP}: undefined }, () => {}))();` },
+      { file: 'test/a.test.mjs', code: `((undefined) => test('b', { ${K_SKIP}: undefined }, () => {}))(true);` },
+      { file: 'test/a.test.mjs', code: `const { a: undefined } = o; test('b', { ${K_SKIP}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `const [undefined] = [true]; test('b', { ${K_SKIP}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `for (undefined of [true]) test('b', { ${K_SKIP}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `const ${U_UNDEF} = true; test('b', { ${K_SKIP}: undefined }, () => {});` },
+    ];
+    for (const { file, code } of mustCatch) {
+      const lines = code.split('\n').map((content, idx) => ({ file, lineNo: idx + 1, content }));
+      const found = findSuppressions(lines, { readFile: () => code });
+      assert.ok(found.length > 0, `expected catch in ${file}:\n${code}`);
+    }
+
+    // Single-added-line split-diff catches (IV4-2, IV4-5, IV4-6, BLOCKER-I4-3c/4/7a/7b)
+    const splitLineCatches = [
+      { file: 'test/a.test.mjs', addedLine: 3, code: `test.${K_SKIP}\n  .call\n  .call(test.${K_SKIP}, test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `(test.${K_SKIP}.call)\n(test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `test.${K_SKIP}\n  \`b\`;` },
+      { file: 'test/a.test.ts', addedLine: 2, code: `(test.${K_SKIP} as any)\n('b', () => {});` },
+      { file: 'test/a.test.ts', addedLine: 2, code: `test.${K_SKIP}!\n('b', () => {});` },
+      { file: 'test/a.test.ts', addedLine: 2, code: `test.${K_SKIP}\n<void>('b', () => {});` },
+      { file: 'test/a.test.ts', addedLine: 3, code: `test('b', {\n  ${K_SKIP}\n  <T>() {}\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `test('b', { [(0, '${K_SKIP}')]\n  : true }, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `test('t', {\n  *\n  ${K_SKIP}(_) {}\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `test('t', {\n  async *\n  ${K_SKIP}() {}\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `test('t', {\n  get\n  ${K_SKIP}() { return true; }\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `test('t', {\n  *\n  '${K_SKIP}'() {}\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `test('t', {\n  *\n  ['${K_SKIP}']() {}\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 3, code: `test('b', {\n  ${K_SKIP}: (\n    true\n  ),\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 4, code: `test('b', {\n  ${K_SKIP}:\n    !\n    false,\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 4, code: `test('b', {\n  ${K_SKIP}:\n    envSkip\n    || true,\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 4, code: `test('b', {\n  ${K_SKIP}: cond\n    ? false\n    : true,\n}, () => {});` },
+    ];
+    for (const { file, addedLine, code } of splitLineCatches) {
+      const content = code.split('\n')[addedLine - 1];
+      const found = findSuppressions([{ file, lineNo: addedLine, content }], { readFile: () => code });
+      assert.ok(found.length > 0, `expected split-line catch at L${addedLine} in ${file}:\n${code}`);
+    }
+
+    // Must stay 100% clean (0 FPs)
+    const mustBeClean = [
+      { file: 'test/a.test.mjs', code: `if (x) {} /test\\.${K_SKIP}\\(/g;` },
+      { file: 'test/a.test.mjs', code: `function f() {} /${XIT}\\(/g;` },
+      { file: 'test/a.test.mjs', code: `class C {} /test\\.${K_SKIP}\\(/g;` },
+      { file: 'test/a.test.mjs', code: `try {} catch {} /test\\.${K_SKIP}\\(/g;` },
+      { file: 'test/a.test.mjs', code: `export default function() {} /test\\.${K_SKIP}\\(/g;` },
+      { file: 'test/a.test.mjs', code: `const f = () => {}\n/test\\.${K_SKIP}\\(/g;` },
+      { file: 'test/a.test.mjs', code: `// test.${K_SKIP}('x', fn)\r\nconst ok = 1;` },
+      { file: 'test/a.test.mjs', code: `[a, { ${K_SKIP} }] = items;` },
+      { file: 'test/a.test.mjs', code: `for ([{ ${K_SKIP} }] of arr) {}` },
+      { file: 'test/a.test.ts', code: `namespace Foo.Bar { export const x = 1; }` },
+      { file: 'test/a.test.ts', code: `interface A extends B, C { run({ ${K_SKIP} }: Opts): void; }` },
+      { file: 'test/a.test.ts', code: `const fn = cond ? ({ ${K_SKIP} }): any => 1 : 2;` },
+      { file: 'test/a.test.ts', code: `export interface Runner { run?({ ${K_SKIP} }: { ${K_SKIP}?: boolean }): void; }` },
+      { file: 'test/a.test.ts', code: `export interface Runner { run?<T>({ ${K_SKIP} }: { ${K_SKIP}?: boolean }): void; }` },
+      { file: 'test/a.test.ts', code: `export interface Runner { ${FIT}(x: number): number; ${FIT}<T>(x: T): T; }` },
+      { file: 'test/a.test.ts', code: `export type Runner = { ${FIT}(x: number): number; };` },
+      { file: 'test/a.test.ts', code: `abstract class Base { abstract ${FIT}(x: number): number; }` },
+      { file: 'test/a.test.ts', code: `class Model { ${FIT}<T>(x: T): T { return x; } }` },
+      { file: 'test/a.test.ts', code: `class Foo { ${K_SKIP}<T>() {} ['${K_SKIP}']<T>() {} }` },
+      { file: 'test/a.test.ts', code: `type Opts = { ${K_SKIP}<T>(): void; };` },
+      { file: 'test/a.test.mjs', code: `class C { m() {} *gen() {} static {} *gen2() {} }` },
+      { file: 'test/a.test.ts', code: `class C { m(): void {} *gen() {} }` },
+      { file: 'src/helper.mjs', code: `test('a', () => { const cfg = [{ ${K_SKIP}: true }]; });` },
+      { file: 'src/helper.mjs', code: `makeRunner(opts.${K_SKIP})({ ${K_SKIP}: true });` },
+      { file: 'src/helper.mjs', code: `foo([{ ${K_SKIP}: true }]);` },
+      { file: 'test/a.test.mjs', code: `for await (const x of opts.${K_SKIP}) (other)();` },
+      { file: 'test/a.test.mjs', code: `o.debugger(opts.${K_SKIP})(x);` },
+      { file: 'test/a.test.ts', code: `opts.${K_SKIP}\n!(foo);` },
+      { file: 'test/a.test.ts', code: `opts.${K_SKIP}\nas(foo);` },
+      { file: 'test/a.test.ts', code: `const x = a.${K_SKIP} < b && c > (d);` },
+      { file: 'test/a.test.mjs', code: `const arr = ['${K_SKIP}', '${K_ONLY}', '${K_TODO}'];` },
+      { file: 'test/a.test.mjs', code: `test[fn('${K_SKIP}')](x);` },
+      { file: 'test/a.test.mjs', code: `test['${K_SKIP}' + x](y);` },
+      { file: 'test/a.test.mjs', code: `test['${K_SKIP}'.trim()](y);` },
+      { file: 'test/a.test.mjs', code: `test[cond === '${K_SKIP}' ? 'a' : 'b'](y);` },
+      { file: 'test/a.test.mjs', code: `const x = undefined; function f(a = undefined) {} const { publicKey = undefined } = {}; test('a', { ${K_TODO}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `class Foo {\n  *\n  ${K_SKIP}() {}\n}` },
+      { file: 'test/a.test.ts', code: `interface Opts {\n  ${K_SKIP}:\n    boolean;\n}` },
+    ];
+    for (const { file, code } of mustBeClean) {
+      const lines = code.split('\n').map((content, idx) => ({ file, lineNo: idx + 1, content }));
+      const found = findSuppressions(lines, { readFile: () => code });
+      assert.equal(found.length, 0, `unexpected FP in ${file}:\n${code}\ngot: ${JSON.stringify(found)}`);
+    }
+
+    // Real rails-guard.mjs CLI checks for key Iter 5 vectors (BLOCKER-I4-1, IV4-5, BLOCKER-I4-7a, TS non-FPs)
+    const root = gitRepo(t, { prefix: 'adlc-rg-iter5-cli-' }).dir;
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'test'), { recursive: true });
+    writeFileSync(join(root, 'src', 'frozen.mjs'), 'export const frozen = 1;\n');
+    writeFileSync(join(root, 'test', 'split.test.mjs'), `import test from "node:test";\ntest("t", {\n  set\n  ${K_SKIP}(_) {}\n}, () => {});\ntest("v", {\n  ${K_SKIP}: (\n    false\n  ),\n}, () => {});\n`);
+    writeFileSync(join(root, 'test', 'types.test.ts'), 'export const t = 1;\n');
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'base'], { cwd: root });
+
+    const runRg = () => spawnSync(
+      process.execPath,
+      [RG_BIN, '--base', 'main', '--rails', 'src/frozen.mjs', '--json'],
+      { cwd: root, encoding: 'utf8', timeout: 15_000 },
+    );
+
+    // Clean TS interface with optional method & fit() signature -> exit 0
+    writeFileSync(join(root, 'test', 'types.test.ts'), `export interface Runner { run?({ ${K_SKIP} }: { ${K_SKIP}?: boolean }): void; ${FIT}(x: number): number; }\nclass Foo { ${K_SKIP}<T>() {} }\n`);
+    const cleanRes = runRg();
+    assert.equal(cleanRes.status, 0, cleanRes.stdout + cleanRes.stderr);
+    assert.equal(JSON.parse(cleanRes.stdout).suppressionsClean, true);
+
+    // 1-line IV4-5 set -> * mutation -> exit 2
+    writeFileSync(join(root, 'test', 'split.test.mjs'), `import test from "node:test";\ntest("t", {\n  *\n  ${K_SKIP}(_) {}\n}, () => {});\ntest("v", {\n  ${K_SKIP}: (\n    false\n  ),\n}, () => {});\n`);
+    const modRes = runRg();
+    assert.equal(modRes.status, 2, modRes.stdout);
+    assert.equal(JSON.parse(modRes.stdout).suppressionsClean, false);
+
+    // 1-line BLOCKER-I4-7a multi-line value flip -> exit 2
+    writeFileSync(join(root, 'test', 'split.test.mjs'), `import test from "node:test";\ntest("t", {\n  set\n  ${K_SKIP}(_) {}\n}, () => {});\ntest("v", {\n  ${K_SKIP}: (\n    true\n  ),\n}, () => {});\n`);
+    const flipRes = runRg();
+    assert.equal(flipRes.status, 2, flipRes.stdout);
+    assert.equal(JSON.parse(flipRes.stdout).suppressionsClean, false);
+
+    // BLOCKER-I4-1 U+2028 + expression `}` before `/` -> exit 2
+    for (const payload of [
+      `// comment\u2028test.${K_SKIP}('b', () => {});\n`,
+      `({} / test.${K_SKIP}('b', () => {}) / 1);\n`,
+      `test.${K_SKIP}[0, 'call'](test, 'b', () => {});\n`,
+      `test.${K_SKIP}.call.call(test.${K_SKIP}, test, 'b', () => {});\n`,
+    ]) {
+      writeFileSync(join(root, 'test', 'split.test.mjs'), payload);
+      const res = runRg();
+      assert.equal(res.status, 2, `expected exit 2 for ${JSON.stringify(payload)}, got: ${res.stdout}`);
+      assert.equal(JSON.parse(res.stdout).suppressionsClean, false);
+    }
+  });
+
+  it('C2-I4-B1: scales strictly O(N) on 60KB-200KB Pattern C/B/TS/reconcile adversarial inputs while preserving single-added-paren detection', (t) => {
+    const XIT = 'x' + 'it';
+
+    // Single-added-`)`-line Pattern C integrity check (must NOT break when caching!)
+    const singleParenSrc = `((test.${K_SKIP}\n)\n)\n('b', () => {});\n`;
+    const singleHit = findSuppressions(
+      [{ file: 'test/a.test.mjs', lineNo: 3, content: ')' }],
+      { readFile: () => singleParenSrc },
+    );
+    assert.equal(singleHit.length, 1);
+    assert.equal(singleHit[0].marker, `.${K_SKIP}(`);
+
+    const bench = (label, file, src, expectFound) => {
+      const lines = src.split('\n').map((content, idx) => ({ file, lineNo: idx + 1, content }));
+      const t0 = performance.now();
+      const found = findSuppressions(lines, { readFile: () => src });
+      const ms = performance.now() - t0;
+      if (expectFound === 0) assert.equal(found.length, 0, `${label}: expected 0 hits`);
+      else assert.ok(found.length > 0, `${label}: expected hits`);
+      assert.ok(ms < 2_000, `${label} exceeded 2000ms budget: ${ms.toFixed(1)}ms`);
+    };
+
+    bench('atk1-60KB', 'test/a.test.mjs', '('.repeat(20_000) + '\nfoo\n' + ')\n'.repeat(20_000), 0);
+    bench('atk1-150KB', 'test/a.test.mjs', '('.repeat(50_000) + '\nfoo\n' + ')\n'.repeat(50_000), 0);
+    bench('atk2-78KB', 'test/a.test.mjs', '('.repeat(6_000) + '\n' + 'a'.repeat(60_000) + '\n' + ')\n'.repeat(6_000), 0);
+    bench('atk3-30KB', 'test/a.test.mjs', 'x[' + '('.repeat(6_000) + '\nfoo\n' + ')\n'.repeat(6_000) + ']', 0);
+    bench('atk4-32KB', 'test/a.test.mjs', '('.repeat(4_000) + '\n\\u0061' + 'a'.repeat(20_000) + '\n' + ')\n'.repeat(4_000), 0);
+    bench('atk5-30KB', 'test/a.test.mjs', '('.repeat(10_000) + `\n${XIT}\n` + ')\n'.repeat(10_000) + "('a', () => {});\n", 1);
+    bench('patC-bracket-call', 'test/a.test.mjs', '('.repeat(10_000) + `\ntest['${K_SKIP}']\n` + ')\n'.repeat(10_000) + ".call(test, 'a', () => {});\n", 1);
+    bench('reconcile-u2028-200KB', 'test/a.test.mjs', '// c\u2028const x = 1;\n'.repeat(12_000), 0);
+    bench('reconcile-brace-div-200KB', 'test/a.test.mjs', '({} / a / 1);\n'.repeat(14_000), 0);
+    bench('patB-20K-lines', 'test/a.test.mjs', `const o = {\n  ${K_SKIP}: (\n` + '    a +\n'.repeat(20_000) + '    false\n  ),\n};\n', 1);
+    bench('ts-unmatched-angle-50K', 'test/a.test.ts', `test.${K_SKIP} ` + '< '.repeat(50_000) + '1;\n', 0);
+    bench('nested-ternary-parens', 'test/a.test.mjs', '(c ? '.repeat(3_000) + `test.${K_SKIP}` + ` : test.${K_SKIP})`.repeat(3_000) + ";\n", 0);
+    bench('nested-bracket-parens', 'test/a.test.mjs', 'test[' + '('.repeat(5_000) + `'${K_SKIP}'` + ')'.repeat(5_000) + "]('b', () => {});\n", 1);
+
+    // Real rails-guard.mjs CLI on atk1 (60KB)
+    const root = gitRepo(t, { prefix: 'adlc-rg-atk1-cli-' }).dir;
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'test'), { recursive: true });
+    writeFileSync(join(root, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'base'], { cwd: root });
+    writeFileSync(join(root, 'test', 'atk1.test.mjs'), '('.repeat(20_000) + '\nfoo\n' + ')\n'.repeat(20_000));
+
+    const t0 = performance.now();
+    const res = spawnSync(
+      process.execPath,
+      [RG_BIN, '--base', 'main', '--rails', 'src/frozen.mjs', '--json'],
+      { cwd: root, encoding: 'utf8', timeout: 15_000 },
+    );
+    const cliMs = performance.now() - t0;
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(JSON.parse(res.stdout).suppressionsClean, true);
+    assert.ok(cliMs < 10_000, `CLI atk1 exceeded 10s budget: ${cliMs.toFixed(1)}ms`);
+  });
 });

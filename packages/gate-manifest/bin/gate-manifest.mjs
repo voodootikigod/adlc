@@ -2,7 +2,7 @@
 // gate-manifest — ADLC C11 hash-chained agentic provenance ledger.
 // Verbs: record | verify | show | attest | repair-chain | generate-key
 
-import { parseArgs, pass, gateFail, opError, printJson, reasonList } from '@adlc/core';
+import { parseArgs, opError, printJson, reasonList } from '@adlc/core';
 import { record, parseData, parseFileList, ticketCompletionReminder } from '../lib/record.mjs';
 import { recordSessionUsage } from '../lib/session-usage.mjs';
 import { validateSpecApprovalRecord } from '../lib/spec-approval.mjs';
@@ -71,6 +71,7 @@ const { values: flags, positionals } = parseArgs({
   },
 });
 
+function main() {
 const verb = positionals[0];
 
 if (!verb) {
@@ -98,7 +99,7 @@ if (verb === 'record') {
     allowUnknownTicket: flags['allow-unknown-ticket'],
   });
   if (!ticketCheck.ok) {
-    if (ticketCheck.status === 2) gateFail(ticketCheck.message);
+    if (ticketCheck.status === 2) { console.error(ticketCheck.message); return 2; }
     opError(ticketCheck.message);
   }
 
@@ -142,7 +143,7 @@ if (verb === 'record') {
   const reminder = ticketCompletionReminder(gate, flags.ticket);
   if (reminder) console.error(reminder);
 
-  pass();
+  return 0;
 }
 
 // ── verify ───────────────────────────────────────────────────────────────────
@@ -161,11 +162,9 @@ if (verb === 'verify') {
     console.log(result.message);
   }
 
-  if (result.valid) {
-    pass();
-  } else {
-    gateFail(`gate-manifest verify: ${result.message}`);
-  }
+  if (result.valid) return 0;
+  console.error(`gate-manifest verify: ${result.message}`);
+  return 2;
 }
 
 // ── show ─────────────────────────────────────────────────────────────────────
@@ -182,7 +181,7 @@ if (verb === 'show') {
     }
   }
 
-  pass();
+  return 0;
 }
 
 // ── attest ───────────────────────────────────────────────────────────────────
@@ -194,7 +193,7 @@ if (verb === 'attest') {
     requireSignatures: !flags['allow-legacy-unsigned'],
   });
   console.log(md);
-  pass();
+  return 0;
 }
 
 // ── repair-chain ─────────────────────────────────────────────────────────────
@@ -220,7 +219,7 @@ if (verb === 'repair-chain') {
       ? `repaired ${result.path}; original preserved at ${result.backup}${attestation}`
       : `repair plan: ${result.originalEntries} entries → ${result.repairedEntries}${attestation}; rerun with --write`);
   }
-  pass();
+  return 0;
 }
 
 // ── generate-key ─────────────────────────────────────────────────────────────
@@ -259,7 +258,7 @@ if (verb === 'generate-key') {
       }
       console.log(`keyFingerprint: ${pair.keyFingerprint}`);
     }
-    pass();
+    return 0;
   }
 
   if (flags['public-output']) {
@@ -315,16 +314,16 @@ if (verb === 'generate-key') {
     console.log('This ceremony does not yet run the custody checkpoint or adopt the key — that is wired into a later slice.');
   }
 
-  pass();
+  return 0;
 }
 
 // ── enable / migrate / migrate-branch / adopt ────────────────────────────────
-if (verb === 'enable') runEnableVerb(flags);
-if (verb === 'migrate') runMigrateVerb(flags);
-if (verb === 'migrate-branch') runMigrateBranchVerb(flags);
-if (verb === 'adopt') runAdoptVerb(flags, positionals);
-if (verb === 'compact') runCompactVerb(flags);
-if (verb === 'ed25519-cutover') runEd25519CutoverVerb(flags);
+if (verb === 'enable') return runEnableVerb(flags);
+if (verb === 'migrate') return runMigrateVerb(flags);
+if (verb === 'migrate-branch') return runMigrateBranchVerb(flags);
+if (verb === 'adopt') return runAdoptVerb(flags, positionals);
+if (verb === 'compact') return runCompactVerb(flags);
+if (verb === 'ed25519-cutover') return runEd25519CutoverVerb(flags);
 
 // ── record-session-usage ────────────────────────────────────────────────────
 if (verb === 'record-session-usage') {
@@ -370,7 +369,7 @@ if (verb === 'record-session-usage') {
     console.log(`session usage not recorded (${result.reason})`);
   }
 
-  pass();
+  return 0;
 }
 
 // Unknown verb
@@ -380,3 +379,6 @@ const expectedVerbs = [
   'compact', 'ed25519-cutover',
 ].join(' | ');
 opError(`unknown verb: ${verb}. Expected: ${expectedVerbs}`);
+}
+
+process.exitCode = main();

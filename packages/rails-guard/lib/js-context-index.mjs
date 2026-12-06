@@ -40,6 +40,19 @@ function matchesDelimPair(openCode, closeCode) {
     || (openCode === 91 && closeCode === 93);
 }
 
+function isArrowParamColonCandidate(mask, prevNonWs, matchBracket, colonIdx) {
+  const prev = colonIdx > 0 ? prevNonWs[colonIdx - 1] : -1;
+  if (prev < 0 || mask.charCodeAt(prev) !== 41) return false;
+  const open = matchBracket[prev];
+  if (open < 0) return false;
+  const beforeOpen = open > 0 ? prevNonWs[open - 1] : -1;
+  if (beforeOpen < 0) return true;
+  const bc = mask.charCodeAt(beforeOpen);
+  if (bc === 41 || bc === 93 || bc === 39 || bc === 34 || bc === 96 || bc === 46) return false;
+  if (isWordCharCode(bc)) return prevWordAt(mask, beforeOpen, 16) === 'async';
+  return true;
+}
+
 /**
  * Build an O(N) precomputed token-navigation and memoization index for one
  * lexed JS/TS `codeMask`. Pass `rawSource` (same length as `codeMask`) so line
@@ -54,6 +67,7 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
   const mask = String(codeMask ?? '');
   const len = mask.length;
   const lineSrc = typeof rawSource === 'string' && rawSource.length === len ? rawSource : mask;
+  const isTs = opts?.isTs ?? true;
 
   // 1. Reverse pass first so `nextNonWs[i + 1]` is ready during the forward pass.
   const nextNonWs = new Int32Array(len + 1);
@@ -78,6 +92,8 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
   const bracketStack = [];
   const delimStack = [];
   const ternaryStack = [0];
+  const pendingArrowColon = [-1];
+  const reclaimStack = [null];
 
   let lastNonWs = -1;
   let lineTerms = 0;
@@ -110,50 +126,39 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
 
     enclosingDelim[i] = delimStack.length > 0 ? delimStack[delimStack.length - 1] : -1;
 
-    if (code === 123) {
-      braceStack.push(i);
+    if (code === 123 || code === 40 || code === 91) {
+      if (code === 123) braceStack.push(i);
+      else if (code === 40) parenStack.push(i);
+      else bracketStack.push(i);
       delimStack.push(i);
       ternaryStack.push(0);
-    } else if (code === 125) {
-      if (braceStack.length > 0) {
-        const open = braceStack.pop();
+      pendingArrowColon.push(-1);
+      reclaimStack.push(null);
+    } else if (code === 125 || code === 41 || code === 93) {
+      const stack = code === 125 ? braceStack : (code === 41 ? parenStack : bracketStack);
+      if (stack.length > 0) {
+        const open = stack.pop();
         matchBracket[open] = i;
         matchBracket[i] = open;
       }
-      if (delimStack.length > 0 && matchesDelimPair(mask.charCodeAt(delimStack[delimStack.length - 1]), 125)) {
+      if (delimStack.length > 0 && matchesDelimPair(mask.charCodeAt(delimStack[delimStack.length - 1]), code)) {
         delimStack.pop();
         ternaryStack.pop();
-      }
-    } else if (code === 40) {
-      parenStack.push(i);
-      delimStack.push(i);
-      ternaryStack.push(0);
-    } else if (code === 41) {
-      if (parenStack.length > 0) {
-        const open = parenStack.pop();
-        matchBracket[open] = i;
-        matchBracket[i] = open;
-      }
-      if (delimStack.length > 0 && matchesDelimPair(mask.charCodeAt(delimStack[delimStack.length - 1]), 41)) {
-        delimStack.pop();
-        ternaryStack.pop();
-      }
-    } else if (code === 91) {
-      bracketStack.push(i);
-      delimStack.push(i);
-      ternaryStack.push(0);
-    } else if (code === 93) {
-      if (bracketStack.length > 0) {
-        const open = bracketStack.pop();
-        matchBracket[open] = i;
-        matchBracket[i] = open;
-      }
-      if (delimStack.length > 0 && matchesDelimPair(mask.charCodeAt(delimStack[delimStack.length - 1]), 93)) {
-        delimStack.pop();
-        ternaryStack.pop();
+        pendingArrowColon.pop();
+        reclaimStack.pop();
       }
     } else if (code === 59) {
-      ternaryStack[ternaryStack.length - 1] = 0;
+      const top = ternaryStack.length - 1;
+      ternaryStack[top] = 0;
+      pendingArrowColon[top] = -1;
+      reclaimStack[top] = null;
+    } else if (isTs && code === 61 && i + 1 < len && mask.charCodeAt(i + 1) === 62) {
+      const top = ternaryStack.length - 1;
+      if (pendingArrowColon[top] >= 0) {
+        if (!reclaimStack[top]) reclaimStack[top] = [];
+        reclaimStack[top].push(pendingArrowColon[top]);
+        pendingArrowColon[top] = -1;
+      }
     } else if (code === 63) {
       const isNullish = (i > 0 && mask.charCodeAt(i - 1) === 63)
         || (i + 1 < len && mask.charCodeAt(i + 1) === 63);
@@ -167,15 +172,25 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
             || nc === 125 || nc === 93 || nc === 61 || nc === 59;
           const isJsxClose = nc === 60 && nx + 1 < len && mask.charCodeAt(nx + 1) === 47;
           if (!isOptionalMod && !isJsxClose) {
-            ternaryStack[ternaryStack.length - 1] += 1;
+            const top = ternaryStack.length - 1;
+            ternaryStack[top] += 1;
+            pendingArrowColon[top] = -1;
           }
         }
       }
     } else if (code === 58) {
       const top = ternaryStack.length - 1;
+      pendingArrowColon[top] = -1;
+      const isArrowCand = isTs && isArrowParamColonCandidate(mask, prevNonWs, matchBracket, i);
       if (ternaryStack[top] > 0) {
         ternaryStack[top] -= 1;
         isTernaryColon[i] = 1;
+        if (isArrowCand) pendingArrowColon[top] = i;
+      } else if (isTs && reclaimStack[top] && reclaimStack[top].length > 0) {
+        const stolen = reclaimStack[top].pop();
+        isTernaryColon[stolen] = 0;
+        isTernaryColon[i] = 1;
+        if (isArrowCand) pendingArrowColon[top] = i;
       }
     }
   }
@@ -199,7 +214,7 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
     mask,
     raw: lineSrc,
     len,
-    isTs: opts?.isTs ?? true,
+    isTs,
     prevNonWs,
     nextNonWs,
     matchBracket,
@@ -216,6 +231,17 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
     tsReturnTypeCache: new Map(),
     longWordEndCache: new Map(),
     longWordStartCache: new Map(),
+    groupingParenPrevCache: null,
+    callChainPrevCache: null,
+    enclosingBracketCache: null,
+    enclosingBraceViaExprCache: null,
+    propColonCache: null,
+    callTargetCache: new Map(),
+    splitCallMatchCache: new Map(),
+    propColonMatchCache: new Map(),
+    bracketSpanCache: new Map(),
+    tsTypeArgCloseCache: new Map(),
+    shadowsUndefined: null,
   };
 }
 
