@@ -17,6 +17,7 @@ import {
   tokenizeShellWords,
   trimPosix,
 } from './shell-words.mjs';
+import { hasAnyVarFdRedirect } from './shell-prefix.mjs';
 
 export {
   NON_POSIX_WHITESPACE_RE,
@@ -29,32 +30,6 @@ export {
 
 const FD_DUP_WORD_RE = /^(?:[0-9]+-?|-)$/;
 
-function isVarFdRedirectAt(line, i, memo) {
-  let j = i + 1;
-  if (j >= line.length) return false;
-  const first = line.charCodeAt(j);
-  const isStart = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first === 95;
-  if (!isStart) return false;
-  j += 1;
-  while (j < line.length) {
-    const code = line.charCodeAt(j);
-    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 95) {
-      j += 1;
-      continue;
-    }
-    break;
-  }
-  if (line[j] === '[') {
-    if (memo.nextRawCloseBracket <= j) {
-      const idx = line.indexOf(']', j + 1);
-      memo.nextRawCloseBracket = idx === -1 ? line.length : idx;
-    }
-    if (memo.nextRawCloseBracket >= line.length) return false;
-    j = memo.nextRawCloseBracket + 1;
-  }
-  return line[j] === '}' && (line[j + 1] === '<' || line[j + 1] === '>');
-}
-
 function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
   let current = '';
   let quote = null;
@@ -63,7 +38,7 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
   let hasProcessSubstitution = false;
   let hasExpansion = false;
   let hasOpaqueSyntax = false;
-  const memo = { noCloseBracketUntil: -1, nextRawCloseBracket: -1, checkedBraces: false };
+  const memo = { noCloseBracketUntil: -1, checkedVarFd: false, checkedBraces: false };
 
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i];
@@ -181,12 +156,15 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       continue;
     }
     if (c === '{') {
-      if ((!hasOpaqueSyntax || !hasExpansion) && isVarFdRedirectAt(line, i, memo)) {
-        hasExpansion = true;
-        hasOpaqueSyntax = true;
-        atWordStart = false;
-        current += c;
-        continue;
+      if ((!hasOpaqueSyntax || !hasExpansion) && !memo.checkedVarFd) {
+        memo.checkedVarFd = true;
+        if (hasAnyVarFdRedirect(line, i)) {
+          hasExpansion = true;
+          hasOpaqueSyntax = true;
+          atWordStart = false;
+          current += c;
+          continue;
+        }
       }
       if (!hasExpansion && !memo.checkedBraces) {
         memo.checkedBraces = true;
@@ -261,7 +239,7 @@ export function scanShellStructure(text) {
   let hasFileRedirect = false;
   let hasProcessSubstitution = false;
   let hasExpansion = false;
-  let hasOpaqueSyntax = false;
+  let hasOpaqueSyntax = s.includes('\0');
   let hadLineContinuation = false;
   const hasNonPosixWhitespace = NON_POSIX_WHITESPACE_RE.test(s);
   const arithStack = [];
@@ -296,8 +274,8 @@ export function scanShellStructure(text) {
 
     if (pendingHeredocs.length > 0) {
       if (!logical.endedWithNewline) return unterminatedResult();
-      while (pendingHeredocs.length > 0) {
-        const { delim, stripTabs, quoted } = pendingHeredocs.shift();
+      for (let h = 0; h < pendingHeredocs.length; h += 1) {
+        const { delim, stripTabs, quoted } = pendingHeredocs[h];
         const bodyLines = [];
         let matched = false;
         while (idx < s.length) {

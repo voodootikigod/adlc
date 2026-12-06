@@ -326,37 +326,46 @@ const AWK_DANGEROUS_PROGRAM_RE =
 
 /**
  * Analyze an awk/gawk/mawk/nawk segment.
- * Marks in-place edits and side-effecting scripts as mutating/opaque while keeping
- * pure `-i inplace` transforms without redirection/exec/ARGV/extension tricks
- * path-transparent so literal target paths can be matched directly against rails.
+ * Always marks awk invocations opaque (GNU gawk's default AWKPATH includes `.`,
+ * so even `-i inplace` without `AWKPATH` set can load a repo-local `inplace.awk`)
+ * while still flagging in-place mutations and extracting target files for diagnostics.
  */
 export function analyzeAwkSegment(args) {
   let inPlace = false;
   let mutating = false;
-  let opaque = false;
   const positionals = [];
 
   for (let i = 0; i < args.length; i += 1) {
     const tok = args[i];
     if (tok === '(' || tok === ')') continue;
-    if (tok === '--') { positionals.push(...args.slice(i + 1)); break; }
-    if (tok.startsWith('-') && tok.length > 1 && positionals.length > 0) opaque = true;
-    if (tok === '-i') {
+    if (tok === '--') {
+      for (let k = i + 1; k < args.length; k += 1) positionals.push(args[k]);
+      break;
+    }
+    if (tok === '-i' || tok === '--include') {
       const val = args[++i];
-      if (val === 'inplace') { inPlace = true; mutating = true; }
-      else { mutating = true; opaque = true; }
+      if (val === 'inplace') inPlace = true;
+      mutating = true;
       continue;
     }
-    if (tok === '-iinplace') { inPlace = true; mutating = true; continue; }
-    if (tok.startsWith('-i') || tok === '--in-place' || tok.startsWith('--in-place=')) {
-      mutating = true; opaque = true;
+    if (tok === '-iinplace' || tok === '--include=inplace') {
+      inPlace = true;
+      mutating = true;
+      continue;
+    }
+    if (tok.startsWith('-i') || tok.startsWith('--include=') || tok === '--in-place' || tok.startsWith('--in-place=')) {
+      mutating = true;
       continue;
     }
     if (tok === '-F' || tok === '--field-separator') { i += 1; continue; }
     if (tok.startsWith('-F') || tok.startsWith('--field-separator=')) continue;
     if (tok.startsWith('-')) {
-      opaque = true;
-      if (tok === '-f' || tok === '--file' || tok === '-E' || tok === '--exec' || tok === '-l' || tok === '--load' || tok === '-v' || tok === '--assign' || tok === '-e' || tok === '--source') {
+      if (tok === '-f' || tok === '--file' || tok === '-E' || tok === '--exec' || tok === '-l' || tok === '--load') {
+        mutating = true;
+        i += 1;
+      } else if (tok.startsWith('-f') || tok.startsWith('--file=') || tok.startsWith('-E') || tok.startsWith('--exec=') || tok.startsWith('-l') || tok.startsWith('--load=')) {
+        mutating = true;
+      } else if (tok === '-v' || tok === '--assign' || tok === '-e' || tok === '--source') {
         i += 1;
       }
       continue;
@@ -368,13 +377,6 @@ export function analyzeAwkSegment(args) {
   const files = positionals.slice(1);
   if (AWK_DANGEROUS_PROGRAM_RE.test(program) || args.some((a) => /inplace_suffix|inplace::/i.test(a))) {
     mutating = true;
-    opaque = true;
   }
-  if (files.some((f) => f.includes('='))) {
-    opaque = true;
-  }
-  if (!inPlace) {
-    opaque = true;
-  }
-  return { mutating, opaque, inPlace, files };
+  return { mutating, opaque: true, inPlace, files };
 }

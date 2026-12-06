@@ -61,7 +61,7 @@ function joinPosix(dir, base) {
   return `${cleanDir}/${base}`;
 }
 
-export function analyzeCopyMoveArgs(verb, args) {
+export function analyzeCopyMoveArgs(verb, args, { collectTargets = true } = {}) {
   const spec = COPY_MOVE_SPECS[verb];
   if (!spec) return { opaque: true, targets: [] };
   const targetDirs = [];
@@ -125,34 +125,39 @@ export function analyzeCopyMoveArgs(verb, args) {
     }
   }
 
+  let singleLnBase = '';
+  if (targetDirs.length === 0 && verb === 'ln' && positionals.length === 1) {
+    singleLnBase = posixBasename(positionals[0]);
+    if (!singleLnBase || singleLnBase === '.' || singleLnBase === '..') opaque = true;
+  }
+  if (!collectTargets) return { opaque, targets: [] };
+
+  const uniqueDirs = targetDirs.length > 0 ? [...new Set(targetDirs)] : [];
   const targets = new Set();
-  for (const dir of targetDirs) targets.add(dir);
+  for (const dir of uniqueDirs) targets.add(dir);
   for (const pos of positionals) targets.add(pos);
 
-  if (targetDirs.length > 0) {
-    for (const dir of targetDirs) {
-      for (const src of positionals) {
-        const base = posixBasename(src);
-        if (base && base !== '.' && base !== '..') targets.add(joinPosix(dir, base));
-      }
-    }
-  } else if (positionals.length >= 2) {
-    const dest = positionals[positionals.length - 1];
-    for (const src of positionals.slice(0, -1)) {
+  if (uniqueDirs.length === 1) {
+    const dir = uniqueDirs[0];
+    for (const src of positionals) {
       const base = posixBasename(src);
+      if (base && base !== '.' && base !== '..') targets.add(joinPosix(dir, base));
+    }
+  } else if (uniqueDirs.length === 0 && positionals.length >= 2) {
+    const dest = positionals[positionals.length - 1];
+    for (let k = 0; k < positionals.length - 1; k += 1) {
+      const base = posixBasename(positionals[k]);
       if (base && base !== '.' && base !== '..') targets.add(joinPosix(dest, base));
     }
-  } else if (verb === 'ln' && positionals.length === 1) {
-    const base = posixBasename(positionals[0]);
-    if (base && base !== '.' && base !== '..') targets.add(base);
-    else opaque = true;
+  } else if (singleLnBase && singleLnBase !== '.' && singleLnBase !== '..') {
+    targets.add(singleLnBase);
   }
 
   return { opaque, targets: [...targets] };
 }
 
 export function isOpaqueCopyMoveArgs(verb, args) {
-  return analyzeCopyMoveArgs(verb, args).opaque;
+  return analyzeCopyMoveArgs(verb, args, { collectTargets: false }).opaque;
 }
 
 export function isRecursiveCopyArgs(args) {
@@ -315,12 +320,12 @@ export function hasObfuscatedOption(u) {
 }
 
 const SINGLE_LITERAL_INTERPRETER_WRITES = [
-  /^\s*node\s+(?:-[ep]|--eval|--print)\s+"require\('(?:node:)?fs'\)\.(?:writeFileSync|appendFileSync)\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\);?"\s*$/,
-  /^\s*node\s+(?:-[ep]|--eval|--print)\s+'require\("(?:node:)?fs"\)\.(?:writeFileSync|appendFileSync)\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\);?'\s*$/,
-  /^\s*python3?\s+-c\s+"open\('([A-Za-z0-9_./-]+)',\s*'[wa]'\)\.write\('[^'"\\$`\r\n]*'\)"\s*$/,
-  /^\s*python3?\s+-c\s+'open\("([A-Za-z0-9_./-]+)",\s*"[wa]"\)\.write\("[^'"\\$`\r\n]*"\)'\s*$/,
-  /^\s*ruby\s+-e\s+"File\.write\('([A-Za-z0-9_./-]+)',\s*'[^'"\\$`\r\n]*'\)"\s*$/,
-  /^\s*ruby\s+-e\s+'File\.write\("([A-Za-z0-9_./-]+)",\s*"[^'"\\$`\r\n]*"\)'\s*$/,
+  /^[ \t]*node[ \t]+(?:-[ep]|--eval|--print)[ \t]+"require\('(?:node:)?fs'\)\.(?:writeFileSync|appendFileSync)\('([A-Za-z0-9_./-]+)',[ \t]*'[^'"\\$`\0\r\n]*'\);?"[ \t]*$/,
+  /^[ \t]*node[ \t]+(?:-[ep]|--eval|--print)[ \t]+'require\("(?:node:)?fs"\)\.(?:writeFileSync|appendFileSync)\("([A-Za-z0-9_./-]+)",[ \t]*"[^'"\\$`\0\r\n]*"\);?'[ \t]*$/,
+  /^[ \t]*python3?[ \t]+-c[ \t]+"open\('([A-Za-z0-9_./-]+)',[ \t]*'[wa]'\)\.write\('[^'"\\$`\0\r\n]*'\)"[ \t]*$/,
+  /^[ \t]*python3?[ \t]+-c[ \t]+'open\("([A-Za-z0-9_./-]+)",[ \t]*"[wa]"\)\.write\("[^'"\\$`\0\r\n]*"\)'[ \t]*$/,
+  /^[ \t]*ruby[ \t]+-e[ \t]+"File\.write\('([A-Za-z0-9_./-]+)',[ \t]*'[^'"\\$`\0\r\n]*'\)"[ \t]*$/,
+  /^[ \t]*ruby[ \t]+-e[ \t]+'File\.write\("([A-Za-z0-9_./-]+)",[ \t]*"[^'"\\$`#\0\r\n]*"\)'[ \t]*$/,
 ];
 
 export function singleLiteralInterpreterWriteTarget(text) {

@@ -193,7 +193,10 @@ export function analyzeSedSegment(args) {
 
   for (let i = 0; i < args.length; i += 1) {
     const tok = args[i];
-    if (tok === '--') { positionals.push(...args.slice(i + 1)); break; }
+    if (tok === '--') {
+      for (let k = i + 1; k < args.length; k += 1) positionals.push(args[k]);
+      break;
+    }
     if (tok.startsWith('-') && tok.length > 1 && positionals.length > 0) {
       mutating = true;
       opaque = true;

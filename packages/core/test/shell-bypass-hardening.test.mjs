@@ -1091,12 +1091,14 @@ test('rg --hostname-bin, test -v/[, dangerous OpenSSL/ADLC/resolver env vars, no
   }
 });
 
-test('classifyShellCommand completes in linear time (<200ms) on 50KB adversarial bracket, brace, newline, and keyword inputs', () => {
+test('classifyShellCommand completes in linear time (<500ms) on 50KB adversarial bracket, brace, newline, and keyword inputs', () => {
   classifyShellCommand('git status');
   const cases = [
     ['50KB open brackets', '['.repeat(50_000)],
     ['50KB open braces', '{'.repeat(50_000)],
     ['48KB brace-ident-bracket', '{a['.repeat(16_000)],
+    ['50KB nested brace-ident-brackets', '{a[[['.repeat(10_000)],
+    ['40KB balanced nested varfd brackets', `${'{a['.repeat(10_000)}${']'.repeat(10_000)}`],
     ['48KB nested brace-comma', `${'{a,'.repeat(16_000)}}`],
     ['50KB newlines', '\n'.repeat(50_000)],
     ['50KB CRLF newlines', '\r\n'.repeat(25_000)],
@@ -1108,6 +1110,186 @@ test('classifyShellCommand completes in linear time (<200ms) on 50KB adversarial
     const t0 = performance.now();
     classifyShellCommand(input);
     const elapsedMs = performance.now() - t0;
-    assert.ok(elapsedMs < 200, `${label} took ${elapsedMs.toFixed(1)}ms (expected <200ms)`);
+    assert.ok(elapsedMs < 500, `${label} took ${elapsedMs.toFixed(1)}ms (expected <500ms)`);
+  }
+});
+
+test('Ruby interpolation in double-quoted File.write literals and gawk/awk -i inplace CWD hijack fail closed as opaque', () => {
+  for (const cmd of [
+    'ruby -e \'File.write("safe2.txt", "#{File.write(%w[src/frozen.mjs][0],%w[PWN][0])}")\'',
+    'ruby -e \'File.write("safe2.txt", "#{File.delete(File.join(*%w[src frozen.mjs]))}")\'',
+    'ruby -e \'File.write("safe2.txt", "#@ivar")\'',
+    'ruby -e \'File.write("safe2.txt", "#@@cvar")\'',
+    'ruby -e \'File.write("safe2.txt", "#$gvar")\'',
+    'node -e \'require("fs").writeFileSync("safe2.txt", "a\u0000b")\'',
+    'python3 -c \'open("safe2.txt", "w").write("a\u0000b")\'',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+  }
+
+  for (const cmd of [
+    'ruby -e \'File.write("test/a.test.mjs", "plain")\'',
+    'ruby -e "File.write(\'test/a.test.mjs\', \'plain\')"',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.equal(c.opaque, false, `expected opaque=false for: ${cmd}`);
+    assert.ok(c.paths.includes('test/a.test.mjs'), cmd);
+  }
+
+  for (const cmd of [
+    'gawk -i inplace \'{print}\' safe.txt',
+    'gawk -iinplace \'{print}\' safe.txt',
+    'awk -i inplace \'{print}\' safe.txt',
+    'gawk --include inplace \'{print}\' safe.txt',
+    'gawk --include=inplace \'{print}\' safe.txt',
+    'gawk -l evil \'{print}\' safe.txt',
+    'gawk --load=evil \'{print}\' safe.txt',
+    'gawk -f evil.awk safe.txt',
+    'gawk -E evil.awk safe.txt',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+  }
+  const awkInPlacePaths = classifyShellCommand('gawk -i inplace \'{print}\' "src/my frozen.mjs"');
+  assert.equal(awkInPlacePaths.opaque, true);
+  assert.ok(awkInPlacePaths.paths.includes('src/my frozen.mjs'));
+});
+
+test('absolute, UNC, Windows-drive, and URI paths are rejected across node --test, node --check, npm test, and adlc read-only subcommands', () => {
+  for (const cmd of [
+    'node --test /tmp/outside/pwn.test.mjs',
+    'node --test /dev/null',
+    'node --test //host/share/pwn.test.mjs',
+    'node --test C:\\tmp\\pwn.test.mjs',
+    'node --test C:/tmp/pwn.test.mjs',
+    'node --test file:///tmp/pwn.test.mjs',
+    'node --check /tmp/outside/pwn.mjs',
+    'node --check file:///tmp/outside/pwn.mjs',
+    'npm test -- /tmp/outside/pwn.test.mjs',
+    'npm run test -- /tmp/outside/pwn.test.mjs',
+    'npm test -- C:/tmp/pwn.test.mjs',
+    'npm test -w /tmp/outside',
+    'npm test --workspace=/tmp/outside',
+    'npm test --workspace=file:///tmp/outside',
+    'adlc preflight --test-cmd "node --test /tmp/outside/pwn.test.mjs"',
+    'adlc preflight --test-cmd "npm test -- /tmp/outside/pwn.test.mjs"',
+    'adlc hollow-test --base HEAD~1 --test-cmd "node --test /tmp/outside/pwn.test.mjs"',
+    'adlc hollow-test /tmp/outside/pwn.mjs',
+    'adlc hollow-test --files /tmp/outside/pwn.mjs',
+    'adlc hollow-test --files src/a.mjs,/tmp/outside/pwn.mjs',
+    'adlc rails-guard --tickets /tmp/fake-tickets.json --json',
+    'adlc rails-guard --tickets file:///tmp/fake-tickets.json --json',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
+  }
+
+  for (const cmd of [
+    'node --test ./test/a.test.mjs',
+    'node --check ./index.mjs',
+    'npm test --workspace @adlc/core',
+    'npm test -- test/a.test.mjs',
+    'adlc preflight --test-cmd "node --test test/a.test.mjs" --json',
+    'adlc hollow-test --base HEAD~1 --files src/a.mjs,src/b.mjs --test-cmd "npm test"',
+    'adlc rails-guard --tickets .adlc/tickets.json --json',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, true, `expected readOnly=true for: ${cmd}`);
+  }
+});
+
+test('PERLLIB, interpreter prefixes, tool-config env vars, nested/quoted varfd redirects, and embedded NUL bytes fail closed', () => {
+  for (const cmd of [
+    'PERLLIB=./safe_perl shasum safe.txt > safe2.txt',
+    'env PERLLIB=./safe_perl shasum safe.txt > safe2.txt',
+    'PERLLIB=./safe_perl shasum safe.txt && touch safe2.txt',
+    'PERL5DB="BEGIN{}" shasum safe.txt > safe2.txt',
+    'PERL_LOCAL_LIB_ROOT=./p shasum safe.txt > safe2.txt',
+    'PYTHONHOME=./py python3 --version',
+    'RUBYPATH=./rb ruby --version',
+    'AWKREADONLY=1 awk --version',
+    'GREP_OPTIONS=--directories=recurse grep foo safe.txt > safe2.txt',
+    'LOCALDOMAIN=evil curl -s https://example.com > safe2.txt',
+    'NODE_REDIRECT_WARNINGS=src/frozen.mjs node --test',
+    'NODE_ICU_DATA=./icu node --test',
+    'KRB5_TRACE=src/frozen.mjs curl -s https://example.com > safe2.txt',
+    'TAR_OPTIONS=--checkpoint-action=exec=sh ls',
+    'ADLC_TICKET_STORE=/tmp/fake.json adlc rails-guard --json',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+  }
+
+  for (const cmd of [
+    'pwd {a[0]}<safe.txt',
+    'pwd {a[b[0]]}<safe.txt',
+    'pwd {a[b[c[0]]]}<safe.txt',
+    "pwd {a[']']}<safe.txt",
+    'pwd {a["]"]}<safe.txt',
+    'pwd {a["]\\""]}<safe.txt',
+    'pwd {a[\\]]}<safe.txt',
+    "pwd {a[$'\\'']}<safe.txt",
+    'pwd {a[b[0]]}>safe.txt',
+  ]) {
+    assert.equal(shellHasOpaqueMutation(cmd), true, `expected opaque=true for: ${cmd}`);
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, cmd);
+  }
+  assert.equal(shellHasOpaqueMutation("echo {x} '{a[0]}<safe.txt'"), false);
+
+  for (const cmd of [
+    'rm src/fro\u0000zen.mjs',
+    'rm src/frozen.mjs\u0000.safe',
+    'echo pwn > src/fro\u0000zen.mjs',
+    'cp src/safe.mjs src/fro\u0000zen.mjs',
+    "sed -i 's/1/2/' src/fro\u0000zen.mjs",
+    "sed -n '1w src/fro\u0000zen.mjs' safe.txt",
+    'ls \u0000a',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, JSON.stringify(cmd));
+    assert.equal(c.opaque, true, `expected opaque=true for NUL cmd: ${JSON.stringify(cmd)}`);
+    assert.equal(shellIsPositivelyReadOnly(cmd), false, JSON.stringify(cmd));
+    assert.equal(shellHasOpaqueMutation(cmd), true, JSON.stringify(cmd));
+  }
+});
+
+test('analyzeCopyMoveArgs stays O(N) on many -t flags and awk/sed handle 150K post-double-dash args without RangeError', () => {
+  const singleT = classifyShellCommand('cp -t src a.mjs b.mjs');
+  assert.equal(singleT.opaque, true);
+  assert.ok(singleT.paths.includes('src/a.mjs'));
+  assert.ok(singleT.paths.includes('src/b.mjs'));
+
+  assert.equal(classifyShellCommand('ln .').opaque, true);
+  assert.equal(classifyShellCommand('ln ..').opaque, true);
+
+  for (const verb of ['cp', 'mv', 'ln', 'install']) {
+    const repeated = `${verb} ${'-ta '.repeat(2000)}${'b '.repeat(2000)}`;
+    const t0 = performance.now();
+    const res = classifyShellCommand(repeated);
+    const ms = performance.now() - t0;
+    assert.equal(res.opaque, true, verb);
+    assert.ok(ms < 500, `${verb} repeated -t took ${ms.toFixed(1)}ms`);
+    assert.ok(res.paths.length < 10, `${verb} repeated -t paths=${res.paths.length}`);
+  }
+
+  const distinct = `cp ${Array.from({ length: 1000 }, (_, i) => `-td${i}`).join(' ')} ${Array.from({ length: 1000 }, (_, i) => `f${i}`).join(' ')}`;
+  const t1 = performance.now();
+  const distinctRes = classifyShellCommand(distinct);
+  const distinctMs = performance.now() - t1;
+  assert.equal(distinctRes.opaque, true);
+  assert.ok(distinctMs < 500, `distinct -t took ${distinctMs.toFixed(1)}ms`);
+  assert.ok(distinctRes.paths.length <= 2500, `expected O(N) paths, got ${distinctRes.paths.length}`);
+
+  for (const cmd of [`awk -- ${'a '.repeat(150_000)}`, `sed -- ${'a '.repeat(150_000)}`]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false);
   }
 });

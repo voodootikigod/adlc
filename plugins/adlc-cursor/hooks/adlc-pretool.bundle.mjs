@@ -5787,18 +5787,19 @@ var init_shell_words = __esm({
   }
 });
 
+// packages/core/lib/shell-prefix.mjs
+var init_shell_prefix = __esm({
+  "packages/core/lib/shell-prefix.mjs"() {
+    init_define_ADLC_MCP_BUILD_METADATA();
+  }
+});
+
 // packages/core/lib/shell-lexer.mjs
 var init_shell_lexer = __esm({
   "packages/core/lib/shell-lexer.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
     init_shell_words();
-  }
-});
-
-// packages/core/lib/shell-prefix.mjs
-var init_shell_prefix = __esm({
-  "packages/core/lib/shell-prefix.mjs"() {
-    init_define_ADLC_MCP_BUILD_METADATA();
+    init_shell_prefix();
   }
 });
 

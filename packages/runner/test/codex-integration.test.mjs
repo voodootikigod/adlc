@@ -573,11 +573,11 @@ describe('adlc rails hook', () => {
   it('blocks unlisted shell writers with literal rail targets', (t) => {
     const dir = fixture(t);
     const hook = join(repoRoot, 'plugins/adlc-codex/hooks/adlc-rails-guard.mjs');
-    for (const command of [
-      'truncate -s 0 test/a.test.mjs',
-      'cp src/a.mjs test',
-      'rsync src/a.mjs test/a.test.mjs',
-      'awk -i inplace \'{ print }\' test/a.test.mjs',
+    for (const [command, expectedReason] of [
+      ['truncate -s 0 test/a.test.mjs', /blocked rail edit/],
+      ['cp src/a.mjs test', /blocked rail edit/],
+      ['rsync src/a.mjs test/a.test.mjs', /blocked rail edit/],
+      ['awk -i inplace \'{ print }\' test/a.test.mjs', /opaque command/],
     ]) {
       const result = spawnSync(process.execPath, [hook], {
         cwd: dir,
@@ -589,7 +589,7 @@ describe('adlc rails hook', () => {
         encoding: 'utf8',
       });
       assert.equal(result.status, 2, command);
-      assert.match(result.stderr, /blocked rail edit/, command);
+      assert.match(result.stderr, expectedReason, command);
     }
   });
 

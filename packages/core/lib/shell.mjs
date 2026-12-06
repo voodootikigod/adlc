@@ -170,7 +170,7 @@ function segmentHasMutation(u) {
 }
 
 function isReadOnlySegment(segment, parsed = null) {
-  if (NON_POSIX_WHITESPACE_RE.test(segment)) return false;
+  if (NON_POSIX_WHITESPACE_RE.test(segment) || segment.includes('\0')) return false;
   if (/(?:^|[;&|() \t])(?:GIT_EXTERNAL_DIFF|NODE_OPTIONS|BASH_ENV|ENV)=/.test(segment)) return false;
   const { words, detailed, unwrap: u } = parsed ?? unwrapDetailed(segment);
   if (words.length === 0 || u.opaque || u.verbObfuscated || !isTrustedVerbPath(u.rawVerb)) return false;

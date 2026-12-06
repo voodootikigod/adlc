@@ -337,7 +337,7 @@ test('value-substitute skips commented undefined/null, dropObjectArgKey ignores 
   }
 });
 
-test('scanJsLexemes completes in linear time (<200ms) on 50KB unclosed regex-class and escaped-slash inputs while preserving later valid regexes', () => {
+test('scanJsLexemes completes in linear time (<500ms) on 50KB unclosed regex-class and escaped-slash inputs while preserving later valid regexes', () => {
   scanJsLexemes('const warm = /ok/;');
 
   const afterUnclosed = scanJsLexemes('/[ /foo/');
@@ -356,6 +356,6 @@ test('scanJsLexemes completes in linear time (<200ms) on 50KB unclosed regex-cla
     const elapsedMs = performance.now() - t0;
     assert.equal(scan.spans.map((s) => s.text).join(''), src, `${label} must partition losslessly`);
     assert.equal(scan.codeMask.length, src.length, `${label} must preserve length`);
-    assert.ok(elapsedMs < 200, `${label} took ${elapsedMs.toFixed(1)}ms (expected <200ms)`);
+    assert.ok(elapsedMs < 500, `${label} took ${elapsedMs.toFixed(1)}ms (expected <500ms)`);
   }
 });

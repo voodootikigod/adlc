@@ -2,7 +2,7 @@
 // Internal helper module: imported by shell.mjs and bundled automatically.
 
 import { scanShellStructure, tokenizeCommandWords, tokenizeCommandWordsDetailed, trimPosix } from './shell-lexer.mjs';
-import { isTrustedVerbPath, unwrapCommandPrefix } from './shell-prefix.mjs';
+import { isSafeRepoRelativePath, isTrustedVerbPath, unwrapCommandPrefix } from './shell-prefix.mjs';
 
 const GIT_VALUE_GLOBAL_FLAGS = new Set([
   '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix',
@@ -199,8 +199,7 @@ export function isReadOnlyNodeTest(segment) {
       }
       return false;
     }
-    const norm = tok.replace(/\\/g, '/');
-    if (norm.split('/').includes('..') || !SAFE_TEST_TARGET_RE.test(norm)) return false;
+    if (!isSafeRepoRelativePath(tok) || !SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, '/'))) return false;
   }
   return true;
 }
@@ -231,8 +230,7 @@ export function isReadOnlyNodeCheck(segment) {
       }
       return false;
     }
-    const norm = tok.replace(/\\/g, '/');
-    if (!norm || norm.split('/').includes('..')) return false;
+    if (!isSafeRepoRelativePath(tok)) return false;
   }
   return sawCheck;
 }
@@ -254,12 +252,12 @@ export function isReadOnlyNpmTest(segment) {
       if (NPM_TEST_SAFE_BOOL_FLAGS.has(tok)) continue;
       if (tok === '--workspace' || tok === '-w') {
         const val = tokens[++i];
-        if (!val || val.startsWith('-') || val.replace(/\\/g, '/').split('/').includes('..')) return false;
+        if (!val || val.startsWith('-') || !isSafeRepoRelativePath(val)) return false;
         continue;
       }
       if (tok.startsWith('--workspace=')) {
         const val = tok.slice('--workspace='.length);
-        if (!val || val.startsWith('-') || val.replace(/\\/g, '/').split('/').includes('..')) return false;
+        if (!val || val.startsWith('-') || !isSafeRepoRelativePath(val)) return false;
         continue;
       }
       return false;
@@ -285,8 +283,7 @@ export function isReadOnlyNpmTest(segment) {
       }
       return false;
     }
-    const norm = tok.replace(/\\/g, '/');
-    if (!norm || norm.split('/').includes('..') || !SAFE_TEST_TARGET_RE.test(norm)) return false;
+    if (!isSafeRepoRelativePath(tok) || !SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, '/'))) return false;
   }
   return true;
 }
@@ -311,11 +308,12 @@ function isSafeNestedTestCmd(rawCmd) {
   return true;
 }
 
-function isSafeAdlcFlagValue(val, rejectDotDot = false) {
+function isSafeAdlcFlagValue(val, pathMode = null) {
   if (!val || /[\0\r\n]/.test(val)) return false;
   const trimmed = val.trim();
   if (!trimmed || trimmed.startsWith('-')) return false;
-  if (rejectDotDot && val.replace(/\\/g, '/').split('/').includes('..')) return false;
+  if (pathMode === 'single') return isSafeRepoRelativePath(val);
+  if (pathMode === 'csv') return val.split(',').every((part) => isSafeRepoRelativePath(part));
   return true;
 }
 
@@ -339,7 +337,8 @@ function validateAdlcSubcommand(segment, sub, { boolFlags, valueFlags, allowTest
       if (boolFlags.has(flag)) { if (inlineVal !== null) return false; continue; }
       if (valueFlags.has(flag)) {
         const val = inlineVal !== null ? inlineVal : tokens[++i];
-        if (!isSafeAdlcFlagValue(val, flag === '--tickets')) return false;
+        const pathMode = flag === '--tickets' ? 'single' : (flag === '--files' ? 'csv' : null);
+        if (!isSafeAdlcFlagValue(val, pathMode)) return false;
         continue;
       }
       if (allowTestCmd && flag === '--test-cmd') {
@@ -350,8 +349,7 @@ function validateAdlcSubcommand(segment, sub, { boolFlags, valueFlags, allowTest
       return false;
     }
     if (!allowPositional) return false;
-    const norm = tok.replace(/\\/g, '/');
-    if (!norm || norm.split('/').includes('..')) return false;
+    if (!isSafeRepoRelativePath(tok)) return false;
   }
   return true;
 }
