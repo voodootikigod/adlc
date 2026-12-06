@@ -1626,4 +1626,171 @@ test('nice, env, command, and sudo prefix unwrapping preserves mutation verb and
 
   assert.equal(classifyShellCommand('nice -- -n rm src/frozen.mjs').mutating, false);
   assert.equal(classifyShellCommand('time -pp rm src/frozen.mjs').mutating, false);
+  assert.equal(classifyShellCommand('time -p -p rm src/frozen.mjs').mutating, false);
+});
+
+test('sudo short-option clusters, interleaved env vars, and env post-option/--/- assignments unwrap to real targets', () => {
+  const target = '.worktrees/lane1/src/frozen.mjs';
+
+  for (const [cmd, wantOpaque, wantCwd] of [
+    [`sudo -su root rm ${target}`, true, false],
+    [`sudo -iu root rm ${target}`, true, true],
+    [`sudo -Nu root rm ${target}`, false, false],
+    [`sudo -sD /tmp rm ${target}`, true, true],
+    [`sudo -iD /tmp rm ${target}`, true, true],
+    [`sudo -sR /tmp rm ${target}`, true, true],
+    [`sudo -nsu root rm ${target}`, true, false],
+    [`sudo -suroot rm ${target}`, true, false],
+    [`sudo -nD/tmp rm ${target}`, false, true],
+    [`sudo FOO=bar -u root rm ${target}`, true, false],
+    [`sudo 1=2 -u root rm ${target}`, true, false],
+    [`sudo -u root FOO=bar rm ${target}`, true, false],
+    [`sudo -u root 1=2 rm ${target}`, true, false],
+    [`sudo -- FOO=bar rm ${target}`, true, false],
+    [`sudo --preserve-env=PATH -u root rm ${target}`, true, false],
+    [`sudo --login -u root rm ${target}`, true, true],
+    [`sudo --shell -u root rm ${target}`, true, false],
+    [`sudo --no-update -u root rm ${target}`, true, false],
+    [`sudo --chdir /tmp rm ${target}`, false, true],
+    [`sudo --chroot /tmp rm ${target}`, false, true],
+    [`env -- 1=2 rm ${target}`, true, false],
+    [`env -- -x=1 rm ${target}`, true, false],
+    [`env -- a-b=1 rm ${target}`, true, false],
+    [`env -- .=1 rm ${target}`, true, false],
+    [`env -- =1 rm ${target}`, true, false],
+    [`env -i -- 1=2 rm ${target}`, true, false],
+    [`env -u FOO -- 1=2 rm ${target}`, true, false],
+    [`env - 1=2 rm ${target}`, true, false],
+    [`env - -x=1 rm ${target}`, true, false],
+    [`env -- - 1=2 rm ${target}`, true, false],
+    [`env -- - -x=1 rm ${target}`, true, false],
+    [`env -- - rm ${target}`, false, false],
+    [`env -i -- - 1=2 rm ${target}`, true, false],
+    [`env FOO=bar -x=1 rm ${target}`, true, false],
+    [`env 1=2 -x=1 rm ${target}`, true, false],
+    [`env -- 1=2 env -C sub rm ${target}`, true, true],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${cmd}`);
+    assert.equal(c.opaque, wantOpaque, `expected opaque=${wantOpaque} for: ${cmd}`);
+    assert.equal(c.changesCwd, wantCwd, `expected changesCwd=${wantCwd} for: ${cmd}`);
+    assert.ok(c.paths.includes(target), `missing target path in ${JSON.stringify(c.paths)} for: ${cmd}`);
+  }
+
+  for (const cmd of [
+    'env -- 1=2 sh evil.sh',
+    'env -- 1=2 node evil.mjs',
+    'env -- 1=2 python3 evil.py',
+    'env -- 1=2 git checkout -- src/frozen.mjs',
+    'env -- 1=2 NODE_OPTIONS=--require=./evil.js ls',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+  }
+});
+
+test('time shell prefixes, coproc, shell control keywords, function/case forms, and exec unwrap cleanly in O(N) time', () => {
+  const target = '.worktrees/lane1/src/frozen.mjs';
+
+  for (const [cmd, expectOpaque] of [
+    [`time ! rm ${target}`, false],
+    [`time -p ! rm ${target}`, false],
+    [`time ( rm ${target} )`, false],
+    [`time -p ( rm ${target} )`, false],
+    [`time ! ( rm ${target} )`, false],
+    [`time -- ! rm ${target}`, false],
+    [`time -- ( rm ${target} )`, false],
+    [`time -p -- ! ( rm ${target} )`, false],
+    [`( time ( rm ${target} ) )`, false],
+    [`! ( time ! ( rm ${target} ) )`, false],
+    [`time { rm ${target}; }`, true],
+    [`/usr/bin/time -p rm ${target}`, true],
+    [`/usr/bin/time -o /dev/null rm ${target}`, true],
+    [`env time -p rm ${target}`, true],
+    [`coproc rm ${target}`, true],
+    [`coproc ( rm ${target} )`, true],
+    [`coproc { rm ${target}; }`, true],
+    [`coproc PWN ( rm ${target} )`, true],
+    [`coproc PWN { rm ${target}; }`, true],
+    [`coproc "PWN" ( rm ${target} )`, true],
+    [`coproc 'PWN' ( rm ${target} )`, true],
+    [`coproc PWN if rm ${target}; then :; fi`, true],
+    [`coproc PWN while rm ${target}; do break; done`, true],
+    [`coproc PWN until rm ${target}; do break; done`, true],
+    [`coproc PWN for x in 1; do rm ${target}; done`, true],
+    [`coproc PWN case x in x) rm ${target};; esac`, true],
+    [`time coproc PWN ( rm ${target} )`, true],
+    [`! coproc PWN ( rm ${target} )`, true],
+    [`if rm ${target}; then :; fi`, true],
+    [`if true; then rm ${target}; fi`, true],
+    [`if false; then :; else rm ${target}; fi`, true],
+    [`if false; then :; elif rm ${target}; then :; fi`, true],
+    [`while rm ${target}; do break; done`, true],
+    [`until rm ${target}; do break; done`, true],
+    [`for x in 1; do rm ${target}; done`, true],
+    [`select x in 1; do rm ${target}; break; done`, true],
+    [`f() { rm ${target}; }; f`, true],
+    [`function f { rm ${target}; }; f`, true],
+    [`function f() { rm ${target}; }; f`, true],
+    [`case x in x) rm ${target};; esac`, true],
+    [`case x in a|b) rm ${target};; esac`, true],
+    [`case x in a) :;; b) rm ${target};; esac`, true],
+    [`case ')' in ')' ) rm ${target};; esac`, true],
+    [`exec rm ${target}`, true],
+    [`exec -a foo rm ${target}`, true],
+    [`exec -cl -a foo rm ${target}`, true],
+    [`exec -ca foo rm ${target}`, true],
+    [`exec -cafoo rm ${target}`, true],
+    [`exec -a "" rm ${target}`, true],
+    [`exec -- rm ${target}`, true],
+    [`\\exec -a foo rm ${target}`, true],
+    [`builtin exec -a foo rm ${target}`, true],
+    [`time ! ( coproc PWN { if true; then exec -cl -a foo env -- - 1=2 sudo -iu root rm ${target}; fi; } )`, true],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${cmd}`);
+    assert.equal(c.opaque, expectOpaque, `expected opaque=${expectOpaque} for: ${cmd}`);
+    assert.ok(c.paths.includes(target), `missing target path in ${JSON.stringify(c.paths)} for: ${cmd}`);
+  }
+
+  for (const [cmd, wantOpaque, wantCwd] of [
+    ['time ! sh evil.sh', true, false],
+    ['time ( sh evil.sh )', true, false],
+    ['time ! node evil.mjs', true, false],
+    ['time ( git -C sub checkout -- src/frozen.mjs )', true, true],
+    ['time ! env -C sub rm frozen.mjs', false, true],
+    ['time ( env -C sub rm frozen.mjs )', false, true],
+    ['coproc sh evil.sh', true, false],
+    ['coproc env -C sub rm f.txt', true, true],
+    ['coproc git checkout -- f.txt', true, false],
+    ['exec python3 evil.py', true, false],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, wantOpaque, `expected opaque=${wantOpaque} for: ${cmd}`);
+    assert.equal(c.changesCwd, wantCwd, `expected changesCwd=${wantCwd} for: ${cmd}`);
+  }
+
+  // Shell keywords are not stripped after external wrappers like env/sudo
+  assert.equal(classifyShellCommand(`env -- ! rm ${target}`).mutating, false);
+  assert.equal(classifyShellCommand(`env -- coproc rm ${target}`).mutating, false);
+  assert.equal(classifyShellCommand(`sudo -u root ! rm ${target}`).mutating, false);
+
+  classifyShellCommand('git status');
+  for (const [label, input] of [
+    ['50KB env -- 1=2 chain', `env -- ${'1=2 '.repeat(12_500)}rm f`],
+    ['50KB time ! ( chain', `${'time ! ( '.repeat(5_500)}rm f`],
+    ['50KB coproc PWN ( chain', `${'coproc PWN ( '.repeat(3_800)}rm f`],
+    ['50KB sudo -su root chain', `${'sudo -su root '.repeat(3_500)}rm f`],
+    ['50KB exec -a foo chain', `${'exec -a foo '.repeat(4_000)}rm f`],
+    ['50KB case x in chain', 'case x in '.repeat(5_000)],
+  ]) {
+    const t0 = performance.now();
+    classifyShellCommand(input);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+  }
 });
