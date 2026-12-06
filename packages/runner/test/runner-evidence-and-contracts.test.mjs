@@ -175,6 +175,8 @@ describe('F12 runner evidence & contract hardening', () => {
 
     const badPayloads = [
       { executionWitnessed: true, gate: false },
+      { executionWitnessed: true, gate: 'fail' },
+      { executionWitnessed: true, gate: 'blocked' },
       { executionWitnessed: true, pass: false },
       { executionWitnessed: true, passed: false },
       { executionWitnessed: true, ok: false },
@@ -244,5 +246,31 @@ describe('F12 runner evidence & contract hardening', () => {
 
     const ok = assertPhase('p6', { dir, ticket: 'T1', cwd });
     assert.equal(ok.ok, true, JSON.stringify(ok.errors));
+  });
+
+  it('D2: rejects p5-complete when an unresolved p5-finding-kill-refuted exists and heals on matching kill', (t) => {
+    const { cwd, dir, ticketHash, storeHash } = makeRepo(t);
+    const finding = {
+      id: 'F-REFUTED',
+      file: 'src/app.mjs',
+      line_start: 1,
+      line_end: 1,
+      category: 'security',
+      severity: 'high',
+      claim: 'still reproduces',
+      evidence: 'line 1',
+    };
+    const { rev } = recordFullP5({ cwd, dir, ticketHash, storeHash });
+    appendManifestEntry({ type: 'p5-finding-kill-refuted', ticket: 'T1', revision: rev, finding }, dir, { cwd, key: null });
+    recordFullP5({ cwd, dir, ticketHash, storeHash });
+
+    const rejected = assertPhase('p5', { dir, ticket: 'T1', cwd, revision: rev });
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.errors.join('\n'), /unresolved p5-finding-kill-refuted F-REFUTED/);
+
+    appendManifestEntry({ type: 'p5-finding-killed', ticket: 'T1', revision: rev, finding }, dir, { cwd, key: null });
+    recordFullP5({ cwd, dir, ticketHash, storeHash });
+    const healed = assertPhase('p5', { dir, ticket: 'T1', cwd, revision: rev });
+    assert.equal(healed.ok, true, JSON.stringify(healed.errors));
   });
 });

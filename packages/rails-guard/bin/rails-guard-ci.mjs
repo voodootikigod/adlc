@@ -68,6 +68,7 @@ function main(argv, { env, cwd }) {
         messages: result.messages,
         violations: Array.isArray(result.railsGuard?.violations) ? result.railsGuard.violations : [],
         railsGuard: result.railsGuard ?? null,
+        ...(result.error ? { error: result.error } : {}),
       });
     } else {
       for (const message of result.messages) console.log(`rails-guard-ci: ${message}`);

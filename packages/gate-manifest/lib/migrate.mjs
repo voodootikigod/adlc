@@ -110,7 +110,7 @@ function unsignedEntries(text) {
  * the two pure input checks (reason, gitignore contract) folded in where
  * they cost nothing.
  *
- * @returns {{ decision: 'refuse-keyless'|'refuse-reason'|'refuse-symlink'|'refuse-invalid'|'refuse-unsigned'|'refuse-already-segmented'|'refuse-ignored'|'plan',
+ * @returns {{ decision: 'refuse-keyless'|'refuse-reason'|'refuse-symlink'|'refuse-invalid'|'refuse-ed25519-downgrade'|'refuse-unsigned'|'refuse-already-segmented'|'refuse-ignored'|'plan',
  *             reason?: string, seals?: object[], unsignedEntries?: object[],
  *             cutover?: {reason: string, sealedApprovals: number, rootLines: number},
  *             backupPath?: string, markerPath?: string, followUps?: string[] }}
@@ -139,6 +139,10 @@ export function planMigrate(dir = ADLC_DIR, { key = null, reason = '', attestUns
       return { decision: 'refuse-symlink', reason: `${path} is a symlink — the ceremony refuses to read or write through repository-controlled links` };
     }
   }
+  const adminPub = readAdminPublicKey(dir);
+  if (adminPub.status === 'error') {
+    throw new Error(`${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
+  }
   assertEd25519KeyMatchesAdminPub(dir, signingKey);
 
   // Step 4 checked EARLY as well as in spec position: everything below reads
@@ -153,7 +157,7 @@ export function planMigrate(dir = ADLC_DIR, { key = null, reason = '', attestUns
   // first (requireSignatures: false still rejects every PRESENT-but-invalid
   // signature; only genuinely unsigned entries pass through to step 3, which
   // owns that decision explicitly).
-  const chain = verify(dir, { key: signingKey, requireSignatures: false });
+  const chain = verify(dir, { key: signingKey, publicKey: adminPub.publicKey, requireSignatures: false });
   if (!chain.valid) {
     return { decision: 'refuse-invalid', reason: `the manifest does not verify (${chain.message}) — run repair-chain first; the ceremony refuses to freeze an invalid history` };
   }
@@ -161,6 +165,12 @@ export function planMigrate(dir = ADLC_DIR, { key = null, reason = '', attestUns
   const rootPath = ledgerPath('manifest', dir);
   const bytes = existsSync(rootPath) ? readFileSync(rootPath) : Buffer.alloc(0);
   const text = bytes.toString('utf8');
+  if (!isEd25519PrivateKey(signingKey) && rawLines(text).some(({ line }) => parse(line)?.sigAlg === SIG_ALG_ED25519)) {
+    return {
+      decision: 'refuse-ed25519-downgrade',
+      reason: 'root manifest contains Ed25519 entries; refusing to downgrade to HMAC during migration — configure ADLC_MANIFEST_PRIVATE_KEY',
+    };
+  }
 
   // Step 3 — unsigned entries are an explicit operator decision, with the
   // same disclosure repair-chain gives: count and original line numbers, in
@@ -243,9 +253,18 @@ export function migrate(dir = ADLC_DIR, { key = null, reason = '', attestUnsigne
     if (isSegmentedRepo(dir)) {
       throw new Error('another migration completed while this one waited for the lock — the repository is already segmented');
     }
+    const lockedAdminPub = readAdminPublicKey(dir);
+    if (lockedAdminPub.status === 'error') {
+      throw new Error(`${ADMIN_PUB_FILENAME}: ${lockedAdminPub.reason}`);
+    }
     assertEd25519KeyMatchesAdminPub(dir, signingKey);
     const originalBytes = readFileSync(rootPath);
     const originalText = originalBytes.toString('utf8');
+    if (!isEd25519PrivateKey(signingKey) && rawLines(originalText).some(({ line }) => parse(line)?.sigAlg === SIG_ALG_ED25519)) {
+      throw new Error(
+        'root manifest contains Ed25519 entries; refusing to downgrade to HMAC during migration — configure ADLC_MANIFEST_PRIVATE_KEY',
+      );
+    }
 
     // Everything the plan derived is RE-DERIVED inside the lock: a writer
     // may have appended between planning and locking, changing both the

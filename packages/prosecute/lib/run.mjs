@@ -234,15 +234,29 @@ function openFindingIgnoringSeverity(openFindings, finding) {
   return null;
 }
 
-function reproSpecFor(finding, openFinding = null) {
-  const cmd = finding.repro_cmd ?? finding.verification?.repro_cmd ?? finding.verification?.cmd
-    ?? (finding.verified_status === 'killed' ? (openFinding?.repro_cmd ?? null) : null);
+function extractReproSpec(f) {
+  if (!f || typeof f !== 'object') return null;
+  const cmd = f.repro_cmd ?? f.verification?.repro_cmd ?? f.verification?.cmd ?? null;
   if (!cmd) return null;
-  const expectFail = Boolean(
-    finding.repro_expect_fail ?? finding.verification?.expect_fail ?? openFinding?.repro_expect_fail ?? false,
-  );
-  const timeoutMs = finding.repro_timeout_ms ?? openFinding?.repro_timeout_ms;
+  const expectFail = Boolean(f.repro_expect_fail ?? f.verification?.expect_fail ?? false);
+  const timeoutMs = f.repro_timeout_ms;
   return { cmd, expectFail, timeoutMs };
+}
+
+function reproSpecsFor(finding, openFinding = null) {
+  const claimSpec = extractReproSpec(finding);
+  if (finding.verified_status !== 'killed') {
+    return claimSpec ? [claimSpec] : [];
+  }
+  const openSpec = extractReproSpec(openFinding);
+  if (!openSpec) {
+    return claimSpec ? [claimSpec] : [];
+  }
+  const specs = [openSpec];
+  if (claimSpec && (claimSpec.cmd !== openSpec.cmd || claimSpec.expectFail !== openSpec.expectFail)) {
+    specs.push(claimSpec);
+  }
+  return specs;
 }
 
 function seedOpenFindingsFromManifest(dir, ticket, revision, cwd) {
@@ -262,6 +276,12 @@ function seedOpenFindingsFromManifest(dir, ticket, revision, cwd) {
     if (!identity) continue;
     if (type === 'p5-finding-verified' || type === 'p5-finding-needs-human') {
       openFindings.set(identity, entry.finding);
+    } else if (type === 'p5-finding-kill-refuted') {
+      if (!openFindings.has(identity)) {
+        openFindings.set(identity, entry.finding);
+      } else if (!extractReproSpec(openFindings.get(identity)) && extractReproSpec(entry.finding)) {
+        openFindings.set(identity, entry.finding);
+      }
     } else if (type === 'p5-finding-killed') {
       openFindings.delete(identity);
     } else if (type === 'p5-finding-deferred') {
@@ -561,9 +581,9 @@ export function runProsecution(input, {
     for (const [findingIdx, finding] of pass.findings.entries()) {
       const identity = findingIdentity(finding);
       const matchingOpen = simOpen.get(identity) ?? openFindingIgnoringSeverity(simOpen, finding);
-      const spec = reproSpecFor(finding, matchingOpen);
+      const specs = reproSpecsFor(finding, matchingOpen);
       const keyId = `${passIdx}:${findingIdx}`;
-      if (requireExecutedRepro && (finding.verified_status === 'verified' || finding.verified_status === 'killed') && !spec) {
+      if (requireExecutedRepro && (finding.verified_status === 'verified' || finding.verified_status === 'killed') && specs.length === 0) {
         return {
           status: 'op-error',
           exitCode: 1,
@@ -572,49 +592,68 @@ export function runProsecution(input, {
           ],
         };
       }
-      if (spec) {
-        const res = verifyReproFn({
-          cmd: spec.cmd,
-          expectFail: spec.expectFail,
-          timeoutMs: spec.timeoutMs ?? reproTimeoutMs,
-          root: cwd,
-          unsafeNoSandbox,
-        });
-        if (res.operationalError) {
-          return {
-            status: 'op-error',
-            exitCode: 1,
-            errors: [
-              `pass ${passNo} finding ${findingIdx + 1} (${finding.id}): verifyRepro operational failure: ${res.error || res.stderr}`,
-            ],
+      if (specs.length > 0) {
+        let recordedVerification = null;
+        let firstRefutingVerification = null;
+        for (const spec of specs) {
+          const res = verifyReproFn({
+            cmd: spec.cmd,
+            expectFail: spec.expectFail,
+            timeoutMs: spec.timeoutMs ?? reproTimeoutMs,
+            root: cwd,
+            unsafeNoSandbox,
+          });
+          if (res.operationalError) {
+            return {
+              status: 'op-error',
+              exitCode: 1,
+              errors: [
+                `pass ${passNo} finding ${findingIdx + 1} (${finding.id}): verifyRepro operational failure: ${res.error || res.stderr}`,
+              ],
+            };
+          }
+          if (finding.verified_status === 'verified' && !res.reproduced) {
+            return {
+              status: 'op-error',
+              exitCode: 1,
+              errors: [
+                `pass ${passNo} finding ${findingIdx + 1} (${finding.id}): repro_cmd did not reproduce claimed verified finding (status ${res.status})`,
+              ],
+            };
+          }
+          const verificationRecord = {
+            cmd: spec.cmd,
+            expectFail: spec.expectFail,
+            reproduced: res.reproduced,
+            exitCode: res.exitCode,
+            status: res.status,
+            signal: res.signal ?? null,
+            sandbox: res.sandbox ?? 'none',
           };
+          if (!recordedVerification) {
+            recordedVerification = verificationRecord;
+          }
+          if (finding.verified_status === 'killed' && res.reproduced) {
+            refutedKills.add(keyId);
+            if (!firstRefutingVerification) {
+              firstRefutingVerification = verificationRecord;
+            }
+          }
         }
-        if (finding.verified_status === 'verified' && !res.reproduced) {
-          return {
-            status: 'op-error',
-            exitCode: 1,
-            errors: [
-              `pass ${passNo} finding ${findingIdx + 1} (${finding.id}): repro_cmd did not reproduce claimed verified finding (status ${res.status})`,
-            ],
-          };
-        }
-        reproVerifications.set(keyId, {
-          cmd: spec.cmd,
-          expectFail: spec.expectFail,
-          reproduced: res.reproduced,
-          exitCode: res.exitCode,
-          status: res.status,
-          signal: res.signal ?? null,
-          sandbox: res.sandbox ?? 'none',
-        });
-        if (finding.verified_status === 'killed' && res.reproduced) {
-          refutedKills.add(keyId);
-        }
+        reproVerifications.set(keyId, firstRefutingVerification ?? recordedVerification);
       }
       if (finding.verified_status === 'verified' || finding.verified_status === 'needs-human') {
         simOpen.set(identity, finding);
-      } else if (finding.verified_status === 'killed' && !refutedKills.has(keyId)) {
-        simOpen.delete(identity);
+      } else if (finding.verified_status === 'killed') {
+        if (refutedKills.has(keyId)) {
+          if (!matchingOpen) {
+            simOpen.set(identity, finding);
+          } else if (simOpen.has(identity) && !extractReproSpec(simOpen.get(identity)) && extractReproSpec(finding)) {
+            simOpen.set(identity, finding);
+          }
+        } else {
+          simOpen.delete(identity);
+        }
       } else if (finding.verified_status === 'deferred') {
         if (!matchingOpen || canDeferFinding(matchingOpen.severity, finding.severity)) {
           if (matchingOpen) simOpen.delete(findingIdentity(matchingOpen));
@@ -690,6 +729,8 @@ export function runProsecution(input, {
           ...binding,
         }, dir, cwd, key);
         if (!matchingOpen) {
+          openFindings.set(identity, finding);
+        } else if (openFindings.has(identity) && !extractReproSpec(openFindings.get(identity)) && extractReproSpec(finding)) {
           openFindings.set(identity, finding);
         }
         continue;

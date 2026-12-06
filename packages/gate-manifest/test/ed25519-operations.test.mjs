@@ -1,19 +1,19 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gitRepo, tmp } from '@adlc/core/test-kit';
 import { generateEd25519KeyPair, SIG_ALG_ED25519 } from '../lib/sign.mjs';
 import { record, appendManifestEntry } from '../lib/record.mjs';
 import { verify } from '../lib/verify.mjs';
-import { migrate } from '../lib/migrate.mjs';
+import { migrate, planMigrate } from '../lib/migrate.mjs';
 import { repairChain } from '../lib/repair.mjs';
-import { migrateBranch } from '../lib/migrate-branch.mjs';
+import { migrateBranch, planMigrateBranch } from '../lib/migrate-branch.mjs';
 import { adopt, planAdopt } from '../lib/adopt.mjs';
 import { enable } from '../lib/enable.mjs';
-import { lineagePath } from '../lib/lineage.mjs';
+import { lineagePath, markerPath } from '../lib/lineage.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/gate-manifest.mjs', import.meta.url));
 
@@ -248,5 +248,73 @@ describe('F09 Ed25519 operations in gate-manifest', () => {
     const ver = runCli(['verify', '--dir', dir, '--json'], { cwd: root });
     assert.equal(ver.status, 0, ver.stderr);
     assert.equal(JSON.parse(ver.stdout).valid, true);
+  });
+
+  it('D7: migrate refuses HMAC downgrade on Ed25519 root and corrupt admin.pub BEFORE any disk write', (t) => {
+    const { dir, pair } = setupForestRepo(t);
+    record({ gate: 'p0', ticket: 'T1', dir, key: pair.privateKey });
+
+    const beforeBytes = readFileSync(join(dir, 'manifest.jsonl'));
+
+    // Dry-run plan refuses HMAC downgrade
+    const plan = planMigrate(dir, { key: 'legacy-hmac-secret', reason: 'downgrade attempt' });
+    assert.equal(plan.decision, 'refuse-ed25519-downgrade');
+    assert.match(plan.reason, /Ed25519/);
+
+    // --write also refuses cleanly with ZERO disk mutation (no root append, no backup, no .store.json)
+    const writeRes = migrate(dir, { key: 'legacy-hmac-secret', reason: 'downgrade attempt', write: true });
+    assert.equal(writeRes.decision, 'refuse-ed25519-downgrade');
+    assert.equal(writeRes.written, false);
+    assert.ok(readFileSync(join(dir, 'manifest.jsonl')).equals(beforeBytes));
+    assert.equal(existsSync(markerPath(dir)), false);
+    assert.equal(readdirSync(dir).some((f) => f.includes('.pre-cutover-')), false);
+
+    // Corrupt admin.pub throws BEFORE any disk mutation on both dry-run and --write
+    writeFileSync(join(dir, 'admin.pub'), 'CORRUPT-NOT-A-PEM\n');
+    assert.throws(() => planMigrate(dir, { key: pair.privateKey, reason: 'corrupt pub test' }), /admin\.pub/);
+    assert.throws(() => migrate(dir, { key: pair.privateKey, reason: 'corrupt pub test', write: true }), /admin\.pub/);
+    assert.ok(readFileSync(join(dir, 'manifest.jsonl')).equals(beforeBytes));
+    assert.equal(existsSync(markerPath(dir)), false);
+  });
+
+  it('D8: migrateBranch refuses HMAC salvage onto an Ed25519-cutover working root before writing any segment', (t) => {
+    const { root, dir, pair } = setupForestRepo(t);
+    const hmacKey = 'legacy-hmac-key';
+
+    // Common pre-Ed25519 HMAC base entry on main
+    record({ gate: 'p0', ticket: 'T0', dir, key: hmacKey });
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'base hmac'], { cwd: root });
+
+    // Branch adds an HMAC entry before main cuts over with Ed25519
+    execFileSync('git', ['checkout', '-qb', 'feat/old-hmac'], { cwd: root });
+    record({ gate: 'p4', ticket: 'T1', dir, key: hmacKey });
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'branch hmac work'], { cwd: root });
+    const branchSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+
+    // Main cuts over with Ed25519
+    execFileSync('git', ['checkout', '-q', 'main'], { cwd: root });
+    const cut = migrate(dir, { key: pair.privateKey, reason: 'main ed25519 cutover', write: true });
+    assert.equal(cut.written, true);
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'main ed25519 cutover'], { cwd: root });
+
+    // Branch takes main's Ed25519-cutover root + marker
+    execFileSync('git', ['checkout', '-q', 'feat/old-hmac'], { cwd: root });
+    execFileSync('git', ['checkout', 'main', '--', '.adlc/manifest.jsonl', '.adlc/manifest.d/.store.json'], { cwd: root });
+
+    const plan = planMigrateBranch(dir, { key: hmacKey, sourceRef: branchSha, cwd: root });
+    assert.equal(plan.decision, 'refuse-tampered');
+    assert.match(plan.reason, /working root manifest contains Ed25519 entries/);
+
+    const writeRes = migrateBranch(dir, { key: hmacKey, sourceRef: branchSha, cwd: root, write: true });
+    assert.equal(writeRes.decision, 'refuse-tampered');
+    assert.equal(writeRes.written, false);
+
+    // Zero segment files stranded on disk and forest remains valid
+    const segFiles = readdirSync(join(dir, 'manifest.d')).filter((f) => f.endsWith('.jsonl'));
+    assert.deepEqual(segFiles, []);
+    assert.equal(verify(dir, { key: null, requireSignatures: true }).valid, true);
   });
 });

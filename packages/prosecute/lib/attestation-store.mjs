@@ -126,7 +126,15 @@ export function readObservedAttestations(storePath, { key = null, publicKey = nu
  *
  * @returns {{ ok: true } | { ok: false, missing: string[] }}
  */
-export function assertNoTruncation({ prEntries, observedEntries, revision, key = null, publicKey = null, ticket }) {
+export function assertNoTruncation({
+  prEntries,
+  observedEntries,
+  carryLinkEntries = observedEntries,
+  revision,
+  key = null,
+  publicKey = null,
+  ticket,
+}) {
   const matchesTicket = (entry) => ticket === undefined || entry?.ticket === ticket;
   const hasHmacKey = typeof key === 'string' && key.length > 0 && !isEd25519PrivateKey(key);
   const hasEd25519Verifier = (typeof publicKey === 'string' && publicKey.length > 0) || isEd25519PrivateKey(key);
@@ -136,14 +144,20 @@ export function assertNoTruncation({ prEntries, observedEntries, revision, key =
   const scopedObserved = observedEntries.filter((entry) => (
     matchesTicket(entry) && (verifiedSig(key, entry, publicKey) || (pureEd25519Mode && isLegacyHmacRevocation(entry)))
   ));
+  const linkCandidates = Array.isArray(carryLinkEntries) ? carryLinkEntries : [];
+  const verifiedCarryLinks = linkCandidates.filter(
+    (entry) => matchesTicket(entry) && verifiedSig(key, entry, publicKey) && typeof entry?.data?.carriedFrom === 'string',
+  );
   const legacyCarryLinks = pureEd25519Mode
-    ? observedEntries.filter((entry) => matchesTicket(entry) && isLegacyHmacEntry(entry) && typeof entry?.data?.carriedFrom === 'string')
+    ? [...prEntries, ...observedEntries, ...linkCandidates].filter(
+      (entry) => matchesTicket(entry) && isLegacyHmacEntry(entry) && typeof entry?.data?.carriedFrom === 'string',
+    )
     : [];
 
   const relevantRevisions = new Set([revision]);
   // Walk carriedFrom iteratively (fixpoint) so every ancestor revision of `revision`
   // is covered, whether the link lives in the PR manifest or the observed store.
-  const linkSources = [...scopedPrEntries, ...scopedObserved, ...legacyCarryLinks];
+  const linkSources = [...scopedPrEntries, ...scopedObserved, ...verifiedCarryLinks, ...legacyCarryLinks];
   let grew = true;
   while (grew) {
     grew = false;

@@ -213,6 +213,25 @@ export function planMigrateBranch(dir = ADLC_DIR, {
     prevLine = line;
   }
 
+  if (!isEd25519PrivateKey(signingKey)) {
+    if (workingLines.some((line) => parse(line)?.sigAlg === SIG_ALG_ED25519)) {
+      return {
+        decision: 'refuse-tampered',
+        reason: 'working root manifest contains Ed25519 entries; refusing to salvage with an HMAC key — configure ADLC_MANIFEST_PRIVATE_KEY',
+      };
+    }
+    const { valid: existingSegs } = discoverSegments(dir);
+    for (const segName of existingSegs) {
+      const segLines = readRawLines(`${segmentDirPath(dir)}/${segName}`);
+      if (segLines.some(({ line }) => parse(line)?.sigAlg === SIG_ALG_ED25519)) {
+        return {
+          decision: 'refuse-tampered',
+          reason: `manifest forest already contains Ed25519 entries in ${segName}; refusing to salvage with an HMAC key — configure ADLC_MANIFEST_PRIVATE_KEY`,
+        };
+      }
+    }
+  }
+
   // Authenticate what is being salvaged. TAMPERED (present-but-invalid sig)
   // always refuses — --attest-unsigned admits only genuinely UNSIGNED
   // entries, with disclosure, mirroring repair-chain's posture.

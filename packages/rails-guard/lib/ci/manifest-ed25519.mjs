@@ -204,5 +204,15 @@ export function validateEpochCheckpointEntriesInMemory({ entries, label, headRoo
         deny(`${label}: ed25519 epoch checkpoint digest/line count mismatch for .adlc/manifest.d/${segName}`);
       }
     }
+    if (headSegments instanceof Map) {
+      for (const [segName, segBytes] of headSegments.entries()) {
+        if (!Buffer.isBuffer(segBytes)) continue;
+        if (countNonEd25519Entries(segBytes) > 0 && !Object.hasOwn(segments, segName)) {
+          deny(
+            `${label}: ed25519 epoch checkpoint omits non-Ed25519 segment .adlc/manifest.d/${segName} — every pre-Ed25519 segment must be attested`,
+          );
+        }
+      }
+    }
   }
 }

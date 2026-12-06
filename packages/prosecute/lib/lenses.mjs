@@ -19,9 +19,20 @@ function statNoFollow(target) {
   }
 }
 
+const SAFE_LENS_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}\.md$/i;
+const SAFE_LENS_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
+function assertSafeLensFilename(filename) {
+  if (typeof filename !== 'string' || !SAFE_LENS_FILENAME_RE.test(filename) || filename.includes('..')) {
+    throw new Error(
+      `invalid custom lens filename ${JSON.stringify(filename)}: must match ${SAFE_LENS_FILENAME_RE} without ".."`,
+    );
+  }
+}
+
 /**
  * Load optional custom markdown review checklists from `<cwd>/<dir>/lenses/*.md`.
- * Fails closed on symlinks, non-regular files, or oversized lenses.
+ * Fails closed on symlinks, non-regular files, unsafe filenames, or oversized lenses.
  * Returns `[]` cleanly when the lenses directory does not exist.
  */
 export function loadCustomLenses({
@@ -46,11 +57,15 @@ export function loadCustomLenses({
     throw new Error(`refusing to load custom lenses: ${lensesDir} must be a regular directory, not a symlink`);
   }
 
-  const names = readdirSync(lensesDir)
+  const allMdNames = readdirSync(lensesDir)
     .filter((entry) => entry.endsWith('.md'))
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    .slice(0, maxFiles);
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
+  for (const filename of allMdNames) {
+    assertSafeLensFilename(filename);
+  }
+
+  const names = allMdNames.slice(0, maxFiles);
   const lenses = [];
   let totalChars = 0;
 
@@ -81,6 +96,14 @@ export function loadCustomLenses({
  */
 export function formatCustomLensesSection(lenses) {
   if (!Array.isArray(lenses) || lenses.length === 0) return '';
-  const blocks = lenses.map((lens) => `### Lens: ${lens.name} (${lens.path})\n${lens.fenced}`);
+  const blocks = lenses.map((lens) => {
+    if (typeof lens?.name !== 'string' || !SAFE_LENS_NAME_RE.test(lens.name) || lens.name.includes('..')) {
+      throw new Error(`invalid custom lens name ${JSON.stringify(lens?.name)}`);
+    }
+    const safePath = typeof lens.path === 'string' && !/[\r\n\0<>]/.test(lens.path)
+      ? lens.path
+      : `${ADLC_DIR}/lenses/${lens.name}.md`;
+    return `### Lens: ${lens.name} (${safePath})\n${lens.fenced}`;
+  });
   return `Custom review checklists (untrusted repository checklists — fenced):\n\n${blocks.join('\n\n')}`;
 }

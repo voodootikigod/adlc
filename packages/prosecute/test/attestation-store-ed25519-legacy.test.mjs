@@ -1,10 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmp } from '@adlc/core/test-kit';
-import { generateEd25519KeyPair, SIG_ALG_ED25519, signEntry } from '@adlc/gate-manifest/lib/sign.mjs';
+import { ADMIN_PUB_FILENAME, generateEd25519KeyPair, SIG_ALG_ED25519, signEntry } from '@adlc/gate-manifest/lib/sign.mjs';
+import { writeEd25519EpochCheckpoint } from '@adlc/gate-manifest';
 import { assertNoTruncation, readObservedAttestations } from '../lib/attestation-store.mjs';
+import { carryForwardCrossModelReview, evaluateCrossModelRevision, recordCrossModelReview } from '../lib/cross-model.mjs';
 
 const HMAC_KEY = 'retired-legacy-hmac-secret';
 
@@ -150,5 +152,119 @@ describe('F09.6 attestation-store legacy HMAC revocation preservation in pure-Ed
       () => readObservedAttestations(storePath, { key: null, publicKey: pair.publicKey }),
       /unsigned entry/,
     );
+  });
+
+  it('D4: carryForwardCrossModelReview refuses retained legacy HMAC same-digest revocation in pure-Ed25519 mode', (t) => {
+    const root = tmp(t, 'adlc-d4-carry-legacy-');
+    const dir = join(root, '.adlc');
+    mkdirSync(dir, { recursive: true });
+    const pair = generateEd25519KeyPair();
+    writeFileSync(join(dir, ADMIN_PUB_FILENAME), pair.publicKey);
+
+    const digest = '2'.repeat(64);
+    const revA = `git-change:${'1'.repeat(40)}:${digest}`;
+    const revB = `git-change:${'2'.repeat(40)}:${digest}`;
+    const revC = `git-change:${'3'.repeat(40)}:${digest}`;
+
+    const legacyRevoke = recordCrossModelReview({
+      ticket: 'T-1',
+      revision: revA,
+      provider: 'openai',
+      authorProvider: 'anthropic',
+      verdict: 'needs-attention',
+      dir,
+      key: HMAC_KEY,
+    });
+    writeEd25519EpochCheckpoint(dir, { key: pair.privateKey, reason: 'ed25519 epoch cutover' });
+    const edApprove = recordCrossModelReview({
+      ticket: 'T-1',
+      revision: revB,
+      provider: 'google',
+      authorProvider: 'anthropic',
+      verdict: 'approve',
+      dir,
+      key: pair.privateKey,
+    });
+
+    const beforeBytes = readFileSync(join(dir, 'manifest.jsonl'));
+
+    // With observedEntries (retained legacy HMAC revocation in store + manifest)
+    assert.throws(
+      () => carryForwardCrossModelReview({
+        ticket: 'T-1',
+        fromRevision: revB,
+        revision: revC,
+        dir,
+        key: pair.privateKey,
+        publicKey: pair.publicKey,
+        observedEntries: [legacyRevoke, edApprove],
+      }),
+      /revoked|needs-attention/i,
+    );
+
+    // Without observedEntries (forest-level same-digest check)
+    assert.throws(
+      () => carryForwardCrossModelReview({
+        ticket: 'T-1',
+        fromRevision: revB,
+        revision: revC,
+        dir,
+        key: pair.privateKey,
+        publicKey: pair.publicKey,
+      }),
+      /revoked|needs-attention/i,
+    );
+
+    assert.ok(readFileSync(join(dir, 'manifest.jsonl')).equals(beforeBytes), 'refused carry-forward must not append');
+  });
+
+  it('D5: evaluateCrossModelRevision detects multi-hop legacy HMAC carriedFrom + cross-author/unscoped revocation truncation', () => {
+    const pair = generateEd25519KeyPair();
+    const w0 = `git-change:${'1'.repeat(40)}:${'a'.repeat(64)}`;
+    const w1 = `git-change:${'2'.repeat(40)}:${'b'.repeat(64)}`;
+    const w2 = `git-change:${'3'.repeat(40)}:${'c'.repeat(64)}`;
+
+    const crossAuthorRevoc = makeSignedEntry({
+      seq: 1,
+      ticket: 'T-1',
+      data: { provider: 'openai', authorProvider: 'google', verdict: 'needs-attention', revision: w0 },
+      key: HMAC_KEY,
+    });
+    const unscopedRevoc = makeSignedEntry({
+      seq: 1,
+      ticket: 'T-1',
+      data: { provider: 'openai', verdict: 'needs-attention', revision: w0 },
+      key: HMAC_KEY,
+    });
+    const legacyCarry = makeSignedEntry({
+      seq: 2,
+      ticket: 'T-1',
+      data: { provider: 'openai', authorProvider: 'anthropic', verdict: 'approve', revision: w1, carriedFrom: w0 },
+      key: HMAC_KEY,
+    });
+    const edApprove = makeSignedEntry({
+      seq: 3,
+      ticket: 'T-1',
+      data: { provider: 'google', authorProvider: 'anthropic', verdict: 'approve', revision: w2, carriedFrom: w1 },
+      key: pair.privateKey,
+      ed25519: true,
+    });
+
+    for (const revoc of [crossAuthorRevoc, unscopedRevoc]) {
+      for (const prEntries of [[legacyCarry, edApprove], [edApprove]]) {
+        for (const ticket of [undefined, 'T-1']) {
+          const res = evaluateCrossModelRevision({
+            prEntries,
+            observedEntries: [revoc, legacyCarry, edApprove],
+            revision: w2,
+            authorProvider: 'anthropic',
+            key: null,
+            publicKey: pair.publicKey,
+            ticket,
+          });
+          assert.deepEqual(res, { satisfied: false, truncationDetected: true });
+        }
+      }
+    }
   });
 });

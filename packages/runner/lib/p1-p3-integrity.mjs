@@ -126,7 +126,7 @@ function checkParallaxPayload(obj) {
     if (obj[field] === false) return `parallax ${field} is false`;
   }
   if (obj.blocked === true) return 'parallax verdict is blocked';
-  for (const field of ['status', 'verdict']) {
+  for (const field of ['gate', 'status', 'verdict']) {
     const val = obj[field];
     if (typeof val === 'string') {
       const trimmed = val.trim();

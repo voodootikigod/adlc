@@ -25,7 +25,7 @@ import { record } from '@adlc/gate-manifest/lib/record.mjs';
 // proves each attestation was signed with the CI-only key, so a PR author cannot FORGE
 // a fresh, well-chained approve. The chain check alone left that forge open by design.
 import { verify } from '@adlc/gate-manifest/lib/verify.mjs';
-import { ADMIN_PUB_FILENAME, readAdminPublicKey, verifyEntrySig } from '@adlc/gate-manifest/lib/sign.mjs';
+import { ADMIN_PUB_FILENAME, isEd25519PrivateKey, readAdminPublicKey, verifyEntrySig } from '@adlc/gate-manifest/lib/sign.mjs';
 import { assertNoTruncation } from './attestation-store.mjs';
 import { validateUsage } from './schema.mjs';
 import { validateKeyParam } from '@adlc/tickets/lib/key-contract.mjs';
@@ -51,6 +51,14 @@ function resolvePublicKey({ publicKey, trustedDir } = {}) {
     return { ok: false, publicKey: null, reason: `${ADMIN_PUB_FILENAME}: ${res.reason}` };
   }
   return { ok: true, publicKey: res.publicKey };
+}
+
+function isTrustedRevocationEntry(entry, key, publicKey, pureEd25519Mode) {
+  if (verifyEntrySig(key, entry, { publicKey })) return true;
+  return pureEd25519Mode
+    && entry?.sigAlg === undefined
+    && typeof entry?.sig === 'string'
+    && entry.sig.length > 0;
 }
 
 function requireNonEmptyString(value, field) {
@@ -316,10 +324,23 @@ export function carryForwardCrossModelReview({ ticket, fromRevision, revision, d
   // a segment-recorded revocation of fromRevision and would happily mint a fresh
   // approve for the new revision).
   const { entries: forestEntries } = readManifestForest(dir);
+  const hasHmacKey = typeof key === 'string' && key.length > 0 && !isEd25519PrivateKey(key);
+  const hasEd25519Verifier = (typeof effectivePub === 'string' && effectivePub.length > 0) || isEd25519PrivateKey(key);
+  const pureEd25519Mode = !hasHmacKey && hasEd25519Verifier;
+  const digest = changeSetDigest(revision);
   const revokedFromRevision = forestEntries.some((entry) => revocationCandidate(entry, { ticket, revision: fromRevision }));
-  if (revokedFromRevision) {
+  const revokedSameDigestInForest = Boolean(digest) && forestEntries.some(
+    (entry) =>
+      (entry.gate ?? entry.type) === CROSS_MODEL_GATE &&
+      isTrustedRevocationEntry(entry, key, effectivePub, pureEd25519Mode) &&
+      entry?.ticket === ticket &&
+      entry?.data?.verdict === 'needs-attention' &&
+      entry?.data?.sealedByCutover !== true &&
+      changeSetDigest(entry?.data?.revision) === digest
+  );
+  if (revokedFromRevision || revokedSameDigestInForest) {
     throw new Error(
-      `carry-forward refused: fromRevision (${fromRevision}) under ticket ${ticket} has a needs-attention ` +
+      `carry-forward refused: fromRevision (${fromRevision}) or its change-set under ticket ${ticket} has a needs-attention ` +
       'entry recorded against it somewhere in the manifest forest — a revoked verdict cannot be carried ' +
       'forward; record a fresh distinct-provider review instead'
     );
@@ -330,11 +351,18 @@ export function carryForwardCrossModelReview({ ticket, fromRevision, revision, d
   // dropped. Fail closed if any are missing here, or if the store holds a needs-attention for
   // this ticket against the very same change-set digest (under ANY base).
   if (observedEntries !== undefined) {
-    const truncationCheck = assertNoTruncation({ prEntries: entries, observedEntries, revision: fromRevision, key, publicKey: effectivePub, ticket });
-    const digest = changeSetDigest(revision);
+    const truncationCheck = assertNoTruncation({
+      prEntries: entries,
+      observedEntries,
+      carryLinkEntries: observedEntries,
+      revision: fromRevision,
+      key,
+      publicKey: effectivePub,
+      ticket,
+    });
     const observedRevocation = observedEntries.some(
       (entry) =>
-        verifyEntrySig(key, entry, { publicKey: effectivePub }) &&
+        isTrustedRevocationEntry(entry, key, effectivePub, pureEd25519Mode) &&
         entry?.ticket === ticket &&
         entry?.data?.verdict === 'needs-attention' &&
         changeSetDigest(entry?.data?.revision) === digest
@@ -615,7 +643,7 @@ export function evaluateCrossModelRevision({ prEntries, observedEntries, revisio
   if (ticket !== undefined) {
     if (observedEntries !== undefined) {
       const ticketObserved = [...new Set([...authorScopedObserved, ...observedRevocations])];
-      if (!assertNoTruncation({ prEntries, observedEntries: ticketObserved, revision, key, publicKey, ticket }).ok) {
+      if (!assertNoTruncation({ prEntries, observedEntries: ticketObserved, carryLinkEntries: observedEntries, revision, key, publicKey, ticket }).ok) {
         return { satisfied: false, truncationDetected: true };
       }
     }
@@ -625,7 +653,7 @@ export function evaluateCrossModelRevision({ prEntries, observedEntries, revisio
     };
   }
   if (observedRevocations !== undefined) {
-    if (!assertNoTruncation({ prEntries, observedEntries: observedRevocations, revision, key, publicKey }).ok) {
+    if (!assertNoTruncation({ prEntries, observedEntries: observedRevocations, carryLinkEntries: observedEntries, revision, key, publicKey }).ok) {
       return { satisfied: false, truncationDetected: true };
     }
   }
@@ -640,7 +668,8 @@ export function evaluateCrossModelRevision({ prEntries, observedEntries, revisio
   if (hasTicketless) {
     const prTicketless = prEntries.filter((e) => !e?.ticket);
     const obsTicketless = authorScopedObserved?.filter((e) => !e?.ticket);
-    if (obsTicketless !== undefined && !assertNoTruncation({ prEntries: prTicketless, observedEntries: obsTicketless, revision, key, publicKey }).ok) {
+    const linksTicketless = observedEntries?.filter((e) => !e?.ticket);
+    if (obsTicketless !== undefined && !assertNoTruncation({ prEntries: prTicketless, observedEntries: obsTicketless, carryLinkEntries: linksTicketless, revision, key, publicKey }).ok) {
       sawTicketTruncation = true;
     } else if (overallSatisfied && crossModelSatisfied(prTicketless, { ticket: undefined, revision, runAuthor, key, publicKey })) {
       return { satisfied: true, truncationDetected: false };
@@ -648,7 +677,7 @@ export function evaluateCrossModelRevision({ prEntries, observedEntries, revisio
   }
   for (const t of candidateTickets) {
     if (authorScopedObserved !== undefined) {
-      if (!assertNoTruncation({ prEntries, observedEntries: authorScopedObserved, revision, key, publicKey, ticket: t }).ok) {
+      if (!assertNoTruncation({ prEntries, observedEntries: authorScopedObserved, carryLinkEntries: observedEntries, revision, key, publicKey, ticket: t }).ok) {
         sawTicketTruncation = true;
         continue;
       }
@@ -658,7 +687,7 @@ export function evaluateCrossModelRevision({ prEntries, observedEntries, revisio
     }
   }
   if (authorScopedObserved !== undefined && candidateTickets.size === 0 && !hasTicketless) {
-    if (!assertNoTruncation({ prEntries, observedEntries: authorScopedObserved, revision, key, publicKey }).ok) {
+    if (!assertNoTruncation({ prEntries, observedEntries: authorScopedObserved, carryLinkEntries: observedEntries, revision, key, publicKey }).ok) {
       return { satisfied: false, truncationDetected: true };
     }
   }

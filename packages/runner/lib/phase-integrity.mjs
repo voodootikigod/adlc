@@ -44,6 +44,7 @@ export const P5_EPOCH_TYPES = new Set([
   'p5-dry-pass',
   'p5-finding-verified',
   'p5-finding-needs-human',
+  'p5-finding-kill-refuted',
   'p5-finding-killed',
   'p5-complete',
 ]);
@@ -62,7 +63,7 @@ function entryFindingIdentity(entry) {
 }
 
 export function openP5FindingErrors(entries, ticket, revision, completionIndex) {
-  const openTypes = new Set(['p5-finding-verified', 'p5-finding-needs-human']);
+  const openTypes = new Set(['p5-finding-verified', 'p5-finding-needs-human', 'p5-finding-kill-refuted']);
   const errors = [];
   entries.forEach((entry, index) => {
     const type = entryType(entry);

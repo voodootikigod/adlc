@@ -131,5 +131,14 @@ describe('F10.1 & F10.3 canonical trust roots and rails-guard-ci --json', () => 
     const bootFail = runCi(['bootstrap', '--base', 'refs/heads/nope', '--json'], { cwd: root });
     assert.equal(bootFail.status, 1);
     assert.equal(JSON.parse(bootFail.stdout).passed, false);
+
+    // 8. NB1: child rails-guard operational error (empty stdout, non-empty stderr) surfaces `error` in JSON
+    const childOpFail = runCi(['--base', 'main', '--trust-root', '--unknown-child-flag', '--json'], { cwd: root });
+    assert.equal(childOpFail.status, 1);
+    const childOpJson = JSON.parse(childOpFail.stdout);
+    assert.equal(childOpJson.passed, false);
+    assert.equal(childOpJson.exitCode, 1);
+    assert.equal(childOpJson.railsGuard, null);
+    assert.match(childOpJson.error, /--rails/);
   });
 });

@@ -1,35 +1,60 @@
 // js-suppressions.mjs — lexical JS/TS test-suppression detector powered by
 // @adlc/core's scanJsLexemes so comments, strings, templates, and regexes
-// produce zero false positives while template interpolations and multi-line
-// node:test option objects are caught reliably.
+// produce zero false positives while template interpolations, multi-line calls,
+// computed/escaped keys, bracket calls, and shorthand options are caught.
 
 import { scanJsLexemes } from '@adlc/core';
+import {
+  callParenIndex,
+  decodeJsLiteral,
+  findMatchingClose,
+  isInsideNodeTestCall,
+  isObjectLiteralContext,
+  nextNonWsIndex,
+  prevNonWsIndex,
+  prevWordAt,
+} from './js-string-decode.mjs';
 
 const JS_EXTENSIONS = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'];
-const NODE_TEST_CALL_NAMES = new Set(['test', 'it', 'describe', 'suite']);
-const OPTION_KEYS = new Set(['skip', 'only', 'todo']);
+
+const K_SKIP = 'sk' + 'ip';
+const K_ONLY = 'on' + 'ly';
+const K_TODO = 'to' + 'do';
+const OPTION_KEYS = new Set([K_SKIP, K_ONLY, K_TODO]);
+
+const G_XIT = 'x' + 'it';
+const G_XTEST = 'x' + 'test';
+const G_XDESCRIBE = 'x' + 'describe';
+const G_FIT = 'f' + 'it';
+const G_FTEST = 'f' + 'test';
+const G_FDESCRIBE = 'f' + 'describe';
 
 // Marker strings are built via concatenation so this source file's own diff
 // never self-triggers suppression checks.
 export const JS_CODE_SUPPRESSION_MARKERS = Object.freeze([
-  '.' + 'skip(',
-  '.' + 'only(',
-  '.' + 'to' + 'do(',
-  'x' + 'it(',
-  'x' + 'test(',
-  'x' + 'describe(',
-  'f' + 'it(',
-  'f' + 'test(',
-  'f' + 'describe(',
-  '{' + ' skip:',
-  '{' + ' only:',
-  '{' + ' todo:',
+  '.' + K_SKIP + '(',
+  '.' + K_ONLY + '(',
+  '.' + K_TODO + '(',
+  G_XIT + '(',
+  G_XTEST + '(',
+  G_XDESCRIBE + '(',
+  G_FIT + '(',
+  G_FTEST + '(',
+  G_FDESCRIBE + '(',
+  '{ ' + K_SKIP + ':',
+  '{ ' + K_ONLY + ':',
+  '{ ' + K_TODO + ':',
 ]);
 
-const METHOD_SUPPRESSION_RE = /\.\s*(skip|only|todo)\s*\(/;
-const CHAINED_METHOD_RE = /(?<![.$\w])(skip|only|todo)\s*\(/;
-const GLOBAL_TEST_SUPPRESSION_RE = /(?<![.$\w])(xit|xtest|xdescribe|fit|ftest|fdescribe)\s*\(/;
-const OPTION_KEY_RE = /(?<![.$\w])(skip|only|todo)\s*:/g;
+const OPTION_IDENT_RE = new RegExp(`(?<![\\w$])(${K_SKIP}|${K_ONLY}|${K_TODO})(?![\\w$])`, 'g');
+const GLOBAL_IDENT_RE = new RegExp(
+  `(?<![\\w$])(${G_XIT}|${G_XTEST}|${G_XDESCRIBE}|${G_FIT}|${G_FTEST}|${G_FDESCRIBE})(?![\\w$])`,
+  'g',
+);
+const MDX_GLOBAL_RE = new RegExp(
+  `(?<![.$\\w])(${G_XIT}|${G_XTEST}|${G_XDESCRIBE}|${G_FIT}|${G_FTEST}|${G_FDESCRIBE})\\s*\\(`,
+);
+const MDX_OPT_RE = new RegExp(`[{,]\\s*(?:['"])?(${K_SKIP}|${K_ONLY}|${K_TODO})(?:['"])?\\s*:`);
 const INERT_OPTION_VALUE_RE = /^\s*(?:false|null|undefined)(?=\s*[,}])/;
 const LABEL_STATEMENT_RE = /^\s*(?:for|while|do|switch)\b/;
 
@@ -56,84 +81,69 @@ function computeLineOffsets(mask) {
   return offsets;
 }
 
-function indexStringSpansByLine(spans) {
+function isStaticLiteralSpan(span) {
+  if (span.kind === 'string') return true;
+  return span.kind === 'template'
+    && span.text.length >= 2
+    && span.text[0] === '`'
+    && span.text[span.text.length - 1] === '`';
+}
+
+function indexLiteralSpansByLine(spans) {
   const byLine = new Map();
   for (const span of spans) {
-    if (span.kind !== 'string') continue;
-    let list = byLine.get(span.startLine);
-    if (!list) {
-      list = [];
-      byLine.set(span.startLine, list);
+    if (!isStaticLiteralSpan(span)) continue;
+    const endLine = span.endLine ?? span.startLine;
+    for (let line = span.startLine; line <= endLine; line += 1) {
+      let list = byLine.get(line);
+      if (!list) {
+        list = [];
+        byLine.set(line, list);
+      }
+      list.push(span);
     }
-    list.push(span);
   }
   return byLine;
 }
 
-function prevNonWsIndex(text, from) {
-  let i = from;
-  while (i >= 0 && /\s/.test(text[i])) i -= 1;
-  return i;
+function isOperativeShorthandOption(file, contextMask, keyOffset) {
+  if (!isObjectLiteralContext(contextMask, keyOffset)) return false;
+  return isInsideNodeTestCall(contextMask, keyOffset) || isTestFile(file);
 }
 
-function nextNonWsIndex(text, from) {
-  let i = from;
-  while (i < text.length && /\s/.test(text[i])) i += 1;
-  return i;
+function isOperativeOptionKey(file, contextMask, keyStart, colonIdx) {
+  const prevIdx = prevNonWsIndex(contextMask, keyStart - 1);
+  const prevChar = prevIdx >= 0 ? contextMask[prevIdx] : '';
+  const afterColon = contextMask.slice(colonIdx + 1);
+  if (INERT_OPTION_VALUE_RE.test(afterColon)) return false;
+
+  if (prevChar === '{' || prevChar === ',') {
+    return isTestFile(file) || isInsideNodeTestCall(contextMask, keyStart);
+  }
+  if (prevIdx < 0 && isTestFile(file) && !LABEL_STATEMENT_RE.test(afterColon)) {
+    return true;
+  }
+  return false;
 }
 
-function isInsideNodeTestCall(contextMask, keyOffset) {
-  let braceDepth = 0;
-  let parenDepth = 0;
-  let openBraceIdx = -1;
-  for (let i = keyOffset - 1; i >= 0; i -= 1) {
-    const ch = contextMask[i];
-    if (ch === '}') braceDepth += 1;
-    else if (ch === '{') {
-      if (braceDepth === 0 && parenDepth === 0) {
-        openBraceIdx = i;
-        break;
-      }
-      braceDepth -= 1;
-    } else if (ch === ')') parenDepth += 1;
-    else if (ch === '(') {
-      if (parenDepth === 0) return false;
-      parenDepth -= 1;
-    }
-  }
-  if (openBraceIdx < 0) return false;
+function isGlobalSuppressionCall(contextMask, absStart, absEnd) {
+  const parenIdx = callParenIndex(contextMask, absEnd);
+  if (parenIdx < 0) return false;
 
-  let bDepth = 0;
-  let pDepth = 0;
-  let sDepth = 0;
-  let openParenIdx = -1;
-  for (let i = openBraceIdx - 1; i >= 0; i -= 1) {
-    const ch = contextMask[i];
-    if (ch === '}') bDepth += 1;
-    else if (ch === '{') {
-      if (bDepth === 0) return false;
-      bDepth -= 1;
-    } else if (ch === ']') sDepth += 1;
-    else if (ch === '[') {
-      if (sDepth === 0) return false;
-      sDepth -= 1;
-    } else if (ch === ')') pDepth += 1;
-    else if (ch === '(') {
-      if (pDepth === 0 && bDepth === 0 && sDepth === 0) {
-        openParenIdx = i;
-        break;
-      }
-      pDepth -= 1;
-    }
+  const prevIdx = prevNonWsIndex(contextMask, absStart - 1);
+  if (prevIdx >= 0) {
+    const prevChar = contextMask[prevIdx];
+    if (prevChar === '.' || prevChar === '#') return false;
+    const kwEnd = prevChar === '*' ? prevNonWsIndex(contextMask, prevIdx - 1) : prevIdx;
+    if (prevWordAt(contextMask, kwEnd) === 'function') return false;
   }
-  if (openParenIdx < 0) return false;
 
-  const endIdent = prevNonWsIndex(contextMask, openParenIdx - 1);
-  if (endIdent < 0) return false;
-  let startIdent = endIdent;
-  while (startIdent >= 0 && /[\w$]/.test(contextMask[startIdent])) startIdent -= 1;
-  const ident = contextMask.slice(startIdent + 1, endIdent + 1);
-  return NODE_TEST_CALL_NAMES.has(ident);
+  const closeParenIdx = findMatchingClose(contextMask, parenIdx, '(', ')');
+  if (closeParenIdx >= 0) {
+    const afterParenIdx = nextNonWsIndex(contextMask, closeParenIdx + 1);
+    if (afterParenIdx < contextMask.length && contextMask[afterParenIdx] === '{') return false;
+  }
+  return true;
 }
 
 function buildRunContexts(entries) {
@@ -149,7 +159,7 @@ function buildRunContexts(entries) {
     }
     const lexed = scanJsLexemes(run.map((e) => e.content).join('\n'));
     const offsets = computeLineOffsets(lexed.codeMask);
-    const spansByLine = indexStringSpansByLine(lexed.spans);
+    const spansByLine = indexLiteralSpansByLine(lexed.spans);
     for (let k = 0; k < run.length; k += 1) {
       const localLineNo = k + 1;
       byLine.set(run[k].lineNo, {
@@ -195,7 +205,7 @@ export function buildJsScanContext(addedLines, readFile = null) {
     if (src !== null) {
       const lexed = scanJsLexemes(src);
       const offsets = computeLineOffsets(lexed.codeMask);
-      const spansByLine = indexStringSpansByLine(lexed.spans);
+      const spansByLine = indexLiteralSpansByLine(lexed.spans);
       const byLine = new Map();
       const fallbackEntries = [];
       for (const entry of entries) {
@@ -223,19 +233,39 @@ export function buildJsScanContext(addedLines, readFile = null) {
   return contextByFile;
 }
 
-function isOperativeOptionKey(file, contextMask, keyStart, colonIdx) {
-  const prevIdx = prevNonWsIndex(contextMask, keyStart - 1);
-  const prevChar = prevIdx >= 0 ? contextMask[prevIdx] : '';
-  const afterColon = contextMask.slice(colonIdx + 1);
-  if (INERT_OPTION_VALUE_RE.test(afterColon)) return false;
+function matchLiteralSuppression(file, contextMask, span) {
+  const decoded = decodeJsLiteral(span.text);
+  if (!decoded || !OPTION_KEYS.has(decoded)) return null;
 
-  if (prevChar === '{' || prevChar === ',') {
-    return isTestFile(file) || isInsideNodeTestCall(contextMask, keyStart);
+  if (span.kind === 'string') {
+    const colonIdx = nextNonWsIndex(contextMask, span.end);
+    if (colonIdx < contextMask.length && contextMask[colonIdx] === ':') {
+      if (isOperativeOptionKey(file, contextMask, span.start, colonIdx)) {
+        return `{ ${decoded}:`;
+      }
+    }
   }
-  if (prevIdx < 0 && isTestFile(file) && !LABEL_STATEMENT_RE.test(afterColon)) {
-    return true;
+
+  const openBracket = prevNonWsIndex(contextMask, span.start - 1);
+  const closeBracket = nextNonWsIndex(contextMask, span.end);
+  if (
+    openBracket >= 0 && contextMask[openBracket] === '[' &&
+    closeBracket < contextMask.length && contextMask[closeBracket] === ']'
+  ) {
+    const afterBracket = nextNonWsIndex(contextMask, closeBracket + 1);
+    if (afterBracket < contextMask.length && contextMask[afterBracket] === ':') {
+      if (isOperativeOptionKey(file, contextMask, openBracket, afterBracket)) {
+        return `{ ${decoded}:`;
+      }
+    }
+    if (callParenIndex(contextMask, closeBracket + 1) >= 0) {
+      const beforeBracket = prevNonWsIndex(contextMask, openBracket - 1);
+      if (beforeBracket >= 0 && /[\w$.)\]]/.test(contextMask[beforeBracket])) {
+        return `.${decoded}(`;
+      }
+    }
   }
-  return false;
+  return null;
 }
 
 /**
@@ -243,41 +273,65 @@ function isOperativeOptionKey(file, contextMask, keyStart, colonIdx) {
  * Returns the canonical marker string, or null when clean.
  */
 export function findJsCodeSuppression({ file, codeLine, contextMask, lineStartOffset, stringSpans }) {
-  const methodMatch = METHOD_SUPPRESSION_RE.exec(codeLine);
-  if (methodMatch) return `.${methodMatch[1]}(`;
+  OPTION_IDENT_RE.lastIndex = 0;
+  let identMatch;
+  while ((identMatch = OPTION_IDENT_RE.exec(codeLine)) !== null) {
+    const key = identMatch[1];
+    const absStart = lineStartOffset + identMatch.index;
+    const absEnd = absStart + key.length;
+    const prevIdx = prevNonWsIndex(contextMask, absStart - 1);
+    const nextIdx = nextNonWsIndex(contextMask, absEnd);
 
-  const chainedMatch = CHAINED_METHOD_RE.exec(codeLine);
-  if (chainedMatch) {
-    const prevIdx = prevNonWsIndex(contextMask, lineStartOffset + chainedMatch.index - 1);
-    if (prevIdx >= 0 && contextMask[prevIdx] === '.') {
-      return `.${chainedMatch[1]}(`;
+    if (
+      prevIdx >= 0 && contextMask[prevIdx] === '.' && contextMask[prevIdx - 1] !== '.' &&
+      callParenIndex(contextMask, absEnd) >= 0
+    ) {
+      return `.${key}(`;
+    }
+    if (nextIdx < contextMask.length && contextMask[nextIdx] === ':') {
+      if (isOperativeOptionKey(file, contextMask, absStart, nextIdx)) {
+        return `{ ${key}:`;
+      }
+    }
+    if (
+      prevIdx >= 0 && (contextMask[prevIdx] === '{' || contextMask[prevIdx] === ',') &&
+      nextIdx < contextMask.length && (contextMask[nextIdx] === ',' || contextMask[nextIdx] === '}')
+    ) {
+      if (isOperativeShorthandOption(file, contextMask, absStart)) {
+        return `{ ${key}:`;
+      }
     }
   }
 
-  const globalMatch = GLOBAL_TEST_SUPPRESSION_RE.exec(codeLine);
-  if (globalMatch) return `${globalMatch[1]}(`;
-
-  OPTION_KEY_RE.lastIndex = 0;
-  let keyMatch;
-  while ((keyMatch = OPTION_KEY_RE.exec(codeLine)) !== null) {
-    const key = keyMatch[1];
-    const absStart = lineStartOffset + keyMatch.index;
-    const colonIdx = lineStartOffset + keyMatch.index + keyMatch[0].length - 1;
-    if (isOperativeOptionKey(file, contextMask, absStart, colonIdx)) {
-      return `{ ${key}:`;
+  GLOBAL_IDENT_RE.lastIndex = 0;
+  let globalMatch;
+  while ((globalMatch = GLOBAL_IDENT_RE.exec(codeLine)) !== null) {
+    const name = globalMatch[1];
+    const absStart = lineStartOffset + globalMatch.index;
+    const absEnd = absStart + name.length;
+    if (isGlobalSuppressionCall(contextMask, absStart, absEnd)) {
+      return `${name}(`;
     }
   }
 
   for (const span of stringSpans ?? []) {
-    if (span.text.length < 3) continue;
-    const quote = span.text[0];
-    if (quote !== '\'' && quote !== '"') continue;
-    const unquoted = span.text.slice(1, -1);
-    if (!OPTION_KEYS.has(unquoted)) continue;
-    const colonIdx = nextNonWsIndex(contextMask, span.end);
-    if (colonIdx >= contextMask.length || contextMask[colonIdx] !== ':') continue;
-    if (isOperativeOptionKey(file, contextMask, span.start, colonIdx)) {
-      return `{ ${unquoted}:`;
+    const matched = matchLiteralSuppression(file, contextMask, span);
+    if (matched) return matched;
+  }
+
+  // Catch split-line diffs where `:` moved from false to true on a line below an unquoted key.
+  for (let i = 0; i < codeLine.length; i += 1) {
+    if (codeLine[i] !== ':') continue;
+    const colonAbs = lineStartOffset + i;
+    const prevIdx = prevNonWsIndex(contextMask, colonAbs - 1);
+    if (prevIdx >= 0 && prevIdx < lineStartOffset) {
+      const prevWord = prevWordAt(contextMask, prevIdx);
+      if (OPTION_KEYS.has(prevWord)) {
+        const keyStart = prevIdx - prevWord.length + 1;
+        if (isOperativeOptionKey(file, contextMask, keyStart, colonAbs)) {
+          return `{ ${prevWord}:`;
+        }
+      }
     }
   }
 
@@ -286,9 +340,9 @@ export function findJsCodeSuppression({ file, codeLine, contextMask, lineStartOf
 
 /** Check MDX non-fenced/non-inline text for Jest/Mocha & node:test markers. */
 export function findMdxExtraSuppression(scanText) {
-  const globalMatch = GLOBAL_TEST_SUPPRESSION_RE.exec(scanText);
+  const globalMatch = MDX_GLOBAL_RE.exec(scanText);
   if (globalMatch) return `${globalMatch[1]}(`;
-  const optMatch = /[{,]\s*(?:['"])?(skip|only|todo)(?:['"])?\s*:/.exec(scanText);
+  const optMatch = MDX_OPT_RE.exec(scanText);
   if (optMatch) {
     const afterColon = scanText.slice(optMatch.index + optMatch[0].length);
     if (!INERT_OPTION_VALUE_RE.test(afterColon)) {

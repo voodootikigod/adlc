@@ -194,6 +194,7 @@ export function runRailFreezeGate({ cwd, base, env, additionalTrustRoots = [], s
   if (json) {
     let railsGuard = null;
     const rawStdout = typeof result.stdout === 'string' ? result.stdout.trim() : '';
+    const rawStderr = typeof result.stderr === 'string' ? result.stderr.trim() : '';
     if (rawStdout) {
       try {
         railsGuard = JSON.parse(rawStdout);
@@ -201,7 +202,8 @@ export function runRailFreezeGate({ cwd, base, env, additionalTrustRoots = [], s
         railsGuard = { rawStdout, rawStderr: typeof result.stderr === 'string' ? result.stderr : '' };
       }
     }
-    return { messages, status, railsGuard };
+    const error = status !== 0 && !rawStdout && rawStderr ? rawStderr : undefined;
+    return { messages, status, railsGuard, ...(error ? { error } : {}) };
   }
   return { messages, status };
 }

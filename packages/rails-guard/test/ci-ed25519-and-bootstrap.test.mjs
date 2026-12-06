@@ -8,6 +8,7 @@ import { sha256 } from '@adlc/core';
 import { gitRepo } from '@adlc/core/test-kit';
 import { generateEd25519KeyPair, SIG_ALG_ED25519, signEntry } from '@adlc/gate-manifest/lib/sign.mjs';
 import { appendManifestEntry, writeEd25519EpochCheckpoint } from '@adlc/gate-manifest';
+import { verifyManifestForest } from '@adlc/tickets';
 import { record } from '@adlc/gate-manifest/lib/record.mjs';
 import { migrate } from '@adlc/gate-manifest/lib/migrate.mjs';
 import { enable } from '@adlc/gate-manifest/lib/enable.mjs';
@@ -254,5 +255,79 @@ describe('F09.7 & F09.8 CI Ed25519 verification and bootstrap manifest.d guard',
     const res3 = runCi(['bootstrap', '--base', 'main'], { cwd: r3 });
     assert.equal(res3.status, 2);
     assert.match(res3.stderr, /\.store\.json/);
+  });
+
+  it('D6: rejects incomplete ed25519-epoch-checkpoint omitting an existing legacy non-Ed25519 segment', (t) => {
+    const root = gitRepo(t, { prefix: 'adlc-ci-d6-incomplete-cp-' }).dir;
+    const dir = join(root, '.adlc');
+    const pair = generateEd25519KeyPair();
+    const legacyKey = 'legacy-hmac-key';
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(root, '.gitignore'), '.adlc/manifest.d/.lineage\n.adlc/manifest.d/*.lock\n.adlc/manifest.lock\n');
+    writeFileSync(join(root, 'CODEOWNERS'), '.github/workflows/adlc-rails-guard.yml @owner\n');
+    writeFileSync(join(root, '.github', 'workflows', 'adlc-rails-guard.yml'), 'name: rg\n');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      acknowledgedNewRailBypass: true,
+      trustedCodeownersAttested: true,
+      securityMode: 'unsigned-fallback',
+    }));
+    writeFileSync(join(dir, 'tickets.json'), JSON.stringify({
+      tickets: [{ id: 'T1', title: 't', scope: ['src/**'], rails: [], edges: [] }],
+    }));
+    record({ gate: 'p0', ticket: 'T1', dir, key: legacyKey });
+    const mig = migrate(dir, { key: legacyKey, reason: 'legacy hmac forest cutover', write: true });
+    assert.equal(mig.written, true);
+    execFileSync('rm', ['-f', mig.backupPath]);
+
+    // Legacy non-Ed25519 segment committed on base alongside admin.pub
+    appendManifestEntry({ gate: 'p1', ticket: 'T1' }, dir, { cwd: root, key: legacyKey });
+    writeFileSync(join(dir, 'admin.pub'), pair.publicKey);
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'base with legacy segment'], { cwd: root });
+
+    // Branch 1: incomplete checkpoint with valid root digest but segments: {} omitting legacy segment -> MUST exit 2
+    execFileSync('git', ['checkout', '-qb', 'feat/incomplete-cp'], { cwd: root });
+    const rootBytes = readFileSync(join(dir, 'manifest.jsonl'));
+    const rootLines = rootBytes.toString('utf8').trim().split('\n');
+    const rootLast = rootLines.at(-1);
+    const incompleteEntry = {
+      seq: 1,
+      anchor: { segment: 'root', seq: JSON.parse(rootLast).seq, lineHash: sha256(rootLast) },
+      branch: 'feat/incomplete-cp',
+      gate: 'ed25519-epoch-checkpoint',
+      ts: '2026-01-01T00:00:00.000Z',
+      data: {
+        version: 1,
+        reason: 'incomplete checkpoint omitting legacy segment',
+        rootLines: rootLines.length,
+        rootSha256: sha256(rootBytes),
+        segments: {},
+      },
+      files: {},
+      prev: null,
+      sigVersion: 2,
+      sigAlg: SIG_ALG_ED25519,
+    };
+    incompleteEntry.sig = signEntry(pair.privateKey, incompleteEntry);
+    writeFileSync(join(dir, 'manifest.d', 'ed25519-cutover-01ARZ3NDEKTSV4RRFFQ69G5FAV.jsonl'), `${JSON.stringify(incompleteEntry)}\n`);
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'incomplete checkpoint'], { cwd: root });
+
+    const badCi = runCi(['--base', 'main'], { cwd: root });
+    assert.equal(badCi.status, 2);
+    assert.match(badCi.stderr, /omits non-Ed25519 segment/);
+    assert.equal(verifyManifestForest(dir, { key: null, requireSignatures: true }).valid, false);
+
+    // Branch 2: complete checkpoint via writeEd25519EpochCheckpoint -> passes BOTH rails-guard-ci AND verifyManifestForest
+    execFileSync('git', ['checkout', '-q', 'main'], { cwd: root });
+    execFileSync('git', ['checkout', '-qb', 'feat/complete-cp'], { cwd: root });
+    writeEd25519EpochCheckpoint(dir, { key: pair.privateKey, reason: 'complete checkpoint' });
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'complete checkpoint'], { cwd: root });
+
+    const goodCi = runCi(['--base', 'main'], { cwd: root });
+    assert.equal(goodCi.status, 0, goodCi.stderr);
+    assert.equal(verifyManifestForest(dir, { key: null, requireSignatures: true }).valid, true);
   });
 });
