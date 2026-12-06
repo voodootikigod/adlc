@@ -108,11 +108,38 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
   const tok = words[idx];
   const unquoted = !isObf(idx);
 
+  // Single-shot split-segment compound tail scan (strictly <= 1N across entire segment).
+  // Runs before grouping/keyword dispatch so parenthesized or keyword-prefixed split
+  // clauses inside `((...))` or `[[...]]` preserve paren depth and unwrap cleanly.
+  if (!state.checkedTail && (state.inDoubleBracket || state.inArithHeader)) {
+    const hit = findSplitCompoundTail(words, idx, isObf, state.inDoubleBracket, state.inArithHeader);
+    if (hit?.kind === 'arith') {
+      state.inArithHeader = false;
+      return { action: 'continue', nextIdx: hit.nextIdx, opaque: true };
+    }
+    if (hit?.kind === 'bracket') {
+      state.inDoubleBracket = false;
+      return { action: 'continue', nextIdx: hit.nextIdx, opaque: true };
+    }
+    if (hit?.kind === 'arith-close') state.inArithHeader = false;
+    else if (hit?.kind === 'bracket-close') state.inDoubleBracket = false;
+    state.checkedTail = true;
+  }
+
   // Quoted, unquoted, or reserved-word continuation `case` arm: `<pattern>) <cmd>`.
   // Runs before keyword dispatch so `if)`, `for)`, `case)`, `in)`, `{)`, `!)`, `'x')`, `")" )` all unwrap,
   // while preserving `( ls )`, `( ( ls ) )`, `( 'ls' )`, `))`, and `ls ')' bar`.
   if (((tok !== '(' && tok !== ')') || !unquoted) && words[idx + 1] === ')' && !isObf(idx + 1) && idx + 2 < words.length && words[idx + 2] !== ')') {
     return { action: 'continue', nextIdx: idx + 2, opaque: true };
+  }
+
+  // Continuation `case` arm containing `$(...)`, `$((...))`, or Bash extglob (`@(`, `!(`, `+(`, `*(`, `?(`).
+  if (!state.checkedCaseArm && /[$@!+*?]$/.test(tok) && (words[idx + 1] === '(' || words[idx + 1] === '((') && !isObf(idx + 1)) {
+    const closeIdx = findCaseArmClose(words, idx, isObf);
+    if (closeIdx !== -1 && closeIdx + 1 < words.length && words[closeIdx + 1] !== ')') {
+      return { action: 'continue', nextIdx: closeIdx + 1, opaque: true };
+    }
+    state.checkedCaseArm = true;
   }
 
   if (unquoted) {
@@ -179,31 +206,6 @@ export function tryUnwrapShellKeyword(words, idx, isObf, state) {
     if (!tok.includes('$') && words[idx + 1] === '(' && words[idx + 2] === ')' && !isObf(idx + 1) && !isObf(idx + 2)) {
       return { action: 'continue', nextIdx: idx + 3, opaque: true };
     }
-  }
-
-  // Continuation `case` arm containing `$(...)` or `$((...))`: `<pat>$(...)...) <cmd>`.
-  if (tok.endsWith('$') && (words[idx + 1] === '(' || words[idx + 1] === '((') && !isObf(idx + 1)) {
-    const closeIdx = findCaseArmClose(words, idx, isObf);
-    if (closeIdx !== -1 && closeIdx + 1 < words.length && words[closeIdx + 1] !== ')') {
-      return { action: 'continue', nextIdx: closeIdx + 1, opaque: true };
-    }
-    if (closeIdx === -1 && !state.inDoubleBracket && !state.inArithHeader) state.checkedTail = true;
-  }
-
-  // Single-shot split-segment compound tail scan (strictly <= 1N across entire segment).
-  if (!state.checkedTail && (state.inDoubleBracket || state.inArithHeader)) {
-    const hit = findSplitCompoundTail(words, idx, isObf, state.inDoubleBracket, state.inArithHeader);
-    if (hit?.kind === 'arith') {
-      state.inArithHeader = false;
-      return { action: 'continue', nextIdx: hit.nextIdx, opaque: true };
-    }
-    if (hit?.kind === 'bracket') {
-      state.inDoubleBracket = false;
-      return { action: 'continue', nextIdx: hit.nextIdx, opaque: true };
-    }
-    if (hit?.kind === 'arith-close') state.inArithHeader = false;
-    else if (hit?.kind === 'bracket-close') state.inDoubleBracket = false;
-    state.checkedTail = true;
   }
 
   return null;

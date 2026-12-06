@@ -72,7 +72,7 @@ function unwrapDetailed(seg, inDoubleBracket = false, inArithHeader = false) {
   return {
     words,
     detailed,
-    unwrap: unwrapCommandPrefix(words, detailed, { checkedTail: false, inDoubleBracket, inArithHeader }),
+    unwrap: unwrapCommandPrefix(words, detailed, { checkedTail: false, checkedCaseArm: false, inDoubleBracket, inArithHeader }),
   };
 }
 
@@ -300,6 +300,22 @@ export function shellHasExpansion(text) {
   return scanShellStructure(text).hasExpansion;
 }
 
+function extractGitCwdTargets(args, out) {
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (!tok || tok === '--') break;
+    if (tok === '-C' || tok === '--work-tree' || tok === '--git-dir') {
+      if (args[i + 1]) out.add(args[i + 1]);
+      i += 1; continue;
+    }
+    if (tok === '-c' || tok === '--namespace' || tok === '--super-prefix' || tok === '--config-env') { i += 1; continue; }
+    if (tok.startsWith('-C') && tok.length > 2) { out.add(tok.slice(2)); continue; }
+    if (tok.startsWith('--work-tree=') && tok.length > 12) { out.add(tok.slice(12)); continue; }
+    if (tok.startsWith('--git-dir=') && tok.length > 10) { out.add(tok.slice(10)); continue; }
+    if (!tok.startsWith('-')) break;
+  }
+}
+
 function collectShellPathsFromScan(scan, entries, out, { rawText = null, deep = false } = {}) {
   const s = scan.stripped;
   const interpTarget = singleLiteralInterpreterWriteTarget(s);
@@ -307,6 +323,18 @@ function collectShellPathsFromScan(scan, entries, out, { rawText = null, deep = 
   for (const target of extractRedirectTargets(s, { alreadyStripped: true })) out.add(target);
   for (const { unwrap: u } of entries) {
     if (u.wrapperWriteTargets?.length) { for (const target of u.wrapperWriteTargets) out.add(target); }
+    if (u.wrapperCwdTargets?.length) { for (const target of u.wrapperCwdTargets) out.add(target); }
+    if (u.verb === 'git') extractGitCwdTargets(u.args, out);
+    if (u.verb === 'cd' || u.verb === 'pushd') {
+      let afterDd = false;
+      for (const arg of u.args) {
+        if (!arg || arg === '(' || arg === ')') continue;
+        if (!afterDd && arg === '--') { afterDd = true; continue; }
+        if (!afterDd && arg.startsWith('-')) continue;
+        if (arg !== '-') out.add(arg);
+        break;
+      }
+    }
     if (u.verb === 'sed') {
       const sedInfo = analyzeSedSegment(u.args);
       for (const target of sedInfo.writeTargets) { if (target) out.add(target); }

@@ -2076,3 +2076,207 @@ test('deep path extraction and compound keyword scanners stay linear (<500ms) wi
   }
 });
 
+test('deep path extraction handles escaped quotes, file:// URL decoding, Perl q<delim>, spaced worktrees, parameter expansions, and cwd targets', () => {
+  const lane1 = '.worktrees/lane1/src/frozen.mjs';
+  const myLane = '.worktrees/my lane/src/frozen.mjs';
+  const topSpaced = 'my worktree/src/frozen.mjs';
+  const repo = '/tmp/repo';
+
+  const expectPath = (cmd, target) => {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
+    assert.ok(
+      c.paths.some((p) => p === target || p.endsWith(`/${target}`)),
+      `classifyShellCommand dropped ${target} in: ${cmd} (got ${JSON.stringify(c.paths)})`,
+    );
+    const col = new Set();
+    collectShellPaths(cmd, col);
+    assert.ok(
+      [...col].some((p) => p === target || p.endsWith(`/${target}`)),
+      `collectShellPaths dropped ${target} in: ${cmd} (got ${JSON.stringify([...col])})`,
+    );
+  };
+
+  // Escaped quotes inside nested shells/interpreters and backslash filename fusion
+  for (const cmd of [
+    `sh -c 'node -e "require(\\"fs\\").unlinkSync(\\"${lane1}\\")"'`,
+    `sh -c 'python3 -c "import os; os.unlink(\\"${lane1}\\")"'`,
+    `bash -c 'perl -e "unlink \\"${lane1}\\""'`,
+    `eval 'python3 -c "import os; os.unlink(\\"${lane1}\\")"'`,
+    `env -S 'node -e "require(\\"fs\\").unlinkSync(\\"${lane1}\\")"'`,
+    `bash <<'EOF'\nsh -c 'node -e "require(\\"fs\\").unlinkSync(\\"${lane1}\\")"'\nEOF`,
+    'sh -c "rm .worktrees/lane1/src/fro\\\\zen.mjs"',
+  ]) expectPath(cmd, lane1);
+
+  // file:// URLs across env assignments, long flags, attached short flags, spaced paths, and %XX decoding
+  for (const [cmd, target] of [
+    [`URL=file://${repo}/${lane1} node -e "require('fs').unlinkSync(new URL(process.env.URL))"`, `${repo}/${lane1}`],
+    [`URL=file://${repo}/${lane1} python3 -c "import os; os.unlink(os.environ['URL'][7:])"`, `${repo}/${lane1}`],
+    [`node -e "require('fs').unlinkSync(new URL(process.argv[1].slice(6)))" -- --url=file://${repo}/${lane1}`, `${repo}/${lane1}`],
+    [`node -e "require('fs').unlinkSync(new URL(process.argv[1].slice(2)))" -- -ufile://${repo}/${lane1}`, `${repo}/${lane1}`],
+    [`node -e "require('fs').unlinkSync(new URL('file://${repo}/${myLane}'))"`, `${repo}/${myLane}`],
+    [`node -e "require('fs').unlinkSync(new URL('file://${repo}/.worktrees/my%20lane/src/frozen.mjs'))"`, `${repo}/${myLane}`],
+    [`node -e "require('fs').unlinkSync(new URL('file://${repo}/.worktrees/lane1/src/froz%65n.mjs'))"`, `${repo}/${lane1}`],
+  ]) expectPath(cmd, target);
+
+  // Perl q<delim> and non-standard sub-token delimiters (#, %, ^, ~, @, +, -, _)
+  for (const delim of ['#', '%', '^', '~', '@', '+', '-', '_']) {
+    expectPath(`perl -e 'unlink q${delim}${lane1}${delim}'`, lane1);
+  }
+  expectPath(`perl <<'EOF'\nunlink q#${lane1}#\nEOF`, lane1);
+
+  // Spaced worktrees under nested attached short flags, arrays/objects/commas, backticks, Python prefixes, quote desync, host:path, and top-level spaced dirs
+  for (const [cmd, target] of [
+    [`sh -c 'tar -cf"${myLane}" safe.txt'`, myLane],
+    [`sh -c 'gcc -o"${myLane}" x.c'`, myLane],
+    [`sh -c '/usr/bin/time -o"${myLane}" ls'`, myLane],
+    [`sh -c 'git -C".worktrees/my lane" reset --hard'`, '.worktrees/my lane'],
+    [`sh -c 'node -e "require(\\"fs\\").unlinkSync(\\"${myLane}\\")"'`, myLane],
+    [`node -e 'for(const p of ["${myLane}"]) require("fs").rmSync(p)'`, myLane],
+    [`node -e "require('fs').unlinkSync(['${myLane}'][0])"`, myLane],
+    [`node -e "require('fs').unlinkSync({p:'${myLane}'}.p)"`, myLane],
+    [`node -e 'require("fs").writeFileSync("${myLane}","../../../../../x")'`, myLane],
+    [`python3 -c 'import os; d={"p":"${myLane}"}; os.unlink(d["p"])'`, myLane],
+    [`python3 -c "import os; os.unlink(['${myLane}'][0])"`, myLane],
+    [`python3 -c 'import os; os.unlink(r"${myLane}")'`, myLane],
+    [`python3 -c 'import os; os.unlink(f"${myLane}")'`, myLane],
+    [`python3 -c 'import os; os.unlink(b"${myLane}")'`, myLane],
+    [`node -e 'require("fs").unlinkSync(\`${myLane}\`)'`, myLane],
+    [`node <<'EOF'\nrequire('fs').unlinkSync(\`${myLane}\`)\nEOF`, myLane],
+    [`node <<'EOF'\n// don't\nrequire('fs').unlinkSync('${myLane}')\nEOF`, myLane],
+    [`node -e "// don't\nrequire('fs').unlinkSync('${myLane}')"`, myLane],
+    [`node -e "const s='it\\\\'s'; require('fs').unlinkSync('${myLane}')"`, myLane],
+    [`python3 -c "s='it\\\\'s'; import os; os.unlink('${myLane}')"`, myLane],
+    [`rsync src/safe.txt "localhost:${myLane}"`, myLane],
+    [`timeout 5 rm "${topSpaced}"`, topSpaced],
+    [`git diff --output="${topSpaced}"`, topSpaced],
+    [`sh -c 'rm "${topSpaced}"'`, topSpaced],
+    [`node -e "require('fs').unlinkSync('${topSpaced}')"`, topSpaced],
+  ]) expectPath(cmd, target);
+
+  // POSIX parameter expansions and Bash indexed/append assignments
+  for (const cmd of [
+    `rm "\${_u:-${lane1}}"`,
+    `rm \${_u:-${lane1}}`,
+    `rm "\${_u-${lane1}}"`,
+    `rm "\${_u:=${lane1}}"`,
+    `_u=1; rm "\${_u:+${lane1}}"`,
+    `_u=1; rm "\${_u+${lane1}}"`,
+    `x=A; rm "\${x/A/${lane1}}"`,
+    `x=foo${lane1}; rm "\${x#foo}"`,
+    `a[0]=${lane1}; rm "\${a[0]}"`,
+    `bash -c 'a[0]=${lane1}; rm "\${a[0]}"'`,
+    `p+=${lane1}; rm "$p"`,
+    `bash -c 'p+=${lane1}; rm "$p"'`,
+  ]) expectPath(cmd, lane1);
+
+  // Unbounded attached short-flag clusters, bundled non-dot directory flags, and single-component worktree cwd targets
+  for (const [cmd, target] of [
+    [`tar -vvvvvvvvcf${lane1} safe.txt`, lane1],
+    ['env -iCworktrees/lane2 rm src/frozen.mjs', 'worktrees/lane2'],
+    ['tar -vCworktrees/lane2 -xf pwn.tar', 'worktrees/lane2'],
+    ['sh -c "env -iCworktrees/lane2 rm src/frozen.mjs"', 'worktrees/lane2'],
+    ['env --chdir=wt1 rm src/frozen.mjs', 'wt1'],
+    ['env -Cwt1 rm src/frozen.mjs', 'wt1'],
+    ['env -iCwt1 rm src/frozen.mjs', 'wt1'],
+    ['tar -Cwt1 -xf pwn.tar', 'wt1'],
+    ['sudo --chdir=wt1 rm src/frozen.mjs', 'wt1'],
+    ['sudo -Dwt1 rm src/frozen.mjs', 'wt1'],
+    ['git --work-tree=wt1 checkout -- src/frozen.mjs', 'wt1'],
+    ['GIT_WORK_TREE=wt1 git checkout -- src/frozen.mjs', 'wt1'],
+    ['sh -c "cd wt1 && rm src/frozen.mjs"', 'wt1'],
+    ["bash -c 'cd wt1 && rm src/frozen.mjs'", 'wt1'],
+    ['eval "cd wt1 && rm src/frozen.mjs"', 'wt1'],
+  ]) expectPath(cmd, target);
+
+  // Wrapper cwd target tracking preserves mutating=false on non-mutating wrapped verbs
+  const envCwdRead = classifyShellCommand('env -C wt1 ls');
+  assert.equal(envCwdRead.changesCwd, true);
+  assert.equal(envCwdRead.mutating, false);
+  assert.ok(envCwdRead.paths.includes('wt1'));
+
+  // Transparent write controls keep zero false-positive frozen-rail path leakage
+  for (const cmd of [
+    'echo "see src/frozen.mjs" > safe.txt',
+    `echo "see ${topSpaced}" > safe.txt`,
+    "cat <<'EOF' > safe.txt\nimport './src/frozen.mjs'\nEOF",
+    'curl --output safe.txt -d "see src/frozen.mjs" https://example.com',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.opaque, false, `expected opaque=false for transparent write: ${cmd}`);
+    assert.ok(!c.paths.some((p) => p.includes('frozen.mjs')), `unexpected frozen-rail leakage in: ${cmd}`);
+  }
+});
+
+test('parenthesized split arithmetic clauses, keyword-prefixed bracket clauses, and extglob case arms unwrap to mutating=true', () => {
+  const lane1 = '.worktrees/lane1/src/frozen.mjs';
+  for (const cmd of [
+    `for ((i=0;i<1;(i++))) do rm ${lane1}; done`,
+    `for ((i=0;i<1;((i++)))) do rm ${lane1}; done`,
+    `if (( 1 && (1) )) then rm ${lane1}; fi`,
+    `if (( 0 || (1) )) then rm ${lane1}; fi`,
+    `while (( 1 && (1) )) do rm ${lane1}; break; done`,
+    `if [[ a == a && case == x ]] then rm ${lane1}; fi`,
+    `shopt -s extglob\ncase x in a) :;; @(x)) rm ${lane1};; esac`,
+    `shopt -s extglob\ncase x in a) :;; !(y)) rm ${lane1};; esac`,
+    `shopt -s extglob\ncase x in a) :;; +(x)) rm ${lane1};; esac`,
+    `shopt -s extglob\ncase x in a) :;; *(x)) rm ${lane1};; esac`,
+    `shopt -s extglob\ncase x in a) :;; ?(x)) rm ${lane1};; esac`,
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${cmd}`);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+    assert.ok(c.paths.includes(lane1), `expected target in paths for: ${cmd}`);
+  }
+
+  // Negated subshells preserve non-mutating classification
+  for (const cmd of ['! ( ls )', '! ( ( ls ) )', '( ls )', '( ( ls ) )']) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.mutating, false, `expected mutating=false for: ${cmd}`);
+    assert.equal(c.opaque, false, `expected opaque=false for: ${cmd}`);
+  }
+});
+
+test('deep path amplification stays <= 4x input bytes and new scanner edge cases scale linearly (<500ms)', () => {
+  classifyShellCommand('sh -c "-ab./x=y/:a/zzz\' w\'"');
+  classifyShellCommand('@(a) ! ( ${x\n}');
+
+  const pad400k = 'z'.repeat(400_000);
+  for (const [label, cmd] of [
+    ['400KB attached+eq+colon+quote', `sh -c "-ab./x=y/:a/${pad400k}' w'"`],
+    ['400KB multi-block attached+eq+colon', 'sh -c ' + Array.from({ length: 40 }, (_, i) => `"-ab./x${i}=y${i}/:a/${'z'.repeat(9_900)}' w'"`).join(' ')],
+    ['400KB sudo -e attached+eq+colon', `sudo -e "-ab./x=y/:a/${pad400k}' w'"`],
+    ['400KB time -o attached+eq+colon', `/usr/bin/time -o "-ab./x=y/:a/${pad400k}' w'" ls`],
+    ['400KB redirect attached+eq+colon', `sh -c "echo x" > "-ab./x=y/:a/${pad400k}' w'"`],
+    ['400KB param expansion spaced', `rm "\${_u:-a/${pad400k} w}"`],
+  ]) {
+    const t0 = performance.now();
+    const c = classifyShellCommand(cmd);
+    const ms = performance.now() - t0;
+    const clsBytes = c.paths.reduce((acc, p) => acc + p.length, 0);
+    const col = new Set();
+    collectShellPaths(cmd, col);
+    const colBytes = [...col].reduce((acc, p) => acc + p.length, 0);
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+    assert.ok(clsBytes <= 4 * cmd.length, `${label} classifyShellCommand emitted ${clsBytes}B (>4x ${cmd.length}B)`);
+    assert.ok(colBytes <= 4 * cmd.length, `${label} collectShellPaths emitted ${colBytes}B (>4x ${cmd.length}B)`);
+  }
+
+  for (const [label, cmd] of [
+    ['50KB unclosed param expansion + nl', '${'.repeat(25_000) + '\n}'],
+    ['50KB multiline unclosed param expansion', '${\n'.repeat(16_000) + '}'],
+    ['50KB negated paren chain', '! ( '.repeat(12_500)],
+    ['50KB extglob prefix repeat', '@(a) '.repeat(10_000)],
+    ['400KB long bundled flag cluster', `tar -${'v'.repeat(400_000)}cf.worktrees/lane1/src/frozen.mjs safe.txt`],
+  ]) {
+    const t0 = performance.now();
+    const c = classifyShellCommand(cmd);
+    const ms = performance.now() - t0;
+    const bytes = c.paths.reduce((acc, p) => acc + p.length, 0);
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+    assert.ok(bytes <= 4 * cmd.length, `${label} emitted ${bytes}B (>4x ${cmd.length}B)`);
+  }
+});
+
+

@@ -44,9 +44,19 @@ function baseVerb(word) {
 export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
   const envAssignments = [];
   const wrapperWriteTargets = [];
+  const wrapperCwdTargets = [];
   let changesCwd = false, opaque = false, usedEnvWrapper = false, mutating = false, allowShellPrefix = true, idx = 0;
-  const kwState = state ?? { checkedTail: false, inDoubleBracket: false, inArithHeader: false };
+  const kwState = state ?? { checkedTail: false, checkedCaseArm: false, inDoubleBracket: false, inArithHeader: false };
   const isObf = (i) => Boolean(wordMeta?.[i]?.obfuscated);
+  const recordEnvAssign = (token) => {
+    const eq = token.indexOf('=');
+    const name = token.slice(0, eq);
+    envAssignments.push(name);
+    const val = token.slice(eq + 1);
+    if (!val) return;
+    if (name === 'GIT_DIR' || name === 'GIT_WORK_TREE') wrapperCwdTargets.push(val);
+    else if (name === 'CDPATH') { for (const p of val.split(':')) if (p) wrapperCwdTargets.push(p); }
+  };
 
   while (idx < words.length) {
     const tok = words[idx];
@@ -61,7 +71,7 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
     }
     if (ENV_ASSIGNMENT_RE.test(tok)) {
       allowShellPrefix = false;
-      envAssignments.push(tok.slice(0, tok.indexOf('=')));
+      recordEnvAssign(tok);
       idx += 1; continue;
     }
     const v = baseVerb(tok);
@@ -79,17 +89,22 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
           continue;
         }
         if (afterOpts) {
-          if (arg.includes('=')) { envAssignments.push(arg.slice(0, arg.indexOf('='))); idx += 1; continue; }
+          if (arg.includes('=')) { recordEnvAssign(arg); idx += 1; continue; }
           break;
         }
         if (!arg.startsWith('-')) {
-          if (arg.includes('=')) { afterOpts = true; envAssignments.push(arg.slice(0, arg.indexOf('='))); idx += 1; continue; }
+          if (arg.includes('=')) { afterOpts = true; recordEnvAssign(arg); idx += 1; continue; }
           break;
         }
         if (isObf(idx)) opaque = true;
         if (arg.startsWith('--')) {
           const eq = arg.indexOf('='), opt = eq === -1 ? arg : arg.slice(0, eq), hasEq = eq !== -1;
-          if (opt.length >= 3 && '--chdir'.startsWith(opt)) { changesCwd = true; idx += hasEq ? 1 : 2; continue; }
+          if (opt.length >= 3 && '--chdir'.startsWith(opt)) {
+            changesCwd = true;
+            const dir = hasEq ? arg.slice(eq + 1) : words[idx + 1];
+            if (dir) wrapperCwdTargets.push(dir);
+            idx += hasEq ? 1 : 2; continue;
+          }
           if (opt.length >= 3 && '--split-string'.startsWith(opt)) { opaque = true; idx += hasEq ? 1 : 2; continue; }
           if (opt.length >= 3 && '--unset'.startsWith(opt)) { idx += hasEq ? 1 : 2; continue; }
           if (opt.length >= 3 && !hasEq && ('--ignore-environment'.startsWith(opt) || '--null'.startsWith(opt))) { idx += 1; continue; }
@@ -100,7 +115,12 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
           const ch = arg[j];
           if (ch === 'i' || ch === '0') continue;
           if (ch === 'v') { opaque = true; continue; }
-          if (ch === 'C') { changesCwd = true; consumedNext = j === arg.length - 1; break; }
+          if (ch === 'C') {
+            changesCwd = true; consumedNext = j === arg.length - 1;
+            const dir = consumedNext ? words[idx + 1] : arg.slice(j + 1);
+            if (dir) wrapperCwdTargets.push(dir);
+            break;
+          }
           if (ch === 'S') { opaque = true; consumedNext = j === arg.length - 1; break; }
           if (ch === 'u') { consumedNext = j === arg.length - 1; break; }
           opaque = true; break;
@@ -198,14 +218,17 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
         const arg = words[idx];
         if (arg === '--') { if (isObf(idx)) opaque = true; idx += 1; break; }
         if (!arg.startsWith('-')) {
-          if (!sudoEdit && arg.indexOf('=') > 0) { envAssignments.push(arg.slice(0, arg.indexOf('='))); idx += 1; continue; }
+          if (!sudoEdit && arg.indexOf('=') > 0) { recordEnvAssign(arg); idx += 1; continue; }
           break;
         }
         if (isObf(idx)) opaque = true;
         if (arg.startsWith('--')) {
           const eq = arg.indexOf('='), opt = eq === -1 ? arg : arg.slice(0, eq), hasEq = eq !== -1;
           if ((opt.length >= 4 && '--chdir'.startsWith(opt)) || (opt.length >= 5 && '--chroot'.startsWith(opt))) {
-            changesCwd = true; idx += hasEq ? 1 : 2; continue;
+            changesCwd = true;
+            const dir = hasEq ? arg.slice(eq + 1) : words[idx + 1];
+            if (dir) wrapperCwdTargets.push(dir);
+            idx += hasEq ? 1 : 2; continue;
           }
           if (opt.length >= 4 && '--login'.startsWith(opt)) { changesCwd = true; opaque = true; idx += 1; continue; }
           if (opt.length >= 4 && '--shell'.startsWith(opt)) { opaque = true; idx += 1; continue; }
@@ -220,7 +243,12 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
         let consumedNext = false;
         for (let j = 1; j < arg.length; j += 1) {
           const ch = arg[j];
-          if (ch === 'D' || ch === 'R') { changesCwd = true; consumedNext = j === arg.length - 1; break; }
+          if (ch === 'D' || ch === 'R') {
+            changesCwd = true; consumedNext = j === arg.length - 1;
+            const dir = consumedNext ? words[idx + 1] : arg.slice(j + 1);
+            if (dir) wrapperCwdTargets.push(dir);
+            break;
+          }
           if (ch === 'i') { changesCwd = true; opaque = true; continue; }
           if (ch === 's') { opaque = true; continue; }
           if (ch === 'e') { sudoEdit = true; opaque = true; continue; }
@@ -245,7 +273,7 @@ export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
   const rawVerb = words[idx] ?? '';
   return {
     rawVerb, verb: baseVerb(rawVerb), args: words.slice(idx + 1),
-    envAssignments, changesCwd, opaque, usedEnvWrapper, mutating, wrapperWriteTargets,
+    envAssignments, changesCwd, opaque, usedEnvWrapper, mutating, wrapperWriteTargets, wrapperCwdTargets,
     unclosedBracket: kwState.inDoubleBracket, unclosedArith: kwState.inArithHeader,
     verbObfuscated: isObf(idx),
     argObfuscated: wordMeta ? wordMeta.slice(idx + 1).map((m) => Boolean(m.obfuscated)) : [],
