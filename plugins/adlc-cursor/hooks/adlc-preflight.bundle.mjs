@@ -5944,7 +5944,7 @@ function extractToolName(payload) {
 var BATCH_KEYS = ["edits", "files", "changes", "operations", "fileEdits", "file_edits"];
 var PATCH_TEXT_KEYS = ["command", "cmd", "patch", "input", "content", "text", "diff"];
 var PATCH_PREFIXES = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "];
-function collectPatchPaths(text, out) {
+function collectPatchPaths2(text, out) {
   for (const line of String(text).split(/\r?\n/)) {
     for (const pre of PATCH_PREFIXES) {
       if (line.startsWith(pre)) {
@@ -5979,7 +5979,7 @@ function extractFilePaths(payload) {
     }
     for (const tk of PATCH_TEXT_KEYS) {
       const v = obj[tk];
-      if (typeof v === "string" && v.includes("*** ")) collectPatchPaths(v, out);
+      if (typeof v === "string" && v.includes("*** ")) collectPatchPaths2(v, out);
     }
   };
   if (payload && typeof payload === "object") {

@@ -619,7 +619,7 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
 // packages/core/lib/shell-targets.mjs
 var IS_WIN32 = process.platform === "win32";
 
-// packages/core/lib/shell.mjs
+// packages/core/lib/shell-paths.mjs
 function collectPatchPaths(text, out) {
   for (const line of String(text ?? "").split(/\r?\n/)) {
     for (const prefix of ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "]) {

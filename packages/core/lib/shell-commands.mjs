@@ -309,7 +309,7 @@ function isSafeNestedTestCmd(rawCmd) {
     const detailed = tokenizeCommandWordsDetailed(seg, { keepEmpty: true });
     const words = detailed.map((d) => d.word);
     const u = unwrapCommandPrefix(words, detailed);
-    if (u.opaque || u.verbObfuscated || u.changesCwd || !isTrustedVerbPath(u.rawVerb) || u.envAssignments.length > 0) return false;
+    if (u.opaque || u.verbObfuscated || u.changesCwd || u.mutating || !isTrustedVerbPath(u.rawVerb) || u.envAssignments.length > 0) return false;
     if (words.some((w) => w === '--test-reporter-destination' || w.startsWith('--test-reporter-destination='))) return false;
     if (!isReadOnlyNodeTest(seg) && !isReadOnlyNpmTest(seg)) return false;
   }

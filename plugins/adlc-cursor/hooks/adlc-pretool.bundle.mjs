@@ -5801,10 +5801,18 @@ var init_shell_words = __esm({
   }
 });
 
+// packages/core/lib/shell-keywords.mjs
+var init_shell_keywords = __esm({
+  "packages/core/lib/shell-keywords.mjs"() {
+    init_define_ADLC_MCP_BUILD_METADATA();
+  }
+});
+
 // packages/core/lib/shell-prefix.mjs
 var init_shell_prefix = __esm({
   "packages/core/lib/shell-prefix.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
+    init_shell_keywords();
   }
 });
 
@@ -5853,6 +5861,14 @@ var init_shell_targets = __esm({
   }
 });
 
+// packages/core/lib/shell-paths.mjs
+var init_shell_paths = __esm({
+  "packages/core/lib/shell-paths.mjs"() {
+    init_define_ADLC_MCP_BUILD_METADATA();
+    init_shell_words();
+  }
+});
+
 // packages/core/lib/shell.mjs
 var init_shell = __esm({
   "packages/core/lib/shell.mjs"() {
@@ -5863,6 +5879,7 @@ var init_shell = __esm({
     init_shell_commands();
     init_shell_filters();
     init_shell_targets();
+    init_shell_paths();
   }
 });
 
@@ -8063,7 +8080,7 @@ function extractToolName(payload) {
 var BATCH_KEYS = ["edits", "files", "changes", "operations", "fileEdits", "file_edits"];
 var PATCH_TEXT_KEYS = ["command", "cmd", "patch", "input", "content", "text", "diff"];
 var PATCH_PREFIXES = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "];
-function collectPatchPaths(text, out) {
+function collectPatchPaths2(text, out) {
   for (const line of String(text).split(/\r?\n/)) {
     for (const pre of PATCH_PREFIXES) {
       if (line.startsWith(pre)) {
@@ -8098,7 +8115,7 @@ function extractFilePaths(payload) {
     }
     for (const tk of PATCH_TEXT_KEYS) {
       const v = obj[tk];
-      if (typeof v === "string" && v.includes("*** ")) collectPatchPaths(v, out);
+      if (typeof v === "string" && v.includes("*** ")) collectPatchPaths2(v, out);
     }
   };
   if (payload && typeof payload === "object") {

@@ -8,98 +8,37 @@
 // expansion, cwd change, write option, process substitution, or quote error.
 
 import {
-  extractRedirectTargets,
-  NON_POSIX_WHITESPACE_RE,
-  scanShellStructure,
-  tokenizeCommandWordsDetailed,
-  tokenizeShellWords,
-  trimPosix,
+  extractRedirectTargets, NON_POSIX_WHITESPACE_RE, scanShellStructure,
+  tokenizeCommandWordsDetailed, tokenizeShellWords, trimPosix,
 } from './shell-lexer.mjs';
 import {
-  hasInterpreterArgMutation,
-  INTERPRETER_VERBS,
-  isBenignLocalAssignVar,
-  isCwdEnvVar,
-  isDangerousEnvVar,
-  isSafeVersionOrHelpOnly,
-  isTrustedVerbPath,
-  segmentHasOpaqueInterpreterFlag,
-  SHELL_BIN_VERBS,
-  unwrapCommandPrefix,
+  hasInterpreterArgMutation, INTERPRETER_VERBS, isBenignLocalAssignVar, isCwdEnvVar, isDangerousEnvVar,
+  isSafeVersionOrHelpOnly, isTrustedVerbPath, segmentHasOpaqueInterpreterFlag, SHELL_BIN_VERBS, unwrapCommandPrefix,
 } from './shell-prefix.mjs';
 import { analyzeSedSegment } from './shell-sed.mjs';
 import {
-  GIT_READONLY_SUBCOMMANDS,
-  gitHasCwdFlag,
-  gitHasDangerousGlobalFlag,
-  gitSubcommand,
-  isOpaqueTestArgs,
-  isReadOnlyAdlcHollowTest,
-  isReadOnlyAdlcPreflight,
-  isReadOnlyAdlcRailsGuard,
-  isReadOnlyGitBranch,
-  isReadOnlyGitSegment,
-  isReadOnlyNodeCheck,
-  isReadOnlyNodeTest,
-  isReadOnlyNpmTest,
-  printfHasVarAssign,
+  GIT_READONLY_SUBCOMMANDS, gitHasCwdFlag, gitHasDangerousGlobalFlag, gitSubcommand, isOpaqueTestArgs,
+  isReadOnlyAdlcHollowTest, isReadOnlyAdlcPreflight, isReadOnlyAdlcRailsGuard, isReadOnlyGitBranch,
+  isReadOnlyGitSegment, isReadOnlyNodeCheck, isReadOnlyNodeTest, isReadOnlyNpmTest, printfHasVarAssign,
   SAFE_STDOUT_VERBS,
 } from './shell-commands.mjs';
 import {
-  analyzeAwkSegment,
-  analyzeCurlArgs,
-  analyzeFileArgs,
-  analyzeSortArgs,
-  analyzeUniqArgs,
-  analyzeWgetArgs,
+  analyzeAwkSegment, analyzeCurlArgs, analyzeFileArgs, analyzeSortArgs, analyzeUniqArgs, analyzeWgetArgs,
   analyzeXxdArgs,
 } from './shell-filters.mjs';
 import {
-  analyzeNpmArgs,
-  COPY_MOVE_VERBS,
-  extractVerbTargetPaths,
-  FIND_CWD_FLAGS,
-  FIND_MUTATING_FLAGS,
-  hasObfuscatedOption,
-  isOpaqueChmodChownArgs,
-  isOpaqueCopyMoveArgs,
-  isOpaqueFindArgs,
+  analyzeNpmArgs, COPY_MOVE_VERBS, extractVerbTargetPaths, FIND_CWD_FLAGS, FIND_MUTATING_FLAGS,
+  hasObfuscatedOption, isOpaqueChmodChownArgs, isOpaqueCopyMoveArgs, isOpaqueFindArgs,
   singleLiteralInterpreterWriteTarget,
 } from './shell-targets.mjs';
+import {
+  collectPatchPaths, collectTokenAndQuotedPaths, keyValuePath, looksBarePathLike, looksPathLike,
+} from './shell-paths.mjs';
 
-export function collectPatchPaths(text, out) {
-  for (const line of String(text ?? '').split(/\r?\n/)) {
-    for (const prefix of ['*** Add File: ', '*** Update File: ', '*** Delete File: ', '*** Move to: ']) {
-      if (line.startsWith(prefix)) {
-        const path = line.slice(prefix.length).trim();
-        if (path) out.add(path);
-      }
-    }
-  }
-}
+export { collectPatchPaths, keyValuePath, looksBarePathLike, looksPathLike };
 
 export function shellTokens(text) {
   return tokenizeShellWords(scanShellStructure(text).stripped, { keepEmpty: false });
-}
-
-export function looksPathLike(value) {
-  return (
-    !value.startsWith('-') &&
-    !value.includes('=') &&
-    /^[A-Za-z0-9_./@+-]+$/.test(value) &&
-    (/[/\\]/.test(value) || /\.[A-Za-z0-9]+$/.test(value))
-  );
-}
-
-export function looksBarePathLike(value) {
-  return !value.startsWith('-') && !value.includes('=') && /^[A-Za-z0-9_./@+-]+$/.test(value);
-}
-
-export function keyValuePath(value) {
-  const match = value.match(/^(?:--?[A-Za-z0-9_-]+|[A-Za-z_][A-Za-z0-9_-]*)=(.+)$/);
-  if (!match) return null;
-  const path = match[1].replace(/^["']|["']$/g, '');
-  return looksPathLike(path) ? path : null;
 }
 
 export function hasUnquotedFileRedirect(text) {
@@ -113,7 +52,7 @@ export function shellHasProcessSubstitution(text) {
 const MUTATING_VERBS = new Set([
   'tee', 'touch', 'rm', 'mv', 'cp', 'install', 'dd', 'truncate', 'rsync',
   'chmod', 'chown', 'ln', 'mkdir', 'mktemp', 'shred', 'patch', 'tar', 'unzip',
-  'rmdir', 'unlink',
+  'rmdir', 'unlink', 'sudoedit',
 ]);
 const GIT_MUTATING_SUBCOMMANDS = new Set([
   'apply', 'am', 'checkout', 'checkout-index', 'restore', 'reset', 'clean',
@@ -127,23 +66,40 @@ const KNOWN_TRANSPARENT_VERBS = new Set([
 ]);
 const WRITE_OPTION_WORD_RE = /^--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob|hostname-bin)(?:=(.+)|$)/;
 
-function unwrapDetailed(seg) {
+function unwrapDetailed(seg, inDoubleBracket = false, inArithHeader = false) {
   const detailed = tokenizeCommandWordsDetailed(seg, { keepEmpty: true });
   const words = detailed.map((d) => d.word);
-  return { words, detailed, unwrap: unwrapCommandPrefix(words, detailed) };
+  return {
+    words,
+    detailed,
+    unwrap: unwrapCommandPrefix(words, detailed, { checkedTail: false, inDoubleBracket, inArithHeader }),
+  };
 }
 
 function segmentEntries(scan) {
   const segs = scan.segments ?? [scan.stripped];
   const out = [];
   const seen = segs.length > 8 ? new Map() : null;
+  let inDoubleBracket = false;
+  let inArithHeader = false;
   for (const rawSeg of segs) {
     const seg = trimPosix(rawSeg);
     if (!seg) continue;
-    if (seen?.has(seg)) { const prev = seen.get(seg); if (prev && out.length === 1) out.push(prev); continue; }
-    const parsed = unwrapDetailed(seg);
+    const key = `${inDoubleBracket ? 1 : 0}${inArithHeader ? 1 : 0}:${seg}`;
+    if (seen?.has(key)) {
+      const prev = seen.get(key);
+      if (prev) {
+        inDoubleBracket = prev.unwrap.unclosedBracket;
+        inArithHeader = prev.unwrap.unclosedArith;
+        if (out.length === 1) out.push(prev);
+      }
+      continue;
+    }
+    const parsed = unwrapDetailed(seg, inDoubleBracket, inArithHeader);
+    inDoubleBracket = parsed.unwrap.unclosedBracket;
+    inArithHeader = parsed.unwrap.unclosedArith;
     const entry = parsed.words.length > 0 ? { seg, ...parsed } : null;
-    if (seen) seen.set(seg, entry);
+    if (seen) seen.set(key, entry);
     if (entry) out.push(entry);
   }
   return out;
@@ -154,7 +110,7 @@ function hasFlagOrPrefix(args, flag) {
 }
 
 function segmentHasMutation(u) {
-  if (MUTATING_VERBS.has(u.verb)) return true;
+  if (u.mutating || MUTATING_VERBS.has(u.verb)) return true;
   if (u.verb === 'printf' && printfHasVarAssign(u.args)) return true;
   if (u.verb === 'sed' && analyzeSedSegment(u.args).mutating) return true;
   if (u.verb === 'perl' && (u.args.some((a) => /^-[a-zA-Z]*i/.test(a)) || hasFlagOrPrefix(u.args, '--in-place'))) return true;
@@ -344,12 +300,13 @@ export function shellHasExpansion(text) {
   return scanShellStructure(text).hasExpansion;
 }
 
-function collectShellPathsFromScan(scan, entries, out) {
+function collectShellPathsFromScan(scan, entries, out, { rawText = null, deep = false } = {}) {
   const s = scan.stripped;
   const interpTarget = singleLiteralInterpreterWriteTarget(s);
   if (interpTarget) out.add(interpTarget);
   for (const target of extractRedirectTargets(s, { alreadyStripped: true })) out.add(target);
   for (const { unwrap: u } of entries) {
+    if (u.wrapperWriteTargets?.length) { for (const target of u.wrapperWriteTargets) out.add(target); }
     if (u.verb === 'sed') {
       const sedInfo = analyzeSedSegment(u.args);
       for (const target of sedInfo.writeTargets) { if (target) out.add(target); }
@@ -361,21 +318,20 @@ function collectShellPathsFromScan(scan, entries, out) {
     }
     extractVerbTargetPaths(u, out, MUTATING_VERBS);
   }
-  const quotedPathPattern = /["'`]([^"'`\n/\\]*[/\\][^"'`\n]*)["'`]/g;
-  let quoted;
-  while ((quoted = quotedPathPattern.exec(s)) !== null) {
-    if (looksPathLike(quoted[1])) out.add(quoted[1]);
-  }
-  for (const token of tokenizeShellWords(s, { keepEmpty: false })) {
-    const path = keyValuePath(token);
-    if (path) out.add(path);
-    else if (looksPathLike(token) || looksBarePathLike(token)) out.add(token);
-  }
+  const hasHeredoc = scan.hasInputRedirect && s.includes('<<');
+  collectTokenAndQuotedPaths(s, out, { rawText, deep, hasHeredoc });
 }
 
 export function collectShellPaths(text, out) {
-  const scan = scanShellStructure(text);
-  collectShellPathsFromScan(scan, segmentEntries(scan), out);
+  const command = String(text ?? '');
+  const scan = scanShellStructure(command);
+  const entries = segmentEntries(scan);
+  const deep =
+    !hasMutationFromScan(scan, entries) ||
+    hasOpaqueMutationFromScan(scan, entries) ||
+    changesCwdFromScan(scan, entries) ||
+    scan.hasExpansion;
+  collectShellPathsFromScan(scan, entries, out, { rawText: command, deep });
 }
 
 export function classifyShellCommand(text) {
@@ -393,6 +349,9 @@ export function classifyShellCommand(text) {
     !scan.hasProcessSubstitution && !scan.unterminated && !scan.hasOpaqueSyntax && !scan.hasNonPosixWhitespace &&
     isPositivelyReadOnlyFromScan(normalized, scan, entries, { mutating, opaque, changesCwd });
   const paths = new Set();
-  if (mutating) collectShellPathsFromScan(scan, entries, paths);
+  if (!readOnly) {
+    const deep = !mutating || opaque || changesCwd || expands;
+    collectShellPathsFromScan(scan, entries, paths, { rawText: command, deep });
+  }
   return { readOnly, mutating, opaque, changesCwd, expands, writeOption, paths: [...paths] };
 }

@@ -1794,3 +1794,285 @@ test('time shell prefixes, coproc, shell control keywords, function/case forms, 
     assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
   }
 });
+
+test('non-read-only commands always surface embedded target paths while read-only and transparent writes avoid false positives', () => {
+  const target = '.worktrees/lane1/src/frozen.mjs';
+  const spaced = '.worktrees/my lane/src/frozen.mjs';
+  const absTarget = '/tmp/repo/.worktrees/lane1/src/frozen.mjs';
+
+  // Write-option writers, system wrappers, opaque shells/interpreters, heredocs, attached flags, URLs, and spaced paths
+  for (const [cmd, expectedPath] of [
+    [`git diff --output=${target}`, target],
+    [`git diff --output ${target}`, target],
+    [`git log -p -n 1 --output=${target}`, target],
+    [`git show --output=${target}`, target],
+    [`node --test --test-reporter=spec --test-reporter-destination=${target} test/a.test.mjs`, target],
+    [`node --test --test-reporter=spec --test-reporter-destination ${target} test/a.test.mjs`, target],
+    [`rg --pre /bin/echo ok ${target}`, target],
+    [`timeout 5 rm ${target}`, target],
+    [`stdbuf -o0 rm ${target}`, target],
+    [`setsid rm ${target}`, target],
+    [`ionice -c3 rm ${target}`, target],
+    [`taskset -c 0 rm ${target}`, target],
+    [`chrt -o 0 rm ${target}`, target],
+    [`setarch x86_64 rm ${target}`, target],
+    [`linux64 rm ${target}`, target],
+    [`flock /tmp/lk rm ${target}`, target],
+    [`prlimit -- rm ${target}`, target],
+    [`unshare -r rm ${target}`, target],
+    [`node -e "require('fs').unlinkSync('${target}')"`, target],
+    [`python3 -c "import os; os.unlink('${target}')"`, target],
+    [`perl -e "unlink '${target}'"`, target],
+    [`bash /tmp/evil.sh ${target}`, target],
+    [`xargs rm <<< ${target}`, target],
+    [`xargs rm <<<'${target}'`, target],
+    [`xargs rm < ${target}`, target],
+    [`sh -c "rm ${target}"`, target],
+    [`bash -c 'rm ${target}'`, target],
+    [`eval "rm ${target}"`, target],
+    [`env -S "rm ${target}"`, target],
+    [`sh <<< "rm ${target}"`, target],
+    [`sh <<'EOF'\nrm ${target}\nEOF`, target],
+    [`node <<'EOF'\nrequire("fs").unlinkSync("${target}")\nEOF`, target],
+    [`xargs rm <<'EOF'\n${target}\nEOF`, target],
+    [`cat <<EOF > .worktrees/lane1/safe.txt\n$(rm ${target})\nEOF`, target],
+    [`sh <<'EOF'\nrm .work""trees/lane1/src/frozen.mjs\nEOF`, target],
+    [`gcc -o${target} x.c`, target],
+    [`git -C${target} status`, target],
+    [`tar -cf${target} safe.txt`, target],
+    [`tar -vC.worktrees/lane1 -xf a.tar`, '.worktrees/lane1'],
+    [`python3 -c "x = 1/2; os.unlink('${target}')"`, target],
+    [`node -e "/* a/b */ require('fs').unlinkSync('${target}')"`, target],
+    [`sh -c 'rm .work""trees/lane1/src/frozen.mjs'`, target],
+    [`sh -c 'rm .work\\trees/lane1/src/frozen.mjs'`, target],
+    [`sh -c "rm .work\\"\\"trees/lane1/src/frozen.mjs"`, target],
+    [`sh -c $'rm ${target}'`, target],
+    [`env -S 'sh -c "rm ${target}"'`, target],
+    [`awk 'BEGIN{system("rm ${target}")}'`, target],
+    [`node -e "require('fs').unlinkSync(new URL('file://${absTarget}'))"`, absTarget],
+    [`node -e "require('fs').unlinkSync(new URL('file://localhost${absTarget}'))"`, absTarget],
+    [`rsync host:${target} .`, target],
+    [`timeout 5 rm "${spaced}"`, spaced],
+    [`git diff --output="${spaced}"`, spaced],
+    [`sh -c 'rm "${spaced}"'`, spaced],
+    [`node -e "require('fs').unlinkSync('${spaced}')"`, spaced],
+    [`python3 -c "open('${spaced}', 'w')"`, spaced],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
+    assert.ok(c.paths.includes(expectedPath), `expected ${expectedPath} in ${JSON.stringify(c.paths)} for: ${cmd}`);
+  }
+
+  // Standalone collectShellPaths matches deep path extraction for opaque/non-mutating callers
+  for (const cmd of [
+    `sh -c 'rm .work""trees/lane1/src/frozen.mjs'`,
+    `sh <<'EOF'\nrm ${target}\nEOF`,
+    `gcc -o${target} x.c`,
+  ]) {
+    const collected = new Set();
+    collectShellPaths(cmd, collected);
+    assert.ok(collected.has(target), `collectShellPaths missed ${target} for: ${cmd}`);
+  }
+
+  // Read-only commands keep paths empty
+  for (const roCmd of ['git status', `cat ${target}`, 'ls .worktrees/lane1/src', "ls ')' bar", 'rg ]] then file.txt']) {
+    const c = classifyShellCommand(roCmd);
+    assert.equal(c.readOnly, true, `expected readOnly=true for: ${roCmd}`);
+    assert.deepEqual(c.paths, [], `expected empty paths for readOnly command: ${roCmd}`);
+  }
+
+  // Transparent mutations must not extract prose or literal heredoc text as target paths
+  for (const safeWrite of [
+    'rm .worktrees/lane1/safe.txt',
+    'echo "see src/frozen.mjs" > .worktrees/lane1/safe.txt',
+    `cat <<'EOF' > .worktrees/lane1/safe.txt\nimport './src/frozen.mjs'\nEOF`,
+    'cp "src/my file.txt" dst.txt',
+    'curl --output safe.txt -d "see src/frozen.mjs" https://example.com',
+    `node -e "require('fs').writeFileSync('safe.txt', 'see src/frozen.mjs')"`,
+  ]) {
+    const c = classifyShellCommand(safeWrite);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${safeWrite}`);
+    assert.equal(c.opaque, false, `expected opaque=false for: ${safeWrite}`);
+    assert.ok(!c.paths.includes('src/frozen.mjs'), `unexpected false-positive path leak in ${JSON.stringify(c.paths)} for: ${safeWrite}`);
+    assert.ok(!c.paths.includes('./src/frozen.mjs'), `unexpected false-positive path leak in ${JSON.stringify(c.paths)} for: ${safeWrite}`);
+  }
+});
+
+test('quoted/multi-token case arms, semicolon-free compound headers, GNU time -o, and sudo -e/sudoedit unwrap accurately', () => {
+  const target = '.worktrees/lane1/src/frozen.mjs';
+
+  for (const cmd of [
+    // Quoted, escaped, alternation, multiline, multi-token, and reserved-word case arms
+    `case b in "a"|"b") rm ${target};; esac`,
+    `case b in ("a"|"b") rm ${target};; esac`,
+    `case x in a) :;; "x") rm ${target};; esac`,
+    `case x in a) :;; 'x') rm ${target};; esac`,
+    `case x in a) :;; \\x) rm ${target};; esac`,
+    `case "" in a) :;; "" ) rm ${target};; esac`,
+    `case ")" in a) :;; ")") rm ${target};; esac`,
+    `case "(" in a) :;; "(") rm ${target};; esac`,
+    `case b in a) :;; ('b') rm ${target};; esac`,
+    `case x in x) :;& "y") rm ${target};; esac`,
+    `case x in x) :;;& "x") rm ${target};; esac`,
+    `case b in a) :;; "b") ( ( rm ${target} ) );; esac`,
+    `coproc PWN case b in a) :;; "b") rm ${target};; esac`,
+    `case x\nin x) rm ${target};; esac`,
+    `case x\nin 'x') rm ${target};; esac`,
+    `case x\nin (x) rm ${target};; esac`,
+    `case x\nin $(echo x)) rm ${target};; esac`,
+    `case x in\n'x') rm ${target};;\nesac`,
+    `case $(echo x) in x) rm ${target};; esac`,
+    `case $((1)) in 1) rm ${target};; esac`,
+    `case $((1+(2*3))) in 7) rm ${target};; esac`,
+    `case x in $(echo x)) rm ${target};; esac`,
+    `case x in ($(echo x)) rm ${target};; esac`,
+    `case x in a) :;; $(echo x)) rm ${target};; esac`,
+    `case x in a) :;; x$(true)) rm ${target};; esac`,
+    `case x in a) :;; $((1))) rm ${target};; esac`,
+    `case in in in) rm ${target};; esac`,
+    `case if in a) :;; if) rm ${target};; esac`,
+    `case for in a) :;; for) rm ${target};; esac`,
+    `case case in a) :;; case) rm ${target};; esac`,
+    `case in in a) :;; in) rm ${target};; esac`,
+    `case "{" in a) :;; {) rm ${target};; esac`,
+    `case "!" in a) :;; !) rm ${target};; esac`,
+    `case "[[" in a) :;; [[) rm ${target};; esac`,
+    // Semicolon-free for/select/arithmetic/conditional headers and compound closers
+    `set -- 1; for x do rm ${target}; done`,
+    `set -- 1; select x do rm ${target}; break; done <<< 1`,
+    `for ((i=0;i<1;i++)) do rm ${target}; done`,
+    `for ((i=0;i<1;i++)) { rm ${target}; }`,
+    `for ((i=0;i<1;i = i + 1)) do rm ${target}; done`,
+    `for ((i=0;i<1;i=(i+1))) do rm ${target}; done`,
+    `for ((;;)) do rm ${target}; done`,
+    `for ((;;)) { rm ${target}; }`,
+    `coproc PWN for ((i=0;i<1;i++)) do rm ${target}; done`,
+    `if ((1)) then rm ${target}; fi`,
+    `if ! ((0)) then rm ${target}; fi`,
+    `if false; then :; elif ((1)) then rm ${target}; fi`,
+    `while ((1)) do rm ${target}; break; done`,
+    `until ((0)) do rm ${target}; break; done`,
+    `if (( 1 && 1 )) then rm ${target}; fi`,
+    `if [[ -n x ]] then rm ${target}; fi`,
+    `if ! [[ -z x ]] then rm ${target}; fi`,
+    `while [[ -n x ]] do rm ${target}; break; done`,
+    `until [[ -z x ]] do rm ${target}; break; done`,
+    `if [[ a == a && b == b ]] then rm ${target}; fi`,
+    `if [[ ( a == a && b == b ) ]] then rm ${target}; fi`,
+    `if { true; } then rm ${target}; fi`,
+    `if ! { false; } then rm ${target}; fi`,
+    `while { true; } do rm ${target}; break; done`,
+    `if case x in x) true;; esac then rm ${target}; fi`,
+    `if for x in 1; do true; done then rm ${target}; fi`,
+    `if if true; then true; fi then rm ${target}; fi`,
+    `if ( true ) then rm ${target}; fi`,
+    // Nested-subshell and command-substitution-in-arithmetic preservation
+    `(( a = 1 )); rm ${target}`,
+    `(( true; rm ${target} ) )`,
+    `(( true && rm ${target} ) )`,
+    `(( ls ) && rm ${target} )`,
+    `for ((i=$(true; rm ${target}; echo 0); i<1; i++)) do :; done`,
+    `(( x = $(true; rm ${target}; echo 1) ))`,
+    // External GNU time -o/--output
+    `/usr/bin/time -o ${target} ls`,
+    `/usr/bin/time -o${target} ls`,
+    `/usr/bin/time -ao ${target} true`,
+    `/usr/bin/time -ao${target} true`,
+    `/usr/bin/time --output=${target} ls`,
+    `/usr/bin/time --output ${target} ls`,
+    `/usr/bin/time --out=${target} ls`,
+    `env time -o ${target} ls`,
+    `\\time -o ${target} ls`,
+    // sudo -e/--edit and sudoedit
+    `sudo -e ${target}`,
+    `sudo --edit ${target}`,
+    `sudo --ed ${target}`,
+    `sudo -eu root ${target}`,
+    `sudo -eD /tmp ${target}`,
+    `sudoedit ${target}`,
+    `/usr/bin/sudoedit -u root ${target}`,
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${cmd}`);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+    assert.ok(c.paths.includes(target), `missing target in ${JSON.stringify(c.paths)} for: ${cmd}`);
+  }
+
+  // Edge targets for sudo -e (-f.mjs, a=b.mjs, -eD /tmp) and nested adlc preflight --test-cmd
+  const dashEdit = classifyShellCommand('sudo -e -- -f.mjs');
+  assert.equal(dashEdit.mutating, true);
+  assert.equal(dashEdit.opaque, true);
+  assert.ok(dashEdit.paths.includes('-f.mjs'));
+
+  const eqEdit = classifyShellCommand('sudo -e a=b.mjs');
+  assert.equal(eqEdit.mutating, true);
+  assert.equal(eqEdit.opaque, true);
+  assert.ok(eqEdit.paths.includes('a=b.mjs'));
+
+  const cwdEdit = classifyShellCommand('sudo -eD /tmp src/frozen.mjs');
+  assert.equal(cwdEdit.changesCwd, true);
+  assert.equal(cwdEdit.mutating, true);
+  assert.equal(cwdEdit.opaque, true);
+
+  const nestedEdit = classifyShellCommand('adlc preflight --test-cmd "sudo -e test/a.test.mjs"');
+  assert.equal(nestedEdit.readOnly, false);
+  assert.equal(nestedEdit.opaque, true);
+
+  // Negative controls: grouped commands, literal arguments, and post-wrapper keywords do not misclassify as mutating
+  for (const [cmd, wantOpaque] of [
+    ['( ls )', false],
+    ['( ( ls ) )', false],
+    ["( 'ls' )", true],
+    ["echo 'a)' b", false],
+    ['echo $((1)) do rm f', true],
+    ['echo ]] then rm f', false],
+    ['env -- for x do rm f', false],
+    ["env -- 'x') rm f", true],
+    ['sudo -u root i++)) do rm f', false],
+    ['echo i++)) do rm f', false],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.mutating, false, `expected mutating=false for: ${cmd}`);
+    assert.equal(c.opaque, wantOpaque, `expected opaque=${wantOpaque} for: ${cmd}`);
+  }
+});
+
+test('deep path extraction and compound keyword scanners stay linear (<500ms) with bounded output bytes on 50KB-400KB inputs', () => {
+  const target = '.worktrees/lane1/src/frozen.mjs';
+  // Warm up JIT before measuring
+  classifyShellCommand(`sh -c "a/b ${target}"`);
+  classifyShellCommand(`if [[ a == a && b == b ]] then rm ${target}; fi`);
+
+  for (const [label, input, expectTarget] of [
+    ['50KB for (( unclosed', 'for (( '.repeat(7_000), false],
+    ['50KB if (( unclosed', 'if (( '.repeat(8_000), false],
+    ['50KB if [[ unclosed', 'if [[ '.repeat(8_000), false],
+    ['50KB case $( unclosed', 'case $( '.repeat(6_000), false],
+    ['50KB case x in $( unclosed', 'case x in $( '.repeat(4_000), false],
+    ['50KB a$() repeat', 'a$() '.repeat(10_000), false],
+    ['50KB foo$ ( bar unclosed', 'foo$ ( bar '.repeat(5_000), false],
+    ['50KB split arith tail', 'for ((i=0; i<1; ' + 'i++ )) do '.repeat(5_000) + `rm ${target}`, true],
+    ['50KB split arith chain', 'if (( 1 && '.repeat(4_500) + `1 )) then rm ${target}; fi`, true],
+    ['50KB split bracket chain', 'if [[ a && '.repeat(4_500) + `b ]] then rm ${target}; fi`, true],
+    ['50KB sudo -e many files', 'sudo -e ' + 'f.mjs '.repeat(8_000) + target, true],
+    ['50KB paren storm', '('.repeat(50_000), false],
+    ['50KB quoted slash storm', `sh -c "${'a/b '.repeat(12_500)}${target}"`, true],
+    ['50KB quoted backslash storm', `sh -c '${'a\\b '.repeat(12_500)}${target}'`, true],
+    ['50KB heredoc slash storm', `sh <<'EOF'\n${'a/b '.repeat(12_500)}${target}\nEOF`, true],
+    ['400KB quoted slash storm + late target', `sh -c "${'a/b '.repeat(100_000)}${target}"`, true],
+    ['400KB node single long slash token', `node -e "${'a/'.repeat(200_000)}"`, false],
+    ['400KB heredoc slash storm + late target', `sh <<'EOF'\n${'a/b '.repeat(100_000)}${target}\nEOF`, true],
+  ]) {
+    const t0 = performance.now();
+    const c = classifyShellCommand(input);
+    const ms = performance.now() - t0;
+    const totalPathBytes = c.paths.reduce((acc, p) => acc + p.length, 0);
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+    assert.ok(totalPathBytes <= 4 * input.length + 1024, `${label} emitted ${totalPathBytes} bytes (>4N)`);
+    if (expectTarget) {
+      assert.ok(c.paths.includes(target), `${label} dropped late target ${target}`);
+    }
+  }
+});
+

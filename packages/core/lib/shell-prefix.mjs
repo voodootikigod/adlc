@@ -1,6 +1,9 @@
 // Command-wrapper prefix unwrapping (`env`, `sudo`, `command`, `builtin`, `nohup`, `nice`, `time`).
 // Internal helper module: imported by shell-sed.mjs / shell.mjs and bundled automatically.
 
+import { hasAnyVarFdRedirect, tryUnwrapShellKeyword } from './shell-keywords.mjs';
+export { hasAnyVarFdRedirect };
+
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SYSTEM_BIN_PATH_RE = /^\/(?:usr\/(?:local\/)?)?s?bin\/[A-Za-z0-9._+-]+$/;
 
@@ -16,9 +19,6 @@ const SUDO_VAL_OPTS = [
   ['--user', 3], ['--group', 3], ['--host', 4], ['--prompt', 5], ['--close-from', 4],
   ['--command-timeout', 4], ['--role', 4, true], ['--type', 3, true], ['--other-user', 3, true],
 ];
-const SHELL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const COPROC_COMPOUND_OPENERS = new Set(['(', '{', '((', '[[', 'if', 'for', 'while', 'until', 'case', 'select']);
-const SHELL_CONTROL_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do']);
 
 export const isDangerousEnvVar = (name) => !SAFE_ENV_VARS.has(name);
 export const isBenignLocalAssignVar = (name) =>
@@ -41,40 +41,22 @@ function baseVerb(word) {
  * Strip leading grouping tokens, shell keywords, env assignments, and command
  * wrappers (`env`, `command`, `builtin`, `nohup`, `nice`, `time`, `exec`, `sudo`).
  */
-export function unwrapCommandPrefix(words, wordMeta = null) {
+export function unwrapCommandPrefix(words, wordMeta = null, state = null) {
   const envAssignments = [];
-  let changesCwd = false, opaque = false, usedEnvWrapper = false, allowShellPrefix = true, idx = 0;
+  const wrapperWriteTargets = [];
+  let changesCwd = false, opaque = false, usedEnvWrapper = false, mutating = false, allowShellPrefix = true, idx = 0;
+  const kwState = state ?? { checkedTail: false, inDoubleBracket: false, inArithHeader: false };
   const isObf = (i) => Boolean(wordMeta?.[i]?.obfuscated);
 
   while (idx < words.length) {
     const tok = words[idx];
     const unquoted = !isObf(idx);
-    if (allowShellPrefix && unquoted) {
-      if (tok === '(' || tok === '{' || tok === '!') { idx += 1; continue; }
-      if (tok === '((') { opaque = true; break; }
-      if (SHELL_CONTROL_KEYWORDS.has(tok)) { opaque = true; idx += 1; continue; }
-      if (tok === 'coproc') {
-        opaque = true; idx += 1;
-        if (idx + 1 < words.length && SHELL_IDENT_RE.test(words[idx]) && !isObf(idx + 1) && COPROC_COMPOUND_OPENERS.has(words[idx + 1])) idx += 1;
-        continue;
-      }
-      if (tok === 'function') {
-        opaque = true; idx += idx + 1 < words.length ? 2 : 1;
-        if (words[idx] === '(' && words[idx + 1] === ')' && !isObf(idx) && !isObf(idx + 1)) idx += 2;
-        continue;
-      }
-      if (words[idx + 1] === '(' && words[idx + 2] === ')' && !isObf(idx + 1) && !isObf(idx + 2)) {
-        opaque = true; idx += 3; continue;
-      }
-      if (tok === 'case' && words[idx + 2] === 'in') {
-        opaque = true;
-        let closeIdx = idx + 3;
-        while (closeIdx < words.length && (words[closeIdx] !== ')' || isObf(closeIdx))) closeIdx += 1;
-        if (closeIdx < words.length) { idx = closeIdx + 1; continue; }
+    if (allowShellPrefix) {
+      const kw = tryUnwrapShellKeyword(words, idx, isObf, kwState);
+      if (kw) {
+        if (kw.opaque) opaque = true;
+        if (kw.action === 'continue') { idx = kw.nextIdx; continue; }
         break;
-      }
-      if (words[idx + 1] === ')' && !isObf(idx + 1) && idx + 2 < words.length && words[idx + 2] !== ')') {
-        opaque = true; idx += 2; continue;
       }
     }
     if (ENV_ASSIGNMENT_RE.test(tok)) {
@@ -141,12 +123,24 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
           if (arg === '--') { idx += 1; break; }
           if (arg.startsWith('--')) {
             const eq = arg.indexOf('='), opt = eq === -1 ? arg : arg.slice(0, eq);
-            const takesVal = opt.length >= 3 && ('--format'.startsWith(opt) || '--output'.startsWith(opt));
-            idx += takesVal && eq === -1 ? 2 : 1; continue;
+            const isOut = opt.length >= 3 && '--output'.startsWith(opt);
+            const isFmt = opt.length >= 3 && '--format'.startsWith(opt);
+            if (isOut) {
+              mutating = true;
+              const target = eq !== -1 ? arg.slice(eq + 1) : words[idx + 1];
+              if (target) wrapperWriteTargets.push(target);
+            }
+            idx += (isOut || isFmt) && eq === -1 ? 2 : 1; continue;
           }
           let consumedNext = false;
           for (let j = 1; j < arg.length; j += 1) {
-            if (arg[j] === 'f' || arg[j] === 'o') { consumedNext = j === arg.length - 1; break; }
+            if (arg[j] === 'o') {
+              mutating = true;
+              const target = j === arg.length - 1 ? words[idx + 1] : arg.slice(j + 1);
+              if (target) wrapperWriteTargets.push(target);
+              consumedNext = j === arg.length - 1; break;
+            }
+            if (arg[j] === 'f') { consumedNext = j === arg.length - 1; break; }
             if (!'pvqa'.includes(arg[j])) break;
           }
           idx += consumedNext ? 2 : 1;
@@ -195,15 +189,16 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
       }
       continue;
     }
-    if (v === 'sudo') {
+    if (v === 'sudo' || v === 'sudoedit') {
       allowShellPrefix = false;
-      if (!isTrustedVerbPath(tok) || !unquoted) opaque = true;
+      let sudoEdit = v === 'sudoedit';
+      if (sudoEdit || !isTrustedVerbPath(tok) || !unquoted) opaque = true;
       idx += 1;
       while (idx < words.length) {
         const arg = words[idx];
         if (arg === '--') { if (isObf(idx)) opaque = true; idx += 1; break; }
         if (!arg.startsWith('-')) {
-          if (arg.indexOf('=') > 0) { envAssignments.push(arg.slice(0, arg.indexOf('='))); idx += 1; continue; }
+          if (!sudoEdit && arg.indexOf('=') > 0) { envAssignments.push(arg.slice(0, arg.indexOf('='))); idx += 1; continue; }
           break;
         }
         if (isObf(idx)) opaque = true;
@@ -214,6 +209,7 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
           }
           if (opt.length >= 4 && '--login'.startsWith(opt)) { changesCwd = true; opaque = true; idx += 1; continue; }
           if (opt.length >= 4 && '--shell'.startsWith(opt)) { opaque = true; idx += 1; continue; }
+          if (!hasEq && opt.length >= 3 && '--edit'.startsWith(opt)) { sudoEdit = true; opaque = true; idx += 1; continue; }
           const valMatch = SUDO_VAL_OPTS.find(([f, n]) => opt.length >= n && f.startsWith(opt));
           if (valMatch) { if (valMatch[2]) opaque = true; idx += hasEq ? 1 : 2; continue; }
           if (!hasEq && (opt === '--non-interactive' || opt === '--preserve-env' || opt === '--stdin' || opt === '--background')) {
@@ -227,11 +223,19 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
           if (ch === 'D' || ch === 'R') { changesCwd = true; consumedNext = j === arg.length - 1; break; }
           if (ch === 'i') { changesCwd = true; opaque = true; continue; }
           if (ch === 's') { opaque = true; continue; }
+          if (ch === 'e') { sudoEdit = true; opaque = true; continue; }
           if ('ughpCTrtU'.includes(ch)) { if ('rtU'.includes(ch)) opaque = true; consumedNext = j === arg.length - 1; break; }
           if ('nNESbBHPkKA'.includes(ch)) continue;
           opaque = true; break;
         }
         idx += consumedNext ? 2 : 1;
+      }
+      if (sudoEdit) {
+        mutating = true; opaque = true;
+        for (let k = idx; k < words.length; k += 1) {
+          if (words[k] && ((words[k] !== '(' && words[k] !== ')') || isObf(k))) wrapperWriteTargets.push(words[k]);
+        }
+        break;
       }
       continue;
     }
@@ -241,7 +245,8 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
   const rawVerb = words[idx] ?? '';
   return {
     rawVerb, verb: baseVerb(rawVerb), args: words.slice(idx + 1),
-    envAssignments, changesCwd, opaque, usedEnvWrapper,
+    envAssignments, changesCwd, opaque, usedEnvWrapper, mutating, wrapperWriteTargets,
+    unclosedBracket: kwState.inDoubleBracket, unclosedArith: kwState.inArithHeader,
     verbObfuscated: isObf(idx),
     argObfuscated: wordMeta ? wordMeta.slice(idx + 1).map((m) => Boolean(m.obfuscated)) : [],
   };
@@ -337,44 +342,6 @@ export function isSafeRepoRelativePath(raw) {
   const norm = trimmed.replace(/\\/g, '/');
   if (norm.startsWith('/') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(norm)) return false;
   return !norm.split('/').includes('..');
-}
-
-/** Single-pass O(N) detector for Bash `{var}<` / `{var[...]}<` varfd redirects with nested/quoted brackets. */
-export function hasAnyVarFdRedirect(line, startIdx = 0) {
-  const stack = [];
-  let quote = null;
-  for (let j = startIdx; j < line.length; j += 1) {
-    const ch = line[j];
-    if (quote !== null) {
-      if ((quote === '"' || quote === "$'") && ch === '\\') { j += 1; continue; }
-      if (ch === (quote === "$'" ? "'" : quote)) quote = null;
-      continue;
-    }
-    if (ch === '\\') { j += 1; continue; }
-    if (ch === '$' && line[j + 1] === "'") { quote = "$'"; j += 1; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === '{') {
-      let k = j + 1;
-      const c0 = line.charCodeAt(k);
-      if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 === 95) {
-        k += 1;
-        while (k < line.length) {
-          const code = line.charCodeAt(k);
-          if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 95) k += 1;
-          else break;
-        }
-        if (line[k] === '}' && (line[k + 1] === '<' || line[k + 1] === '>')) return true;
-        if (line[k] === '[') { stack.push(true); j = k; continue; }
-        j = k - 1;
-      }
-      continue;
-    }
-    if (ch === '[') { stack.push(false); continue; }
-    if (ch === ']' && stack.length > 0 && stack.pop()) {
-      if (line[j + 1] === '}' && (line[j + 2] === '<' || line[j + 2] === '>')) return true;
-    }
-  }
-  return false;
 }
 
 const SAFE_TEST_DIR_RE = /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)/i;
