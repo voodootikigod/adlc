@@ -20,10 +20,27 @@ import { isGateError } from '../lib/ci/errors.mjs';
 import { runBootstrapCheck } from '../lib/ci/bootstrap.mjs';
 import { runRailFreezeGate } from '../lib/ci/rail-freeze.mjs';
 
+function emitJson(payload) {
+  console.log(JSON.stringify(payload, null, 2));
+}
+
 function main(argv, { env, cwd }) {
   const parsed = parseArgs(argv, env);
   if (parsed.error) {
-    console.error(`rails-guard-ci: ${parsed.error}\n\n${USAGE}`);
+    if (parsed.json) {
+      emitJson({
+        tool: 'rails-guard-ci',
+        command: parsed.command,
+        base: null,
+        passed: false,
+        exitCode: 1,
+        messages: [],
+        violations: [],
+        error: parsed.error,
+      });
+    } else {
+      console.error(`rails-guard-ci: ${parsed.error}\n\n${USAGE}`);
+    }
     return 1;
   }
   if (parsed.command === 'help') {
@@ -33,15 +50,48 @@ function main(argv, { env, cwd }) {
 
   try {
     const result = parsed.command === 'bootstrap'
-      ? { ...runBootstrapCheck({ cwd, base: parsed.base, env }), status: 0 }
-      : runRailFreezeGate({ cwd, base: parsed.base, env, additionalTrustRoots: parsed.trustRoots });
-    for (const message of result.messages) console.log(`rails-guard-ci: ${message}`);
+      ? { ...runBootstrapCheck({ cwd, base: parsed.base, env }), status: 0, railsGuard: null }
+      : runRailFreezeGate({
+        cwd,
+        base: parsed.base,
+        env,
+        additionalTrustRoots: parsed.trustRoots,
+        json: parsed.json,
+      });
+    if (parsed.json) {
+      emitJson({
+        tool: 'rails-guard-ci',
+        command: parsed.command,
+        base: parsed.base,
+        passed: result.status === 0,
+        exitCode: result.status,
+        messages: result.messages,
+        violations: Array.isArray(result.railsGuard?.violations) ? result.railsGuard.violations : [],
+        railsGuard: result.railsGuard ?? null,
+      });
+    } else {
+      for (const message of result.messages) console.log(`rails-guard-ci: ${message}`);
+    }
     return result.status;
   } catch (error) {
-    console.error(`rails-guard-ci: ${error.message}`);
+    const exitCode = isGateError(error) ? error.exitCode : 1;
+    if (parsed.json) {
+      emitJson({
+        tool: 'rails-guard-ci',
+        command: parsed.command,
+        base: parsed.base ?? null,
+        passed: false,
+        exitCode,
+        messages: [],
+        violations: [],
+        error: error.message,
+      });
+    } else {
+      console.error(`rails-guard-ci: ${error.message}`);
+    }
     // A GateDeny/GateFail carries the verdict (2 / 1). Anything else is a crash inside
     // the gate — still not a pass, so it exits 1 rather than falling through to 0.
-    return isGateError(error) ? error.exitCode : 1;
+    return exitCode;
   }
 }
 

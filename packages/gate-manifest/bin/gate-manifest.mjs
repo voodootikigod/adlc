@@ -11,10 +11,14 @@ import { verify } from '../lib/verify.mjs';
 import { loadFiltered, renderEntries } from '../lib/show.mjs';
 import { buildAttest } from '../lib/attest.mjs';
 import { repairChain } from '../lib/repair.mjs';
-import { enable, boundedSegmentationState, CI_COVERAGE_WARNING, SEGMENTATION_UNDETERMINED_WARNING } from '../lib/enable.mjs';
-import { adopt } from '../lib/adopt.mjs';
-import { migrate } from '../lib/migrate.mjs';
-import { migrateBranch } from '../lib/migrate-branch.mjs';
+import {
+  runEnableVerb,
+  runMigrateVerb,
+  runMigrateBranchVerb,
+  runAdoptVerb,
+  runCompactVerb,
+  runEd25519CutoverVerb,
+} from '../lib/maintenance-cli.mjs';
 import { ADLC_DIR } from '@adlc/core';
 import { getKey, generateEd25519KeyPair } from '../lib/sign.mjs';
 import { resolveCeremonyKey, writeKeyHandoffFile, writePublicKeyFile, computeKeyFingerprint } from '../lib/key-ceremony.mjs';
@@ -31,7 +35,9 @@ const USAGE =
   '       migrate --reason "..." [--write] [--attest-unsigned] [--json]\n' +
   '       migrate-branch [--from <ref>] [--write] [--attest-unsigned] [--json]\n' +
   '       adopt  [segment-name] [--write] [--json]\n' +
-  '       record-session-usage --transcript <path> [--session-id <id>] [--ticket <id>] [--gate <phaseGate>] [--dir <adlcDir>] [--json]';
+  '       record-session-usage --transcript <path> [--session-id <id>] [--ticket <id>] [--gate <phaseGate>] [--dir <adlcDir>] [--json]\n' +
+  '       compact [--dir <adlcDir>] [--keep-recent <n>] [--min-segments <n>] [--segments <a,b>] [--reason "..."] [--dry-run|--write] [--json]\n' +
+  '       ed25519-cutover [--dir <adlcDir>] [--reason "..."] [--branch <name>] [--dry-run|--write] [--json]';
 
 const { values: flags, positionals } = parseArgs({
   usage: USAGE,
@@ -45,6 +51,11 @@ const { values: flags, positionals } = parseArgs({
     dir:    { type: 'string', default: ADLC_DIR },
     reason: { type: 'string' },
     write:  { type: 'boolean', default: false },
+    'dry-run': { type: 'boolean', default: false },
+    'keep-recent': { type: 'string' },
+    'min-segments': { type: 'string' },
+    segments: { type: 'string' },
+    branch: { type: 'string' },
     'attest-unsigned': { type: 'boolean', default: false },
     'allow-legacy-unsigned': { type: 'boolean', default: false },
     'require-entries': { type: 'boolean', default: false },
@@ -307,158 +318,13 @@ if (verb === 'generate-key') {
   pass();
 }
 
-// ── enable ──────────────────────────────────────────────────────────────────
-// Greenfield forest-mode activation (spec 'Storage modes'). Dry-run by
-// default; refusals are gate failures (exit 2) that leave the tree untouched.
-if (verb === 'enable') {
-  // Keyless activation is a ONE-WAY trap for multi-checkout workflows
-  // (adversarial-review finding): keyless-minted first entries carry no v2
-  // signature, so configuring a key LATER can never authenticate them, and
-  // token-less checkouts of the branch fail closed forever. Activation is
-  // the moment to surface that — refuse unless the operator opts into
-  // single-checkout keyless mode deliberately. Key resolution is a bin
-  // concern (key-hermeticity: libraries never read the environment).
-  if (getKey(process.env) === null && !flags['allow-keyless']) {
-    const keylessReason = 'no ADLC_MANIFEST_KEY is configured. Keyless forest mode is single-checkout only, PERMANENTLY: '
-      + 'keyless-minted segments can never be authenticated by a later key, so every other clone of a branch fails closed on '
-      + 'its first write. Configure the signing key first, or re-run with --allow-keyless to accept single-checkout mode deliberately.';
-    // This refusal stays FIRST and must not gain a failure mode: a full plan
-    // here would turn an immediate refusal into an unbounded read of a large
-    // root manifest, and a planning error would downgrade this gate failure
-    // (exit 2) to an operational one (exit 1). isMarkerActivated is the
-    // bounded, no-follow, never-throwing probe for exactly this position —
-    // keyless adopters (activated with --allow-keyless) would otherwise hit
-    // this refusal on every run and never hear the disclosure at all.
-    const state = boundedSegmentationState(flags.dir);
-    const keylessWarnings = state === 'segmented' ? [CI_COVERAGE_WARNING]
-      : state === 'undetermined' ? [SEGMENTATION_UNDETERMINED_WARNING]
-        : [];
-    if (flags.json) {
-      printJson({ decision: 'refuse-keyless', reason: keylessReason, ...(keylessWarnings.length ? { warnings: keylessWarnings } : {}) });
-      process.exit(2);
-    }
-    for (const warning of keylessWarnings) console.log(`warning [${warning.code}]: ${warning.message}`);
-    gateFail(`enable refused: ${keylessReason}`);
-  }
-  let out;
-  try {
-    out = enable(flags.dir, { write: flags.write, auth: getKey(process.env) === null ? 'keyless' : 'keyed' });
-  } catch (err) {
-    opError(err.message);
-  }
-  const refused = out.decision.startsWith('refuse-');
-  if (flags.json) {
-    // Exactly ONE JSON document on stdout, in every mode (AC11).
-    printJson(out);
-    process.exit(refused ? 2 : 0);
-  }
-  // Human mode must surface what --json already carries, and this must run
-  // BEFORE both exits below: gateFail() for a refusal and pass() for success
-  // each terminate the process. An already-segmented repo can refuse (ignore
-  // drift) while still needing the disclosure, so printing after the refusal
-  // check would drop it exactly where it matters.
-  for (const warning of out.warnings ?? []) console.log(`warning [${warning.code}]: ${warning.message}`);
-  if (refused) gateFail(`enable refused: ${out.reason}`);
-  if (out.decision === 'already-enabled') pass(out.reason);
-  if (out.written) pass(`forest mode enabled — wrote ${out.markerPath}`);
-  pass(`dry-run: would write ${out.markerPath} to enable forest mode — re-run with --write to apply`);
-}
-
-// ── migrate ─────────────────────────────────────────────────────────────────
-// The history-preserving cutover ceremony (spec §8). Dry-run by default;
-// --write applies. Key resolution is a bin concern; the library refuses
-// keyless itself, so no precheck is duplicated here.
-if (verb === 'migrate') {
-  let out;
-  try {
-    out = migrate(flags.dir, {
-      key: getKey(process.env),
-      reason: flags.reason ?? '',
-      attestUnsigned: flags['attest-unsigned'],
-      write: flags.write,
-    });
-  } catch (err) {
-    opError(err.message);
-  }
-  const refused = out.decision.startsWith('refuse-');
-  if (flags.json) {
-    printJson(out); // exactly ONE JSON document on stdout, in every mode
-    process.exit(refused ? 2 : 0);
-  }
-  if (refused) gateFail(`migrate refused: ${out.reason}`);
-  const sealsLine = `${out.seals.length} standing approve${out.seals.length === 1 ? '' : 's'} sealed`;
-  if (out.written) {
-    console.log(`cutover applied: ${sealsLine}; backup at ${out.backupPath}; marker at ${out.markerPath}`);
-    for (const step of out.followUps) console.log(`  next: ${step}`);
-    pass();
-  }
-  console.log(`dry-run plan: ${sealsLine}; cutover reason "${out.cutover.reason}"; backup would be ${out.backupPath}`);
-  for (const seal of out.seals) {
-    console.log(`  seal: provider ${seal.provider}, revision ${seal.revision}${seal.ticket ? `, ticket ${seal.ticket}` : ''}`);
-  }
-  pass('re-run with --write to apply');
-}
-
-// ── migrate-branch ──────────────────────────────────────────────────────────
-// In-flight branch salvage after a cutover: re-chains the branch's
-// signature-verified pre-rebase root-tail entries into a fresh segment via
-// the production writer. Dry-run by default.
-if (verb === 'migrate-branch') {
-  let out;
-  try {
-    out = migrateBranch(flags.dir, {
-      key: getKey(process.env),
-      sourceRef: flags.from ?? 'ORIG_HEAD',
-      cwd: process.cwd(),
-      attestUnsigned: flags['attest-unsigned'],
-      write: flags.write,
-    });
-  } catch (err) {
-    opError(err.message);
-  }
-  const refused = out.decision.startsWith('refuse-');
-  if (flags.json) {
-    printJson(out); // exactly ONE JSON document on stdout, in every mode
-    process.exit(refused ? 2 : 0);
-  }
-  if (refused) gateFail(`migrate-branch refused: ${out.reason}`);
-  const line = `${out.entries.length} entr${out.entries.length === 1 ? 'y' : 'ies'} from ${out.sourceRef} (${out.sourceSha.slice(0, 12)}) for branch ${out.branch}`;
-  if (out.written) {
-    console.log(`salvaged ${line} into ${out.segment}`);
-    pass('re-record or carry-forward revision-bound attestations next — the salvaged approves are findable again');
-  }
-  console.log(`dry-run plan: would salvage ${line}`);
-  pass('re-run with --write to apply');
-}
-
-// ── adopt ───────────────────────────────────────────────────────────────────
-// Operator remediation for an ambiguous lineage (spec §7.1(b)). With no
-// segment named, LISTS this branch's candidates; with one, adopts it after
-// applying the resolver's own authentication gate. Dry-run by default.
-if (verb === 'adopt') {
-  let out;
-  try {
-    out = adopt(flags.dir, { cwd: process.cwd(), key: getKey(process.env), segment: positionals[1] ?? null, write: flags.write });
-  } catch (err) {
-    opError(err.message);
-  }
-  const refused = out.decision.startsWith('refuse-');
-  if (flags.json) {
-    printJson(out); // exactly ONE JSON document on stdout, in every mode
-    process.exit(refused ? 2 : 0);
-  }
-  if (refused) gateFail(`adopt refused: ${out.reason}`);
-  if (out.decision === 'list') {
-    if (out.candidates.length === 0) pass(`no committed segments declare branch ${out.branch} — nothing to adopt`);
-    console.log(`candidate lineages for branch ${out.branch}:`);
-    for (const c of out.candidates) {
-      console.log(`  ${c.name}  entries=${c.entries}  first=${c.firstTs ?? '?'}  last=${c.lastTs ?? '?'}  authenticated=${c.authenticated}`);
-    }
-    pass('choose one and re-run: gate-manifest adopt <segment> --write');
-  }
-  if (out.written) pass(`adopted ${out.segment} — this checkout now extends that lineage`);
-  pass(`dry-run: would adopt ${out.segment} for branch ${out.branch} — re-run with --write to apply`);
-}
+// ── enable / migrate / migrate-branch / adopt ────────────────────────────────
+if (verb === 'enable') runEnableVerb(flags);
+if (verb === 'migrate') runMigrateVerb(flags);
+if (verb === 'migrate-branch') runMigrateBranchVerb(flags);
+if (verb === 'adopt') runAdoptVerb(flags, positionals);
+if (verb === 'compact') runCompactVerb(flags);
+if (verb === 'ed25519-cutover') runEd25519CutoverVerb(flags);
 
 // ── record-session-usage ────────────────────────────────────────────────────
 if (verb === 'record-session-usage') {
@@ -508,5 +374,9 @@ if (verb === 'record-session-usage') {
 }
 
 // Unknown verb
-const expectedVerbs = ['record', 'verify', 'show', 'attest', 'repair-chain', 'generate-key', 'enable', 'migrate', 'migrate-branch', 'adopt', 'record-session-usage'].join(' | ');
+const expectedVerbs = [
+  'record', 'verify', 'show', 'attest', 'repair-chain', 'generate-key',
+  'enable', 'migrate', 'migrate-branch', 'adopt', 'record-session-usage',
+  'compact', 'ed25519-cutover',
+].join(' | ');
 opError(`unknown verb: ${verb}. Expected: ${expectedVerbs}`);

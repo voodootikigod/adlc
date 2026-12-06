@@ -1,0 +1,343 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sha256 } from '@adlc/core';
+import { gitRepo, tmp } from '@adlc/core/test-kit';
+import { runProsecution, resolveProsecutionRevision } from '../lib/run.mjs';
+import { recordCrossModelReview, evaluateCrossModelRevision } from '../lib/cross-model.mjs';
+import { loadCustomLenses } from '../lib/lenses.mjs';
+import { main as decisionMain } from '../lib/decision-layer/cli.mjs';
+import { changesetKey, selectWinner } from '../lib/consensus-fix/agreement.mjs';
+import { validateCandidate } from '../lib/consensus-fix/runner.mjs';
+import { isFindingLine, parseFindingLine, runReviewCmd } from '../lib/model-ratchet/run-review.mjs';
+
+const CLI_BIN = fileURLToPath(new URL('../bin/adlc-prosecute.mjs', import.meta.url));
+const HMAC_KEY = 'prosecute-hardening-test-key';
+
+function setupRepo(t) {
+  const cwd = gitRepo(t, { prefix: 'adlc-pros-harden-' }).dir;
+  const dir = join(cwd, '.adlc');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 'test', scope: ['src/**'], rails: [], edges: [] }],
+  }));
+  mkdirSync(join(cwd, 'src'), { recursive: true });
+  writeFileSync(join(cwd, 'src', 'a.mjs'), 'export const a = 1;\n');
+  execFileSync('git', ['add', '-A'], { cwd });
+  execFileSync('git', ['commit', '-qm', 'init'], { cwd });
+  const promptPath = join(dir, 'prompt.txt');
+  const inputsPath = join(dir, 'inputs.txt');
+  const transcriptPath = join(dir, 'transcript.txt');
+  writeFileSync(promptPath, 'review prompt content\n');
+  writeFileSync(inputsPath, 'review inputs content\n');
+  const rev = resolveProsecutionRevision({ cwd, dir, base: 'HEAD' });
+  writeFileSync(transcriptPath, `ticket: T1\nrevision: ${rev}\nSubstantive prosecution transcript body for verification evidence.\n`);
+  return {
+    cwd,
+    dir,
+    rev,
+    basePacket: {
+      provenance: { reviewer: 'codex', session: 's1', command: 'adlc-prosecute', transcript: '.adlc/transcript.txt' },
+      review_packet: {
+        prompt: '.adlc/prompt.txt',
+        prompt_hash: sha256(readFileSync(promptPath)),
+        inputs: '.adlc/inputs.txt',
+        inputs_hash: sha256(readFileSync(inputsPath)),
+        clean_worktree: rev,
+      },
+      no_findings_attestation: { reason: 'dry', method: 'review', evidence: 'all lenses clean' },
+    },
+  };
+}
+
+function makeFinding(overrides = {}) {
+  return {
+    id: 'F1',
+    category: 'security',
+    severity: 'high',
+    file: 'src/a.mjs',
+    line_start: 1,
+    line_end: 1,
+    evidence: 'line 1',
+    claim: 'auth bypass',
+    recommendation: 'check auth',
+    confidence: 0.9,
+    verified_status: 'verified',
+    ...overrides,
+  };
+}
+
+describe('F11 prosecute security & ergonomics hardening', () => {
+  it('blocks severity-downgrade deferral attack (high -> low) while allowing genuine low deferral', (t) => {
+    const { cwd, dir, rev, basePacket } = setupRepo(t);
+    const highOpen = makeFinding({ id: 'F-HIGH', severity: 'high', verified_status: 'verified' });
+    const downgradedDefer = makeFinding({
+      id: 'F-HIGH',
+      severity: 'low',
+      verified_status: 'deferred',
+      follow_up: 'T-LATER',
+      reason: 'trying to defer high as low',
+    });
+
+    const attack = runProsecution({
+      ...basePacket,
+      passes: [
+        { lens: 'security', findings: [highOpen] },
+        { lens: 'security', findings: [downgradedDefer] },
+        { lens: 'correctness', findings: [], dry_evidence: 'checked' },
+        { lens: 'tests', findings: [], dry_evidence: 'checked' },
+      ],
+    }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY });
+    assert.equal(attack.exitCode, 2);
+    assert.equal(attack.openFindings.length, 1);
+    const manifest = readFileSync(join(dir, 'manifest.jsonl'), 'utf8');
+    assert.match(manifest, /p5-finding-defer-rejected/);
+
+    // Genuine low finding CAN be deferred
+    const { cwd: c2, dir: d2, rev: r2, basePacket: bp2 } = setupRepo(t);
+    const lowOpen = makeFinding({ id: 'F-LOW', severity: 'low', verified_status: 'verified' });
+    const lowDefer = makeFinding({
+      id: 'F-LOW',
+      severity: 'low',
+      verified_status: 'deferred',
+      follow_up: 'T-FOLLOW',
+      reason: 'minor polish',
+    });
+    const ok = runProsecution({
+      ...bp2,
+      passes: [
+        { lens: 'security', findings: [lowOpen] },
+        { lens: 'security', findings: [lowDefer] },
+        { lens: 'correctness', findings: [], dry_evidence: 'clean' },
+        { lens: 'tests', findings: [], dry_evidence: 'clean' },
+      ],
+    }, { ticket: 'T1', cwd: c2, dir: d2, base: 'HEAD', revision: r2, key: HMAC_KEY });
+    assert.equal(ok.exitCode, 0);
+    assert.deepEqual(ok.deferredIds, ['F-LOW']);
+  });
+
+  it('wires --attestation-store into runProsecution and rejects truncated revocations (including unscoped/cross-author)', (t) => {
+    const { cwd, dir, rev, basePacket } = setupRepo(t);
+    const storeDir = tmp(t, 'adlc-att-store-run-');
+    const storePath = join(storeDir, 'attestations.jsonl');
+
+    recordCrossModelReview({
+      ticket: 'T1',
+      revision: rev,
+      provider: 'openai',
+      authorProvider: 'anthropic',
+      verdict: 'approve',
+      model: 'gpt-5',
+      usage: { inputTokens: 100, outputTokens: 50, cachedTokens: 0, provider: 'openai', model: 'gpt-5' },
+      dir,
+      key: HMAC_KEY,
+    });
+    const otherDir = tmp(t, 'adlc-att-revoke-');
+    const revokeEntry = recordCrossModelReview({
+      ticket: 'T1',
+      revision: rev,
+      provider: 'openai',
+      authorProvider: 'google',
+      verdict: 'needs-attention',
+      dir: otherDir,
+      key: HMAC_KEY,
+    });
+    writeFileSync(storePath, `${JSON.stringify(revokeEntry)}\n`);
+
+    const blocked = runProsecution({
+      ...basePacket,
+      passes: [
+        { lens: 'security', findings: [], dry_evidence: 'clean' },
+        { lens: 'correctness', findings: [], dry_evidence: 'clean' },
+        { lens: 'tests', findings: [], dry_evidence: 'clean' },
+      ],
+    }, {
+      ticket: 'T1',
+      cwd,
+      dir,
+      base: 'HEAD',
+      revision: rev,
+      key: HMAC_KEY,
+      requireCrossModel: true,
+      authorProvider: 'anthropic',
+      attestationStorePath: storePath,
+    });
+    assert.equal(blocked.exitCode, 2);
+
+    // Direct evaluateCrossModelRevision check on unscoped revocation
+    const unscoped = { ...revokeEntry, data: { ...revokeEntry.data, authorProvider: undefined } };
+    const evalRes = evaluateCrossModelRevision({
+      prEntries: [],
+      observedEntries: [unscoped],
+      revision: rev,
+      authorProvider: 'anthropic',
+      key: HMAC_KEY,
+    });
+    assert.equal(evalRes.satisfied, false);
+  });
+
+  it('wires verifyRepro into runProsecution: refutes fake verified/killed claims and enforces --verify-repro', (t) => {
+    const { cwd, dir, rev, basePacket } = setupRepo(t);
+    const fakeVerified = makeFinding({ repro_cmd: 'node -e "process.exit(1)"' });
+    const fakeRes = runProsecution({
+      ...basePacket,
+      passes: [{ lens: 'security', findings: [fakeVerified] }],
+    }, {
+      ticket: 'T1',
+      cwd,
+      dir,
+      base: 'HEAD',
+      revision: rev,
+      key: HMAC_KEY,
+      verifyReproFn: () => ({ reproduced: false, exitCode: 2, operationalError: false, status: 1, signal: null, sandbox: 'none' }),
+    });
+    assert.equal(fakeRes.exitCode, 1);
+    assert.match(fakeRes.errors[0], /did not reproduce/);
+
+    // Fake kill where repro still reproduces -> p5-finding-kill-refuted & exit 2
+    const fakeKill = makeFinding({
+      verified_status: 'killed',
+      repro_cmd: 'node -e "process.exit(0)"',
+      verification: { reason: 'claimed fixed', method: 'repro', evidence: 'ran' },
+    });
+    const killRes = runProsecution({
+      ...basePacket,
+      passes: [
+        { lens: 'security', findings: [fakeKill] },
+        { lens: 'correctness', findings: [], dry_evidence: 'clean' },
+        { lens: 'tests', findings: [], dry_evidence: 'clean' },
+      ],
+    }, {
+      ticket: 'T1',
+      cwd,
+      dir,
+      base: 'HEAD',
+      revision: rev,
+      key: HMAC_KEY,
+      verifyReproFn: () => ({ reproduced: true, exitCode: 0, operationalError: false, status: 0, signal: null, sandbox: 'none' }),
+    });
+    assert.equal(killRes.exitCode, 2);
+    assert.match(readFileSync(join(dir, 'manifest.jsonl'), 'utf8'), /p5-finding-kill-refuted/);
+
+    // --verify-repro refuses prose-only verified finding
+    const proseOnly = runProsecution({
+      ...basePacket,
+      passes: [{ lens: 'security', findings: [makeFinding()] }],
+    }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY, verifyRepro: true });
+    assert.equal(proseOnly.exitCode, 1);
+    assert.match(proseOnly.errors[0], /--verify-repro requires an executable repro_cmd/);
+  });
+
+  it('decision-layer --prompt-only runs with zero API keys, zero network, zero writes, and fences DECISION_INPUT', async (t) => {
+    const { cwd } = setupRepo(t);
+    let out = '';
+    let err = '';
+    const code = await decisionMain(['--prompt-only', '--pack', 'change-risk-v1'], {
+      cwd,
+      env: {},
+      stdout: { write: (s) => { out += s; } },
+      stderr: { write: (s) => { err += s; } },
+    });
+    assert.equal(code, 0, err);
+    assert.match(out, /<<UNTRUSTED:DECISION_INPUT:/);
+    assert.equal(existsSync(join(cwd, '.adlc', 'decisions', 'runs.jsonl')), false);
+  });
+
+  it('consensus-fix changesetKey avoids delimiter collisions, selectWinner is insertion-order independent, validateCandidate rejects bad hunks/dups', () => {
+    const k1 = changesetKey([{ file: 'a.js', hunks: [{ startLine: 1, endLine: 1, replacement: 'x|2-2::y' }] }]);
+    const k2 = changesetKey([{ file: 'a.js', hunks: [{ startLine: 1, endLine: 1, replacement: 'x' }, { startLine: 2, endLine: 2, replacement: 'y' }] }]);
+    assert.notEqual(k1, k2);
+
+    const g1 = new Map([
+      ['kA', [{ index: 1, changedLines: 5 }]],
+      ['kB', [{ index: 0, changedLines: 2 }]],
+      ['empty', []],
+    ]);
+    const g2 = new Map([
+      ['empty', []],
+      ['kB', [{ index: 0, changedLines: 2 }]],
+      ['kA', [{ index: 1, changedLines: 5 }]],
+    ]);
+    assert.equal(selectWinner(g1).winner.index, 0);
+    assert.equal(selectWinner(g2).winner.index, 0);
+    assert.equal(selectWinner(new Map([['empty', []]])), null);
+
+    assert.equal(validateCandidate([], ['a.js']).valid, false);
+    assert.equal(validateCandidate({ changes: [{ file: 'a.js', hunks: [{ startLine: 0, endLine: 1, replacement: 'x' }] }] }, ['a.js']).valid, false);
+    assert.equal(validateCandidate({ changes: [{ file: 'a.js', hunks: [{ startLine: 5, endLine: 3, replacement: 'x' }] }] }, ['a.js']).valid, false);
+    assert.equal(validateCandidate({
+      changes: [
+        { file: 'a.js', hunks: [{ startLine: 1, endLine: 1, replacement: 'x' }] },
+        { file: 'a.js', hunks: [{ startLine: 2, endLine: 2, replacement: 'y' }] },
+      ],
+    }, ['a.js']).valid, false);
+  });
+
+  it('model-ratchet/run-review rejects timestamps, counts, IPv4, non-HTTP URIs, parses file:line:col cleanly, and scrubs secrets', () => {
+    for (const nonFinding of [
+      '2026-01-01T12:34:56Z ok',
+      'elapsed 12:34:56 done',
+      'errors:0 warnings:0',
+      'status:200 ok',
+      'listening on 127.0.0.1:8080',
+      'see ws://localhost:8080/ws and postgres://db:5432/app',
+    ]) {
+      assert.equal(isFindingLine(nonFinding), false, `false positive on: ${nonFinding}`);
+    }
+    const parsed = parseFindingLine('src/foo.js:42:10: missing guard', 'src/foo.js');
+    assert.equal(parsed.location, 'src/foo.js:42');
+    assert.equal(parsed.parsedLine, 42);
+
+    const prevKey = process.env.ADLC_MANIFEST_KEY;
+    process.env.ADLC_MANIFEST_KEY = 'must-not-leak';
+    try {
+      const res = runReviewCmd(`${process.execPath} -e "console.log(process.env.ADLC_MANIFEST_KEY ?? 'SCRUBBED')"`, 'a.js');
+      assert.equal(res.stdout.trim(), 'SCRUBBED');
+    } finally {
+      if (prevKey === undefined) delete process.env.ADLC_MANIFEST_KEY;
+      else process.env.ADLC_MANIFEST_KEY = prevKey;
+    }
+  });
+
+  it('supports fenced .adlc/lenses/*.md, rejects symlinks, exposes lenses CLI, and documents verify-repro in --help', (t) => {
+    const { cwd, dir, rev, basePacket } = setupRepo(t);
+    mkdirSync(join(dir, 'lenses'), { recursive: true });
+    writeFileSync(join(dir, 'lenses', 'payments.md'), '# Payments checklist\nCheck idempotency keys.\n');
+
+    const loaded = loadCustomLenses({ cwd, dir });
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].name, 'payments');
+    assert.match(loaded[0].fenced, /<<UNTRUSTED:LENS:payments:/);
+
+    // Custom lens accepted in runProsecution
+    const ok = runProsecution({
+      ...basePacket,
+      passes: [
+        { lens: 'security', findings: [], dry_evidence: 'clean' },
+        { lens: 'correctness', findings: [], dry_evidence: 'clean' },
+        { lens: 'payments', findings: [], dry_evidence: 'checked idempotency' },
+      ],
+    }, { ticket: 'T1', cwd, dir, base: 'HEAD', revision: rev, key: HMAC_KEY });
+    assert.equal(ok.exitCode, 0);
+
+    // CLI lenses + --help check
+    const env = { ...process.env, ADLC_MANIFEST_KEY: '', ADLC_MANIFEST_PRIVATE_KEY: '' };
+    const lensesCli = spawnSync(process.execPath, [CLI_BIN, 'lenses', '--dir', '.adlc', '--json'], { cwd, encoding: 'utf8', env });
+    assert.equal(lensesCli.status, 0, lensesCli.stderr);
+    assert.equal(JSON.parse(lensesCli.stdout).lenses[0].name, 'payments');
+
+    const helpCli = spawnSync(process.execPath, [CLI_BIN, '--help'], { cwd, encoding: 'utf8', env });
+    assert.equal(helpCli.status, 0);
+    assert.match(helpCli.stdout, /verify-repro --cmd/);
+    assert.match(helpCli.stdout, /--unsafe-no-sandbox/);
+
+    // Symlinked lens fails closed
+    const outside = tmp(t, 'adlc-lens-outside-');
+    writeFileSync(join(outside, 'evil.md'), 'secret');
+    symlinkSync(join(outside, 'evil.md'), join(dir, 'lenses', 'evil.md'));
+    assert.throws(() => loadCustomLenses({ cwd, dir }), /symlink/);
+  });
+});

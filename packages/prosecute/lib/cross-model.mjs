@@ -18,7 +18,7 @@
 // to PR-controlled code.)
 
 import { dirname, resolve } from 'node:path';
-import { ADLC_DIR, isChangeSetRevision, changeSetBase, changeSetDigest, inferModelProviderFamily } from '@adlc/core';
+import { ADLC_DIR, isChangeSetRevision, changeSetBase, changeSetDigest, normalizeProviderFamily } from '@adlc/core';
 import { record } from '@adlc/gate-manifest/lib/record.mjs';
 // Two independent defenses on the read side: verify() proves the append-only chain
 // was not corrupted-and-skipped to drop a revocation (#326 Codex F2); verifyEntrySig()
@@ -27,6 +27,7 @@ import { record } from '@adlc/gate-manifest/lib/record.mjs';
 import { verify } from '@adlc/gate-manifest/lib/verify.mjs';
 import { ADMIN_PUB_FILENAME, readAdminPublicKey, verifyEntrySig } from '@adlc/gate-manifest/lib/sign.mjs';
 import { assertNoTruncation } from './attestation-store.mjs';
+import { validateUsage } from './schema.mjs';
 import { validateKeyParam } from '@adlc/tickets/lib/key-contract.mjs';
 // T-MANIFEST-FOREST slice 2: the gate now walks the whole forest (root + segments),
 // not just root — see readManifestForest's doc for the deterministic ordering that
@@ -76,23 +77,11 @@ function requireNonEmptyString(value, field) {
 function isBareAgyProvider(value) {
   if (typeof value !== 'string') return false;
   const folded = value.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-  return folded === 'agy' || folded === 'antigravity';
+  return folded === 'agy' || folded === 'antigravity' || folded === 'jetski';
 }
 
 export function normalizeProvider(value, { model } = {}) {
-  if (typeof value !== 'string') return '';
-  const folded = value.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-  if (folded === 'agy' || folded === 'antigravity') {
-    return inferModelProviderFamily(model);
-  }
-  if (folded.startsWith('agy:') || folded.startsWith('antigravity:')) {
-    const embeddedModel = folded.slice(folded.indexOf(':') + 1);
-    return inferModelProviderFamily(embeddedModel || model);
-  }
-  if (folded === 'claude' || folded === 'anthropic' || /^claude[-.]/.test(folded)) return 'anthropic';
-  if (folded === 'openai' || /^(?:codex|gpt|o1|o3|o4)(?:[-.]|$)/.test(folded)) return 'openai';
-  if (folded === 'gemini' || folded === 'google' || /^gemini[-.]/.test(folded)) return 'google';
-  return folded;
+  return normalizeProviderFamily(value, { model, allowUnknown: true });
 }
 
 /**
@@ -103,7 +92,7 @@ export function normalizeProvider(value, { model } = {}) {
  *
  * @returns the recorded manifest entry.
  */
-export function recordCrossModelReview({ ticket, revision, provider, authorProvider, verdict, dir, key } = {}) {
+export function recordCrossModelReview({ ticket, revision, provider, authorProvider, verdict, model, usage, dir, key } = {}) {
   key = validateKeyParam(key);
   requireNonEmptyString(ticket, 'ticket');
   requireNonEmptyString(revision, 'revision');
@@ -113,7 +102,16 @@ export function recordCrossModelReview({ ticket, revision, provider, authorProvi
   if (!VALID_VERDICTS.has(verdict)) {
     throw new Error(`cross-model review verdict must be one of ${[...VALID_VERDICTS].join(', ')}, got "${verdict}"`);
   }
-  const normProvider = normalizeProvider(provider);
+  if (model !== undefined && model !== null) {
+    requireNonEmptyString(model, 'model');
+  }
+  if (usage !== undefined && usage !== null) {
+    const usageErrors = validateUsage(usage, 'cross-model review');
+    if (usageErrors.length > 0) {
+      throw new Error(usageErrors.join('; '));
+    }
+  }
+  const normProvider = normalizeProvider(provider, { model });
   const normAuthor = normalizeProvider(authorProvider);
   if (!normProvider) {
     throw new Error(
@@ -128,10 +126,16 @@ export function recordCrossModelReview({ ticket, revision, provider, authorProvi
   if (normProvider === normAuthor) {
     throw new Error('cross-model review requires a provider distinct from the author');
   }
+  const data = { provider, authorProvider, verdict, revision };
+  if (model !== undefined && model !== null) data.model = model;
+  if (usage !== undefined && usage !== null) {
+    data.usage = usage;
+    data.usageStatus = 'claimed';
+  }
   return record({
     gate: CROSS_MODEL_GATE,
     ticket,
-    rawData: JSON.stringify({ provider, authorProvider, verdict, revision }),
+    rawData: JSON.stringify(data),
     dir,
     key,
   });
@@ -358,6 +362,7 @@ export function carryForwardCrossModelReview({ ticket, fromRevision, revision, d
     rawData: JSON.stringify({
       provider: prior.data.provider,
       authorProvider: prior.data.authorProvider,
+      ...(prior.data.model !== undefined ? { model: prior.data.model } : {}),
       verdict: 'approve',
       revision,
       carriedFrom: fromRevision,
@@ -407,7 +412,7 @@ function candidateReview(entry, { ticket, revision, runAuthor, key, publicKey = 
   if (!data || typeof data !== 'object') return null;
   if (data.revision !== revision) return null;
   if (data.verdict !== 'approve') return null;
-  const provider = normalizeProvider(data.provider);
+  const provider = normalizeProvider(data.provider, { model: data.model });
   const entryAuthor = normalizeProvider(data.authorProvider);
   if (provider === '' || entryAuthor === '') return null;
   // Write-side belt-and-suspenders: the attestation must not be same-provider.
@@ -440,7 +445,7 @@ function revocationCandidate(entry, { ticket, revision }) {
   if (!data || typeof data !== 'object') return null;
   if (data.revision !== revision) return null;
   if (data.verdict !== 'needs-attention') return null;
-  const provider = normalizeProvider(data.provider);
+  const provider = normalizeProvider(data.provider, { model: data.model });
   if (provider !== '') return { provider, revokesAll: false };
   // Historical bare 'agy'/'antigravity' revocations predate model-aware identity:
   // treat them as a wildcard revocation for (revision, [ticket]) so pre-existing
@@ -549,7 +554,7 @@ export function manifestChainBreakReason(dir, key, { publicKey, trustedDir } = {
   return verify(dir, { requireSignatures: false, key, publicKey: pub.publicKey }).break?.reason ?? null;
 }
 
-export function hasCrossModelApprove({ dir, ticket, revision, authorProvider, key, publicKey, trustedDir } = {}) {
+export function hasCrossModelApprove({ dir, ticket, revision, authorProvider, key, publicKey, trustedDir, observedEntries } = {}) {
   key = validateKeyParam(key);
   const pub = resolvePublicKey({ dir, publicKey, trustedDir });
   if (!pub.ok) return false;
@@ -561,7 +566,15 @@ export function hasCrossModelApprove({ dir, ticket, revision, authorProvider, ke
   // is order-independent (see its comment): there is no single total order
   // across chains to get wrong.
   const { entries } = readManifestForest(dir);
-  return crossModelSatisfied(entries, { ticket, revision, runAuthor: normalizeProvider(authorProvider), key, publicKey: effectivePub });
+  return evaluateCrossModelRevision({
+    prEntries: entries,
+    observedEntries,
+    revision,
+    authorProvider,
+    key,
+    publicKey: effectivePub,
+    ticket,
+  }).satisfied;
 }
 
 /**
@@ -593,9 +606,16 @@ export function evaluateCrossModelRevision({ prEntries, observedEntries, revisio
   const authorScopedObserved = observedEntries !== undefined
     ? scopeObservedEntriesToAuthor(observedEntries, authorProvider)
     : undefined;
+  // Revocations are author-agnostic in revocationCandidate(), so preserve
+  // unscoped and cross-author observed `needs-attention` revocations before
+  // running assertNoTruncation.
+  const observedRevocations = observedEntries !== undefined
+    ? observedEntries.filter((e) => e?.data?.verdict === 'needs-attention')
+    : undefined;
   if (ticket !== undefined) {
-    if (authorScopedObserved !== undefined) {
-      if (!assertNoTruncation({ prEntries, observedEntries: authorScopedObserved, revision, key, publicKey, ticket }).ok) {
+    if (observedEntries !== undefined) {
+      const ticketObserved = [...new Set([...authorScopedObserved, ...observedRevocations])];
+      if (!assertNoTruncation({ prEntries, observedEntries: ticketObserved, revision, key, publicKey, ticket }).ok) {
         return { satisfied: false, truncationDetected: true };
       }
     }
@@ -604,8 +624,7 @@ export function evaluateCrossModelRevision({ prEntries, observedEntries, revisio
       truncationDetected: false,
     };
   }
-  if (authorScopedObserved !== undefined) {
-    const observedRevocations = authorScopedObserved.filter((e) => e?.data?.verdict === 'needs-attention');
+  if (observedRevocations !== undefined) {
     if (!assertNoTruncation({ prEntries, observedEntries: observedRevocations, revision, key, publicKey }).ok) {
       return { satisfied: false, truncationDetected: true };
     }

@@ -49,6 +49,7 @@ import { buildPrompt } from '../lib/consensus-fix/prompt.mjs';
 import { takeSnapshot, restoreSnapshot, writeFileAtomic, applyWinner } from '../lib/consensus-fix/snapshot.mjs';
 import { applyHunks } from '../lib/consensus-fix/hunks.mjs';
 import { formatReport, formatJson } from '../lib/consensus-fix/format.mjs';
+import { loadCustomLenses } from '../lib/lenses.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -175,6 +176,13 @@ const fanWidth = providerNames ? providerNames.length : n;
 
 assertFilesContainedAndUnrailed(filePaths);
 
+let customLenses = [];
+try {
+  customLenses = loadCustomLenses();
+} catch (err) {
+  opError(`could not load custom lenses: ${err.message}`);
+}
+
 // --prompt-only: build and print prompts without running LLM.
 if (values['prompt-only']) {
   let snapshot;
@@ -188,6 +196,7 @@ if (values['prompt-only']) {
     testCmd,
     testOutput: '<test output will appear here>',
     snapshot,
+    customLenses,
   });
   promptOnly(Array.from({ length: fanWidth }, () => prompt));
   // promptOnly exits 0
@@ -288,6 +297,7 @@ try {
     n,
     tier,
     providerNames,
+    customLenses,
     completeFn,
     signal: abortController.signal,
     onProgress: (msg) => {

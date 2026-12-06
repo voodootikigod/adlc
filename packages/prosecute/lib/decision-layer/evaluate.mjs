@@ -3,18 +3,28 @@
 // the run was recorded, 1 when it failed before dispatch or was not recorded.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fence } from '@adlc/core';
+import { canonicalJson } from './canonical.mjs';
 import { ConfigError, GitOutputError, RecordError } from './errors.mjs';
 import { diffStats, mainCheckoutRoot, projectRoot, resolveRevision, ticketFacts } from './inputs.mjs';
 import { aiGatewayUnsupported, createAiGatewayProvider } from './adapters/ai-gateway.mjs';
 import { createJevProvider, jevUnsupported } from './adapters/jev.mjs';
 import { createMockProvider } from './mock-provider.mjs';
-import { PackError, loadPack } from './pack.mjs';
-import { evaluateDecision } from './provider.mjs';
+import { MAX_TOTAL_BYTES, PackError, loadPack, packHash } from './pack.mjs';
+import { evaluateDecision, refuseCredentialText } from './provider.mjs';
 import { RECORD_SCHEMA_VERSION, appendRecord, recordPath } from './record.mjs';
 import { reduce } from './reducer.mjs';
 import { SanitizationError, sanitize } from './sanitizer.mjs';
 
 const EXPECTED_FAILURES = [ConfigError, GitOutputError, PackError, SanitizationError, RecordError];
+const EMPTY_INPUT_STATS = Object.freeze({
+  extensionCounts: {},
+  linesAdded: 0,
+  linesDeleted: 0,
+  filesChanged: 0,
+  ticketCategory: 'none',
+  declaredRailCount: 'none',
+});
 
 function readMockResponse(cwd, file) {
   if (file === null) return undefined;
@@ -99,12 +109,73 @@ async function shadowRun(config, { cwd, env, retryDelayMs, now }) {
   return { exitCode: 0, record, path: recordPath(mainRoot) };
 }
 
+function promptOnlyRun(config, { cwd }) {
+  let root = cwd;
+  let revision = null;
+  let rawInputs = { ...EMPTY_INPUT_STATS };
+  try {
+    root = projectRoot(cwd);
+    revision = resolveRevision(root, config.revision);
+    rawInputs = { ...diffStats(root, revision), ...ticketFacts(root, config.ticket) };
+  } catch (error) {
+    if (config.explicitRevision || config.ticket !== null) throw error;
+    root = cwd;
+    revision = null;
+    rawInputs = { ...EMPTY_INPUT_STATS };
+  }
+
+  const pack = loadPack(config.pack, { projectRoot: root });
+  refuseCredentialText(pack);
+  const { sanitizedInput, inputHash } = sanitize(rawInputs, pack);
+  const fencedInput = fence('DECISION_INPUT', canonicalJson(sanitizedInput), MAX_TOTAL_BYTES, { bias: 'head' });
+  const questionsText = pack.questions.map((q) => {
+    const domainLine = Array.isArray(q.domain) ? `  domain: ${JSON.stringify(q.domain)}` : null;
+    return [
+      `- id: ${q.id}`,
+      `  kind: ${q.kind}`,
+      `  prompt: ${q.prompt}`,
+      ...(domainLine ? [domainLine] : []),
+    ].join('\n');
+  }).join('\n');
+  const prompt = [
+    `Decision pack: ${pack.id}`,
+    `Sanitized input (untrusted repository metrics — fenced):`,
+    fencedInput,
+    '',
+    'Questions:',
+    questionsText,
+    '',
+    'Respond with JSON: {"answers": [{"id": "<question-id>", "kind": "<kind>", "value": <answer>}]}',
+  ].join('\n');
+
+  return {
+    exitCode: 0,
+    prompt,
+    promptPayload: {
+      packId: pack.id,
+      packHash: packHash(pack),
+      inputHash,
+      revision,
+      questions: pack.questions,
+      prompt,
+    },
+  };
+}
+
 /**
  * @param {{ mode: string } & Record<string, unknown>} config output of validateConfig
  * @param {{ cwd: string, env?: Record<string, string|undefined>, retryDelayMs?: number, now?: () => Date }} context
- * @returns {Promise<{ exitCode: 0|1, record?: object, path?: string, error?: Error }>}
+ * @returns {Promise<{ exitCode: 0|1, record?: object, path?: string, prompt?: string, promptPayload?: object, error?: Error }>}
  */
 export async function runEvaluate(config, { cwd, env = {}, retryDelayMs, now = () => new Date() }) {
+  if (config.promptOnly === true) {
+    try {
+      return promptOnlyRun(config, { cwd });
+    } catch (error) {
+      if (EXPECTED_FAILURES.some((type) => error instanceof type)) return { exitCode: 1, error };
+      throw error;
+    }
+  }
   if (config.mode === 'off') return { exitCode: 0 };
   try {
     return await shadowRun(config, { cwd, env, retryDelayMs, now });

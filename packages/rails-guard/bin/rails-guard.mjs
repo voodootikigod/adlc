@@ -150,6 +150,21 @@ function isFenced(file, lineNo) {
   return fenced.has(lineNo);
 }
 
+const fileSourceCache = new Map();
+function readFile(file) {
+  if (fileSourceCache.has(file)) return fileSourceCache.get(file);
+  let src = null;
+  try {
+    if (lstatSync(file).isFile()) {
+      src = readFileSync(file, 'utf8');
+    }
+  } catch {
+    src = null;
+  }
+  fileSourceCache.set(file, src);
+  return src;
+}
+
 // --- manifest revision accessor for the #228 version-only exemption ---
 // `before` is the freeze baseline blob; `after` is the working tree, which is what
 // `git diff <base>` compared against. Any failure — file absent at base, deleted at
@@ -247,7 +262,7 @@ function resolveContents(file) {
 // --- run checks ---
 const { railGlobs, railSources, railGlobError, violations, railsDiffEmpty, suppressionsClean, sanctionedAdditions } =
   runChecks({
-    changedFiles: files, diffText: diff, cliRails, ticket, tickets, isFenced, resolveContents,
+    changedFiles: files, diffText: diff, cliRails, ticket, tickets, isFenced, readFile, resolveContents,
     sanctionedAdditions: new Set(values['sanctioned-add'] ?? []),
   });
 

@@ -12,7 +12,15 @@ import {
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { ADLC_DIR, ledgerPath, sha256, withLedgerLock } from '@adlc/core';
-import { signEntry, verifyEntrySig } from './sign.mjs';
+import {
+  ADMIN_PUB_FILENAME,
+  SIG_ALG_ED25519,
+  assertEd25519KeyMatchesAdminPub,
+  isEd25519PrivateKey,
+  readAdminPublicKey,
+  signEntry,
+  verifyEntrySig,
+} from './sign.mjs';
 import { verify } from './verify.mjs';
 import { isSegmentedRepo } from './lineage.mjs';
 import { validateKeyParam } from '@adlc/tickets/lib/key-contract.mjs';
@@ -40,7 +48,7 @@ const FOREST_REFUSAL =
   + "root's exact bytes, so rechaining root would invalidate every anchor in the forest; use migrate-branch "
   + 'or adopt, the forest-mode tools, instead';
 
-const RESERVED = new Set(['seq', 'prev', 'sig', 'sigVersion']);
+const RESERVED = new Set(['seq', 'prev', 'sig', 'sigVersion', 'sigAlg']);
 
 function payloadFrom(entry) {
   return Object.fromEntries(Object.entries(entry).filter(([key]) => !RESERVED.has(key)));
@@ -62,6 +70,9 @@ function chainPayloads(payloads, key) {
     };
     if (key) {
       entry.sigVersion = 2;
+      if (isEd25519PrivateKey(key)) {
+        entry.sigAlg = SIG_ALG_ED25519;
+      }
       entry.sig = signEntry(key, entry);
     }
     previousRaw = JSON.stringify(entry);
@@ -104,7 +115,12 @@ export function repairChain({
     try { return JSON.parse(line); }
     catch (err) { throw new Error(`manifest line ${lineNo} is malformed: ${err.message}`); }
   });
-  const integrity = verify(dir, { key: providedKey });
+  const adminPub = readAdminPublicKey(dir);
+  if (adminPub.status === 'error') {
+    throw new Error(`${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
+  }
+  assertEd25519KeyMatchesAdminPub(dir, providedKey);
+  const integrity = verify(dir, { key: providedKey, publicKey: adminPub.publicKey });
   if (integrity.valid) throw new Error('manifest chain is already valid; repair refused');
   const invalidEntryIndex = entries.findIndex(
     (entry) => !entry || typeof entry !== 'object' || Array.isArray(entry),
@@ -123,8 +139,13 @@ export function repairChain({
     throw new Error('manifest contains signed entries; configure ADLC_MANIFEST_KEY before repair');
   }
   if (key) {
+    if (!isEd25519PrivateKey(key) && entries.some((entry) => entry.sigAlg === SIG_ALG_ED25519)) {
+      throw new Error(
+        'manifest contains Ed25519 entries; refusing to downgrade to HMAC during repair — configure ADLC_MANIFEST_PRIVATE_KEY',
+      );
+    }
     const invalidSignedIndex = entries.findIndex(
-      (entry) => typeof entry.sig === 'string' && !verifyEntrySig(key, entry),
+      (entry) => typeof entry.sig === 'string' && !verifyEntrySig(key, entry, { publicKey: adminPub.publicKey }),
     );
     if (invalidSignedIndex !== -1) {
       throw new Error(
@@ -167,6 +188,7 @@ export function repairChain({
 
   mkdirSync(dirname(path), { recursive: true });
   return withLedgerLock(path, () => {
+    assertEd25519KeyMatchesAdminPub(dir, providedKey);
     const current = readFileSync(path, 'utf8');
     if (sha256(current) !== originalHash) {
       throw new Error('manifest changed after repair planning; retry from fresh state');

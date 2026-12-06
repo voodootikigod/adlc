@@ -5,6 +5,7 @@
 
 import { buildFileExcerpt } from './region.mjs';
 import { tail, fence } from '@adlc/core';
+import { formatCustomLensesSection } from '../lenses.mjs';
 
 // Test output is whatever the code under test printed, and a ``` block is
 // escaped by writing ``` (#1010). Same cap as the tail() above so the content
@@ -34,7 +35,7 @@ export { tail };
  * @param {{ [path]: string }} opts.snapshot — { path: content }
  * @returns {string}
  */
-export function buildPrompt({ testCmd, testOutput, snapshot }) {
+export function buildPrompt({ testCmd, testOutput, snapshot, customLenses = [] }) {
   const tailedOutput = tail(testOutput, TEST_OUTPUT_MAX_CHARS);
 
   const fileBlocks = Object.entries(snapshot)
@@ -46,6 +47,8 @@ export function buildPrompt({ testCmd, testOutput, snapshot }) {
       return `### ${path}${note}\n${fence(`FILE:${path}`, excerpt.text, FILE_EXCERPT_MAX_CHARS)}`;
     })
     .join('\n\n');
+
+  const lensesSection = formatCustomLensesSection(customLenses);
 
   return [
     `This test command fails:`,
@@ -59,6 +62,7 @@ export function buildPrompt({ testCmd, testOutput, snapshot }) {
     `Source files:`,
     ``,
     fileBlocks,
+    ...(lensesSection ? ['', lensesSection] : []),
     ``,
     `Produce a MINIMAL fix. Output JSON with this exact shape:`,
     `{"changes": [{"file": "<path>", "hunks": [{"startLine": <n>, "endLine": <n>, "replacement": "<new lines>"}]}]}`,

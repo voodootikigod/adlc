@@ -5,7 +5,7 @@ import { runEvaluate } from './evaluate.mjs';
 
 export const USAGE = `adlc decision evaluate --mode shadow --provider <ai-gateway|jev|mock> --model <id> \\
   --pack <pack-id> [--revision <rev>] [--ticket <id>] [--pr <number>] \\
-  [--mock-response <file>] [--json]
+  [--mock-response <file>] [--json] [--prompt-only]
 
 Ask a typed classifier a versioned question pack about a change and record the
 answers to .adlc/decisions/runs.jsonl in the main checkout. Shadow mode only:
@@ -19,7 +19,8 @@ the answers never change an exit code, ticket, rail, routing or verdict.
   --revision        revision to describe (default HEAD)
   --ticket, --pr    join keys recorded with the run; never sent to the provider
   --mock-response   with --provider mock: file holding the reply to return
-  --json            print the run record as JSON
+  --prompt-only     print the fenced decision prompt without API keys, network, or writes
+  --json            print the run record (or prompt payload with --prompt-only) as JSON
 
 Exit codes:
   0  the run was recorded (whatever the answers), or --mode off
@@ -41,7 +42,10 @@ export async function main(argv, { cwd, env, stdout, stderr }) {
       stdout.write(`${USAGE}\n`);
       return 0;
     }
-    if (command !== 'evaluate') throw new ConfigError(command === undefined ? 'missing command; expected "evaluate"' : `unknown command "${command}"; expected "evaluate"`);
+    const resolvedCommand = command === undefined && options['prompt-only'] === true ? 'evaluate' : command;
+    if (resolvedCommand !== 'evaluate') {
+      throw new ConfigError(resolvedCommand === undefined ? 'missing command; expected "evaluate"' : `unknown command "${resolvedCommand}"; expected "evaluate"`);
+    }
     json = options.json === true;
     config = validateConfig(options, env);
   } catch (error) {
@@ -52,6 +56,10 @@ export async function main(argv, { cwd, env, stdout, stderr }) {
   if (result.exitCode !== 0) {
     stderr.write(`adlc decision: ${result.error.message}\n`);
     return 1;
+  }
+  if (result.prompt !== undefined) {
+    stdout.write(json ? `${JSON.stringify(result.promptPayload)}\n` : `${result.prompt}\n`);
+    return 0;
   }
   if (!result.record) return 0;
   if (json) {

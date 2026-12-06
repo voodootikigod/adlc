@@ -22,7 +22,14 @@ import { validateKeyParam } from '@adlc/tickets/lib/key-contract.mjs';
 import { isSegmentedRepo, markerPath } from './lineage.mjs';
 import { segmentDirPath } from './forest.mjs';
 import { verify, verifyChain } from './verify.mjs';
-import { signEntry } from './sign.mjs';
+import {
+  ADMIN_PUB_FILENAME,
+  SIG_ALG_ED25519,
+  assertEd25519KeyMatchesAdminPub,
+  isEd25519PrivateKey,
+  readAdminPublicKey,
+  signEntry,
+} from './sign.mjs';
 import { gitignoreContractViolation } from './enable.mjs';
 
 const sha256 = (input) => createHash('sha256').update(input).digest('hex');
@@ -132,6 +139,7 @@ export function planMigrate(dir = ADLC_DIR, { key = null, reason = '', attestUns
       return { decision: 'refuse-symlink', reason: `${path} is a symlink — the ceremony refuses to read or write through repository-controlled links` };
     }
   }
+  assertEd25519KeyMatchesAdminPub(dir, signingKey);
 
   // Step 4 checked EARLY as well as in spec position: everything below reads
   // the root, and a segmented repo's root is frozen — §4.7's FULL test
@@ -235,6 +243,7 @@ export function migrate(dir = ADLC_DIR, { key = null, reason = '', attestUnsigne
     if (isSegmentedRepo(dir)) {
       throw new Error('another migration completed while this one waited for the lock — the repository is already segmented');
     }
+    assertEd25519KeyMatchesAdminPub(dir, signingKey);
     const originalBytes = readFileSync(rootPath);
     const originalText = originalBytes.toString('utf8');
 
@@ -282,6 +291,9 @@ export function migrate(dir = ADLC_DIR, { key = null, reason = '', attestUnsigne
         prev: lastLine === null ? null : sha256(lastLine),
       };
       chained.sigVersion = 2;
+      if (isEd25519PrivateKey(signingKey)) {
+        chained.sigAlg = SIG_ALG_ED25519;
+      }
       chained.sig = signEntry(signingKey, chained);
       const line = JSON.stringify(chained);
       appendix += line + '\n';
@@ -385,9 +397,13 @@ export function migrate(dir = ADLC_DIR, { key = null, reason = '', attestUnsigne
     // forest-wide failure must never be answered by deleting manifest.d/
     // (that could destroy the concurrent writer's real evidence).
     const finalText = readFileSync(rootPath, 'utf8');
+    const adminPub = readAdminPublicKey(dir);
+    if (adminPub.status === 'error') {
+      throw new Error(`${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
+    }
     const finalCheck = verifyChain(
       rawLines(finalText),
-      { key: signingKey, requireSignatures: unsigned.length === 0, anchorOnFirst: false }
+      { key: signingKey, publicKey: adminPub.publicKey, requireSignatures: unsigned.length === 0, anchorOnFirst: false }
     );
     if (!finalCheck.valid) {
       throw new Error(`the migrated root does not chain-verify (${finalCheck.message}) — restore ${backupPath} over manifest.jsonl; if .adlc/manifest.d contains ONLY .store.json, delete the directory too, otherwise investigate its segments before touching them`);

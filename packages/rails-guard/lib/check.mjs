@@ -39,7 +39,7 @@ import { parseAddedLines, findSuppressions, isMarkerAllowed } from './suppressio
  *                                                      names the declaring ticket (null for --rails)
  *   { file, type: 'suppression', marker, lineNo }    — unapproved marker added
  */
-export function runChecks({ changedFiles, diffText, cliRails, ticket, tickets, isFenced, resolveContents, sanctionedAdditions }) {
+export function runChecks({ changedFiles, diffText, cliRails, ticket, tickets, isFenced, readFile, resolveContents, sanctionedAdditions }) {
   const { rails: railSources, error: railGlobError } = resolveRailSet({
     cliRails: cliRails ?? [],
     ticket: ticket ?? null,
@@ -61,7 +61,7 @@ export function runChecks({ changedFiles, diffText, cliRails, ticket, tickets, i
 
   // CHECK 2: suppression markers in added lines
   const addedLines = parseAddedLines(diffText);
-  const suppressions = findSuppressions(addedLines, { isFenced });
+  const suppressions = findSuppressions(addedLines, { isFenced, readFile });
   const ticketBody = ticket?.body ?? '';
 
   for (const s of suppressions) {
