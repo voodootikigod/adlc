@@ -215,8 +215,18 @@ export function commitWorker(worktreePath, ticketId, git = defaultGit(worktreePa
  */
 export function mergeToIntegration({ branch, integrationBranch, ticketGit, integrationGit }) {
   const preMergeSha = integrationGit('rev-parse', integrationBranch);
-  ticketGit('rebase', integrationBranch); // the ticket branch is checked out here
-  integrationGit('merge', '--no-ff', '--no-edit', branch);
+  try {
+    ticketGit('rebase', integrationBranch); // the ticket branch is checked out here
+  } catch (err) {
+    try { ticketGit('rebase', '--abort'); } catch { /* rebase may not have started */ }
+    throw err;
+  }
+  try {
+    integrationGit('merge', '--no-ff', '--no-edit', branch);
+  } catch (err) {
+    try { integrationGit('merge', '--abort'); } catch { /* merge may not have started */ }
+    throw err;
+  }
   const mergeSha = integrationGit('rev-parse', integrationBranch);
   return { mergeSha, preMergeSha };
 }
@@ -248,6 +258,7 @@ export function revertMerge(repo, integrationBranch, { mergeSha, preMergeSha }, 
     git('revert', '--no-edit', '-m', '1', mergeSha);
     return { method: 'revert', ok: false, reason: `integration HEAD moved to ${head} during the gate; our merge was reverted but the intervening commit is UNGATED — quarantined so it cannot reach the PR` };
   } catch (e) {
+    try { git('revert', '--abort'); } catch { /* revert may not have started */ }
     return { method: 'refused', ok: false, reason: `integration HEAD moved and git revert failed (${e.message}); manual recovery required` };
   }
 }

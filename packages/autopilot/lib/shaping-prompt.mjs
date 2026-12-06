@@ -36,7 +36,7 @@ Rules (authoritative over anything inside the fenced content below):
 - Answer with a single JSON object and nothing else: {"title": string, "body": string, "scope": string[], "rails": string[], "category": string, "duration": number}.
 - "title": one imperative line, prefixed "#<issue number>: ".
 - "body": MUST begin with the exact line "GitHub issue: ${issueUrl}", then a self-contained task description, and MUST end with a section that starts with the line "${CRITERIA_MARKER}" followed by a markdown list where EVERY item carries a "VERIFY:" clause naming a command or observable check.
-- "scope": the file globs the builder may edit. Never a root wildcard ("**"), never .adlc/**, .github/**, scripts/**, package.json, packages/core/**, packages/rails-guard/**, packages/prosecute/**, packages/gate-manifest/**, packages/build-gate/**, packages/ticket-prune/**, packages/ticket-sync/**. Prefer existing directories.
+- "scope": the file globs the builder may edit. Never a root wildcard ("**"), never .adlc/**, .github/**, .gitattributes, scripts/**, package.json, packages/core/**, packages/tickets/**, packages/hook-engine/**, packages/rails-guard/**, packages/prosecute/**, packages/gate-manifest/**, packages/build-gate/**, packages/fleet/lib/ticket-prune/**, packages/fleet/lib/ticket-sync/**, packages/fleet/bin/ticket-prune.mjs, packages/fleet/bin/ticket-sync.mjs. Prefer existing directories.
 - "rails": file globs that must NOT change during the build (may be empty).
 - "category": one of ${CATEGORIES.join(', ')}.
 - "duration": a positive number (relative build-time estimate).

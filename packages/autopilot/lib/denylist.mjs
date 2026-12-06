@@ -8,7 +8,7 @@
 // `autopilot.protectedPathsExtra` from config, which may only EXTEND. A
 // source text without its list is a hard failure, never an empty list.
 
-import { globMatch } from '@adlc/core';
+import { globMatch, parseTrustRootsJson } from '@adlc/core';
 import { active, registerSeams } from './mutations.mjs';
 
 registerSeams([
@@ -18,14 +18,16 @@ registerSeams([
 
 /** §4.2 (b): the static extras and the trust-root tier packages. */
 export const STATIC_EXTRAS = Object.freeze([
-  '.adlc/**', '.github/**',
+  '.adlc/**', '.github/**', '.gitattributes',
   'scripts/rails-guard-ci.mjs', 'scripts/mutation-gate.mjs', 'scripts/run-tests.mjs',
   'docs/ci/**', 'CODEOWNERS', '.github/CODEOWNERS', 'docs/CODEOWNERS',
   'package.json', '.npmrc',
   'packages/rails-guard/**', 'packages/prosecute/**', 'packages/gate-manifest/**', 'packages/build-gate/**',
+  'packages/tickets/**', 'packages/hook-engine/**',
   'packages/ticket-prune/**', 'packages/ticket-sync/**', 'packages/fleet/lib/ticket-prune/**', 'packages/fleet/lib/ticket-sync/**', 'packages/fleet/bin/ticket-prune.mjs', 'packages/fleet/bin/ticket-sync.mjs', 'packages/core/**',
 ]);
 
+export const CORE_TRUST_ROOTS_JSON_PATH = 'packages/core/trust-roots.json';
 export const TRUST_ROOTS_IDENT = 'DEFAULT_IMMUTABLE_TRUST_ROOTS';
 export const REPO_ROOTS_IDENT = 'REPO_TRUST_ROOTS';
 
@@ -92,19 +94,46 @@ export function parseTrustRootList(text, ident) {
   return entries;
 }
 
+/**
+ * Parse canonical `packages/core/trust-roots.json` text from BASE_OID via
+ * `@adlc/core`'s `parseTrustRootsJson`. Fails closed on any missing or corrupt
+ * JSON without falling back to legacy JS parsers.
+ */
+export function parseCanonicalTrustRoots(jsonText) {
+  if (typeof jsonText !== 'string') {
+    throw new DenylistError('denylist-source-unparseable', `${CORE_TRUST_ROOTS_JSON_PATH}: source text missing`);
+  }
+  let parsed;
+  try {
+    parsed = parseTrustRootsJson(jsonText);
+  } catch (err) {
+    throw new DenylistError('denylist-source-unparseable', err.message);
+  }
+  const trustRoots = parsed.immutableDefaults.map((p) => validatePathGlob(p, 'immutableDefaults'));
+  const repoRoots = parsed.repoTrustRoots.map((p) => validatePathGlob(p, 'repoTrustRoots'));
+  return { trustRoots, repoRoots };
+}
+
 /* ---------- the denylist ---------- */
 
 const normalizePath = (p) => String(p).replace(/^(\.\/)+/, '');
 
 /**
- * @param trustRootsModuleText  text of `packages/rails-guard/lib/ci/trust-roots.mjs` at BASE_OID
- * @param railsGuardCiText      text of `scripts/rails-guard-ci.mjs` at BASE_OID
+ * @param trustRootsJsonText    text of `packages/core/trust-roots.json` at BASE_OID (canonical)
+ * @param trustRootsModuleText  legacy text of `packages/rails-guard/lib/ci/trust-roots.mjs` at BASE_OID
+ * @param railsGuardCiText      legacy text of `scripts/rails-guard-ci.mjs` at BASE_OID
  * @param extras                `autopilot.protectedPathsExtra` — extends only
  * @returns {{ globs: string[], matches(path): boolean, sources: {trustRoots, repoRoots, extras} }}
  */
-export function buildDenylist({ trustRootsModuleText, railsGuardCiText, extras = [] }) {
-  const trustRoots = parseTrustRootList(trustRootsModuleText, TRUST_ROOTS_IDENT);
-  const repoRoots = parseTrustRootList(railsGuardCiText, REPO_ROOTS_IDENT);
+export function buildDenylist({ trustRootsJsonText = null, trustRootsModuleText = null, railsGuardCiText = null, extras = [] } = {}) {
+  let trustRoots;
+  let repoRoots;
+  if (trustRootsJsonText !== null && trustRootsJsonText !== undefined) {
+    ({ trustRoots, repoRoots } = parseCanonicalTrustRoots(trustRootsJsonText));
+  } else {
+    trustRoots = parseTrustRootList(trustRootsModuleText, TRUST_ROOTS_IDENT);
+    repoRoots = parseTrustRootList(railsGuardCiText, REPO_ROOTS_IDENT);
+  }
   if (!Array.isArray(extras)) throw new DenylistError('bad-config', 'protectedPathsExtra must be an array');
   const extra = extras.map((p) => validatePathGlob(p, 'protectedPathsExtra'));
   const parsed = active('denylist.staticOnly') ? [] : [...trustRoots, ...repoRoots];

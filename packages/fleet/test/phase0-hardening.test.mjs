@@ -173,7 +173,9 @@ test('reviewProvider enforces identifier grammar and blocks repo-configured same
   assert.equal(inferProviderFamily('codex'), 'openai');
   assert.equal(inferProviderFamily('o3-mini'), 'openai');
   assert.equal(inferProviderFamily('o4-mini'), 'openai');
-  assert.equal(inferProviderFamily('agy'), 'google');
+  assert.equal(inferProviderFamily('agy'), null);
+  assert.equal(inferProviderFamily('agy', { model: 'Claude Sonnet 4.6 (Thinking)' }), 'anthropic');
+  assert.equal(inferProviderFamily('agy', { model: 'Gemini 3.5 Flash (Medium)' }), 'google');
   assert.equal(inferProviderFamily('custom-local'), null);
   assert.equal(inferBuilderFamily({ adapter: 'opencode', model: 'o3-mini' }), 'openai');
   assert.equal(inferBuilderFamily({ adapter: 'opencode', model: 'openrouter/anthropic/claude-3.7-sonnet' }), 'anthropic');

@@ -305,6 +305,7 @@ async function classifyOneCandidate(candidate, ctx) {
       runGateFn: provisioned.runGateFn,
       runWitnessFn: provisioned.runWitnessFn,
       oracleFn: provisioned.oracleFn,
+      ...(provisioned.witnessSpec ? { witnessSpec: provisioned.witnessSpec } : {}),
     });
   } finally {
     // ALWAYS destroy the clone, even on throw/timeout.

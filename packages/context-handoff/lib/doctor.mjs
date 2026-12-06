@@ -7,6 +7,7 @@
  * command instead of an investigation. Everything else — bound, captured, closed —
  * is real handoff state the doctor must never touch.
  */
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadDenyRecords, denyPath } from './deny-marker.mjs';
@@ -56,20 +57,27 @@ function readSentinelSessions(path) {
   try { const cur = JSON.parse(readFileSync(path, 'utf8')); return Array.isArray(cur.sessions) ? cur.sessions : []; } catch { return []; }
 }
 
-function rewriteSentinelWithout(root, clearedIds) {
+function rewriteSentinelWithout(root, clearedIds, { remainingSessionIds = [] } = {}) {
   const path = sentinelPath(root);
+  const legacyPath = legacySentinelPath(root);
   // A store migrated mid-way may hold registrations ONLY in the legacy file: merge both
-  // before filtering, or the first doctor clear would drop every bound/captured session's
-  // registration (agy r1 #1).
+  // plus any surviving valid session IDs before filtering, so bound/captured registrations
+  // are never dropped (agy r1 #1).
   let sessions = [];
   if (existsSync(path)) sessions = readSentinelSessions(path);
-  if (existsSync(legacySentinelPath(root))) sessions = [...new Set([...sessions, ...readSentinelSessions(legacySentinelPath(root))])];
+  if (existsSync(legacyPath)) sessions = [...new Set([...sessions, ...readSentinelSessions(legacyPath)])];
+  if (remainingSessionIds.length > 0) sessions = [...new Set([...sessions, ...remainingSessionIds])];
   const next = sessions.filter((s) => !clearedIds.includes(s)).sort();
+  if (next.length === 0) {
+    try { unlinkSync(path); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
+    if (existsSync(legacyPath)) { try { unlinkSync(legacyPath); } catch { /* best effort */ } }
+    return next;
+  }
   mkdirSync(join(root, '.adlc'), { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}`;
+  const tmp = `${path}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   writeFileSync(tmp, `${JSON.stringify({ schema: 1, sessions: next })}\n`, 'utf8');
   renameSync(tmp, path);
-  if (existsSync(legacySentinelPath(root))) { try { unlinkSync(legacySentinelPath(root)); } catch { /* best effort */ } }
+  if (existsSync(legacyPath)) { try { unlinkSync(legacyPath); } catch { /* best effort */ } }
   return next;
 }
 
@@ -85,6 +93,9 @@ export function doctorClear(root, { key, dir, fs = { unlinkSync } }) {
   }
   const report = doctorReport(root);
   if (!report.ok) return { ok: false, exitCode: 1, reason: report.reason };
+  if (report.orphans.length === 0) {
+    return { ok: true, exitCode: 0, cleared: [], remainingOpen: report.open.length };
+  }
   const cleared = [];
   let failed = null;
   for (const o of report.orphans) {
@@ -97,8 +108,11 @@ export function doctorClear(root, { key, dir, fs = { unlinkSync } }) {
   // A partial failure must never leave the store inconsistent or unaudited: whatever WAS
   // removed is reflected in the sentinel and recorded as evidence before the error is
   // reported (agy r1 #2).
-  if (cleared.length > 0 || failed === null) {
-    rewriteSentinelWithout(root, cleared);
+  if (cleared.length > 0) {
+    const remainingSessionIds = report.records
+      .map((r) => r.session_id)
+      .filter((id) => !cleared.includes(id));
+    rewriteSentinelWithout(root, cleared, { remainingSessionIds });
     recordHandoffEvidence({
       gate: 'handoff-doctor-clear',
       ticket: null,

@@ -78,27 +78,52 @@ async function withScratchRepoAsync(fn) {
  * loop in the test process. Returns a promise that resolves when the child
  * exits (rejects on nonzero exit).
  */
-function spawnMutateAfterDelay(dir, ticketsObj, delayMs) {
+function spawnLockHolderAndMutate(dir, payloadArg, delayMs) {
   const script = join(HERE, 'fixtures', 'mutate-tickets-after-delay.mjs');
-  const child = spawn(process.execPath, [script, dir, JSON.stringify(ticketsObj), String(delayMs)], {
-    stdio: 'inherit',
+  const child = spawn(process.execPath, [script, dir, payloadArg, String(delayMs)], {
+    stdio: ['ignore', 'pipe', 'inherit'],
   });
-  return new Promise((resolvePromise, reject) => {
-    child.on('exit', (code) => (code === 0 ? resolvePromise() : reject(new Error(`writer helper exited ${code}`))));
-    child.on('error', reject);
+  let readyResolve;
+  let readyReject;
+  const ready = new Promise((res, rej) => {
+    readyResolve = res;
+    readyReject = rej;
   });
+  let buf = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buf += chunk;
+    if (buf.includes('LOCKED\n')) readyResolve();
+  });
+  const done = new Promise((resolvePromise, reject) => {
+    child.on('exit', (code) => {
+      if (code === 0) {
+        readyResolve();
+        resolvePromise();
+      } else {
+        const err = new Error(`writer helper exited ${code}`);
+        readyReject(err);
+        reject(err);
+      }
+    });
+    child.on('error', (err) => {
+      readyReject(err);
+      reject(err);
+    });
+  });
+  return { ready, done };
 }
 
-/** Like spawnMutateAfterDelay, but DELETES .adlc/tickets.json (via the fixture's
- * "__DELETE__" sentinel) instead of overwriting it — to drive the
- * "ticket file disappeared under the lock" branch. */
-function spawnDeleteAfterDelay(dir, delayMs) {
-  const script = join(HERE, 'fixtures', 'mutate-tickets-after-delay.mjs');
-  const child = spawn(process.execPath, [script, dir, '__DELETE__', String(delayMs)], { stdio: 'inherit' });
-  return new Promise((resolvePromise, reject) => {
-    child.on('exit', (code) => (code === 0 ? resolvePromise() : reject(new Error(`writer helper exited ${code}`))));
-    child.on('error', reject);
-  });
+async function spawnMutateAfterDelay(dir, ticketsObj, delayMs) {
+  const { ready, done } = spawnLockHolderAndMutate(dir, JSON.stringify(ticketsObj), delayMs);
+  await ready;
+  return { done };
+}
+
+async function spawnDeleteAfterDelay(dir, delayMs) {
+  const { ready, done } = spawnLockHolderAndMutate(dir, '__DELETE__', delayMs);
+  await ready;
+  return { done };
 }
 
 // ── dry-run reports without mutating ────────────────────────────────────────
@@ -354,21 +379,15 @@ test('--write: re-reads tickets.json under the lock, so a ticket added concurren
   await withScratchRepoAsync(async (dir) => {
     writeTickets(dir, [{ id: 'T1', title: 'Ship the widget', scope: ['plugins/adlc-widget/**'] }]);
 
-    // Hold the lock ourselves first so runTicketPrune's own acquireLock()
-    // call is forced to block/retry — simulating another writer being
-    // mid-write at the exact moment ticket-prune tries to take the lock.
-    assert.equal(acquireLock(dir), true);
-
-    // While ticket-prune is blocked on the lock, this child process mutates
-    // tickets.json to add T2 (unknown to classification, which already ran
-    // against the pre-mutation file above) and then releases the lock.
+    // Child acquires and holds .adlc/tickets.lock first so runTicketPrune's
+    // acquireLock() blocks/retries while the child adds T2 and releases its own lock.
     const mutated = {
       tickets: [
         { id: 'T1', title: 'Ship the widget', scope: ['plugins/adlc-widget/**'] },
         { id: 'T2', title: 'Added concurrently', scope: ['packages/never-built/**'] },
       ],
     };
-    const writerDone = spawnMutateAfterDelay(dir, mutated, 150);
+    const { done: writerDone } = await spawnMutateAfterDelay(dir, mutated, 250);
 
     const result = runTicketPrune({ inferScope: true, cwd: dir, write: true });
     await writerDone;
@@ -376,9 +395,6 @@ test('--write: re-reads tickets.json under the lock, so a ticket added concurren
     assert.equal(result.ok, true);
     assert.deepEqual(result.tombstoned.map((t) => t.id), ['T1']);
 
-    // T2 didn't exist when classification ran, so it's in neither `stale`
-    // nor `active` — but the re-read under the lock must still see it and
-    // preserve it in tickets.json. T1 gains completed:true; T2 is untouched.
     const after = readTickets(dir);
     assert.deepEqual(after.tickets.map((t) => t.id), ['T1', 'T2']);
     assert.equal(after.tickets[0].completed, true);
@@ -390,21 +406,14 @@ test('--write: if a stale ticket is already gone by the time the lock is acquire
   return withScratchRepoAsync(async (dir) => {
     writeTickets(dir, [{ id: 'T1', title: 'Ship the widget', scope: ['plugins/adlc-widget/**'] }]);
 
-    assert.equal(acquireLock(dir), true);
-
-    // Simulates another writer having already removed T1 by the time
-    // ticket-prune gets the lock.
-    const writerDone = spawnMutateAfterDelay(dir, { tickets: [] }, 150);
+    // Child holds lock, removes T1, and releases its own lock.
+    const { done: writerDone } = await spawnMutateAfterDelay(dir, { tickets: [] }, 250);
 
     const result = runTicketPrune({ inferScope: true, cwd: dir, write: true });
     await writerDone;
 
     assert.equal(result.ok, true);
-    // Classification (which ran before the lock was even attempted) still
-    // reports T1 as stale...
     assert.deepEqual(result.stale.map((r) => r.id), ['T1']);
-    // ...but the tombstoneIds.size === 0 early-return branch means nothing is
-    // written.
     assert.deepEqual(result.tombstoned, []);
     assert.deepEqual(readTickets(dir).tickets, []);
   });
@@ -414,12 +423,7 @@ test('--write: if tickets.json is DELETED (not just mutated) between classificat
   return withScratchRepoAsync(async (dir) => {
     writeTickets(dir, [{ id: 'T1', title: 'Ship the widget', scope: ['plugins/adlc-widget/**'] }]);
 
-    assert.equal(acquireLock(dir), true);
-
-    // While ticket-prune is blocked on the lock, another actor removes the
-    // ticket file entirely and releases the lock. The under-lock re-read then
-    // sees no file (readJson → null), which must surface as a clean error.
-    const writerDone = spawnDeleteAfterDelay(dir, 150);
+    const { done: writerDone } = await spawnDeleteAfterDelay(dir, 250);
 
     const result = runTicketPrune({ inferScope: true, cwd: dir, write: true });
     await writerDone;
@@ -431,29 +435,17 @@ test('--write: if tickets.json is DELETED (not just mutated) between classificat
 
 test('--write: a ticket concurrently un-staled (status flipped back to active) between classification and the lock survives, using fresh content and reclassification, not the stale pre-lock snapshot', () => {
   return withScratchRepoAsync(async (dir) => {
-    // T1 starts "done" — classification (pre-lock) reports it stale.
     writeTickets(dir, [{ id: 'T1', title: 'Reopened work', status: 'done' }]);
 
-    assert.equal(acquireLock(dir), true);
-
-    // While ticket-prune is blocked on the lock, another writer flips T1
-    // back to "in-progress" — it is no longer stale by any classification
-    // rule, even though the pre-lock snapshot said otherwise.
     const mutated = { tickets: [{ id: 'T1', title: 'Reopened work', status: 'in-progress' }] };
-    const writerDone = spawnMutateAfterDelay(dir, mutated, 150);
+    const { done: writerDone } = await spawnMutateAfterDelay(dir, mutated, 250);
 
     const result = runTicketPrune({ inferScope: true, cwd: dir, write: true });
     await writerDone;
 
     assert.equal(result.ok, true);
-    // Pre-lock classification still (correctly, for its snapshot) reported
-    // T1 as stale...
     assert.deepEqual(result.stale.map((r) => r.id), ['T1']);
-    // ...but nothing gets tombstoned: the re-read-under-the-lock content no
-    // longer classifies as stale, so the concurrent edit wins.
     assert.deepEqual(result.tombstoned, []);
-    // The ticket survives in tickets.json with its fresh, active status and
-    // no completed field forced onto it.
     assert.deepEqual(readTickets(dir).tickets, [{ id: 'T1', title: 'Reopened work', status: 'in-progress' }]);
   });
 });

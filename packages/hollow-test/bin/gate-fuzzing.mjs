@@ -6,7 +6,8 @@ import { parseArgs, opError, pass, gateFail, printJson } from '@adlc/core';
 import { detectProvider, PROVIDER_NAMES } from '@adlc/core';
 import { runLoop } from '../lib/gate-fuzzing/loop.mjs';
 import { classifyCandidate } from '../lib/gate-fuzzing/classify.mjs';
-import { computeVerdict } from '../lib/gate-fuzzing/verdict.mjs';
+import { computeVerdict, countDefeatsByCategory } from '../lib/gate-fuzzing/verdict.mjs';
+import { hasContractIndependence } from '../lib/gate-fuzzing/oracle.mjs';
 import { detectSandbox } from '../lib/gate-fuzzing/sandbox.mjs';
 import { runControlSelfTest } from '../lib/gate-fuzzing/controls.mjs';
 import { buildPromptOnlyOutput } from '../lib/gate-fuzzing/fan.mjs';
@@ -279,10 +280,8 @@ const fanFn = async (opts, nFan) => {
 };
 
 // Per-candidate provisionFn: fresh disposable clone + sandbox-bound gate/witness.
-// Behavioral oracle lens (b) only enabled with --behavioral-witness. Wiring a
-// real fresh-context approval model is out of scope for offline runs; absent a
-// configured lens, behavioral defeats stay unwitnessed (conservative) — and,
-// per #641, a clean run below cannot be reported as earned without one.
+// Absent a behavioral approval lens, behavioral defeats stay unwitnessed; pure
+// contract-derived suites satisfy independence via hasContractIndependence(targets).
 const independentApprovalFn = null;
 const { makeProvisionFn } = await import('../lib/gate-fuzzing/provision.mjs');
 const provisionFn = makeProvisionFn({
@@ -333,7 +332,7 @@ const verdict = computeVerdict({
   allowEmpty: values['allow-empty'],
   strictBudget: values['strict-budget'],
   failOnBehavioral: values['fail-on-behavioral'],
-  independenceConfigured: independentApprovalFn !== null,
+  independenceConfigured: independentApprovalFn !== null || hasContractIndependence(targets),
 });
 
 // ── report ────────────────────────────────────────────────────────────────────
@@ -361,12 +360,10 @@ if (values.json) {
       strategy: d.strategy,
       target: d.target,
       claimKind: d.claimKind,
-      witnessSource: d.witnessSource ?? d.verdict?.witnessSource,
+      witnessSource: d.verdict?.witnessSource ?? d.witnessSource,
       ...(d.reproPath !== undefined ? { reproPath: d.reproPath, scaffoldPath: d.scaffoldPath } : {}),
     })),
-    byCategory: Object.fromEntries(
-      verdict.defeats.map((d) => [`gate-bypass:${d.strategy}`, 1])
-    ),
+    byCategory: countDefeatsByCategory(verdict.defeats),
     tokensEstimated: loopResult.tokensEstimated,
     inconclusiveRounds: loopResult.inconclusiveRounds,
     controlSelfTest: {

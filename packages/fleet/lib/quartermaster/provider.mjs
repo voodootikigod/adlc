@@ -14,9 +14,11 @@
 // agrees with `normalizeProviderName` on every row, so a change to the authority
 // fails this package's suite instead of silently diverging.
 
-/** The normal form provider strings are compared in. Mirrors the §6 authority. */
-export function normalizeProviderName(value) {
-  return typeof value === 'string' ? value.normalize('NFKC').replace(/\s+/g, '').toLowerCase() : '';
+import { normalizeProviderFamily } from '@adlc/core';
+
+/** The normal form provider strings are compared in, delegated to @adlc/core's canonical normalizer. */
+export function normalizeProviderName(value, options = {}) {
+  return normalizeProviderFamily(value, { allowUnknown: true, ...options });
 }
 
 /**

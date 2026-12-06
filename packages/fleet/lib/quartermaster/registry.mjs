@@ -19,8 +19,8 @@ import {
   transportClass,
   isDirectTransport,
 } from './channels.mjs';
-import { isNormalizedProvider, normalizeProviderName } from './provider.mjs';
-import { isPlainObject } from '@adlc/core';
+import { isNormalizedProvider } from './provider.mjs';
+import { isPlainObject, normalizeProviderFamily } from '@adlc/core';
 
 /** The one schema version this build understands. A newer registry fails closed. */
 export const REGISTRY_SCHEMA_VERSION = 3;
@@ -293,7 +293,19 @@ function checkChannels(channels, { catalog, violations }) {
 
 /** The family keys one seat belongs to; seats sharing any key are one family. */
 function familyKeys(member) {
-  const provider = normalizeProviderName(member.provider);
+  const hasRawProvider = typeof member.provider === 'string' && member.provider.trim().length > 0;
+  const directFamily = normalizeProviderFamily(member.provider, { allowUnknown: true });
+  const provider =
+    directFamily ||
+    normalizeProviderFamily(member.provider, {
+      model: member.model,
+      allowUnknown: true,
+    });
+  // Ambiguous multi-family routers (e.g. bare `agy`/`antigravity`/`jetski` without a resolvable model)
+  // fail closed: they cannot prove independence from any other family.
+  if (hasRawProvider && !provider) {
+    return isDirectTransport(member.transport) ? [] : [`gateway:${member.transport}`];
+  }
   if (isDirectTransport(member.transport)) return [`provider:${provider}`];
   return provider ? [`gateway:${member.transport}`, `provider:${provider}`] : [`gateway:${member.transport}`];
 }

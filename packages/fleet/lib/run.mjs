@@ -32,7 +32,7 @@ function buildEffects(ticket, wt, deps, integrationBranch, mergeMutex, runState,
     // every awaited phase is bounded by the advertised deadline, not just dispatch.
     gate: ({ remainingMs = null } = {}) => deps.gate({ ticket, worktree: gatePath, startSha: wt.startSha, remainingMs }),
     prosecute: ({ remainingMs = null } = {}) => deps.prosecute({ ticket, worktree: gatePath, startSha: wt.startSha, remainingMs }),
-    flail: ({ strike } = {}) => deps.flail({ ticket, worktree: gatePath, strike }),
+    flail: ({ strike } = {}) => deps.flail({ ticket, worktree: wt.path, strike }),
     // Best-effort evidence (spec §8.5): a recorder error must never abort the run.
     record: (phase, ok, data) => { try { deps.recordGate?.({ ticket, phase, ok, data }); } catch { /* evidence is best-effort */ } },
     // §8a: one usage carrier per DISPATCH, independent of any later verdict.
@@ -318,7 +318,7 @@ export async function runFleet({ all, runId, config, deps, resume }) {
       dispatchRefused = true;
       persist();
       log(`${ticket.id} → failed (provisioning failed: ${e.message})`);
-      await safeCleanup({ ticket, worktree: wt.path, state: 'failed' });
+      await safeCleanup({ ticket, worktree: wt.path, gateWorktree: wt.gatePath, state: 'failed' });
       return;
     }
     let outcome;
@@ -345,7 +345,7 @@ export async function runFleet({ all, runId, config, deps, resume }) {
       prosecution: outcome.prosecution ?? null, review: outcome.review ?? null,
     });
     persist();
-    await safeCleanup({ ticket, worktree: wt.path, state: outcome.state });
+    await safeCleanup({ ticket, worktree: wt.path, gateWorktree: wt.gatePath, state: outcome.state });
     log(`${ticket.id} → ${outcome.state}${outcome.reason ? ` (${outcome.reason})` : ''}`);
   };
 

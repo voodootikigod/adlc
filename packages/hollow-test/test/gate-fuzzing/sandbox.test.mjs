@@ -618,7 +618,7 @@ test('buildSandboxedArgs masks repoRoot and $HOME .env.local even when cloneDir 
 });
 
 test('makeProvisionFn caches host .env scan across candidate clones within a run', async () => {
-  const { execFileSync } = await import('node:child_process');
+  const { execFileSync, spawnSync } = await import('node:child_process');
   const { makeProvisionFn } = await import('../../lib/gate-fuzzing/provision.mjs');
   const scratch = mkdtempSync(join(tmpdir(), 'gf-prov-cache-'));
   const origCwd = process.cwd();
@@ -629,11 +629,25 @@ test('makeProvisionFn caches host .env scan across candidate clones within a run
     execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '--allow-empty', '-qm', 'init'], { cwd: provRepo });
     process.chdir(provRepo);
 
+    const detectedSandbox = detectSandbox();
+    const sandboxType = detectedSandbox ?? 'bwrap';
+    const stubSpawn = detectedSandbox
+      ? undefined
+      : (bin, args, opts) => (bin === 'git' ? spawnSync(bin, args, opts) : { status: 0, stdout: '', stderr: '', signal: null });
+
+    if (!detectedSandbox) {
+      const failClosedProv = makeProvisionFn({ repoRoot: provRepo, sandboxType: null, suite: [] });
+      const refused = await failClosedProv({ diff: '', setup: [['echo', 'one']] });
+      assert.match(refused.error ?? '', /No OS sandbox binary found/);
+      refused.destroy();
+    }
+
     const prov = makeProvisionFn({
       repoRoot: provRepo,
-      sandboxType: detectSandbox(),
+      sandboxType,
       suite: [],
       maxEnvScanDirs: 2,
+      ...(stubSpawn ? { spawnFn: stubSpawn } : {}),
     });
     const c1 = await prov({ diff: '', setup: [['echo', 'one']] });
     assert.equal(c1.error, undefined);
@@ -654,7 +668,7 @@ test('makeProvisionFn caches host .env scan across candidate clones within a run
       { diff: '', setup: [['node', '-v'], ['node', '-v']] },
       {
         repoRoot: provRepo,
-        sandboxType: detectSandbox(),
+        sandboxType,
         maxEnvScanDirs: 10,
         spawnFn: (bin, args, opts) => {
           if (bin === 'git') return { status: 0, stdout: '', stderr: '', signal: null };
@@ -667,6 +681,7 @@ test('makeProvisionFn caches host .env scan across candidate clones within a run
       },
     );
     assert.equal(direct.setupResults.length, 2);
+    assert.equal(stepCount, 2);
     destroyClone(direct.cloneDir);
   } finally {
     process.chdir(origCwd);

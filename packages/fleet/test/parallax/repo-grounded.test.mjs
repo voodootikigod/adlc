@@ -220,8 +220,13 @@ describe('parallax CLI --repo and witnessed manifest recording', () => {
       tier: 'mid',
       attestationMode: 'headless-cli',
       executionWitnessed: true,
+      pass: true,
+      gate: true,
+      verdict: 'pass',
       usageStatus: 'reported',
       usage: { inputTokens: 120, outputTokens: 30, cachedTokens: 15 },
+      score: 0,
+      threshold: 0.25,
     });
     assert.deepEqual(lines[1].data, {
       mode: 'route',
@@ -230,7 +235,11 @@ describe('parallax CLI --repo and witnessed manifest recording', () => {
       tier: 'cheap',
       attestationMode: 'headless-cli',
       executionWitnessed: true,
+      pass: true,
+      gate: true,
+      verdict: 'pass',
       usageStatus: 'unreported',
+      equivalent: true,
     });
   });
 });
