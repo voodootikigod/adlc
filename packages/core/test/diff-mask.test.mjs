@@ -207,10 +207,30 @@ test('non-string and empty input is returned unchanged', () => {
   assert.equal(maskRemovedSecrets(null), null);
 });
 
-test('URL userinfo masking handles compound schemes and stays linear (<500ms) on 50x1998B hyphenated removed lines', () => {
-  assert.equal(maskSecretText('git+https://bot:TopSecret99@github.com/org/repo.git'), `git+https://bot:${MASKED_SECRET}@github.com/org/repo.git`);
-  assert.equal(maskSecretText('https://alice:P4ssw0rd!@example.com/path'), `https://alice:${MASKED_SECRET}@example.com/path`);
-  assert.equal(maskSecretText('postgres://admin:S3cretPassw0rd@db:5432/x'), `postgres://admin:${MASKED_SECRET}@db:5432/x`);
+test('URL userinfo masking handles compound and punctuated prefixes, removed diff lines, and stays linear (<500ms) on 50x1998B hyphenated lines', () => {
+  for (const [input, expected] of [
+    ['git+https://bot:TopSecret99@github.com/org/repo.git', `git+https://bot:${MASKED_SECRET}@github.com/org/repo.git`],
+    ['https://alice:P4ssw0rd!@example.com/path', `https://alice:${MASKED_SECRET}@example.com/path`],
+    ['postgres://admin:S3cretPassw0rd@db:5432/x', `postgres://admin:${MASKED_SECRET}@db:5432/x`],
+    ['-https://user:s3cr3tpass@example.com/db', `-https://user:${MASKED_SECRET}@example.com/db`],
+    ['--https://user:s3cr3tpass@example.com/db', `--https://user:${MASKED_SECRET}@example.com/db`],
+    ['+https://user:s3cr3tpass@example.com/db', `+https://user:${MASKED_SECRET}@example.com/db`],
+    ['.https://user:s3cr3tpass@example.com/db', `.https://user:${MASKED_SECRET}@example.com/db`],
+    ['1-https://user:s3cr3tpass@example.com/db', `1-https://user:${MASKED_SECRET}@example.com/db`],
+    ['1.https://user:s3cr3tpass@example.com/db', `1.https://user:${MASKED_SECRET}@example.com/db`],
+  ]) {
+    assert.equal(maskSecretText(input), expected, input);
+  }
+
+  const removedDiff = fileDiff('cfg.yml', [
+    '--https://user:s3cr3tpass@example.com/db',
+    '-+postgres://admin:topsecret99@db.internal/prod',
+  ]);
+  const maskedDiff = maskRemovedSecrets(removedDiff);
+  assert.ok(!maskedDiff.includes('s3cr3tpass'), 'removed --https URL password must be masked');
+  assert.ok(!maskedDiff.includes('topsecret99'), 'removed -+postgres URL password must be masked');
+  assert.ok(maskedDiff.includes(`--https://user:${MASKED_SECRET}@example.com/db`));
+  assert.ok(maskedDiff.includes(`-+postgres://admin:${MASKED_SECRET}@db.internal/prod`));
 
   const lines = Array.from({ length: 50 }, () => `-${'a-'.repeat(999)}`);
   const diff = fileDiff('big.txt', lines);

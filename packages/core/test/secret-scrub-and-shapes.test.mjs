@@ -119,26 +119,41 @@ test('secret-shapes detects ADLC manifest/private/signing/admin assignments and 
   }
 });
 
-test('JWT secret pattern detects real JWTs and stays linear (<500ms) on 50KB repeated eyJ- runs', () => {
-  const sampleJwt = ['eyJ', 'hbGciOiJIUzI1NiJ9', '.', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', '.', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV'].join('');
-  assert.ok(redactSecrets(`bearer ${sampleJwt}`).includes('[REDACTED]'));
-  assert.ok(!redactSecrets(`bearer ${sampleJwt}`).includes('eyJzdWI'));
+test('JWT secret pattern detects hyphen-prefixed and short JWTs, ignores mid-identifier matches, and stays linear (<500ms) on 50KB inputs', () => {
+  const sampleJwt = ['eyJ', 'hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', '.', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', '.', 'dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'].join('');
+  assert.equal(redactSecrets(`token ${sampleJwt}`), 'token [REDACTED]');
+  assert.equal(redactSecrets(`bearer ${sampleJwt}`), '[REDACTED]');
+  assert.equal(redactSecrets(`session-${sampleJwt}`), 'session-[REDACTED]');
+  assert.equal(redactSecrets(`-${sampleJwt}`), '-[REDACTED]');
+  assert.equal(redactSecrets(`x${sampleJwt}`), `x${sampleJwt}`);
   assert.throws(
     () => assertPublishableFinding({ file: 'a.mjs', desc: `saw ${sampleJwt}` }),
     /a JWT/i,
   );
 
-  const longRun = 'eyJ-'.repeat(12_500);
-  const t0 = performance.now();
-  assert.equal(redactSecrets(longRun), longRun);
-  const msRedact = performance.now() - t0;
-  assert.ok(msRedact < 500, `50KB redactSecrets took ${msRedact.toFixed(1)}ms (expected <500ms)`);
-
-  const t1 = performance.now();
+  const shortJwt = ['jwt-', 'eyJ', '0123456789', '.', '0123456789', '.'].join('');
+  assert.equal(maskSecretText(shortJwt), 'jwt-[redacted]');
   assert.throws(
-    () => assertPublishableFinding({ desc: 'ok', evidence: longRun }),
-    /too long|size|bytes|characters|limit|4096/i,
+    () => assertPublishableFinding({ desc: 'finding', evidence: shortJwt }),
+    /a JWT/i,
   );
-  const msAssert = performance.now() - t1;
-  assert.ok(msAssert < 500, `50KB assertPublishableFinding took ${msAssert.toFixed(1)}ms (expected <500ms)`);
+
+  for (const [label, payload] of [
+    ['50KB repeated eyJ-', 'eyJ-'.repeat(12_500)],
+    ['50KB eyJ- prefix with dot and tail', `${'eyJ-'.repeat(64)}.${'a'.repeat(50_000)}`],
+  ]) {
+    const t0 = performance.now();
+    assert.equal(redactSecrets(payload), payload, label);
+    const msRedact = performance.now() - t0;
+    assert.ok(msRedact < 500, `${label} redactSecrets took ${msRedact.toFixed(1)}ms (expected <500ms)`);
+
+    const t1 = performance.now();
+    assert.throws(
+      () => assertPublishableFinding({ desc: 'ok', evidence: payload }),
+      /too long|size|bytes|characters|limit|4096/i,
+      label,
+    );
+    const msAssert = performance.now() - t1;
+    assert.ok(msAssert < 500, `${label} assertPublishableFinding took ${msAssert.toFixed(1)}ms (expected <500ms)`);
+  }
 });

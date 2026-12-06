@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   classifyShellCommand,
   collectShellPaths,
+  hasUnquotedFileRedirect,
   shellChangesCwd,
   shellHasExpansion,
   shellHasMutation,
@@ -12,6 +13,7 @@ import {
   shellIsPositivelyReadOnly,
   shellTokens,
 } from '../lib/shell.mjs';
+import { extractRedirectTargets } from '../lib/shell-lexer.mjs';
 
 test('classifyShellCommand enforces readOnly=false whenever expansion, process substitution, opaque, cwd change, writeOption, or unterminated quote is present', () => {
   for (const cmd of [
@@ -1526,4 +1528,102 @@ test('node --test and npm test target path check stays linear (<500ms) on 50KB r
   assert.ok(ms < 500, `50KB .test. target took ${ms.toFixed(1)}ms (expected <500ms)`);
 });
 
+test('quoted >& fd-move targets classify as file redirects while unquoted fd dups stay read-only', () => {
+  const quotedVariants = [
+    ['cat safe.txt >&"1-"', '1-'],
+    ["cat safe.txt >&'1-'", '1-'],
+    ['cat safe.txt >&1"-"', '1-'],
+    ["cat safe.txt >&1'-'", '1-'],
+    ['cat safe.txt >&1-""', '1-'],
+    ['cat safe.txt 1>&"1-"', '1-'],
+    ['cat safe.txt 1>&1"-"', '1-'],
+    ['cat safe.txt >& "1-"', '1-'],
+    ['>&"1-" cat safe.txt', '1-'],
+    ['git status >&"1-"', '1-'],
+    ['ls >&"1-"', '1-'],
+    ['cat safe.txt >&"99-"', '99-'],
+  ];
 
+  for (const [cmd, expectedTarget] of quotedVariants) {
+    assert.equal(hasUnquotedFileRedirect(cmd), true, `expected file redirect for: ${cmd}`);
+    assert.deepEqual(extractRedirectTargets(cmd), [expectedTarget], `expected target for: ${cmd}`);
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${cmd}`);
+    assert.ok(c.paths.includes(expectedTarget), `expected ${expectedTarget} in ${JSON.stringify(c.paths)} for ${cmd}`);
+  }
+
+  assert.deepEqual(extractRedirectTargets('echo hi > safe2.txt >&"1-"'), ['safe2.txt', '1-']);
+  assert.equal(hasUnquotedFileRedirect('echo hi >& out.txt'), true);
+  assert.deepEqual(extractRedirectTargets('echo hi >& out.txt'), ['out.txt']);
+  assert.equal(hasUnquotedFileRedirect('cat safe.txt >&""'), false);
+  assert.deepEqual(extractRedirectTargets('cat safe.txt >&""'), []);
+
+  for (const safeFd of ['ls 2>&1', 'ls 2>&-', 'ls 2>&1-']) {
+    assert.equal(hasUnquotedFileRedirect(safeFd), false, safeFd);
+    assert.deepEqual(extractRedirectTargets(safeFd), [], safeFd);
+    const c = classifyShellCommand(safeFd);
+    assert.equal(c.readOnly, true, safeFd);
+    assert.equal(c.mutating, false, safeFd);
+  }
+});
+
+test('nice, env, command, and sudo prefix unwrapping preserves mutation verb and target paths across option spellings', () => {
+  for (const cmd of [
+    'nice -n 10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice -n10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice -n+10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice -n-0 rm .worktrees/lane1/src/frozen.mjs',
+    'nice -10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice -+10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice --0 rm .worktrees/lane1/src/frozen.mjs',
+    'nice --adjustment 10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice --adjustment=10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice --adj 10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice --a 10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice --a=10 rm .worktrees/lane1/src/frozen.mjs',
+    'nice -- rm .worktrees/lane1/src/frozen.mjs',
+    'command -pp rm .worktrees/lane1/src/frozen.mjs',
+    'sudo --us root rm .worktrees/lane1/src/frozen.mjs',
+    'sudo --gr staff rm .worktrees/lane1/src/frozen.mjs',
+    'sudo --ho box rm .worktrees/lane1/src/frozen.mjs',
+    'sudo --pro ask rm .worktrees/lane1/src/frozen.mjs',
+    'sudo --cl 3 rm .worktrees/lane1/src/frozen.mjs',
+    'sudo --co 5 rm .worktrees/lane1/src/frozen.mjs',
+    'sudo -B rm .worktrees/lane1/src/frozen.mjs',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${cmd}`);
+    assert.equal(c.opaque, false, `expected opaque=false for: ${cmd}`);
+    assert.ok(c.paths.includes('.worktrees/lane1/src/frozen.mjs'), `missing target path for: ${cmd}`);
+  }
+
+  for (const cmd of [
+    'nice --unknown rm .worktrees/lane1/src/frozen.mjs',
+    'nice -x rm .worktrees/lane1/src/frozen.mjs',
+    'nice "--adj" 10 rm .worktrees/lane1/src/frozen.mjs',
+    'env -vu FOO rm .worktrees/lane1/src/frozen.mjs',
+    'sudo --role sysadm_r rm .worktrees/lane1/src/frozen.mjs',
+    'sudo --ty t1 rm .worktrees/lane1/src/frozen.mjs',
+    'sudo --ot bob rm .worktrees/lane1/src/frozen.mjs',
+    'sudo -r sysadm_r rm .worktrees/lane1/src/frozen.mjs',
+    'sudo -t t1 rm .worktrees/lane1/src/frozen.mjs',
+    'sudo -U bob rm .worktrees/lane1/src/frozen.mjs',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, true, `expected mutating=true for: ${cmd}`);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+    assert.ok(c.paths.includes('.worktrees/lane1/src/frozen.mjs'), `missing target path for: ${cmd}`);
+  }
+
+  const envVc = classifyShellCommand('env -vC src rm frozen.mjs');
+  assert.equal(envVc.mutating, true);
+  assert.equal(envVc.opaque, true);
+  assert.equal(envVc.changesCwd, true);
+  assert.ok(envVc.paths.includes('frozen.mjs'));
+
+  assert.equal(classifyShellCommand('nice -- -n rm src/frozen.mjs').mutating, false);
+  assert.equal(classifyShellCommand('time -pp rm src/frozen.mjs').mutating, false);
+});

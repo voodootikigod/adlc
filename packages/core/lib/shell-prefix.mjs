@@ -12,6 +12,10 @@ const SAFE_ENV_VARS = new Set([
   'ADLC_TICKET', 'ADLC_LIVE_AGY',
 ]);
 const CWD_ENV_VARS = new Set(['CDPATH', 'GIT_DIR', 'GIT_WORK_TREE']);
+const SUDO_VAL_OPTS = [
+  ['--user', 3], ['--group', 3], ['--host', 4], ['--prompt', 5], ['--close-from', 4],
+  ['--command-timeout', 4], ['--role', 4, true], ['--type', 3, true], ['--other-user', 3, true],
+];
 
 export function isDangerousEnvVar(name) {
   return !SAFE_ENV_VARS.has(name);
@@ -82,24 +86,10 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
           const eqIdx = arg.indexOf('=');
           const opt = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
           const hasEq = eqIdx !== -1;
-          if (opt.length >= 3 && '--chdir'.startsWith(opt)) {
-            changesCwd = true;
-            idx += hasEq ? 1 : 2;
-            continue;
-          }
-          if (opt.length >= 3 && '--split-string'.startsWith(opt)) {
-            opaque = true;
-            idx += hasEq ? 1 : 2;
-            continue;
-          }
-          if (opt.length >= 3 && '--unset'.startsWith(opt)) {
-            idx += hasEq ? 1 : 2;
-            continue;
-          }
-          if (opt.length >= 3 && !hasEq && ('--ignore-environment'.startsWith(opt) || '--null'.startsWith(opt))) {
-            idx += 1;
-            continue;
-          }
+          if (opt.length >= 3 && '--chdir'.startsWith(opt)) { changesCwd = true; idx += hasEq ? 1 : 2; continue; }
+          if (opt.length >= 3 && '--split-string'.startsWith(opt)) { opaque = true; idx += hasEq ? 1 : 2; continue; }
+          if (opt.length >= 3 && '--unset'.startsWith(opt)) { idx += hasEq ? 1 : 2; continue; }
+          if (opt.length >= 3 && !hasEq && ('--ignore-environment'.startsWith(opt) || '--null'.startsWith(opt))) { idx += 1; continue; }
           opaque = true;
           idx += 1;
           continue;
@@ -108,20 +98,10 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
         for (let j = 1; j < arg.length; j += 1) {
           const ch = arg[j];
           if (ch === 'i' || ch === '0') continue;
-          if (ch === 'C') {
-            changesCwd = true;
-            consumedNext = j === arg.length - 1;
-            break;
-          }
-          if (ch === 'S') {
-            opaque = true;
-            consumedNext = j === arg.length - 1;
-            break;
-          }
-          if (ch === 'u') {
-            consumedNext = j === arg.length - 1;
-            break;
-          }
+          if (ch === 'v') { opaque = true; continue; }
+          if (ch === 'C') { changesCwd = true; consumedNext = j === arg.length - 1; break; }
+          if (ch === 'S') { opaque = true; consumedNext = j === arg.length - 1; break; }
+          if (ch === 'u') { consumedNext = j === arg.length - 1; break; }
           opaque = true;
           break;
         }
@@ -132,7 +112,7 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
     if (v === 'command' || v === 'builtin' || v === 'time' || v === 'nohup') {
       if (!isTrustedVerbPath(tok) || wordMeta?.[idx]?.obfuscated) opaque = true;
       idx += 1;
-      while (idx < words.length && (words[idx] === '-p' || words[idx] === '--')) {
+      while (idx < words.length && (words[idx] === '--' || (v === 'command' ? /^-p+$/.test(words[idx]) : v === 'time' && words[idx] === '-p'))) {
         if (wordMeta?.[idx]?.obfuscated) opaque = true;
         const stop = words[idx] === '--';
         idx += 1;
@@ -144,8 +124,18 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
       if (!isTrustedVerbPath(tok) || wordMeta?.[idx]?.obfuscated) opaque = true;
       idx += 1;
       while (idx < words.length && words[idx].startsWith('-')) {
+        const arg = words[idx];
+        if (arg === '--') { idx += 1; break; }
         if (wordMeta?.[idx]?.obfuscated) opaque = true;
-        idx += words[idx] === '-n' ? 2 : 1;
+        if (arg === '-n') { idx += 2; continue; }
+        if (/^-n?[+-]?\d+$/.test(arg)) { idx += 1; continue; }
+        if (arg.startsWith('--')) {
+          const eqIdx = arg.indexOf('=');
+          const opt = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
+          if (opt.length >= 3 && '--adjustment'.startsWith(opt)) { idx += eqIdx === -1 ? 2 : 1; continue; }
+        }
+        opaque = true;
+        idx += 1;
       }
       continue;
     }
@@ -161,28 +151,14 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
           const opt = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
           const hasEq = eqIdx !== -1;
           if ((opt.length >= 4 && '--chdir'.startsWith(opt)) || (opt.length >= 5 && '--chroot'.startsWith(opt))) {
-            changesCwd = true;
-            idx += hasEq ? 1 : 2;
-            continue;
+            changesCwd = true; idx += hasEq ? 1 : 2; continue;
           }
-          if (opt.length >= 4 && '--login'.startsWith(opt)) {
-            changesCwd = true;
-            opaque = true;
-            idx += 1;
-            continue;
-          }
-          if (opt.length >= 4 && '--shell'.startsWith(opt)) {
-            opaque = true;
-            idx += 1;
-            continue;
-          }
-          if (opt === '--user' || opt === '--group' || opt === '--host' || opt === '--prompt' || opt === '--close-from' || opt === '--command-timeout') {
-            idx += hasEq ? 1 : 2;
-            continue;
-          }
+          if (opt.length >= 4 && '--login'.startsWith(opt)) { changesCwd = true; opaque = true; idx += 1; continue; }
+          if (opt.length >= 4 && '--shell'.startsWith(opt)) { opaque = true; idx += 1; continue; }
+          const valMatch = SUDO_VAL_OPTS.find(([f, n]) => opt.length >= n && f.startsWith(opt));
+          if (valMatch) { if (valMatch[2]) opaque = true; idx += hasEq ? 1 : 2; continue; }
           if (!hasEq && (opt === '--non-interactive' || opt === '--preserve-env' || opt === '--stdin' || opt === '--background')) {
-            idx += 1;
-            continue;
+            idx += 1; continue;
           }
           opaque = true;
           idx += 1;
@@ -191,25 +167,15 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
         let consumedNext = false;
         for (let j = 1; j < arg.length; j += 1) {
           const ch = arg[j];
-          if (ch === 'D' || ch === 'R') {
-            changesCwd = true;
+          if (ch === 'D' || ch === 'R') { changesCwd = true; consumedNext = j === arg.length - 1; break; }
+          if (ch === 'i') { changesCwd = true; opaque = true; break; }
+          if (ch === 's') { opaque = true; break; }
+          if ('ughpCTrtU'.includes(ch)) {
+            if ('rtU'.includes(ch)) opaque = true;
             consumedNext = j === arg.length - 1;
             break;
           }
-          if (ch === 'i') {
-            changesCwd = true;
-            opaque = true;
-            break;
-          }
-          if (ch === 's') {
-            opaque = true;
-            break;
-          }
-          if (ch === 'u' || ch === 'g' || ch === 'h' || ch === 'p' || ch === 'C' || ch === 'T') {
-            consumedNext = j === arg.length - 1;
-            break;
-          }
-          if ('nESbHPkKA'.includes(ch)) continue;
+          if ('nESbBHPkKA'.includes(ch)) continue;
           opaque = true;
           break;
         }

@@ -116,8 +116,8 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       if (line[i + 1] === '&') {
         let j = i + 2;
         while (line[j] === ' ' || line[j] === '\t') j += 1;
-        const { word } = readShellWordAt(line, j);
-        if (word.length > 0 && !FD_DUP_WORD_RE.test(word)) hasFileRedirect = true;
+        const { word, obfuscated } = readShellWordAt(line, j);
+        if (word.length > 0 && (obfuscated || !FD_DUP_WORD_RE.test(word))) hasFileRedirect = true;
         atWordStart = true;
         current += '>&';
         i += 1;
@@ -362,8 +362,8 @@ export function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
       if (s[i + 1] === '&') {
         let k = i + 2;
         while (s[k] === ' ' || s[k] === '\t') k += 1;
-        const { word, nextIndex } = readShellWordAt(s, k);
-        if (word.length === 0 || FD_DUP_WORD_RE.test(word)) {
+        const { word, nextIndex, obfuscated } = readShellWordAt(s, k);
+        if (word.length === 0 || (!obfuscated && FD_DUP_WORD_RE.test(word))) {
           atWordStart = true;
           i += 1;
           continue;

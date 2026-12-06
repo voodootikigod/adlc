@@ -1028,6 +1028,17 @@ var SAFE_ENV_VARS = /* @__PURE__ */ new Set([
   "ADLC_LIVE_AGY"
 ]);
 var CWD_ENV_VARS = /* @__PURE__ */ new Set(["CDPATH", "GIT_DIR", "GIT_WORK_TREE"]);
+var SUDO_VAL_OPTS = [
+  ["--user", 3],
+  ["--group", 3],
+  ["--host", 4],
+  ["--prompt", 5],
+  ["--close-from", 4],
+  ["--command-timeout", 4],
+  ["--role", 4, true],
+  ["--type", 3, true],
+  ["--other-user", 3, true]
+];
 function isDangerousEnvVar(name) {
   return !SAFE_ENV_VARS.has(name);
 }
@@ -1118,6 +1129,10 @@ function unwrapCommandPrefix(words, wordMeta = null) {
         for (let j = 1; j < arg.length; j += 1) {
           const ch = arg[j];
           if (ch === "i" || ch === "0") continue;
+          if (ch === "v") {
+            opaque = true;
+            continue;
+          }
           if (ch === "C") {
             changesCwd = true;
             consumedNext = j === arg.length - 1;
@@ -1142,7 +1157,7 @@ function unwrapCommandPrefix(words, wordMeta = null) {
     if (v === "command" || v === "builtin" || v === "time" || v === "nohup") {
       if (!isTrustedVerbPath(tok) || wordMeta?.[idx]?.obfuscated) opaque = true;
       idx += 1;
-      while (idx < words.length && (words[idx] === "-p" || words[idx] === "--")) {
+      while (idx < words.length && (words[idx] === "--" || (v === "command" ? /^-p+$/.test(words[idx]) : v === "time" && words[idx] === "-p"))) {
         if (wordMeta?.[idx]?.obfuscated) opaque = true;
         const stop = words[idx] === "--";
         idx += 1;
@@ -1154,8 +1169,30 @@ function unwrapCommandPrefix(words, wordMeta = null) {
       if (!isTrustedVerbPath(tok) || wordMeta?.[idx]?.obfuscated) opaque = true;
       idx += 1;
       while (idx < words.length && words[idx].startsWith("-")) {
+        const arg = words[idx];
+        if (arg === "--") {
+          idx += 1;
+          break;
+        }
         if (wordMeta?.[idx]?.obfuscated) opaque = true;
-        idx += words[idx] === "-n" ? 2 : 1;
+        if (arg === "-n") {
+          idx += 2;
+          continue;
+        }
+        if (/^-n?[+-]?\d+$/.test(arg)) {
+          idx += 1;
+          continue;
+        }
+        if (arg.startsWith("--")) {
+          const eqIdx = arg.indexOf("=");
+          const opt = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
+          if (opt.length >= 3 && "--adjustment".startsWith(opt)) {
+            idx += eqIdx === -1 ? 2 : 1;
+            continue;
+          }
+        }
+        opaque = true;
+        idx += 1;
       }
       continue;
     }
@@ -1189,7 +1226,9 @@ function unwrapCommandPrefix(words, wordMeta = null) {
             idx += 1;
             continue;
           }
-          if (opt === "--user" || opt === "--group" || opt === "--host" || opt === "--prompt" || opt === "--close-from" || opt === "--command-timeout") {
+          const valMatch = SUDO_VAL_OPTS.find(([f, n]) => opt.length >= n && f.startsWith(opt));
+          if (valMatch) {
+            if (valMatch[2]) opaque = true;
             idx += hasEq ? 1 : 2;
             continue;
           }
@@ -1218,11 +1257,12 @@ function unwrapCommandPrefix(words, wordMeta = null) {
             opaque = true;
             break;
           }
-          if (ch === "u" || ch === "g" || ch === "h" || ch === "p" || ch === "C" || ch === "T") {
+          if ("ughpCTrtU".includes(ch)) {
+            if ("rtU".includes(ch)) opaque = true;
             consumedNext = j === arg.length - 1;
             break;
           }
-          if ("nESbHPkKA".includes(ch)) continue;
+          if ("nESbBHPkKA".includes(ch)) continue;
           opaque = true;
           break;
         }
@@ -1520,8 +1560,8 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       if (line[i + 1] === "&") {
         let j2 = i + 2;
         while (line[j2] === " " || line[j2] === "	") j2 += 1;
-        const { word } = readShellWordAt(line, j2);
-        if (word.length > 0 && !FD_DUP_WORD_RE.test(word)) hasFileRedirect = true;
+        const { word, obfuscated } = readShellWordAt(line, j2);
+        if (word.length > 0 && (obfuscated || !FD_DUP_WORD_RE.test(word))) hasFileRedirect = true;
         atWordStart = true;
         current += ">&";
         i += 1;
@@ -1773,8 +1813,8 @@ function extractRedirectTargets(text, { alreadyStripped = false } = {}) {
       if (s[i + 1] === "&") {
         let k = i + 2;
         while (s[k] === " " || s[k] === "	") k += 1;
-        const { word: word2, nextIndex: nextIndex2 } = readShellWordAt(s, k);
-        if (word2.length === 0 || FD_DUP_WORD_RE.test(word2)) {
+        const { word: word2, nextIndex: nextIndex2, obfuscated } = readShellWordAt(s, k);
+        if (word2.length === 0 || !obfuscated && FD_DUP_WORD_RE.test(word2)) {
           atWordStart = true;
           i += 1;
           continue;
