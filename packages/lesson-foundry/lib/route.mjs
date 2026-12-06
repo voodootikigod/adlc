@@ -31,53 +31,82 @@ const MAX_QUOTED_LEN = 80;
 export function extractQuotedLiteral(text) {
   if (typeof text !== 'string' || text.length < 3) return null;
   const len = text.length;
+  let doubleQuoteSkipUntil = -1;
+  let singleQuoteSkipUntil = -1;
+  let backtickSkipUntil = -1;
 
   for (let i = 0; i < len; i++) {
     const ch = text[i];
 
     if (ch === '"') {
+      if (i < doubleQuoteSkipUntil) continue;
       let buf = '';
-      for (let j = i + 1; j < len; j++) {
+      let tooLong = false;
+      let closed = false;
+      let j = i + 1;
+      for (; j < len; j++) {
         const c = text[j];
         if (c === '\r' || c === '\n') break;
         if (c === '\\' && j + 1 < len && text[j + 1] !== '\r' && text[j + 1] !== '\n') {
           const next = text[j + 1];
-          buf += next === '"' || next === '\\' ? next : `\\${next}`;
+          if (!tooLong) {
+            buf += next === '"' || next === '\\' ? next : `\\${next}`;
+            if (buf.length > MAX_QUOTED_LEN) tooLong = true;
+          }
           j += 1;
-          if (buf.length > MAX_QUOTED_LEN) break;
           continue;
         }
         if (c === '"') {
-          if (buf.length >= 1 && buf.length <= MAX_QUOTED_LEN) return buf;
+          if (!tooLong && buf.length >= 1) return buf;
+          i = j;
+          closed = true;
           break;
         }
-        buf += c;
-        if (buf.length > MAX_QUOTED_LEN) break;
+        if (!tooLong) {
+          buf += c;
+          if (buf.length > MAX_QUOTED_LEN) tooLong = true;
+        }
       }
+      if (!closed) doubleQuoteSkipUntil = j;
       continue;
     }
 
     if (ch === "'") {
+      if (i < singleQuoteSkipUntil) continue;
       if (i > 0 && WORD_CHAR_RE.test(text[i - 1])) continue;
       let buf = '';
-      for (let j = i + 1; j < len; j++) {
+      let tooLong = false;
+      let closed = false;
+      let hitContraction = false;
+      let j = i + 1;
+      for (; j < len; j++) {
         const c = text[j];
         if (c === '\r' || c === '\n') break;
         if (c === '\\' && j + 1 < len && text[j + 1] !== '\r' && text[j + 1] !== '\n') {
           const next = text[j + 1];
-          buf += next === "'" || next === '\\' ? next : `\\${next}`;
+          if (!tooLong) {
+            buf += next === "'" || next === '\\' ? next : `\\${next}`;
+            if (buf.length > MAX_QUOTED_LEN) tooLong = true;
+          }
           j += 1;
-          if (buf.length > MAX_QUOTED_LEN) break;
           continue;
         }
         if (c === "'") {
-          if (j + 1 < len && WORD_CHAR_RE.test(text[j + 1])) break;
-          if (buf.length >= 1 && buf.length <= MAX_QUOTED_LEN) return buf;
+          if (j + 1 < len && WORD_CHAR_RE.test(text[j + 1])) {
+            hitContraction = true;
+            break;
+          }
+          if (!tooLong && buf.length >= 1) return buf;
+          i = j;
+          closed = true;
           break;
         }
-        buf += c;
-        if (buf.length > MAX_QUOTED_LEN) break;
+        if (!tooLong) {
+          buf += c;
+          if (buf.length > MAX_QUOTED_LEN) tooLong = true;
+        }
       }
+      if (!closed && !hitContraction) singleQuoteSkipUntil = j;
       continue;
     }
 
@@ -86,18 +115,31 @@ export function extractQuotedLiteral(text) {
         while (i + 1 < len && text[i + 1] === '`') i += 1;
         continue;
       }
+      if (i < backtickSkipUntil) continue;
       let buf = '';
-      for (let j = i + 1; j < len; j++) {
+      let tooLong = false;
+      let closed = false;
+      let hitMultiTick = false;
+      let j = i + 1;
+      for (; j < len; j++) {
         const c = text[j];
         if (c === '\r' || c === '\n') break;
         if (c === '`') {
-          if (j + 1 < len && text[j + 1] === '`') break;
-          if (buf.length >= 1 && buf.length <= MAX_QUOTED_LEN) return buf;
+          if (j + 1 < len && text[j + 1] === '`') {
+            hitMultiTick = true;
+            break;
+          }
+          if (!tooLong && buf.length >= 1) return buf;
+          i = j;
+          closed = true;
           break;
         }
-        buf += c;
-        if (buf.length > MAX_QUOTED_LEN) break;
+        if (!tooLong) {
+          buf += c;
+          if (buf.length > MAX_QUOTED_LEN) tooLong = true;
+        }
       }
+      if (!closed && !hitMultiTick) backtickSkipUntil = j;
     }
   }
 

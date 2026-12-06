@@ -40,8 +40,9 @@ const SHELL_KEYWORDS = new Set([
 ]);
 
 const ENV_PREFIX_RE = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]*)(?:\s+|$)/;
-const HEREDOC_RE = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/;
+const HEREDOC_RE = /(?<!<)<<(?!<)-?\s*(?:\\|['"])?([A-Za-z_][A-Za-z0-9_-]*)['"]?/;
 const SHELL_PROMPT_RE = /^\s*(?:\$|>\s)/;
+const UNTRUSTED_OPEN_RE = /^<<UNTRUSTED:([A-Z0-9_-]+)(?: \(truncated, showing [^:)]+\))?:([0-9a-f-]+)>>$/;
 
 function endsWithUnescapedBackslash(line) {
   let count = 0;
@@ -58,10 +59,20 @@ function partitionMarkdown(body) {
   const proseLines = [];
   const fencedBlocks = [];
   let fence = null;
+  let untrustedEnd = null;
 
   for (const rawLine of body.split('\n')) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (untrustedEnd !== null) {
+      if (line === untrustedEnd) untrustedEnd = null;
+      continue;
+    }
     if (fence === null) {
+      const untrustedOpen = line.match(UNTRUSTED_OPEN_RE);
+      if (untrustedOpen) {
+        untrustedEnd = `<<END:${untrustedOpen[1]}:${untrustedOpen[2]}>>`;
+        continue;
+      }
       const open = matchFenceOpen(line);
       if (open) {
         const strippedLead = line.replace(/^[ ]{0,3}/, '');
@@ -239,7 +250,8 @@ export function extractClaims(content) {
       if (!activeLine) continue;
 
       const hasPrompt = SHELL_PROMPT_RE.test(rawLine);
-      if (lang === '' && !hasPrompt && !/^[a-z./]/.test(activeLine)) {
+      const afterEnv = stripEnvPrefixes(activeLine);
+      if (lang === '' && !hasPrompt && (!afterEnv || !/^[a-z./]/.test(afterEnv))) {
         extractScriptRefs(activeLine, add, { allowShorthand: false });
         continue;
       }

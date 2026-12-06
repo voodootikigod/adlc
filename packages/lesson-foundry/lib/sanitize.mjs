@@ -5,7 +5,7 @@ const CONTROL_AND_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202
 
 const YAML_SPECIAL_RE = /(?:^[-?:,[\]{}#&*!|>'"%@`~\\]|:\s|:$|\s#|^#|[\[\]{}\\"])/;
 const YAML_RESERVED_RE =
-  /^(?:y|yes|n|no|true|false|on|off|null|~|[+-]?(?:\.inf|\.nan|0x[0-9a-f]+|0o[0-7]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)|---|\.\.\.)$/i;
+  /^(?:y|yes|n|no|true|false|on|off|null|~|[+-]?(?:\.inf|\.nan|0x[0-9a-f]+|0o[0-7]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)|---|\.\.\.)$/i;
 
 /**
  * Collapse every line terminator, C0/C1 control byte, and Unicode BiDi override
@@ -23,9 +23,8 @@ export function safeArtifactStem(name) {
   const cleaned = oneLine(name)
     .trim()
     .replace(/[\\/]+/g, '-')
-    .replace(/^\.+/, '')
-    .replace(/\.+$/, '')
-    .trim();
+    .replace(/^[.\s]+/, '')
+    .replace(/[.\s]+$/, '');
   if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('/') || cleaned.includes('\\')) {
     return 'cluster';
   }
@@ -58,7 +57,7 @@ export function sanitizeMarkdownInline(text) {
   return oneLine(text)
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/`{3,}/g, (m) => m.split('').join(' '))
+    .replace(/`{3,}/g, (m) => "'".repeat(m.length))
     .replace(/~{3,}/g, (m) => m.split('').join(' '))
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');

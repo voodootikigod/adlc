@@ -142,6 +142,15 @@ function resolveBucketKey(entry, data, usage) {
   return null;
 }
 
+function safeSet(obj, key, value) {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 /**
  * Build a prior success map from manifest entries.
  *
@@ -155,8 +164,8 @@ function resolveBucketKey(entry, data, usage) {
  * }}
  */
 export function buildPriors(entries, opts = {}) {
-  const global = {};
-  const byCat = {};
+  const global = new Map();
+  const byCat = new Map();
   const seen = new Set();
   const catByTicket = buildCategoryIndex(opts);
 
@@ -179,9 +188,13 @@ export function buildPriors(entries, opts = {}) {
     if (seen.has(fingerprint)) continue;
     seen.add(fingerprint);
 
-    if (!global[bucketKey]) global[bucketKey] = { passes: 0, n: 0 };
-    global[bucketKey].n += 1;
-    if (firstPass) global[bucketKey].passes += 1;
+    let globalBucket = global.get(bucketKey);
+    if (!globalBucket) {
+      globalBucket = { passes: 0, n: 0 };
+      global.set(bucketKey, globalBucket);
+    }
+    globalBucket.n += 1;
+    if (firstPass) globalBucket.passes += 1;
 
     const ticketId = nonEmptyString(entry.ticket) ?? nonEmptyString(data?.ticket);
     const category = nonEmptyString(data?.category)
@@ -189,34 +202,43 @@ export function buildPriors(entries, opts = {}) {
       ?? (ticketId ? catByTicket.get(ticketId) ?? null : null);
 
     if (category) {
-      if (!byCat[category]) byCat[category] = {};
-      if (!byCat[category][bucketKey]) byCat[category][bucketKey] = { passes: 0, n: 0 };
-      byCat[category][bucketKey].n += 1;
-      if (firstPass) byCat[category][bucketKey].passes += 1;
+      let catModels = byCat.get(category);
+      if (!catModels) {
+        catModels = new Map();
+        byCat.set(category, catModels);
+      }
+      let catBucket = catModels.get(bucketKey);
+      if (!catBucket) {
+        catBucket = { passes: 0, n: 0 };
+        catModels.set(bucketKey, catBucket);
+      }
+      catBucket.n += 1;
+      if (firstPass) catBucket.passes += 1;
     }
   }
 
   const globalRates = {};
-  for (const [model, bucket] of Object.entries(global)) {
-    globalRates[model] = {
+  for (const [model, bucket] of global.entries()) {
+    safeSet(globalRates, model, {
       passes: bucket.passes,
       n: bucket.n,
       rate: (bucket.passes + 1) / (bucket.n + 2),
-    };
+    });
   }
 
   const catRates = {};
-  for (const [cat, models] of Object.entries(byCat)) {
-    catRates[cat] = {};
-    for (const [model, bucket] of Object.entries(models)) {
+  for (const [cat, models] of byCat.entries()) {
+    const rates = {};
+    for (const [model, bucket] of models.entries()) {
       if (bucket.n >= 3) {
-        catRates[cat][model] = {
+        safeSet(rates, model, {
           passes: bucket.passes,
           n: bucket.n,
           rate: (bucket.passes + 1) / (bucket.n + 2),
-        };
+        });
       }
     }
+    safeSet(catRates, cat, rates);
   }
 
   return { global: globalRates, byCategory: catRates };
@@ -231,7 +253,7 @@ export function buildPriors(entries, opts = {}) {
  * @returns {'cheap'|'mid'|'frontier'}
  */
 export function bestTierFromPriors(priors, category) {
-  if (category && priors?.byCategory?.[category]) {
+  if (category && priors?.byCategory && Object.hasOwn(priors.byCategory, category)) {
     const best = pickBestTier(priors.byCategory[category]);
     if (best) return best;
   }

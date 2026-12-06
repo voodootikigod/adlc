@@ -249,7 +249,8 @@ export function runStdioServer({
           return parseErrorResponse(error);
         }
         try {
-          const acquired = await acquireSlot(request);
+          const slotToken = Symbol('mcp-slot');
+          const acquired = await acquireSlot(slotToken);
           if (!acquired) return undefined;
           try {
             if (aborted || signal?.aborted) return undefined;
@@ -259,7 +260,7 @@ export function runStdioServer({
               return { jsonrpc: '2.0', id: request.id, result };
             }
           } finally {
-            releaseSlot(request);
+            releaseSlot(slotToken);
           }
         } catch (error) {
           if (request?.id !== undefined) {
@@ -281,12 +282,15 @@ export function runStdioServer({
     });
 
     lines.on('close', async () => {
-      signal?.removeEventListener('abort', onAbort);
-      input.off('error', onInputError);
-      lines.off('error', onInputError);
-      for (const sig of SHUTDOWN_SIGNALS) process.off(sig, onAbort);
-      await Promise.allSettled([...inflight]);
-      resolvePromise();
+      try {
+        await Promise.allSettled([...inflight]);
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+        input.off('error', onInputError);
+        lines.off('error', onInputError);
+        for (const sig of SHUTDOWN_SIGNALS) process.off(sig, onAbort);
+        resolvePromise();
+      }
     });
 
     if (aborted) onAbort();

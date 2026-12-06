@@ -278,3 +278,32 @@ test('standalone behavioralRailDensity honors explicit repoFiles and createDensi
   assert.equal(behavioralRailDensity(ticket, { densityContext: ctx }), 1);
   assert.equal(walks, 1);
 });
+
+test('buildPriors and bestTierFromPriors never pollute Object.prototype or throw on __proto__/toString keys', () => {
+  const entries = [
+    { seq: 1, gate: 'p4', data: { model: 'cheap', category: '__proto__', firstPass: true } },
+    { seq: 2, gate: 'p4', data: { model: 'cheap', category: '__proto__', firstPass: true } },
+    { seq: 3, gate: 'p4', data: { model: 'cheap', category: '__proto__', firstPass: true } },
+    { seq: 4, gate: 'p4', data: { model: '__proto__', category: 'bug', firstPass: true } },
+    { seq: 5, gate: 'p4', data: { model: '__proto__', category: '__proto__', firstPass: false } },
+    { seq: 6, gate: 'p4', data: { model: 'toString', category: 'constructor', firstPass: true } },
+    { seq: 7, gate: 'p4', data: { model: 'prototype', category: 'valueOf', firstPass: false } },
+  ];
+
+  const priors = buildPriors(entries);
+
+  assert.equal(({}).cheap, undefined, 'Object.prototype.cheap must remain undefined');
+  assert.equal(({}).n, undefined, 'Object.prototype.n must remain undefined');
+  assert.equal(({}).passes, undefined, 'Object.prototype.passes must remain undefined');
+  assert.equal(Object.prototype.toString.n, undefined, 'Object.prototype.toString must not be mutated');
+  assert.equal(Object.hasOwn(priors.global, '__proto__'), true);
+  assert.equal(priors.global['__proto__'].n, 2);
+  assert.equal(priors.global['__proto__'].passes, 1);
+  assert.equal(priors.global.toString.n, 1);
+  assert.equal(Object.hasOwn(priors.byCategory, '__proto__'), true);
+  assert.equal(priors.byCategory['__proto__'].cheap.n, 3);
+  assert.equal(bestTierFromPriors(priors, '__proto__'), 'cheap');
+  assert.equal(bestTierFromPriors({ global: {}, byCategory: {} }, 'toString'), 'mid');
+  assert.equal(bestTierFromPriors({ global: {}, byCategory: {} }, '__proto__'), 'mid');
+});
+

@@ -248,3 +248,97 @@ test('renderLensFile fences Example Objections and neutralizes HTML, fences, BiD
   );
   assert.equal(plans[0].path, '/tmp/lenses/lens-escape-evil.md');
 });
+
+test('extractBodies deduplicates realistic GraphQL node id vs REST numeric id+node_id outdated comments and GraphQL queries originalLine', () => {
+  const detail = {
+    reviewThreads: [
+      {
+        isOutdated: true,
+        path: 'src/a.mjs',
+        line: null,
+        comments: {
+          nodes: [
+            {
+              id: 'PRRC_kwDO12345',
+              body: 'Never mutate shared state',
+              author: { login: 'alice' },
+              path: 'src/a.mjs',
+              line: null,
+            },
+          ],
+        },
+      },
+    ],
+    reviewComments: [
+      {
+        id: 987654321,
+        node_id: 'PRRC_kwDO12345',
+        body: 'Never mutate shared state',
+        user: { login: 'alice' },
+        path: 'src/a.mjs',
+        line: null,
+        original_line: 42,
+      },
+    ],
+  };
+
+  const bodies = extractBodies(detail, 10);
+  assert.equal(bodies.length, 1);
+  assert.equal(bodies[0].author, 'alice');
+  assert.equal(bodies[0].path, 'src/a.mjs');
+
+  // Verify GraphQL query selects originalLine and extractBodies populates line from originalLine
+  let capturedQuery = '';
+  const prs = fetchPRsGraphQL(1, (args) => {
+    capturedQuery = args.find((a) => a.startsWith('query=')) ?? '';
+    return JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 11,
+                title: 'Outdated thread PR',
+                reviews: { nodes: [], pageInfo: { hasNextPage: false } },
+                comments: { nodes: [], pageInfo: { hasNextPage: false } },
+                reviewThreads: {
+                  nodes: [
+                    {
+                      isResolved: false,
+                      isOutdated: true,
+                      path: 'src/a.mjs',
+                      line: null,
+                      originalLine: 42,
+                      comments: {
+                        nodes: [
+                          {
+                            id: 'PRRC_kwDO99999',
+                            body: 'Avoid unchecked JSON.parse here',
+                            author: { login: 'bob' },
+                            path: 'src/a.mjs',
+                            line: null,
+                            originalLine: 42,
+                          },
+                        ],
+                        pageInfo: { hasNextPage: false },
+                      },
+                    },
+                  ],
+                  pageInfo: { hasNextPage: false },
+                },
+              },
+            ],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      },
+    });
+  }, { repo: 'acme/app' });
+
+  assert.match(capturedQuery, /\boriginalLine\b/);
+  const extracted = extractBodies(prs[0], 11);
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0].line, 42);
+  assert.equal(extracted[0].isOutdated, true);
+});
+

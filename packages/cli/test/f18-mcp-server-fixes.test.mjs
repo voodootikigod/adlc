@@ -1,10 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { runStdioServer } from '../lib/mcp-server.mjs';
+
+const CLI_BIN = resolve(fileURLToPath(import.meta.url), '../../bin/adlc.mjs');
 
 async function waitForCondition(predicate, timeoutMs = 5000) {
   const started = Date.now();
@@ -189,4 +193,160 @@ test('runStdioServer handles input stream error by draining waitQueue and killin
 
   assert.ok(Date.now() - started < 3000, 'input error must abort active child and drain waitQueue');
   assert.equal(countStarts(), 1);
+});
+
+test('runStdioServer honors AbortController.abort() after stdin EOF and cleans up all listeners', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-post-eof-abort-'));
+  const prevBin = process.env.ADLC_CLI_BIN;
+  t.after(() => {
+    if (prevBin === undefined) delete process.env.ADLC_CLI_BIN;
+    else process.env.ADLC_CLI_BIN = prevBin;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const fake = join(dir, 'slow-cli.mjs');
+  const startedFile = join(dir, 'started.flag');
+  writeFileSync(
+    fake,
+    `import { writeFileSync } from 'node:fs';\n` +
+    `writeFileSync(${JSON.stringify(startedFile)}, '1');\n` +
+    `await new Promise((r) => setTimeout(r, 5000));\n` +
+    `console.log('done');\n`,
+  );
+  process.env.ADLC_CLI_BIN = fake;
+
+  const sigBefore = {
+    SIGTERM: process.listenerCount('SIGTERM'),
+    SIGINT: process.listenerCount('SIGINT'),
+    SIGHUP: process.listenerCount('SIGHUP'),
+  };
+
+  const ac = new AbortController();
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const done = runStdioServer({ input, output, maxConcurrency: 1, signal: ac.signal });
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'adlc_gate', arguments: { gate: 'spec-lint' } } })}\n`);
+  input.end();
+
+  await waitForCondition(() => existsSync(startedFile));
+  const t0 = Date.now();
+  ac.abort();
+  await done;
+  const elapsed = Date.now() - t0;
+
+  assert.ok(elapsed < 2000, `expected post-EOF abort to kill child promptly, took ${elapsed}ms`);
+  assert.equal(process.listenerCount('SIGTERM'), sigBefore.SIGTERM);
+  assert.equal(process.listenerCount('SIGINT'), sigBefore.SIGINT);
+  assert.equal(process.listenerCount('SIGHUP'), sigBefore.SIGHUP);
+});
+
+test('runStdioServer honors SIGHUP after stdin EOF without AbortSignal and drains waitQueue', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-post-eof-sighup-'));
+  const prevBin = process.env.ADLC_CLI_BIN;
+  t.after(() => {
+    if (prevBin === undefined) delete process.env.ADLC_CLI_BIN;
+    else process.env.ADLC_CLI_BIN = prevBin;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const fake = join(dir, 'slow-cli.mjs');
+  const logFile = join(dir, 'starts.log');
+  writeFileSync(
+    fake,
+    `import { appendFileSync } from 'node:fs';\n` +
+    `appendFileSync(${JSON.stringify(logFile)}, 'start\\n');\n` +
+    `await new Promise((r) => setTimeout(r, 5000));\n`,
+  );
+  process.env.ADLC_CLI_BIN = fake;
+
+  const countStarts = () => (
+    existsSync(logFile)
+      ? readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).length
+      : 0
+  );
+
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const responses = collectResponses(output);
+  const done = runStdioServer({ input, output, maxConcurrency: 1, maxInflight: 8 });
+  for (let id = 1; id <= 5; id++) {
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'adlc_gate', arguments: { gate: 'spec-lint' } } })}\n`);
+  }
+  input.end();
+
+  await waitForCondition(() => countStarts() >= 1);
+  const t0 = Date.now();
+  process.emit('SIGHUP');
+  await done;
+  const elapsed = Date.now() - t0;
+
+  assert.ok(elapsed < 2000, `expected post-EOF SIGHUP to abort promptly, took ${elapsed}ms`);
+  assert.equal(countStarts(), 1, 'queued requests must never spawn after post-EOF SIGHUP');
+  assert.equal(responses.length, 0);
+});
+
+test('real MCP server subprocess kills active tool child on post-EOF SIGTERM with zero orphan process', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-real-sigterm-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const fake = join(dir, 'slow-tool.mjs');
+  const pidFile = join(dir, 'child.pid');
+  writeFileSync(
+    fake,
+    `import { writeFileSync } from 'node:fs';\n` +
+    `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
+    `await new Promise((r) => setTimeout(r, 10000));\n`,
+  );
+
+  const server = spawn(process.execPath, [CLI_BIN, 'mcp-server'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, ADLC_CLI_BIN: fake },
+  });
+  let childPid = null;
+  t.after(() => {
+    try { server.kill('SIGKILL'); } catch {}
+    if (childPid) {
+      try { process.kill(childPid, 'SIGKILL'); } catch {}
+    }
+  });
+
+  server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'adlc_gate', arguments: { gate: 'spec-lint' } } })}\n`);
+  server.stdin.end();
+
+  await waitForCondition(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim().length > 0);
+  childPid = Number(readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(childPid) && childPid > 0);
+
+  const exitPromise = new Promise((resolveExit) => server.once('close', (code, sig) => resolveExit({ code, sig })));
+  const t0 = Date.now();
+  server.kill('SIGTERM');
+  await exitPromise;
+  assert.ok(Date.now() - t0 < 3000, 'MCP subprocess must exit promptly on post-EOF SIGTERM');
+
+  // Verify the tool child was terminated (no orphan left alive)
+  await waitForCondition(() => {
+    try {
+      process.kill(childPid, 0);
+      return false;
+    } catch (err) {
+      return err.code === 'ESRCH';
+    }
+  }, 2000);
+});
+
+test('runStdioServer handles duplicate primitive JSON frames without activeSlots key collision', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const responses = collectResponses(output);
+
+  const done = runStdioServer({ input, output, maxConcurrency: 2, maxInflight: 4 });
+  input.write('null\n');
+  input.write('null\n');
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' })}\n`);
+  input.end();
+  await done;
+
+  assert.equal(responses.length, 1);
+  assert.equal(responses[0].id, 9);
+  assert.ok(Array.isArray(responses[0].result.tools));
 });

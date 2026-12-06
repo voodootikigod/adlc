@@ -204,9 +204,12 @@ export function buildSkillStub(name, findings, llmRefinement) {
   const category = safeFrontmatterScalar(findings[0]?.category ?? 'pattern', 'pattern');
   const desc = safeFrontmatterScalar(llmRefinement?.description ?? findings[0]?.desc ?? safeName, safeName);
   const displayName = safeFrontmatterScalar(llmRefinement?.name ?? safeName, 'lesson-skill');
-  const headingName = sanitizeMarkdownInline(llmRefinement?.name ?? safeName) || 'lesson-skill';
-  const rule = sanitizeMarkdownBlockLine(llmRefinement?.rule ?? `Avoid: ${findings[0]?.desc ?? safeName}`)
+  const headingName = sanitizeMarkdownInline(llmRefinement?.name ?? safeName).replace(/`/g, "'") || 'lesson-skill';
+  const fallbackRule = sanitizeMarkdownBlockLine(`Avoid: ${findings[0]?.desc ?? safeName}`).replace(/`/g, "'")
     || `Avoid: ${safeName}`;
+  const rule = llmRefinement?.rule
+    ? (sanitizeMarkdownBlockLine(llmRefinement.rule).replace(/`/g, "'") || `Avoid: ${safeName}`)
+    : fence('RULE_EXCERPT', fallbackRule, 2000, { bias: 'head' });
 
   const evidenceQuotes = findings
     .slice(0, 3)
@@ -292,22 +295,30 @@ export function planEmissions(clusters, allFindings, outDir, llmRefinements = ne
   const usedLintStems = new Set();
   const usedSkillStems = new Set();
 
+  const allocateStem = (baseName, usedSet, cluster, findings, idx) => {
+    if (!usedSet.has(baseName)) {
+      usedSet.add(baseName);
+      return baseName;
+    }
+    const suffix = (cluster.id ?? clusterId(findings)).slice(0, 6) || String(idx);
+    let candidate = `${baseName}-${suffix}`;
+    let n = 2;
+    while (usedSet.has(candidate)) {
+      candidate = `${baseName}-${suffix}-${n}`;
+      n += 1;
+    }
+    usedSet.add(candidate);
+    return candidate;
+  };
+
   for (const [idx, cluster] of clusters.entries()) {
     const findings = cluster.indices.map((i) => allFindings[i]);
     const route = cluster.route;
     let name = safeArtifactStem(cluster.name);
     if (route === 'lint') {
-      if (usedLintStems.has(name)) {
-        const suffix = (cluster.id ?? clusterId(findings)).slice(0, 6) || String(idx);
-        name = `${name}-${suffix}`;
-      }
-      usedLintStems.add(name);
+      name = allocateStem(name, usedLintStems, cluster, findings, idx);
     } else if (route === 'skill') {
-      if (usedSkillStems.has(name)) {
-        const suffix = (cluster.id ?? clusterId(findings)).slice(0, 6) || String(idx);
-        name = `${name}-${suffix}`;
-      }
-      usedSkillStems.add(name);
+      name = allocateStem(name, usedSkillStems, cluster, findings, idx);
     }
     const refinement = llmRefinements.get(idx) ?? null;
     const files = [];

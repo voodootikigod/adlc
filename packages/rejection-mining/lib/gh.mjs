@@ -133,6 +133,7 @@ query($owner: String!, $name: String!, $first: Int!, $after: String) {
             isOutdated
             path
             line
+            originalLine
             comments(first: 100) {
               nodes {
                 id
@@ -140,6 +141,7 @@ query($owner: String!, $name: String!, $first: Int!, $after: String) {
                 author { login }
                 path
                 line
+                originalLine
                 diffHunk
               }
               pageInfo { hasNextPage }

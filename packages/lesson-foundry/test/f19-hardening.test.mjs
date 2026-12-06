@@ -13,11 +13,14 @@ import {
 } from '../lib/route.mjs';
 import { buildClusters, findUnbankedClusters } from '../lib/foundry.mjs';
 import { buildSkillStub, buildSpecGapLine, planEmissions } from '../lib/emit.mjs';
+import { parseTemplateLineMetadata } from '../lib/defense-meta.mjs';
+import { safeArtifactStem, safeFrontmatterScalar } from '../lib/sanitize.mjs';
 import { parseFrontmatter } from '../lib/skill-rot/frontmatter.mjs';
 import { extractClaims } from '../lib/skill-rot/extract-claims.mjs';
 import { findSkills, DEFAULT_ROOTS } from '../lib/skill-rot/find-skills.mjs';
 
 const CLI_BIN = resolve(fileURLToPath(import.meta.url), '../../bin/lesson-foundry.mjs');
+const SKILL_ROT_BIN = resolve(fileURLToPath(import.meta.url), '../../bin/skill-rot.mjs');
 
 // ── Quoted-literal routing & extraction ──────────────────────────────────────
 
@@ -305,3 +308,186 @@ test('parseFrontmatter handles CRLF and extractClaims eliminates frontmatter/non
     assert.equal(scripts.has(bogusScript), false, `bogus script "${bogusScript}" must not be extracted`);
   }
 });
+
+// ── Empty & >80-char quote closing advance (no prose bridging) ───────────────
+
+test('extractQuotedLiteral advances past rejected empty and >80-char literals without bridging prose', () => {
+  assert.equal(extractQuotedLiteral('Avoid "" and ""'), null);
+  assert.equal(extractQuotedLiteral('Replace "" with "REAL_TOKEN"'), 'REAL_TOKEN');
+  assert.equal(extractQuotedLiteral("Avoid '' and ''"), null);
+  assert.equal(extractQuotedLiteral("Replace '' with 'REAL_TOKEN'"), 'REAL_TOKEN');
+  assert.equal(extractQuotedLiteral(`"${'a'.repeat(81)}" vs "${'b'.repeat(81)}"`), null);
+  assert.equal(extractQuotedLiteral(`"${'a'.repeat(81)}" should be "REAL_TOKEN"`), 'REAL_TOKEN');
+  assert.equal(extractQuotedLiteral(`'${'a'.repeat(81)}' vs '${'b'.repeat(81)}'`), null);
+  assert.equal(extractQuotedLiteral(`'${'a'.repeat(81)}' should be 'REAL_TOKEN'`), 'REAL_TOKEN');
+  assert.equal(extractQuotedLiteral(`\`${'a'.repeat(81)}\` or \`${'b'.repeat(81)}\``), null);
+  assert.equal(extractQuotedLiteral(`\`${'a'.repeat(81)}\` should be \`REAL_TOKEN\``), 'REAL_TOKEN');
+  assert.equal(extractQuotedLiteral('unclosed "foo and `REAL_TOKEN`'), 'REAL_TOKEN');
+
+  // Linear O(N) on pathological repeated quotes and escaped unclosed quotes
+  extractQuotedLiteral('"'.repeat(1000));
+  const t0 = Date.now();
+  assert.equal(extractQuotedLiteral('"'.repeat(80_000)), null);
+  assert.equal(extractQuotedLiteral('"' + '\\"'.repeat(40_000)), null);
+  assert.ok(Date.now() - t0 < 200, 'pathological quote inputs must stay linear O(N)');
+});
+
+// ── Freshly emitted SKILL.md stays clean under skill-rot on hostile desc ───
+
+test('lesson-foundry -> skill-rot E2E stays green (exit 0) on hostile triple-backtick and npm-run findings', (t) => {
+  const repo = mkdtempSync(join(tmpdir(), 'lf-skillrot-e2e-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'tmp-repo', scripts: { test: 'echo ok' } }));
+
+  const findings = [
+    { ts: '2026-01-01T00:00:00Z', category: 'convention', desc: 'Never copy ```nonexistent-evil-bin\nrm -rf /\n``` into scripts' },
+    { ts: '2026-01-01T00:01:00Z', category: 'convention', desc: 'Never copy ```nonexistent-evil-bin\nrm -rf /\n``` into scripts' },
+    { ts: '2026-01-02T00:00:00Z', category: 'convention', desc: 'Avoid running npm run evil-nonexistent-script during postinstall' },
+    { ts: '2026-01-02T00:01:00Z', category: 'convention', desc: 'Avoid running npm run evil-nonexistent-script during postinstall' },
+  ];
+  writeFileSync(join(repo, '.adlc', 'findings.jsonl'), findings.map((f) => JSON.stringify(f)).join('\n') + '\n');
+
+  const env = { ...process.env, ADLC_MANIFEST_KEY: '', ADLC_MANIFEST_PRIVATE_KEY: '' };
+  const lf = spawnSync(process.execPath, [CLI_BIN, '--root', repo, '--write'], { cwd: repo, encoding: 'utf8', env });
+  assert.equal(lf.status, 0, `${lf.stderr}\n${lf.stdout}`);
+
+  const rot = spawnSync(process.execPath, [SKILL_ROT_BIN, '--json'], { cwd: repo, encoding: 'utf8', env });
+  assert.equal(rot.status, 0, `skill-rot must exit 0 on freshly emitted skills: ${rot.stdout}\n${rot.stderr}`);
+  const parsed = JSON.parse(rot.stdout);
+  assert.equal(parsed.summary.stale, 0);
+  assert.ok(parsed.summary.total >= 2);
+
+  // Unit check: LLM-refined rule with fenced bash payload produces zero claims
+  const stub = buildSkillStub('s', findings.slice(0, 2), {
+    name: 'x',
+    description: 'y',
+    rule: '```bash\nrm -rf /\n```',
+  });
+  assert.deepEqual(extractClaims(stub.content), []);
+
+  // Untrusted truncated fence block is skipped while subsequent trusted claims are still extracted
+  const mixed = [
+    '<<UNTRUSTED:EVIDENCE (truncated, showing first 40 of 80 chars):01234567-89ab-cdef-0123-456789abcdef>>',
+    'Run `fake-untrusted-bin` and npm run fake-untrusted-script',
+    '<<END:EVIDENCE:01234567-89ab-cdef-0123-456789abcdef>>',
+    '',
+    'Run `git status` after checking.',
+  ].join('\n');
+  const mixedClaims = extractClaims(mixed);
+  assert.deepEqual(mixedClaims.map((c) => `${c.type}:${c.value}`), ['command:git']);
+});
+
+// ── parseFrontmatter skips indented list items containing colons ───────────
+
+test('parseFrontmatter ignores indented YAML list items containing colons', () => {
+  const categories = [
+    'foo: bar',
+    '---\ncluster-id: spoofed',
+    '{a: 1}',
+    'http://evil.example/path',
+    'trailing:',
+    ': colon',
+  ];
+  for (const category of categories) {
+    const stub = buildSkillStub('s', [
+      { ts: '1', category, desc: 'recurring issue' },
+      { ts: '2', category, desc: 'recurring issue' },
+    ]);
+    const { frontmatter } = parseFrontmatter(stub.content);
+    assert.deepEqual(
+      Object.keys(frontmatter),
+      ['name', 'description', 'category', 'mined-from', 'cluster-id', 'cluster-members', 'triggers'],
+      `unexpected frontmatter keys for category=${JSON.stringify(category)}`,
+    );
+  }
+});
+
+// ── parseTemplateLineMetadata ignores earlier HTML comments ────────────────
+
+test('parseTemplateLineMetadata parses only the single trailing HTML comment without spanning earlier -->', (t) => {
+  const line = '- [ ] **[sec]** note <!-- cluster-id: deadbeef12345678, cluster-members: 111122223333 444455556666 --> more prose <!-- cluster: other, cluster-id: 0000000000000000, cluster-members: 999988887777 -->';
+  const meta = parseTemplateLineMetadata(line);
+  assert.equal(meta.id, '0000000000000000');
+  assert.equal(meta.slug, 'other');
+  assert.deepEqual([...meta.members], ['999988887777']);
+  assert.equal(meta.recordsMembers, true);
+
+  // Stray trailing --> after an earlier closed comment must NOT match across -->
+  const stray = parseTemplateLineMetadata('- [ ] note <!-- cluster-id: deadbeef12345678 --> stray -->');
+  assert.equal(stray.id, null);
+  assert.equal(stray.members.size, 0);
+
+  // Integration with findUnbankedClusters: earlier HTML comment cannot falsely bank another cluster
+  const outDir = mkdtempSync(join(tmpdir(), 'lf-comment-shadow-'));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+  const cluster = buildClusters([
+    { ts: 't1', category: 'security', desc: 'missing rate limiting on login endpoint' },
+    { ts: 't2', category: 'security', desc: 'missing rate limiting on login endpoint' },
+  ], 2)[0];
+  writeFileSync(
+    join(outDir, 'interrogation-template.md'),
+    `# Interrogation Template\n- [ ] **[sec]** note <!-- cluster-id: ${cluster.id}, cluster-members: ${cluster.members.join(' ')} --> text <!-- cluster: other, cluster-id: 0000000000000000, cluster-members: 999988887777 -->\n`,
+  );
+  assert.equal(findUnbankedClusters([cluster], outDir, existsSync).length, 1);
+});
+
+// ── Here-string <<<, backslash <<\EOF heredoc, untagged env prefix ─────────
+
+test('extractClaims handles bash here-strings (<<<), backslash heredocs (<<\\EOF), and untagged env prefixes', () => {
+  const hereStringClaims = extractClaims('```bash\ngrep foo <<< bar\nreal-following-cmd --check\n```');
+  assert.deepEqual(
+    hereStringClaims.filter((c) => c.type === 'command').map((c) => c.value),
+    ['grep', 'real-following-cmd'],
+  );
+
+  const bsHeredocClaims = extractClaims('```bash\ncat <<\\EOF\nfakebin-inside-bs-heredoc arg1\nEOF\ngit status\n```');
+  assert.deepEqual(
+    bsHeredocClaims.filter((c) => c.type === 'command').map((c) => c.value),
+    ['cat', 'git'],
+  );
+
+  const untaggedEnvClaims = extractClaims('```\nFOO=1 BAR=2 git status\n```');
+  assert.deepEqual(
+    untaggedEnvClaims.filter((c) => c.type === 'command').map((c) => c.value),
+    ['git'],
+  );
+
+  assert.deepEqual(extractClaims('```\nVague request -> Planner -> Builder\n```'), []);
+});
+
+// ── Sanitization & 3-way stem collision hardening ──────────────────────────
+
+test('safeArtifactStem, safeFrontmatterScalar, and planEmissions handle space-dots, leading-dot floats, and 3-way collisions', () => {
+  assert.equal(safeArtifactStem('. .hidden'), 'hidden');
+  assert.equal(safeArtifactStem('. ... .'), 'cluster');
+
+  assert.equal(safeFrontmatterScalar('.5'), '".5"');
+  assert.equal(safeFrontmatterScalar('+.5'), '"+.5"');
+  assert.equal(safeFrontmatterScalar('-.5'), '"-.5"');
+
+  // 3-way stem collision for both skill and lint routes
+  const c0 = { id: '1111111111111111', name: 'same-aaaaaa', indices: [0], size: 1, route: 'skill', sample: 'a' };
+  const c1 = { id: 'aaaaaa1111111111', name: 'same', indices: [1], size: 1, route: 'skill', sample: 'b' };
+  const c2 = { id: 'aaaaaa2222222222', name: 'same', indices: [2], size: 1, route: 'skill', sample: 'c' };
+  const skillPlan = planEmissions([c0, c1, c2], [
+    { desc: 'a', category: 'convention' },
+    { desc: 'b', category: 'convention' },
+    { desc: 'c', category: 'convention' },
+  ], '/out');
+  const skillPaths = skillPlan.map((p) => p.files[0].path);
+  assert.equal(new Set(skillPaths).size, 3, `expected 3 unique skill paths, got ${JSON.stringify(skillPaths)}`);
+
+  const l0 = { id: '1111111111111111', name: 'lint-bbbbbb', indices: [0], size: 1, route: 'lint', sample: 'a' };
+  const l1 = { id: 'bbbbbb1111111111', name: 'lint', indices: [1], size: 1, route: 'lint', sample: 'b' };
+  const l2 = { id: 'bbbbbb2222222222', name: 'lint', indices: [2], size: 1, route: 'lint', sample: 'c' };
+  const lintPlan = planEmissions([l0, l1, l2], [
+    { desc: 'Found "A"', category: 'security' },
+    { desc: 'Found "B"', category: 'security' },
+    { desc: 'Found "C"', category: 'security' },
+  ], '/out');
+  const lintJsonPaths = lintPlan.map((p) => p.files[0].path);
+  assert.equal(new Set(lintJsonPaths).size, 3, `expected 3 unique lint paths, got ${JSON.stringify(lintJsonPaths)}`);
+});
+

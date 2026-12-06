@@ -37,6 +37,7 @@ function resolveLine(comment, thread = null) {
     comment?.originalLine,
     comment?.original_line,
     thread?.line,
+    thread?.originalLine,
   ]) {
     if (typeof candidate === 'number' && Number.isFinite(candidate)) return candidate;
   }
@@ -110,11 +111,16 @@ export function extractBodies(prDetail, prNumber) {
         ? comment.isOutdated
         : undefined;
 
-    const rawId = comment?.id ?? comment?.node_id;
-    const idKey = rawId !== undefined && rawId !== null && String(rawId) !== '' ? String(rawId) : null;
+    const ids = [];
+    for (const rawId of [comment?.id, comment?.node_id]) {
+      if (rawId !== undefined && rawId !== null) {
+        const str = String(rawId).trim();
+        if (str !== '') ids.push(str);
+      }
+    }
     const contentKey = `${author}\0${path ?? ''}\0${line ?? ''}\0${body}`;
-    if ((idKey && seenInlineIds.has(idKey)) || seenInlineKeys.has(contentKey)) return;
-    if (idKey) seenInlineIds.add(idKey);
+    if (ids.some((k) => seenInlineIds.has(k)) || seenInlineKeys.has(contentKey)) return;
+    for (const k of ids) seenInlineIds.add(k);
     seenInlineKeys.add(contentKey);
 
     items.push({

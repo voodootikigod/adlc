@@ -138,9 +138,19 @@ export function parseTemplateLineMetadata(line) {
   const empty = { id: null, slug: null, members: new Set(), recordsMembers: false };
   if (typeof line !== 'string' || !line.trim()) return empty;
 
-  const annotMatch = line.match(/(?:\*\(([^*]*)\)\*|<!--([\s\S]*?)-->)\s*$/);
-  if (!annotMatch) return empty;
-  const annot = annotMatch[1] ?? annotMatch[2] ?? '';
+  const trimmed = line.trimEnd();
+  let annot = null;
+  if (trimmed.endsWith('-->')) {
+    const openIdx = trimmed.lastIndexOf('<!--');
+    if (openIdx !== -1 && openIdx + 4 <= trimmed.length - 3) {
+      const candidate = trimmed.slice(openIdx + 4, -3);
+      if (!candidate.includes('-->')) annot = candidate;
+    }
+  } else {
+    const italicMatch = trimmed.match(/\*\(([^*]*)\)\*$/);
+    if (italicMatch) annot = italicMatch[1];
+  }
+  if (annot === null) return empty;
 
   const slugMatch = annot.match(/(?:^|[,\s])cluster:\s*([^\s,)]+)(?=[,\s)]|$)/);
   const idMatch = annot.match(/(?:^|[,\s])cluster-id:\s*([0-9a-zA-Z_]+(?:-[0-9a-zA-Z_]+)*)(?=[,\s)]|$)/);

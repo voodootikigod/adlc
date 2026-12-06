@@ -86,3 +86,13 @@ test('CLI exits 2 (flail) on multi-line JSONL log with repeated error inside dif
   assert.equal(parsed.verdict, 'flail');
   assert.ok(parsed.signals.some((s) => s.type === 'repeated-error'));
 });
+
+test('parseLog handles 200,000-element nested content array without spread RangeError', () => {
+  const items = Array.from({ length: 200_000 }, () => ({ type: 'text', text: 'ok' }));
+  const payload = `${JSON.stringify({ content: items })}\n`;
+  const { lines } = parseLog(payload);
+  assert.equal(lines.length, 200_000);
+  assert.equal(lines[0], 'ok');
+  assert.equal(lines[199_999], 'ok');
+});
+
