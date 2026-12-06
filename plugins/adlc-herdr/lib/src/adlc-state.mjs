@@ -76,6 +76,7 @@ import { resolveTrustedBinary, scrubHookSecrets } from '../../../../packages/cor
 import {
   buildTrustedChildEnv,
   isDirectEntry,
+  resolveTrustedBin,
   resolveTrustedNodeInvocation,
   sanitizeTrustedPath,
 } from '../../../../packages/hook-engine/lib/entry.mjs';
@@ -83,6 +84,7 @@ import {
 export {
   buildTrustedChildEnv,
   isDirectEntry,
+  resolveTrustedBin,
   resolveTrustedBinary,
   resolveTrustedNodeInvocation,
   sanitizeTrustedPath,
@@ -468,7 +470,7 @@ export function readLedgerByTicket(repoRoot, n = DEFAULT_LEDGER_ROWS) {
 }
 
 function defaultRunExport(repoRoot, outPath, { env = process.env, resolveTrustedBinaryImpl = resolveTrustedBinary } = {}) {
-  const adlcBin = resolveTrustedBinaryImpl('adlc', env.PATH);
+  const adlcBin = resolveTrustedBin('adlc', env.PATH, resolveTrustedBinaryImpl);
   if (!adlcBin) return Promise.resolve(false);
   const inv = resolveTrustedNodeInvocation(adlcBin, ['ticket', 'store', 'export', '--output', outPath]);
   return new Promise((resolve) => {

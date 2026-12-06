@@ -220,10 +220,10 @@ function unquoteGitStatusPath(raw) {
  * is such a failure: once the scan budget is spent the remaining calls fail
  * immediately and the paths gathered so far are returned.
  */
-function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = undefined } = {}) {
+function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = process.env } = {}) {
   const paths = new Set();
   const startMs = Date.now();
-  const childEnv = env ? gateSpawnEnv(env) : undefined;
+  const childEnv = gateSpawnEnv(env);
   const git = (args) =>
     run(spawnImpl, 'git', args, root, Math.max(MIN_CALL_MS, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs)), childEnv);
 

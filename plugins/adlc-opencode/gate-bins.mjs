@@ -33,11 +33,12 @@ export const GATE_BINS = [
 import { resolveTrustedBinary } from '@adlc/core';
 import {
   buildTrustedChildEnv,
+  resolveTrustedBin,
   resolveTrustedNodeInvocation,
   sanitizeTrustedPath,
 } from '@adlc/hook-engine/entry';
 
-export { resolveTrustedNodeInvocation, sanitizeTrustedPath };
+export { resolveTrustedBin, resolveTrustedNodeInvocation, sanitizeTrustedPath };
 
 /** Everything the integration expects to be resolvable. */
 export const ALL_BINS = [...DISPATCHERS, ...GATE_BINS];
@@ -86,5 +87,5 @@ export function resolveGateBin(
   if (isMockSpawnSeam) {
     return name;
   }
-  return resolveTrustedBinaryImpl(name, env?.PATH);
+  return resolveTrustedBin(name, env?.PATH, resolveTrustedBinaryImpl);
 }

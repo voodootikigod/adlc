@@ -22,6 +22,7 @@ import { readOwnManifestChain } from '@adlc/gate-manifest/lib/own-chain.mjs';
 import {
   buildTrustedChildEnv,
   filterVerifiedPassingEntries,
+  resolveTrustedBin,
   resolveTrustedNodeInvocation,
 } from '@adlc/hook-engine';
 import { ticketHash, writeActiveTicket } from '@adlc/tickets';
@@ -123,7 +124,7 @@ export function registerCommands(
       return explicit.trim();
     }
     if (resolveTrustedBinaryImpl !== resolveTrustedBinary || typeof env?.PATH === 'string') {
-      return resolveTrustedBinaryImpl('adlc', env?.PATH);
+      return resolveTrustedBin('adlc', env?.PATH, resolveTrustedBinaryImpl);
     }
     return 'adlc';
   };

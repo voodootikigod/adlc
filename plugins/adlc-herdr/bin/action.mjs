@@ -12,7 +12,7 @@ import {
   buildTrustedChildEnv,
   isDirectEntry,
   readActiveTicket,
-  resolveTrustedBinary,
+  resolveTrustedBin,
   resolveTrustedNodeInvocation,
 } from '../lib/adlc-state.mjs';
 import { parseContext, resolveTarget, planAction, gateNotification, notifyArgs } from '../lib/actions.mjs';
@@ -39,7 +39,7 @@ function notify(title, body, sound = 'request') {
 
 function runGate(plan) {
   const rawBin = plan.argv[0];
-  const bin = rawBin === 'adlc' ? resolveTrustedBinary('adlc', process.env.PATH) : rawBin;
+  const bin = rawBin === 'adlc' ? resolveTrustedBin('adlc', process.env.PATH) : rawBin;
   if (!bin) {
     return notify('ADLC', `cannot run gate: trusted ${rawBin} binary not found on PATH (${plan.echo})`);
   }
@@ -78,7 +78,7 @@ async function main() {
     let herdrArgs = plan.herdrArgs;
     const sepIdx = herdrArgs.indexOf('--');
     if (plan.requiresBin) {
-      const resolved = resolveTrustedBinary(plan.requiresBin, process.env.PATH);
+      const resolved = resolveTrustedBin(plan.requiresBin, process.env.PATH);
       if (!resolved) {
         await notify('ADLC', `cannot run ${actionId}: ${plan.requiresBin} not on PATH (${plan.echo})`);
         return;

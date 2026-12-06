@@ -416,7 +416,7 @@ function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {}) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync3, statSync as statSync2 } from "node:fs";
+import { closeSync as closeSync3, lstatSync as lstatSync5, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync3, statSync as statSync2 } from "node:fs";
 import { delimiter, isAbsolute as isAbsolute4, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -7476,8 +7476,8 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) 
 }
 
 // packages/hook-engine/lib/rail-policy.mjs
-import { existsSync as existsSync3, lstatSync as lstatSync5, readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname4, isAbsolute as isAbsolute5, join as join6, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync3, lstatSync as lstatSync6, readdirSync, readFileSync as readFileSync2 } from "node:fs";
+import { dirname as dirname4, isAbsolute as isAbsolute5, join as join6, parse as parse2, resolve as resolve3 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -7495,7 +7495,7 @@ function matchRailPath(rail, relPath, { checkAncestorDir = false } = {}) {
 }
 function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
   try {
-    const st = lstatSync5(filePath);
+    const st = lstatSync6(filePath);
     if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > maxBytes) return null;
     return readFileSync2(filePath, "utf8");
   } catch {
@@ -7505,7 +7505,7 @@ function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
 function scanDotWorktreesDir(baseDir, addCandidate, maxEntries) {
   const wtBase = join6(baseDir, ".worktrees");
   try {
-    const st = lstatSync5(wtBase);
+    const st = lstatSync6(wtBase);
     if (!st.isDirectory() || st.isSymbolicLink()) return;
   } catch {
     return;
@@ -7556,7 +7556,7 @@ function discoverLinkedWorktrees(root2, { maxEntries = 256 } = {}) {
     addCandidate(mainRoot);
     const worktreesMetaDir = join6(info.commonGitDir, "worktrees");
     try {
-      const wtSt = lstatSync5(worktreesMetaDir);
+      const wtSt = lstatSync6(worktreesMetaDir);
       if (wtSt.isDirectory() && !wtSt.isSymbolicLink()) {
         const entries = readdirSync(worktreesMetaDir, { withFileTypes: true });
         let seen = 0;
@@ -7593,6 +7593,22 @@ function envForLinkedWorktree(env = process.env) {
   delete next.ADLC_TICKETS;
   return next;
 }
+function kernelResolveSingle(p, base) {
+  const origin = isAbsolute5(p) ? parse2(p).root : base;
+  const rel = resolveRailPath(p, origin);
+  return isAbsolute5(rel) ? rel : resolve3(origin, rel);
+}
+function resolveKernelDir(dir, fallbackBase = process.cwd()) {
+  const raw = typeof dir === "string" ? dir.trim() : "";
+  if (!raw) return fallbackBase;
+  const fb = typeof fallbackBase === "string" && fallbackBase.trim() ? fallbackBase.trim() : process.cwd();
+  try {
+    const origin = isAbsolute5(raw) ? parse2(raw).root : kernelResolveSingle(fb, canonicalizePath(process.cwd()));
+    return kernelResolveSingle(raw, origin);
+  } catch {
+    return canonicalizePath(isAbsolute5(raw) ? resolve3(raw) : resolve3(fb, raw));
+  }
+}
 function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const raw = String(rawPath ?? "").trim();
   if (!raw) return { abs: "", canon: "", kernelAbs: "", candidates: [] };
@@ -7601,7 +7617,7 @@ function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const canon = canonicalizePath(abs);
   let kernelAbs = canon;
   try {
-    const realBase = canonicalizePath(resolve3(anchor));
+    const realBase = resolveKernelDir(anchor, process.cwd());
     const kernelRel = resolveRailPath(raw, realBase);
     kernelAbs = isAbsolute5(kernelRel) ? kernelRel : resolve3(realBase, kernelRel);
   } catch {
@@ -7836,7 +7852,7 @@ function normalizeCopilotPayload(raw) {
   if (args !== void 0 && payload.tool_input === void 0) payload.tool_input = args;
   return payload;
 }
-var resolveWorkdirBase = (base, wd) => wd ? resolveTargetPathCandidates(wd, base).kernelAbs || resolve4(base, wd) : base;
+var resolveWorkdirBase = (base, wd) => wd ? resolveKernelDir(wd, base) : base;
 function collectStructuredTargets(value, defaultBase, rootPayload = value, inheritedWorkdirs = [], out = []) {
   const emitWithWorkdirs = (raw, workdirs) => {
     if (!raw.trim()) return;
@@ -7995,7 +8011,8 @@ function resolveActiveTicketId2(root2, env = process.env) {
 }
 function payloadRoot(payload, fallback) {
   const cwd = payload?.cwd;
-  return typeof cwd === "string" && cwd.trim() !== "" ? resolve4(cwd) : fallback;
+  if (typeof cwd !== "string" || cwd.trim() === "") return fallback;
+  return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(cwd) ? resolveKernelDir(cwd, fallback) : resolve4(cwd);
 }
 function safeRealpath(fp) {
   try {
@@ -8116,7 +8133,7 @@ async function main() {
     fail2("ADLC_P4_ENFORCEMENT must be 0, 1, or unset");
   }
   const structuredTargets = collectStructuredTargets(payload, toolCwd, payload);
-  const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolve4(toolCwd, wd));
+  const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolveWorkdirBase(toolCwd, wd));
   const shellInvocations = collectShellInvocations(payload);
   const shellTool = shellInvocations.length > 0;
   const nestedProbeStoreOverride = storeOverride && (!isAbsolute6(storeOverride) && (!isPathInside(resolve4(root2, storeOverride), root2) || !existsSync4(resolve4(root2, storeOverride))) || isAbsolute6(storeOverride) && isPathInside(storeOverride, root2)) ? null : storeOverride;

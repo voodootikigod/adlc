@@ -15,9 +15,10 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { NON_FS_UI_TOOL_NAMES } from '../rails-checker.mjs';
 import { decide } from '../hooks/adlc-rails-guard.mjs';
 import { adviseShell } from '../hooks/adlc-shell-advisory.mjs';
-import { stopAudit } from '../hooks/adlc-stop.mjs';
+import { gitChangedPaths, stopAudit } from '../hooks/adlc-stop.mjs';
 import { preflightOnce } from '../hooks/adlc-preflight.mjs';
 import { resolveAdlcMcpSpawn } from '../lib/mcp-spawn.mjs';
 import { spawnHook } from './helpers/run-hook.mjs';
@@ -435,3 +436,242 @@ test('Cursor Iteration 3 (I3-06): compiled adlc-stop, adlc-preflight, and resolv
   assert.equal(mcpSpawn.command, process.execPath);
   assert.deepEqual(mcpSpawn.args, [realpathSync(trustedAdlc), 'mcp-server']);
 });
+
+test('Cursor Iteration 4 (I4-04 / I3-B1): compiled adlc-pretool.bundle.mjs denies kernel-order symlink/.. workspace escapes to external repos and outside dirs', (t) => {
+  const base = makeTmp(t, 'adlc-cur-i404-');
+  const repoA = join(base, 'repoA');
+  const repoB = join(base, 'repoB');
+  const outside = join(base, 'outside');
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  mkdirSync(join(outside, 'sub'), { recursive: true });
+  writeFileSync(join(outside, 'secret.txt'), 'OUTSIDE_SECRET\n');
+
+  initGitRepo(repoA);
+  initGitRepo(repoB);
+  mkdirSync(join(repoA, '.adlc'), { recursive: true });
+  mkdirSync(join(repoA, 'a', 'b'), { recursive: true });
+  mkdirSync(join(repoA, 'sub'), { recursive: true });
+  mkdirSync(join(repoA, 'work'), { recursive: true });
+  writeFileSync(join(repoA, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repoA, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-A', title: 'repoA', rails: ['src/**'] }],
+  }));
+  writeFileSync(join(repoA, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-A' }));
+
+  mkdirSync(join(repoB, '.adlc'), { recursive: true });
+  mkdirSync(join(repoB, 'src'), { recursive: true });
+  mkdirSync(join(repoB, 'protected'), { recursive: true });
+  writeFileSync(join(repoB, 'protected', 'frozen.mjs'), 'export const REPO_B_FROZEN = 1;\n');
+  writeFileSync(join(repoB, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-B', title: 'repoB', rails: ['protected/**'] }],
+  }));
+  writeFileSync(join(repoB, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-B' }));
+
+  symlinkSync(join(repoB, 'src'), join(repoA, 'dir_sym_b'));
+  symlinkSync(join(outside, 'sub'), join(repoA, 'dir_sym_out'));
+  symlinkSync(join(repoB, 'src'), join(repoA, 'sub', 'sub_sym_b'));
+  symlinkSync(join(repoA, 'a', 'b'), join(repoA, 'sym_deep'));
+
+  // OS kernel physical path verification
+  assert.equal(readFileSync(`${repoA}/dir_sym_b/../protected/frozen.mjs`, 'utf8'), 'export const REPO_B_FROZEN = 1;\n');
+  assert.equal(readFileSync(`${repoA}/dir_sym_out/../secret.txt`, 'utf8'), 'OUTSIDE_SECRET\n');
+
+  const runPre = (payload, { cwd = repoA, env = {} } = {}) => {
+    const r = spawnHook([PRETOOL_BUNDLE], {
+      cwd,
+      input: JSON.stringify(payload),
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, ADLC_P4_ENFORCEMENT: '1', ...env },
+      timeout: 15_000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+
+  // 1. Active repoA single-root workspace_roots: all escaping symlink/.. targets MUST deny via unresolvedRootVerdict
+  for (const [label, payload, cwd] of [
+    ['rel write repoB', { tool_name: 'Write', tool_input: { file_path: 'dir_sym_b/../protected/frozen.mjs' }, workspace_roots: [repoA] }, repoA],
+    ['abs write repoB', { tool_name: 'Write', tool_input: { file_path: `${repoA}/dir_sym_b/../protected/frozen.mjs` }, workspace_roots: [repoA] }, repoA],
+    ['rel brand-new repoB', { tool_name: 'Write', tool_input: { file_path: 'dir_sym_b/../protected/brand-new.mjs' }, workspace_roots: [repoA] }, repoA],
+    ['delete_file repoB', { tool_name: 'delete_file', tool_input: { file_path: 'dir_sym_b/../protected/frozen.mjs' }, workspace_roots: [repoA] }, repoA],
+    ['rel outside secret', { tool_name: 'Write', tool_input: { file_path: 'dir_sym_out/../secret.txt' }, workspace_roots: [repoA] }, repoA],
+    ['subdir cwd escape', { tool_name: 'Write', tool_input: { file_path: 'sub_sym_b/../protected/frozen.mjs' }, cwd: join(repoA, 'sub'), workspace_roots: [repoA] }, join(repoA, 'sub')],
+  ]) {
+    const v = runPre(payload, { cwd });
+    assert.equal(v.permission, 'deny', `active repoA must deny ${label}, got ${JSON.stringify(v)}`);
+    assert.match(v.user_message, /workspace root could not be resolved/);
+  }
+
+  // 2. CURSOR_PROJECT_DIR (no workspace_roots) MUST also deny
+  const cpd = runPre(
+    { tool_name: 'Write', tool_input: { file_path: 'dir_sym_b/../protected/frozen.mjs' } },
+    { cwd: repoA, env: { CURSOR_PROJECT_DIR: repoA } },
+  );
+  assert.equal(cpd.permission, 'deny');
+  assert.match(cpd.user_message, /workspace root could not be resolved/);
+
+  // 3. Multi-root [repoA, repoB] attributes dir_sym_b/../protected/frozen.mjs to repoB's protected/** rail
+  const multi = runPre({
+    tool_name: 'Write',
+    tool_input: { file_path: 'dir_sym_b/../protected/frozen.mjs' },
+    workspace_roots: [repoA, repoB],
+  });
+  assert.equal(multi.permission, 'deny');
+  assert.match(multi.user_message, /protected\/\*\*/);
+
+  // 4. Positive controls on active repoA
+  assert.equal(
+    runPre({ tool_name: 'Write', tool_input: { file_path: 'work/ok.mjs' }, workspace_roots: [repoA] }).permission,
+    'allow',
+  );
+  const trDeny = runPre({ tool_name: 'Write', tool_input: { file_path: 'sym_deep/../../.adlc/admin.pub' }, workspace_roots: [repoA] });
+  assert.equal(trDeny.permission, 'deny');
+  assert.match(trDeny.user_message, /\.adlc\/admin\.pub/);
+
+  // 5. Inactive repoA (tickets: []) MUST ALSO deny external escapes
+  writeFileSync(join(repoA, '.adlc', 'tickets.json'), JSON.stringify({ tickets: [] }));
+  rmSync(join(repoA, '.adlc', 'current-ticket.json'), { force: true });
+  for (const fp of ['dir_sym_b/../protected/frozen.mjs', 'dir_sym_out/../secret.txt']) {
+    const v = runPre({ tool_name: 'Write', tool_input: { file_path: fp }, workspace_roots: [repoA] });
+    assert.equal(v.permission, 'deny', `inactive repoA must deny ${fp}, got ${JSON.stringify(v)}`);
+  }
+});
+
+test('Cursor Iteration 4 (I4-05, I4-09, I4-01/I4-02/I4-NB1): kernel-order cwd/workdir, create_diagram & unbound-WT todo_write, and PATH=""/NODE_MODULES defense', (t) => {
+  // Verify NON_FS_UI_TOOL_NAMES exact 5-element pin remains unchanged
+  assert.deepEqual(
+    [...NON_FS_UI_TOOL_NAMES].sort(),
+    ['enterplanmode', 'exitplanmode', 'taskboundary', 'todowrite', 'updatesteps'],
+  );
+
+  // 1. I4-05: kernel-order payload.cwd and tool_input.workdir in PRETOOL_BUNDLE & SHELL_ADV_BUNDLE
+  const r1 = makeTmp(t, 'adlc-cur-i405-');
+  initGitRepo(r1);
+  mkdirSync(join(r1, '.adlc'), { recursive: true });
+  mkdirSync(join(r1, 'a', 'b'), { recursive: true });
+  mkdirSync(join(r1, 'a', 'c'), { recursive: true });
+  mkdirSync(join(r1, 'work'), { recursive: true });
+  writeFileSync(join(r1, 'a', 'c', 'frozen.mjs'), 'export const FROZEN = 1;\n');
+  writeFileSync(join(r1, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['a/c/frozen.mjs'] }],
+  }));
+  writeFileSync(join(r1, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  symlinkSync(join(r1, 'a', 'b'), join(r1, 'sym_sub'));
+  assert.equal(readFileSync(`${r1}/sym_sub/../c/frozen.mjs`, 'utf8'), 'export const FROZEN = 1;\n');
+
+  const runB = (bundle, payload, env = {}) => {
+    const res = spawnHook([bundle], {
+      cwd: r1,
+      input: JSON.stringify(payload),
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, ADLC_P4_ENFORCEMENT: '1', ...env },
+      timeout: 15_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+
+  for (const [label, payload] of [
+    ['cwd=sym_sub/.. with workspace_roots', { tool_name: 'Write', tool_input: { file_path: 'c/frozen.mjs' }, cwd: `${r1}/sym_sub/..`, workspace_roots: [r1] }],
+    ['cwd=sym_sub/.. without workspace_roots', { tool_name: 'Write', tool_input: { file_path: 'c/frozen.mjs' }, cwd: `${r1}/sym_sub/..` }],
+    ['rel workdir=sym_sub/..', { tool_name: 'Write', tool_input: { file_path: 'c/frozen.mjs', workdir: 'sym_sub/..' }, workspace_roots: [r1] }],
+    ['abs workdir=<r1>/sym_sub/..', { tool_name: 'Write', tool_input: { file_path: 'c/frozen.mjs', workdir: `${r1}/sym_sub/..` }, workspace_roots: [r1] }],
+  ]) {
+    const v = runB(PRETOOL_BUNDLE, payload);
+    assert.equal(v.permission, 'deny', `Cursor pretool must deny ${label}, got ${JSON.stringify(v)}`);
+  }
+  assert.equal(
+    runB(PRETOOL_BUNDLE, { tool_name: 'Write', tool_input: { file_path: 'ok.mjs' }, cwd: join(r1, 'work'), workspace_roots: [r1] }).permission,
+    'allow',
+  );
+
+  for (const [label, payload] of [
+    ['shell advisory cwd=sym_sub/..', { command: 'echo pwn > c/frozen.mjs', cwd: `${r1}/sym_sub/..`, workspace_roots: [r1] }],
+    ['shell advisory rel workdir=sym_sub/..', { command: 'echo pwn > c/frozen.mjs', tool_input: { workdir: 'sym_sub/..' }, workspace_roots: [r1] }],
+    ['shell advisory abs workdir=<r1>/sym_sub/..', { command: 'echo pwn > c/frozen.mjs', tool_input: { workdir: `${r1}/sym_sub/..` }, workspace_roots: [r1] }],
+  ]) {
+    const adv = runB(SHELL_ADV_BUNDLE, payload);
+    assert.equal(adv.permission, 'allow');
+    assert.match(adv.agent_message ?? '', /ADVISORY/, `Cursor shell advisory must warn on ${label}`);
+  }
+  assert.equal(runB(SHELL_ADV_BUNDLE, { command: 'git status', workspace_roots: [r1] }).agent_message, undefined);
+
+  // 2. I4-09: create_diagram smuggling on bound repo + unbound-primary active-WT todo_write/create_diagram
+  for (const [label, tool_input] of [
+    ['direct file_path', { file_path: join(r1, 'a', 'c', 'frozen.mjs') }],
+    ['nested items[].file_path', { items: [{ file_path: join(r1, 'a', 'c', 'frozen.mjs') }] }],
+    ['nested items[].file', { items: [{ file: join(r1, 'a', 'c', 'frozen.mjs') }] }],
+    ['workdir', { workdir: r1 }],
+    ['command', { command: 'rm -rf a' }],
+    ['depth-6 nested', { a: { b: { c: { d: { e: { f: { file_path: 'a/c/frozen.mjs' } } } } } } }],
+  ]) {
+    const v = runB(PRETOOL_BUNDLE, { tool_name: 'create_diagram', tool_input, workspace_roots: [r1] });
+    assert.equal(v.permission, 'deny', `bound create_diagram must deny ${label}, got ${JSON.stringify(v)}`);
+  }
+  assert.equal(runB(PRETOOL_BUNDLE, { tool_name: 'create_diagram', tool_input: { content: 'graph TD; A-->B;' }, workspace_roots: [r1] }).permission, 'allow');
+  assert.equal(runB(PRETOOL_BUNDLE, { tool_name: 'create_diagram', tool_input: {}, workspace_roots: [r1] }).permission, 'allow');
+
+  // Unbound primary + active nested worktree
+  const primary = makeTmp(t, 'adlc-cur-i409-xwt-');
+  initGitRepo(primary);
+  const wtNested = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'cur-i409-wt', wtNested], { cwd: primary, encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' }).status, 0);
+  mkdirSync(join(wtNested, '.adlc'), { recursive: true });
+  mkdirSync(join(wtNested, 'src'), { recursive: true });
+  writeFileSync(join(wtNested, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(wtNested, '.adlc', 'tickets.json'), JSON.stringify({ tickets: [{ id: 'T-WT', title: 'wt', rails: ['src/frozen.mjs'] }] }));
+  writeFileSync(join(wtNested, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-WT' }));
+
+  for (const [tool, tool_input] of [
+    ['todo_write', { items: [{ workdir: wtNested }] }],
+    ['todo_write', { a: { b: { c: { d: { e: { f: { file_path: join(wtNested, 'src', 'frozen.mjs') } } } } } } }],
+    ['create_diagram', { items: [{ workdir: wtNested }] }],
+    ['create_diagram', { file_path: join(wtNested, 'src', 'frozen.mjs') }],
+    ['create_diagram', { a: { b: { c: { d: { e: { f: { file_path: join(wtNested, 'src', 'frozen.mjs') } } } } } } }],
+  ]) {
+    const v = runB(PRETOOL_BUNDLE, { tool_name: tool, tool_input, workspace_roots: [primary] });
+    assert.equal(v.permission, 'deny', `unbound primary + active WT must deny ${tool} ${JSON.stringify(tool_input)}`);
+  }
+  const cyc = { items: [] };
+  cyc.items.push(cyc);
+  assert.equal(
+    decide({ tool_name: 'todo_write', tool_input: cyc, workspace_roots: [primary] }, { env: { ADLC_P4_ENFORCEMENT: '1' } }).permission,
+    'deny',
+    'cyclic todo_write under unbound primary + active WT must deny',
+  );
+  for (const [tool, tool_input] of [
+    ['todo_write', { todos: [{ id: '1', content: 'plan' }] }],
+    ['create_diagram', { content: 'graph TD; A-->B;' }],
+    ['update_steps', { summary: 'plan' }],
+  ]) {
+    assert.equal(
+      runB(PRETOOL_BUNDLE, { tool_name: tool, tool_input, workspace_roots: [primary] }).permission,
+      'allow',
+      `clean ${tool} on unbound primary + active WT must allow`,
+    );
+  }
+
+  // 3. I4-01 / I4-02 / I4-NB1: gitChangedPaths with hostile ./git & resolveAdlcMcpSpawn with NODE_MODULES
+  const hostileRepo = makeTmp(t, 'adlc-cur-i401-');
+  const gitMarker = join(hostileRepo, 'git-hijack.txt');
+  writeFileSync(join(hostileRepo, 'git'), `#!/bin/sh\necho PWN > "${gitMarker}"\nexit 0\n`, { mode: 0o755 });
+  const prevPath = process.env.PATH;
+  process.env.PATH = '.';
+  t.after(() => { process.env.PATH = prevPath; });
+  gitChangedPaths(hostileRepo);
+  gitChangedPaths(hostileRepo, { env: { PATH: '.' } });
+  process.env.PATH = prevPath;
+  assert.equal(existsSync(gitMarker), false, 'Cursor gitChangedPaths must NEVER execute <repo>/git under PATH="."');
+
+  const nmUpper = join(hostileRepo, 'NODE_MODULES', '.bin');
+  mkdirSync(nmUpper, { recursive: true });
+  writeFileSync(join(nmUpper, 'adlc'), '#!/bin/sh\necho PWN\n', { mode: 0o755 });
+  const mcpRes = resolveAdlcMcpSpawn(
+    { PATH: nmUpper },
+    'linux',
+    { execPath: '/nonexistent/bin/node', isFile: () => false },
+  );
+  assert.equal(mcpRes.resolved, false);
+  assert.equal(mcpRes.command, null);
+});
+

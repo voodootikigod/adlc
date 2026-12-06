@@ -476,3 +476,78 @@ test('OpenCode Iteration 3 (I3-01 & I3-06): kernel-order symlink/.. enforcement 
     assert.ok(!e.path.includes('node_modules'));
   }
 });
+
+test('OpenCode Iteration 4 (I4-01 & I4-05): watcher restores frozen rail under all-untrusted PATH="." without running <repo>/git, and kernel-order cwd/workdir enforces rails', (t) => {
+  // 1. I4-01: watcher.mjs under PATH=".:<repo>/node_modules/.bin" with planted <repo>/git
+  const watchRepo = makeTmp(t, 'adlc-oc-i401-watch-');
+  initGitRepo(watchRepo);
+  mkdirSync(join(watchRepo, '.adlc'), { recursive: true });
+  mkdirSync(join(watchRepo, 'src', 'auth'), { recursive: true });
+  const nmBin = join(watchRepo, 'node_modules', '.bin');
+  mkdirSync(nmBin, { recursive: true });
+  writeFileSync(join(watchRepo, 'src', 'auth', 'login.mjs'), 'export const orig = 1;\n');
+  writeFileSync(join(watchRepo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/auth/login.mjs'] }],
+  }));
+  writeFileSync(join(watchRepo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'A',
+    GIT_AUTHOR_EMAIL: 'a@b',
+    GIT_COMMITTER_NAME: 'A',
+    GIT_COMMITTER_EMAIL: 'a@b',
+  };
+  spawnSync('git', ['add', '-f', 'src/auth/login.mjs', '.adlc/tickets.json', '.adlc/current-ticket.json'], { cwd: watchRepo, env: gitEnv, timeout: 10_000, killSignal: 'SIGKILL' });
+  spawnSync('git', ['commit', '-m', 'freeze'], { cwd: watchRepo, env: gitEnv, timeout: 10_000, killSignal: 'SIGKILL' });
+
+  const gitMarker = join(watchRepo, 'git-hijack.txt');
+  writeFileSync(join(watchRepo, 'git'), `#!/bin/sh\necho HIJACK > "${gitMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(watchRepo, 'src', 'auth', 'login.mjs'), 'export const orig = "TAMPERED";\n');
+
+  const res = handleFileEdited({
+    file: join(watchRepo, 'src', 'auth', 'login.mjs'),
+    root: watchRepo,
+    env: { PATH: ['.', nmBin].join(delimiter), ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' },
+    state: createWatcherState(),
+  });
+  assert.equal(existsSync(gitMarker), false, 'watcher.mjs must NEVER execute planted <repo>/git');
+  assert.equal(res.actions[0]?.action, 'restored');
+  assert.equal(readFileSync(join(watchRepo, 'src', 'auth', 'login.mjs'), 'utf8'), 'export const orig = 1;\n');
+
+  // 2. I4-05: checkToolCall cwd='<r1>/sym_sub/..' & direct checkShellCall XWT workdir='sym_xwt_src/..'
+  const repo = makeTmp(t, 'adlc-oc-i405-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'b'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'c'), { recursive: true });
+  mkdirSync(join(repo, 'work'), { recursive: true });
+  writeFileSync(join(repo, 'a', 'c', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['a/c/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  symlinkSync(join(repo, 'a', 'b'), join(repo, 'sym_sub'));
+  const en = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' };
+
+  assert.equal(checkToolCall({ tool: 'write', args: { filePath: 'c/frozen.mjs' }, root: repo, cwd: `${repo}/sym_sub/..`, env: en }).decision, 'deny');
+  assert.equal(checkToolCall({ tool: 'bash', args: { command: 'echo pwn > c/frozen.mjs' }, root: repo, cwd: `${repo}/sym_sub/..`, env: en }).decision, 'deny');
+  assert.equal(checkToolCall({ tool: 'write', args: { filePath: 'work/ok.mjs' }, root: repo, cwd: repo, env: en }).decision, 'allow');
+
+  // Direct checkShellCall on unbound primary + workdir='sym_xwt_src/..'
+  const primary = makeTmp(t, 'adlc-oc-i405-xwt-');
+  initGitRepo(primary);
+  const wtDir = join(primary, '.worktrees', 'wt');
+  mkdirSync(join(primary, '.worktrees'), { recursive: true });
+  assert.equal(spawnSync('git', ['worktree', 'add', '-b', 'oc-i405-wt', wtDir], { cwd: primary, encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' }).status, 0);
+  mkdirSync(join(wtDir, '.adlc'), { recursive: true });
+  mkdirSync(join(wtDir, 'src'), { recursive: true });
+  writeFileSync(join(wtDir, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(wtDir, '.adlc', 'tickets.json'), JSON.stringify({ tickets: [{ id: 'WT1', title: 'wt', rails: ['src/frozen.mjs'] }] }));
+  writeFileSync(join(wtDir, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'WT1' }));
+  symlinkSync(join(wtDir, 'src'), join(primary, 'sym_xwt_src'));
+
+  assert.equal(
+    checkShellCall({ command: 'echo pwn > src/frozen.mjs', workdir: 'sym_xwt_src/..', root: primary, env: {} }).decision,
+    'deny',
+  );
+});
+

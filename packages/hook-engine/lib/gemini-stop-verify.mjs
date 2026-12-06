@@ -2,13 +2,14 @@
 // and PreInvocation metadata sanitization (strictly < 400 lines).
 
 import { existsSync, lstatSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { canonicalizePath as canonPath, extractToolWorkdir, isPathInside, preferInnermostCheckout } from '@adlc/core';
 import { detectTicketStore } from '@adlc/tickets';
 import { recordSessionUsage } from '@adlc/gate-manifest/lib/session-usage.mjs';
 import { resolveKeyFromEnv } from '@adlc/tickets/lib/key-contract.mjs';
 import { resolveActiveTicketId } from './pretool.mjs';
+import { resolveKernelDir, resolveTargetPathCandidates } from './rail-policy.mjs';
 import { resolveTranscriptPath, parseTranscriptRecords } from './flail-transcript.mjs';
 import {
   classifyTool, isNonFsUiTool, isShellTool, extractCommandString, isTrustRootOrSecretPath,
@@ -217,15 +218,14 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
         const unboundUi = !fps.length && isNonFsUiTool(name, args) && !initialActiveId && !initialActive.conflict;
         const isMut = !isShell && !unboundUi && classifyTool(name, args) !== 'readonly';
         const rawWd = extractToolWorkdir(args);
-        const effAnchor = rawWd && typeof rawWd === 'string' && rawWd.trim()
-          ? (isAbsolute(rawWd.trim()) ? rawWd.trim() : resolve(fileAnchorBase, rawWd.trim()))
-          : fileAnchorBase;
+        const effAnchor = rawWd && typeof rawWd === 'string' && rawWd.trim() ? resolveKernelDir(rawWd, fileAnchorBase) : fileAnchorBase;
 
         let callTargetsOuterOnly = false;
         if (isNested) {
           const fpRoots = fps
             .filter((p) => typeof p === 'string' && p.trim())
-            .map((p) => (isAbsolute(p.trim()) ? p.trim() : resolve(effAnchor, p.trim())))
+            .map((p) => resolveTargetPathCandidates(p.trim(), effAnchor).kernelAbs)
+            .filter(Boolean)
             .map((ap) => findAdlcRoot(canonicalizeExisting(ap), env) ?? findAdlcRoot(ap, env))
             .filter(Boolean);
           const wdRoot = rawWd && typeof rawWd === 'string' && rawWd.trim()
@@ -240,20 +240,17 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
         if (isMut && !callTargetsOuterOnly) mutatingCallSeq++;
 
         if (isMut) {
-          if (fps.some((p) => GITATTRIBUTES_PATH_RE.test(p)) || (overrideEscaped && fps.some((p) => overrideEscaped.test(p)))) {
+          const fpCands = fps.flatMap((p) => [p, ...resolveTargetPathCandidates(p, effAnchor).candidates]);
+          if (fpCands.some((p) => GITATTRIBUTES_PATH_RE.test(p)) || (overrideEscaped && fpCands.some((p) => overrideEscaped.test(p)))) {
             return cont('Trust-root store or secret was modified during session.');
           }
-          if (fps.some((p) => isTrustRootOrSecretPath(p, env))) {
+          if (fpCands.some((p) => isTrustRootOrSecretPath(p, env))) {
             return cont('Tampering with trust-root secret or executable is strictly prohibited.');
           }
-          if (fps.some((p) => /(^|[/\\]|\.system_generated[/\\]logs[/\\])transcript.*\.jsonl$/i.test(p))) {
+          if (fpCands.some((p) => /(^|[/\\]|\.system_generated[/\\]logs[/\\])transcript.*\.jsonl$/i.test(p))) {
             return cont('Tampering with session transcript files is strictly prohibited.');
           }
-          if (!callTargetsOuterOnly && fps.some((p) => {
-            const abs = isAbsolute(p) ? p : resolve(effAnchor, p);
-            const rel = relative(root, abs);
-            return rel.startsWith('..') || isAbsolute(rel);
-          })) {
+          if (!callTargetsOuterOnly && fps.some((p) => { const r = resolveTargetPathCandidates(p, effAnchor); return !isPathInside(r.kernelAbs || r.abs, root); })) {
             return cont('File modification outside repository workspace detected.');
           }
           lastMut = callSeq;
@@ -271,9 +268,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
           const cmd = extractCommandString(args);
           const normCmd = String(cmd ?? '').replace(/\\/g, '/');
           const shellAnchorBase = isNested ? outerWs : root;
-          const actualCwd = rawWd && typeof rawWd === 'string' && rawWd.trim()
-            ? (isAbsolute(rawWd.trim()) ? rawWd.trim() : resolve(shellAnchorBase, rawWd.trim()))
-            : root;
+          const actualCwd = rawWd && typeof rawWd === 'string' && rawWd.trim() ? resolveKernelDir(rawWd, shellAnchorBase) : root;
           const allowImplicit = hasUnambiguousWorkspaceCwd(payload, env, root);
           const ro = isReadonlyCommand(cmd, { root: callTargetsOuterOnly ? outerWs : root, cwd: actualCwd, env });
           if (

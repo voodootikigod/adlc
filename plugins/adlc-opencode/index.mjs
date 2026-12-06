@@ -30,6 +30,7 @@ import {
   SHELL_TOOLS,
 } from './rails-checker.mjs';
 import { extractAllToolWorkdirs, findInnermostCheckoutRoot, isPathInside, preferInnermostCheckout } from '@adlc/core';
+import { resolveKernelDir } from '@adlc/hook-engine';
 import { checkPreflight, auditGateManifest, auditAdversarialReview } from './lib/session-hooks.mjs';
 import { createDepthTracker, checkBuildGate } from './lib/build-gate.mjs';
 import { checkHandoff, createStickyDenyState, createInitLatch } from './lib/handoff-gate.mjs';
@@ -107,7 +108,8 @@ function isWithin(child, parent) {
  * non-git ("global") project reports a root unrelated to where the work is.
  */
 function resolveRoot(location, env = process.env) {
-  const launch = nonEmpty(location?.directory);
+  const rawLaunch = nonEmpty(location?.directory);
+  const launch = rawLaunch && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawLaunch) ? resolveKernelDir(rawLaunch) : rawLaunch;
   const project = nonEmpty(location?.project?.directory);
   const rawStoreOverride = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
   if (project && launch && resolve(project) !== resolve('/') && isPathInside(launch, project)) {
@@ -157,7 +159,8 @@ async function setup(ctx = {}) {
   // The repo root used to locate .adlc/ and to canonicalize edited paths.
   const root = resolveRoot(ctx.location, rawEnv);
   const rawLaunchDir = nonEmpty(ctx.location?.directory);
-  const launchCwd = rawLaunchDir && isPathInside(rawLaunchDir, root) ? rawLaunchDir : root;
+  const normLaunchDir = rawLaunchDir && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawLaunchDir) ? resolveKernelDir(rawLaunchDir) : rawLaunchDir;
+  const launchCwd = normLaunchDir && isPathInside(normLaunchDir, root) ? normLaunchDir : root;
   const rawProjectDir = nonEmpty(ctx.location?.project?.directory);
   const outerAnchor =
     rawProjectDir && rawLaunchDir && resolve(rawProjectDir) !== resolve('/') && isPathInside(rawLaunchDir, rawProjectDir)
@@ -291,7 +294,8 @@ async function setup(ctx = {}) {
       // is relative to THAT directory, which may be nested below the root.
       if (typeof reported !== 'string' || !reported) return;
       if (!isAbsolute(reported) && !(typeof origin === 'string' && origin)) return;
-      const file = isAbsolute(reported) ? reported : resolve(origin, reported);
+      const effOrigin = typeof origin === 'string' && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(origin) ? resolveKernelDir(origin) : origin;
+      const file = isAbsolute(reported) ? reported : resolve(effOrigin, reported);
       const { actions } = handleFileEdited({ file, root, env, state: watcherState });
       // A deletion is still a mutation of a frozen rail, so it is checked and a
       // tracked rail is restored from HEAD; a failed restore is surfaced like any
@@ -394,10 +398,10 @@ async function setup(ctx = {}) {
     // ticket in a context-degraded session is denied even off-rails.
     if (isStructuredMutator(String(tool).toLowerCase())) {
       const explicitWds = extractAllToolWorkdirs(args);
-      const buildBaseCwd = explicitWds.length > 0 ? resolve(launchCwd, explicitWds[0]) : launchCwd;
+      const buildBaseCwd = explicitWds.length > 0 ? resolveKernelDir(explicitWds[0], launchCwd) : launchCwd;
       const candidateBuildRoots = [root];
       for (const wd of explicitWds) {
-        const owningWd = resolveOwningCheckoutRoot(resolve(launchCwd, wd), root, env);
+        const owningWd = resolveOwningCheckoutRoot(resolveKernelDir(wd, launchCwd), root, env);
         if (owningWd && !candidateBuildRoots.includes(owningWd)) candidateBuildRoots.push(owningWd);
       }
       for (const rawTarget of extractTargets(args)) {

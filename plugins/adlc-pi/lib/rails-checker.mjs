@@ -32,6 +32,7 @@ import {
   envForLinkedWorktree,
   isDirectoryDeletionCommand,
   isUnsafeShellClassification,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from '@adlc/hook-engine';
 
@@ -369,7 +370,9 @@ export function pathInScope(filePath, ticket, root) {
  * the pinned v0.80.3 tool schemas). Rails first (symlink-aware), then scope.
  */
 export function checkStructuredWrite(filePath, ticket, root, { baseDir = root, env = process.env } = {}) {
-  const effectiveBase = typeof baseDir === 'string' && baseDir.trim() !== '' ? baseDir : root;
+  const effectiveBase = typeof baseDir === 'string' && baseDir.trim() !== ''
+    ? (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(baseDir) ? resolveKernelDir(baseDir, root) : baseDir)
+    : root;
   const { candidates } = resolveTargetPathCandidates(filePath, effectiveBase);
   const canonPrimary = canonicalizeWorkspacePath(resolve(root));
   const linkedActiveWorktrees = collectLinkedActiveWorktrees(root, env);
@@ -649,14 +652,17 @@ export function checkCustomTool(toolName, input, ticket, root, { cwd = root, env
   if (READONLY_TOOLS.includes(name)) {
     return { decision: 'allow', reason: 'known read-only tool' };
   }
-  const baseCwd = typeof cwd === 'string' && cwd.trim() !== '' ? cwd : root;
-  if (hasConflictingToolWorkdirs(input, baseCwd)) {
+  const baseCwd = typeof cwd === 'string' && cwd.trim() !== ''
+    ? (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(cwd) ? resolveKernelDir(cwd, root) : cwd)
+    : root;
+  const explicitWorkdirs = extractAllToolWorkdirs(input);
+  const resolvedWorkdirs = explicitWorkdirs.map((w) => resolveKernelDir(w, baseCwd));
+  if (hasConflictingToolWorkdirs(input, baseCwd) || new Set(resolvedWorkdirs).size > 1) {
     return {
       decision: 'deny',
       reason: `custom tool "${toolName}" specifies conflicting working directories`,
     };
   }
-  const explicitWorkdirs = extractAllToolWorkdirs(input);
   if (NON_FS_UI_TOOLS.has(name) && !hasExplicitPathKey(input) && explicitWorkdirs.length === 0) {
     if (!ticket) {
       return { decision: 'allow', reason: 'unbound non-fs ui tool' };
@@ -669,10 +675,7 @@ export function checkCustomTool(toolName, input, ticket, root, { cwd = root, env
       };
     }
   }
-  const effectiveCwd =
-    explicitWorkdirs.length > 0
-      ? (resolveTargetPathCandidates(explicitWorkdirs[0], baseCwd).kernelAbs || resolve(baseCwd, explicitWorkdirs[0]))
-      : baseCwd;
+  const effectiveCwd = resolvedWorkdirs.length > 0 ? resolvedWorkdirs[0] : baseCwd;
   const paths = new Set([
     ...extractToolPaths(input, root),
     ...(effectiveCwd !== root ? extractToolPaths(input, effectiveCwd) : []),

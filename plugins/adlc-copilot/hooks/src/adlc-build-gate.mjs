@@ -41,7 +41,7 @@ import { isAbsolute, join, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
-import { isDirectEntry as checkDirectEntry } from '../../../../packages/hook-engine/lib/entry.mjs';
+import { isDirectEntry as checkDirectEntry, resolveTrustedBin } from '../../../../packages/hook-engine/lib/entry.mjs';
 import {
   canonicalizePath,
   extractAllToolWorkdirs,
@@ -359,7 +359,7 @@ export function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { 
   // signed one corrupts the chain, so a signed chain leaves the bypass
   // unrecorded and the gate denies.
   if (manifestChainIsSigned(cwd ?? process.cwd())) return false;
-  const adlcBinPath = resolveTrustedBinary('adlc', process.env.PATH);
+  const adlcBinPath = resolveTrustedBin('adlc', process.env.PATH);
   if (!adlcBinPath) return false;
   // A global install links an extensionless `adlc` to a `.mjs` target, and Node
   // decides an extensionless entry point's module type differently across

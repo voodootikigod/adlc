@@ -14,7 +14,8 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stopReview } from '../adlc-lifecycle.mjs';
+import { gitChangedPaths, stopReview } from '../adlc-lifecycle.mjs';
+import { recordBuildGateBypass } from '../adlc-build-gate.mjs';
 import { scrubSecrets } from '../adlc-handoff-gate.mjs';
 import { spawnHook } from './helpers/run-hook.mjs';
 
@@ -405,3 +406,58 @@ test('Codex Iteration 3 (I3-01 & I3-06): compiled rails-guard enforces kernel-or
     assert.ok(!e.path.includes('node_modules'));
   }
 });
+
+test('Codex Iteration 4 (I4-01, I4-02, I4-05, I4-NB1): kernel-order payload.cwd, gitChangedPaths PATH="." non-RCE, and recordBuildGateBypass NODE_MODULES refusal', (t) => {
+  // 1. I4-05: payload.cwd = '<r1>/sym_sub/..'
+  const repo = makeTmp(t, 'adlc-cx-i405-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'b'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'c'), { recursive: true });
+  mkdirSync(join(repo, 'work'), { recursive: true });
+  writeFileSync(join(repo, 'a', 'c', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['a/c/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  symlinkSync(join(repo, 'a', 'b'), join(repo, 'sym_sub'));
+  assert.equal(readFileSync(`${repo}/sym_sub/../c/frozen.mjs`, 'utf8'), 'export const f = 1;\n');
+
+  assert.equal(
+    runGuard({ tool_name: 'write_file', tool_input: { file_path: 'c/frozen.mjs' }, cwd: `${repo}/sym_sub/..` }, { cwd: repo }).status,
+    2,
+    'Codex must deny write_file with payload.cwd=<repo>/sym_sub/..',
+  );
+  assert.equal(
+    runGuard({ tool_name: 'bash', tool_input: { command: 'echo pwn > c/frozen.mjs' }, cwd: `${repo}/sym_sub/..` }, { cwd: repo }).status,
+    2,
+    'Codex must deny bash with payload.cwd=<repo>/sym_sub/..',
+  );
+  assert.equal(
+    runGuard({ tool_name: 'write_file', tool_input: { file_path: 'work/ok.mjs' }, cwd: repo }, { cwd: repo }).status,
+    0,
+  );
+
+  // 2. I4-01 & I4-NB1: gitChangedPaths with planted <repo>/git under default env AND { env: { PATH: '.' } }
+  const hostileRepo = makeTmp(t, 'adlc-cx-i401-');
+  const gitMarker = join(hostileRepo, 'git-hijack.txt');
+  const adlcMarker = join(hostileRepo, 'adlc-hijack.txt');
+  writeFileSync(join(hostileRepo, 'git'), `#!/bin/sh\necho PWN > "${gitMarker}"\nexit 0\n`, { mode: 0o755 });
+  const nmUpper = join(hostileRepo, 'NODE_MODULES', '.bin');
+  mkdirSync(nmUpper, { recursive: true });
+  writeFileSync(join(nmUpper, 'adlc'), `#!/bin/sh\necho PWN > "${adlcMarker}"\nexit 0\n`, { mode: 0o755 });
+
+  const prevPath = process.env.PATH;
+  t.after(() => { process.env.PATH = prevPath; });
+  process.env.PATH = '.';
+  gitChangedPaths(hostileRepo);
+  gitChangedPaths(hostileRepo, { env: { PATH: '.' } });
+  assert.equal(existsSync(gitMarker), false, 'Codex gitChangedPaths must NEVER execute <repo>/git');
+
+  // 3. I4-02: recordBuildGateBypass refuses uppercase NODE_MODULES/.bin/adlc
+  process.env.PATH = nmUpper;
+  const recorded = recordBuildGateBypass('T1', ['depth'], 30, 1000, { cwd: hostileRepo });
+  process.env.PATH = prevPath;
+  assert.equal(recorded, false);
+  assert.equal(existsSync(adlcMarker), false, 'Codex recordBuildGateBypass must NEVER execute NODE_MODULES/.bin/adlc');
+});
+

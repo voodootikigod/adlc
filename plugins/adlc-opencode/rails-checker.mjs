@@ -37,6 +37,7 @@ import {
   envForLinkedWorktree,
   isDirectoryDeletionCommand,
   isUnsafeShellClassification,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from '@adlc/hook-engine';
 
@@ -904,12 +905,12 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
     // (opencode-native-flush plan Phase 2.5) and, at commit time, the CI gate.
     return { decision: 'allow', reason: `tool "${name}" is read-only` };
   }
-  const baseCwd = typeof cwd === 'string' && cwd.trim() !== '' ? cwd : root;
+  const baseCwd = typeof cwd === 'string' && cwd.trim() !== ''
+    ? (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(cwd) ? resolveKernelDir(cwd, root) : cwd)
+    : root;
   if (SHELL_TOOLS.includes(name)) {
-    const explicitWorkdirs = extractAllToolWorkdirs(args).map(
-      (w) => resolveTargetPathCandidates(w, baseCwd).kernelAbs || resolve(baseCwd, w)
-    );
-    if (hasConflictingToolWorkdirs(args, baseCwd)) {
+    const explicitWorkdirs = extractAllToolWorkdirs(args).map((w) => resolveKernelDir(w, baseCwd));
+    if (hasConflictingToolWorkdirs(args, baseCwd) || new Set(explicitWorkdirs).size > 1) {
       const force = resolveRailsInForce(root, env);
       if (force.conflict) return { decision: 'deny', reason: force.reason };
       const anyForeignActive = explicitWorkdirs.some((wd) => {
@@ -1163,9 +1164,7 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
   }
   const force = resolveRailsInForce(root, env);
   const explicitWorkdirs = extractAllToolWorkdirs(args);
-  const resolvedWorkdirs = explicitWorkdirs.map(
-    (w) => resolveTargetPathCandidates(w, baseCwd).kernelAbs || resolve(baseCwd, w)
-  );
+  const resolvedWorkdirs = explicitWorkdirs.map((w) => resolveKernelDir(w, baseCwd));
   const effectiveCwd = resolvedWorkdirs.length > 0 ? resolvedWorkdirs[0] : baseCwd;
   const targets = extractTargets(args);
   const canonicalPrimary = canonicalizeWorkspacePath(resolve(root));
@@ -1224,7 +1223,7 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
     }
     return { decision: 'allow', reason: force.reason };
   }
-  if (hasConflictingToolWorkdirs(args, baseCwd)) {
+  if (hasConflictingToolWorkdirs(args, baseCwd) || new Set(resolvedWorkdirs).size > 1) {
     return {
       decision: 'deny',
       reason: 'tool call specifies conflicting working directories; target paths cannot be verified against the frozen rails',
@@ -1324,10 +1323,10 @@ export function checkShellCall({ command, workdir, workdirs, root = process.cwd(
   let anySecondaryActive = linkedActiveWorktrees.length > 0;
   if (!force.active && !anySecondaryActive && env?.ADLC_P4_ENFORCEMENT !== '0') {
     const shellProbes = [
-      ...candidateDirs.map((w) => resolve(root, w)),
+      ...candidateDirs.map((w) => resolveKernelDir(w, root)),
       ...c.paths.flatMap((p) =>
         candidateDirs.length > 0
-          ? candidateDirs.flatMap((w) => resolveTargetPathCandidates(p, resolve(root, w)).candidates)
+          ? candidateDirs.flatMap((w) => resolveTargetPathCandidates(p, resolveKernelDir(w, root)).candidates)
           : resolveTargetPathCandidates(p, root).candidates
       ),
     ];

@@ -325,3 +325,125 @@ test('Herdr Iteration 3 (I3-06): show-ticket, action (gate/ticket-complete/ticke
     `spawn-pane child PATH must be sanitized, got:\n${herdrCalls}`,
   );
 });
+
+test('Herdr Iteration 4 (I4-02 & I4-03 / I3-B2): runHerdr & action.mjs block unset-HERDR_BIN_PATH hijack, #!/usr/bin/env node herdr hijack, and NODE_MODULES/dotdot adlc', async (t) => {
+  const base = makeTmp(t, 'adlc-herdr-i403-');
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  const nmUpper = join(repo, 'NODE_MODULES', '.bin');
+  const subDir = join(repo, 'sub');
+  const trustedBin = join(base, 'trusted-bin');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(nmUpper, { recursive: true });
+  mkdirSync(subDir, { recursive: true });
+  mkdirSync(trustedBin, { recursive: true, mode: 0o700 });
+  chmodSync(trustedBin, 0o700);
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', repo], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' }).status, 0);
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 't-1', ticketHash: 'x' }));
+
+  const hijackMarker = join(base, 'herdr-hijack.txt');
+  const nodeHijackMarker = join(base, 'node-hijack.txt');
+  const adlcHijackMarker = join(base, 'adlc-hijack.txt');
+  const writeHijack = (p, marker, tag) =>
+    writeFileSync(p, `#!/bin/sh\necho "${tag}:$*" >> "${marker}"\nexit 0\n`, { mode: 0o755 });
+
+  writeHijack(join(repo, 'herdr'), hijackMarker, 'REPO_HERDR');
+  writeHijack(join(nmBin, 'herdr'), hijackMarker, 'NM_HERDR');
+  writeHijack(join(nmUpper, 'herdr'), hijackMarker, 'NMUPPER_HERDR');
+  writeHijack(join(repo, 'node'), nodeHijackMarker, 'REPO_NODE');
+  writeHijack(join(nmBin, 'node'), nodeHijackMarker, 'NM_NODE');
+  writeHijack(join(repo, 'adlc'), adlcHijackMarker, 'REPO_ADLC');
+  writeHijack(join(nmUpper, 'adlc'), adlcHijackMarker, 'NMUPPER_ADLC');
+
+  const ctxJson = JSON.stringify({ focused_pane_id: 'w1:p1', focused_pane_cwd: repo });
+  const hostileOnlyPath = ['.', nmBin, nmUpper, `${repo}/sub/..`].join(delimiter);
+
+  // Case 1: HERDR_BIN_PATH unset + hostile PATH -> action.mjs exits 0 fail-soft and NEVER executes planted herdr
+  const c1 = spawnHook([ACTION_BIN], {
+    cwd: repo,
+    env: {
+      PATH: [hostileOnlyPath, '/usr/bin', '/bin'].join(delimiter),
+      HOME: process.env.HOME,
+      HERDR_PLUGIN_ACTION_ID: 'gate',
+      HERDR_PLUGIN_CONTEXT_JSON: ctxJson,
+    },
+    timeout: 15_000,
+  });
+  assert.equal(c1.status, 0, c1.stderr);
+  assert.equal(existsSync(hijackMarker), false, 'planted herdr binaries must NEVER execute when HERDR_BIN_PATH is unset');
+
+  // Case 2: HERDR_BIN_PATH pointing to #!/usr/bin/env node wrapper + planted node -> runs trusted wrapper with clean PATH on pane get AND notification show
+  const herdrNodeLog = join(base, 'herdr-node.log');
+  writeFileSync(join(trustedBin, 'package.json'), '{"type":"module"}\n');
+  const trustedHerdrNode = join(trustedBin, 'herdr');
+  writeFileSync(
+    trustedHerdrNode,
+    `#!/usr/bin/env node\nimport { appendFileSync } from 'node:fs';\nconst args = process.argv.slice(2);\nappendFileSync(${JSON.stringify(herdrNodeLog)}, JSON.stringify({ args, path: process.env.PATH ?? null }) + '\\n');\nif (args[0] === 'pane' && args[1] === 'get') process.stdout.write(JSON.stringify({ result: { pane: { foreground_cwd: ${JSON.stringify(repo)} } } }));\n`,
+    { mode: 0o755 },
+  );
+  const trustedAdlc = join(trustedBin, 'adlc');
+  writeFileSync(
+    trustedAdlc,
+    '#!/bin/sh\necho \'{"valid":true}\'\n',
+    { mode: 0o755 },
+  );
+
+  for (const actionId of ['gate', 'ticket-complete']) {
+    const r = spawnHook([ACTION_BIN], {
+      cwd: repo,
+      env: {
+        PATH: ['.', nmBin, nmUpper, trustedBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+        HOME: process.env.HOME,
+        HERDR_BIN_PATH: trustedHerdrNode,
+        HERDR_PLUGIN_ACTION_ID: actionId,
+        HERDR_PLUGIN_CONTEXT_JSON: ctxJson,
+      },
+      timeout: 15_000,
+    });
+    assert.equal(r.status, 0, `${actionId} failed: ${r.stderr}`);
+  }
+  assert.equal(existsSync(nodeHijackMarker), false, 'planted <repo>/node or node_modules/.bin/node must NEVER execute');
+  const herdrRecords = readFileSync(herdrNodeLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(herdrRecords.some((r) => r.args[0] === 'pane' && r.args[1] === 'get'), 'expected pane get call');
+  assert.ok(herdrRecords.some((r) => r.args[0] === 'notification' && r.args[1] === 'show'), 'expected notification show call');
+  for (const rec of herdrRecords) {
+    assert.ok(!String(rec.path ?? '').includes('node_modules'), `herdr child PATH must be sanitized, got ${rec.path}`);
+    assert.ok(!String(rec.path ?? '').toLowerCase().includes('node_modules'), `herdr child PATH must strip NODE_MODULES, got ${rec.path}`);
+    assert.ok(!String(rec.path ?? '').split(delimiter).includes('.'), `herdr child PATH must strip ".", got ${rec.path}`);
+  }
+
+  // Case 3: uppercase NODE_MODULES/.bin/adlc and <repo>/sub/../adlc refused in show-ticket.mjs and action.mjs
+  const showHostile = spawnHook([SHOW_TICKET_BIN, repo, 't-1'], {
+    cwd: repo,
+    input: '\n',
+    env: { PATH: [nmUpper, `${repo}/sub/..`, '/usr/bin', '/bin'].join(delimiter), HOME: process.env.HOME },
+    timeout: 10_000,
+  });
+  assert.equal(showHostile.status, 0);
+  assert.match(showHostile.stdout, /trusted adlc binary not found/);
+
+  const actHostile = spawnHook([ACTION_BIN], {
+    cwd: repo,
+    env: {
+      PATH: [nmUpper, `${repo}/sub/..`, '/usr/bin', '/bin'].join(delimiter),
+      HOME: process.env.HOME,
+      HERDR_BIN_PATH: trustedHerdrNode,
+      HERDR_PLUGIN_ACTION_ID: 'gate',
+      HERDR_PLUGIN_CONTEXT_JSON: ctxJson,
+    },
+    timeout: 15_000,
+  });
+  assert.equal(actHostile.status, 0);
+  assert.equal(existsSync(adlcHijackMarker), false, 'NODE_MODULES/.bin/adlc and sub/../adlc must NEVER execute');
+
+  // Case 4: direct runHerdr(['status'], { env: { PATH: '.' } }) with planted ./herdr in cwd
+  const prevCwd = process.cwd();
+  process.chdir(repo);
+  t.after(() => { try { process.chdir(prevCwd); } catch {} });
+  const direct = await runHerdr(['status'], { env: { PATH: '.' } });
+  process.chdir(prevCwd);
+  assert.deepEqual(direct, { ok: false, code: 'ENOENT', stderr: '' });
+  assert.equal(existsSync(hijackMarker), false, 'direct runHerdr must NEVER execute ./herdr');
+});
+

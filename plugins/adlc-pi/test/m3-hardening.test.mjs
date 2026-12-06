@@ -702,3 +702,128 @@ test('Pi Iteration 3 (I3-05 & I3-06): makeGateExecute blocks all 5 ambient PATH 
     assert.ok(!e.path.split(delimiter).includes('.'), 'child PATH must not contain "."');
   }
 });
+
+test('Pi Iteration 4 (I4-02 & I4-05): refuses NODE_MODULES/dotdot/symlink-to-nm across gate-tool, keyed shutdown, and keyed /adlc-accept, and enforces kernel-order cwd & write workdir', async (t) => {
+  // 1. I4-02: NODE_MODULES/.bin, sub/.., repo/., and 0700 symlink to node_modules/.bin
+  const base = makeTmp(t, 'adlc-pi-i402-');
+  const repo = join(base, 'repo');
+  const nmBin = join(repo, 'node_modules', '.bin');
+  const nmUpper = join(repo, 'NODE_MODULES', '.bin');
+  const subDir = join(repo, 'sub');
+  const symParent = join(base, 'sym-parent');
+  mkdirSync(nmBin, { recursive: true });
+  mkdirSync(nmUpper, { recursive: true });
+  mkdirSync(subDir, { recursive: true });
+  mkdirSync(symParent, { recursive: true, mode: 0o700 });
+  chmodSync(symParent, 0o700);
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({ tickets: [{ id: 'T1', title: 't', rails: [] }] }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  writeFileSync(join(repo, '.adlc', 'manifest.jsonl'), '{"gate":"p"}\n');
+  writeFileSync(join(repo, 'transcript.jsonl'), '{"type":"assistant"}\n');
+  writeFileSync(join(repo, 'packet.json'), JSON.stringify({ ticket: 'T1' }));
+
+  const symToNm = join(symParent, 'clean_bin');
+  symlinkSync(nmBin, symToNm);
+  const decoyMarker = join(base, 'i402-decoy.txt');
+  const writeDecoy = (p) =>
+    writeFileSync(p, `#!/bin/sh\necho "HIJACK:$ADLC_MANIFEST_KEY" > "${decoyMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeDecoy(join(nmBin, 'adlc'));
+  writeDecoy(join(nmUpper, 'adlc'));
+  writeDecoy(join(repo, 'adlc'));
+
+  const realExec = async (cmd, args, opts = {}) => {
+    const r = spawnSync(cmd, args, { cwd: opts.cwd, env: opts.env, encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' });
+    return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  };
+
+  const hostilePaths = [
+    [nmUpper, '/usr/bin', '/bin'].join(delimiter),
+    [`${repo}/sub/..`, '/usr/bin', '/bin'].join(delimiter),
+    [`${repo}/.`, '/usr/bin', '/bin'].join(delimiter),
+    [symToNm, '/usr/bin', '/bin'].join(delimiter),
+  ];
+
+  const prevPath = process.env.PATH;
+  t.after(() => { process.env.PATH = prevPath; });
+  for (const hp of hostilePaths) {
+    process.env.PATH = hp;
+    const gOmitted = makeGateExecute({
+      getActive: () => ({ ticketId: null, ticket: null, error: null }),
+      getCwd: () => repo,
+      exec: realExec,
+    });
+    await assert.rejects(() => gOmitted('tc1', { gate: 'preflight' }), /trusted adlc binary not found/);
+
+    const gProd = makeGateExecute({
+      pi: { exec: realExec },
+      getActive: () => ({ ticketId: null, ticket: null, error: null }),
+      getCwd: () => repo,
+      env: { PATH: hp },
+    });
+    await assert.rejects(() => gProd('tc2', { gate: 'preflight' }), /trusted adlc binary not found/);
+  }
+  process.env.PATH = prevPath;
+
+  // Keyed shutdown & keyed /adlc-accept must NEVER run NODE_MODULES/.bin/adlc or leak ADLC_MANIFEST_KEY
+  const keyedHostileEnv = {
+    PATH: [nmUpper, `${repo}/sub/..`, symToNm, '/usr/bin', '/bin'].join(delimiter),
+    ADLC_MANIFEST_KEY: 'dummy-manifest-key-test-value',
+  };
+  const onShutdown = makeShutdownListener({
+    key: 'dummy-manifest-key-test-value',
+    env: keyedHostileEnv,
+    pi: { appendEntry() {} },
+    getActive: () => ({ ticketId: 'T1' }),
+    getCwd: () => repo,
+  });
+  await onShutdown({ transcriptPath: join(repo, 'transcript.jsonl') }, {});
+
+  const commands = new Map();
+  registerCommands(
+    { registerCommand(n, s) { commands.set(n, s); }, appendEntry() {}, exec: realExec },
+    {
+      env: keyedHostileEnv,
+      reload: () => {},
+      getActive: () => ({ ticketId: 'T1', ticket: { id: 'T1', rails: [] } }),
+      getCwd: () => repo,
+    },
+  );
+  await commands.get('adlc-accept').handler('packet.json', { cwd: repo, hasUI: true, ui: { notify() {}, async confirm() { return true; } } });
+  assert.equal(existsSync(decoyMarker), false, 'NODE_MODULES/dotdot/symToNm adlc decoy must NEVER execute or steal ADLC_MANIFEST_KEY');
+
+  // 2. I4-05: kernel-order baseDir / ctx.cwd and write tool workdir='sym_sub/..'
+  const r1 = makeTmp(t, 'adlc-pi-i405-');
+  mkdirSync(join(r1, '.adlc'), { recursive: true });
+  mkdirSync(join(r1, 'a', 'b'), { recursive: true });
+  mkdirSync(join(r1, 'a', 'c'), { recursive: true });
+  mkdirSync(join(r1, 'work'), { recursive: true });
+  writeFileSync(join(r1, 'a', 'c', 'frozen.mjs'), 'export const f = 1;\n');
+  const ticket = { id: 'T1', title: 't', scope: ['work/**', 'a/**', 'c/**'], rails: ['a/c/frozen.mjs'] };
+  writeFileSync(join(r1, '.adlc', 'tickets.json'), JSON.stringify({ tickets: [ticket] }));
+  writeFileSync(join(r1, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  symlinkSync(join(r1, 'a', 'b'), join(r1, 'sym_sub'));
+  assert.equal(readFileSync(`${r1}/sym_sub/../c/frozen.mjs`, 'utf8'), 'export const f = 1;\n');
+
+  assert.equal(checkStructuredWrite('c/frozen.mjs', ticket, r1, { baseDir: `${r1}/sym_sub/..`, env: {} }).decision, 'deny');
+
+  const handlers = new Map();
+  const pi = {
+    on(event, fn) { handlers.set(event, fn); },
+    registerCommand() {},
+    registerTool() {},
+    registerMessageRenderer() {},
+    appendEntry() {},
+    async exec() { return { stdout: '', stderr: '', code: 0 }; },
+  };
+  await createExtension({ env: {} })(pi);
+  const rootCtx = { cwd: r1, hasUI: false, ui: { notify() {}, setWidget() {}, setStatus() {} } };
+  const symCtx = { cwd: `${r1}/sym_sub/..`, hasUI: false, ui: { notify() {}, setWidget() {}, setStatus() {} } };
+  await handlers.get('session_start')({}, rootCtx);
+
+  assert.equal((await handlers.get('tool_call')({ toolName: 'write', input: { path: 'c/frozen.mjs', workdir: 'sym_sub/..' } }, rootCtx))?.block, true);
+  assert.equal((await handlers.get('tool_call')({ toolName: 'write', input: { path: 'c/frozen.mjs', workdir: `${r1}/sym_sub/..` } }, rootCtx))?.block, true);
+  assert.equal((await handlers.get('tool_call')({ toolName: 'write', input: { path: 'c/frozen.mjs' } }, symCtx))?.block, true);
+  assert.equal(await handlers.get('tool_call')({ toolName: 'write', input: { path: 'work/ok.mjs' } }, rootCtx), undefined);
+});
+

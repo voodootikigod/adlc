@@ -101,8 +101,13 @@ export function isShellTool(name) {
 // mutator whose name happens to contain "todo" or "diagram". Checked in
 // classifyTool() BEFORE the substring hints, the same ordering discipline
 // isShellTool() already uses relative to the opaque-mutator branch in decide().
-const NON_MUTATING_STRUCTURED_TOOL_NAMES = new Set(['todowrite', 'creatediagram']);
+export const NON_MUTATING_STRUCTURED_TOOL_NAMES = new Set(['todowrite', 'creatediagram']);
 export const NON_FS_UI_TOOL_NAMES = new Set(['updatesteps', 'todowrite', 'taskboundary', 'enterplanmode', 'exitplanmode']);
+
+export function isSmuggleCheckedUiTool(name) {
+  const n = normalizeToolName(name);
+  return NON_FS_UI_TOOL_NAMES.has(n) || NON_MUTATING_STRUCTURED_TOOL_NAMES.has(n);
+}
 
 const DELETE_OR_MOVE_TOOL_NAMES = new Set([
   'deletefile', 'removefile', 'renamefile', 'movefile', 'unlink',
@@ -149,7 +154,7 @@ function hasDisqualifyingUiArg(obj, { checkWorkdirs = true, skipTopKeys = null, 
  * its payload carries no explicit tool workdir and no shell/code execution args.
  */
 export function isNonFsUiTool(name, payload = null) {
-  if (!NON_FS_UI_TOOL_NAMES.has(normalizeToolName(name))) return false;
+  if (!isSmuggleCheckedUiTool(name)) return false;
   if (!payload || typeof payload !== 'object') return true;
   for (const bagKey of CURSOR_INPUT_BAG_KEYS) {
     const bag = payload[bagKey];
@@ -276,8 +281,7 @@ export function railPreconditions({ root = process.cwd(), env = process.env } = 
  * Preconditions are delegated to railPreconditions (single source of truth).
  */
 export function checkRail({ filePath, tool, root = process.cwd(), baseDir = root, env = process.env, checkAncestorDir = undefined }) {
-  const normTool = normalizeToolName(tool);
-  if (classifyTool(tool) === 'readonly' && !NON_FS_UI_TOOL_NAMES.has(normTool)) {
+  if (classifyTool(tool) === 'readonly' && !isSmuggleCheckedUiTool(tool)) {
     return { decision: 'allow', reason: `tool "${tool}" is read-only` };
   }
   const pre = railPreconditions({ root, env });

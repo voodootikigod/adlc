@@ -43,6 +43,7 @@ import {
   checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
   envForLinkedWorktree,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from '../../../../packages/hook-engine/lib/rail-policy.mjs';
 import { evaluateShellCommandSafety, isDirectoryDeletionCommand } from '../../../../packages/hook-engine/lib/shell-policy.mjs';
@@ -146,8 +147,7 @@ function normalizeCopilotPayload(raw) {
 // cannot import @adlc/core, and a hand-kept copy is what drifted before.
 import { globMatch } from '../../../../packages/core/lib/glob.mjs';
 
-const resolveWorkdirBase = (base, wd) =>
-  wd ? (resolveTargetPathCandidates(wd, base).kernelAbs || resolve(base, wd)) : base;
+const resolveWorkdirBase = (base, wd) => (wd ? resolveKernelDir(wd, base) : base);
 
 function collectStructuredTargets(
   value,
@@ -355,7 +355,8 @@ function resolveActiveTicketId(root, env = process.env) {
  */
 function payloadRoot(payload, fallback) {
   const cwd = payload?.cwd;
-  return typeof cwd === 'string' && cwd.trim() !== '' ? resolve(cwd) : fallback;
+  if (typeof cwd !== 'string' || cwd.trim() === '') return fallback;
+  return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(cwd) ? resolveKernelDir(cwd, fallback) : resolve(cwd);
 }
 
 function safeRealpath(fp) {
@@ -496,7 +497,7 @@ if (explicitEnforcement !== undefined && explicitEnforcement !== '1') {
 }
 
 const structuredTargets = collectStructuredTargets(payload, toolCwd, payload);
-const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolve(toolCwd, wd));
+const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolveWorkdirBase(toolCwd, wd));
 const shellInvocations = collectShellInvocations(payload);
 const shellTool = shellInvocations.length > 0;
 const nestedProbeStoreOverride =

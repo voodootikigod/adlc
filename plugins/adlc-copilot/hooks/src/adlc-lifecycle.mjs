@@ -213,13 +213,13 @@ export function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS, spa
   }
 }
 
-export function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = undefined } = {}) {
+export function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = process.env } = {}) {
   const paths = new Set();
   // Each call gets whatever is left of one scan budget, so a wedged git costs
   // the budget once rather than once per call; once it is spent the remaining
   // calls fail at once and the paths gathered so far are returned.
   const startMs = Date.now();
-  const childEnv = env ? buildTrustedChildEnv(env) : undefined;
+  const childEnv = buildTrustedChildEnv(env);
   const git = (args) => run(spawnImpl, 'git', args, root, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs), childEnv);
 
   const status = git(['status', '--porcelain', '--no-renames', '-z']);

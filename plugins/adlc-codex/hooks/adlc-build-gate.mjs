@@ -330,7 +330,7 @@ function resolveActiveTicketId({ root = ".", env = process.env } = {}) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync3, lstatSync as lstatSync5, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
 import { delimiter, isAbsolute as isAbsolute4, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2594,9 +2594,53 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) 
     }
   }
 }
+function isUntrustedPathDir(dir) {
+  if (typeof dir !== "string" || dir.length === 0) return true;
+  if (!isAbsolute4(dir)) return true;
+  if (dir.toLowerCase().includes("node_modules")) return true;
+  if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
+  return false;
+}
+function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
+  if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  const kept = [];
+  for (const dir of pathEnv.split(sep)) {
+    if (isUntrustedPathDir(dir)) continue;
+    let realDir = dir;
+    try {
+      realDir = realpathSync3(dir);
+    } catch {
+      try {
+        if (lstatSync5(dir).isSymbolicLink()) continue;
+      } catch {
+      }
+      kept.push(dir);
+      continue;
+    }
+    if (isUntrustedPathDir(realDir)) continue;
+    if (process.platform !== "win32") {
+      try {
+        const st = statSync3(realDir);
+        if ((st.mode & 2) !== 0) continue;
+      } catch {
+        continue;
+      }
+    }
+    kept.push(dir);
+  }
+  return kept.join(sep);
+}
+function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
+  if (impl !== resolveTrustedBinary) {
+    return impl(name, pathEnv);
+  }
+  const cleanPath = sanitizeTrustedPath(pathEnv);
+  if (!cleanPath) return null;
+  return impl(name, cleanPath);
+}
 
 // plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
-import { existsSync as existsSync4, readFileSync as readFileSync2, realpathSync as realpathSync4, opendirSync as opendirSync2, lstatSync as lstatSync5, openSync as openSync4, fstatSync as fstatSync3, closeSync as closeSync4, constants } from "node:fs";
+import { existsSync as existsSync4, readFileSync as readFileSync2, realpathSync as realpathSync4, opendirSync as opendirSync2, lstatSync as lstatSync6, openSync as openSync4, fstatSync as fstatSync3, closeSync as closeSync4, constants } from "node:fs";
 import { isAbsolute as isAbsolute5, relative as relative2, resolve as resolve3, join as join7, basename as basename2, extname, dirname as dirname6 } from "node:path";
 import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath4 } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -3109,7 +3153,7 @@ function repoManifestChainIsSigned(repoRoot) {
     if (existsSync4(segDir)) {
       let segDirStat;
       try {
-        segDirStat = lstatSync5(segDir);
+        segDirStat = lstatSync6(segDir);
       } catch {
         return true;
       }
@@ -3144,7 +3188,7 @@ function repoManifestChainIsSigned(repoRoot) {
     if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
     let st;
     try {
-      st = lstatSync5(file);
+      st = lstatSync6(file);
     } catch {
       return true;
     }
@@ -3218,7 +3262,7 @@ function scrubSecrets(env = process.env) {
 async function main() {
   if (!existsSync4(".adlc")) process.exit(0);
   const trustedEnvSnapshot = { ...process.env };
-  const trustedAdlcBinPath = resolveTrustedBinary("adlc", trustedEnvSnapshot.PATH);
+  const trustedAdlcBinPath = resolveTrustedBin("adlc", trustedEnvSnapshot.PATH);
   let payload = {};
   const raw = await stdinText();
   if (raw.trim()) {
@@ -3481,7 +3525,7 @@ function tailBytes(path, maxBytes) {
 var BYPASS_RECORD_TIMEOUT_MS = 5e3;
 function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd } = {}) {
   if (repoManifestChainIsSigned(cwd ?? process.cwd())) return false;
-  const adlcBinPath = resolveTrustedBinary("adlc", process.env.PATH);
+  const adlcBinPath = resolveTrustedBin("adlc", process.env.PATH);
   if (!adlcBinPath) return false;
   let resolvedBinPath = adlcBinPath;
   try {
@@ -3759,7 +3803,7 @@ async function main2() {
             subcommand: recoveryMatch.subcommand,
             sessionId,
             trustedEnv: process.env,
-            adlcBinPath: resolveTrustedBinary("adlc", process.env.PATH),
+            adlcBinPath: resolveTrustedBin("adlc", process.env.PATH),
             cwd: projectRoot
           });
           process.exit(0);

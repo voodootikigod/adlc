@@ -741,7 +741,7 @@ function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { closeSync as closeSync3, lstatSync as lstatSync4, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
 import { delimiter, isAbsolute as isAbsolute3, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2587,11 +2587,24 @@ function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
   const kept = [];
   for (const dir of pathEnv.split(sep)) {
     if (isUntrustedPathDir(dir)) continue;
+    let realDir = dir;
+    try {
+      realDir = realpathSync2(dir);
+    } catch {
+      try {
+        if (lstatSync4(dir).isSymbolicLink()) continue;
+      } catch {
+      }
+      kept.push(dir);
+      continue;
+    }
+    if (isUntrustedPathDir(realDir)) continue;
     if (process.platform !== "win32") {
       try {
-        const st = statSync2(dir);
+        const st = statSync2(realDir);
         if ((st.mode & 2) !== 0) continue;
       } catch {
+        continue;
       }
     }
     kept.push(dir);
@@ -2603,7 +2616,9 @@ function buildTrustedChildEnv(env = process.env, { keyed = false, key = void 0 }
   for (const k of Object.keys(childEnv)) {
     if (k === "PATH" || process.platform === "win32" && k.toUpperCase() === "PATH") {
       if (typeof childEnv[k] === "string") {
-        childEnv[k] = sanitizeTrustedPath(childEnv[k]);
+        const sanitized = sanitizeTrustedPath(childEnv[k]);
+        if (sanitized.length > 0) childEnv[k] = sanitized;
+        else delete childEnv[k];
       }
     }
   }
@@ -2612,6 +2627,14 @@ function buildTrustedChildEnv(env = process.env, { keyed = false, key = void 0 }
     childEnv.ADLC_MANIFEST_KEY = effectiveKey;
   }
   return childEnv;
+}
+function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
+  if (impl !== resolveTrustedBinary) {
+    return impl(name, pathEnv);
+  }
+  const cleanPath = sanitizeTrustedPath(pathEnv);
+  if (!cleanPath) return null;
+  return impl(name, cleanPath);
 }
 function resolveTrustedAdlcCommand({
   env = process.env,
@@ -2628,7 +2651,7 @@ function resolveTrustedAdlcCommand({
   if (isMockSpawnSeam) {
     return "adlc";
   }
-  return resolveTrustedBinaryImpl("adlc", env?.PATH);
+  return resolveTrustedBin("adlc", env?.PATH, resolveTrustedBinaryImpl);
 }
 var NODE_SHEBANG_RE = /^#!\s*(?:\/\S*\/env\s+(?:-[^\s]+\s+)*node(?:\.exe)?|\/\S*\/node(?:\.exe)?)(?:\s|$)/i;
 function isNodeScriptPath(filePath) {
@@ -2790,10 +2813,10 @@ function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS, spawnEnv =
     return { status: 1, stdout: "", stderr: String(err), error: err };
   }
 }
-function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = void 0 } = {}) {
+function gitChangedPaths(root, { spawnImpl = spawnSync, base, env = process.env } = {}) {
   const paths = /* @__PURE__ */ new Set();
   const startMs = Date.now();
-  const childEnv = env ? buildTrustedChildEnv(env) : void 0;
+  const childEnv = buildTrustedChildEnv(env);
   const git = (args) => run(spawnImpl, "git", args, root, GIT_SCAN_DEADLINE_MS - (Date.now() - startMs), childEnv);
   const status = git(["status", "--porcelain", "--no-renames", "-z"]);
   if (!status.error && status.status === 0 && status.stdout) {

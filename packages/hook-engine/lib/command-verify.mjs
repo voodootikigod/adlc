@@ -318,7 +318,7 @@ export function isVerificationCommand(cmd, { root, workdirAnchorBase = null, too
   if (hasConflictingToolWorkdirs(toolArgs, wdBase)) return false;
   const cwd = extractToolWorkdir(toolArgs);
   if (typeof cwd === 'string' && cwd) {
-    if (!root || !realRoot || relative(realRoot, realpathOr(isAbsolute(cwd) ? cwd : resolve(wdBase, cwd))) !== '') return false;
+    if (!root || !realRoot || relative(realRoot, realpathOr(resolveTargetPathCandidates(cwd, wdBase).kernelAbs || resolve(wdBase, cwd))) !== '') return false;
   } else if (!allowImplicitCwd || !realRoot) return false;
   const tokens = tokenizeCommand(trimmed);
   if (realRoot) {

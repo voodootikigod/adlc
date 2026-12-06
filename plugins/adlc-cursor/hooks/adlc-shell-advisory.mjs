@@ -15,10 +15,10 @@
 // only to keep an honest agent honest; it is not a control and must never be
 // described as one.
 
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { railPreconditions, TRUST_ROOT_RAILS } from '../rails-checker.mjs';
 import { envForCheckoutRoot, resolveOwning } from './adlc-rails-guard.mjs';
-import { resolveRailPath, ticketStoreExists } from '@adlc/core';
+import { extractAllToolWorkdirs, resolveRailPath, ticketStoreExists } from '@adlc/core';
 import {
   checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
@@ -26,6 +26,7 @@ import {
   evaluateShellCommandSafety,
   isDirectEntry,
   matchRailPath,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from '@adlc/hook-engine';
 
@@ -133,8 +134,19 @@ export function adviseShell(payload, { root, env = process.env } = {}) {
     const hits = [];
     if (safety.verdict === 'check-paths') {
       const anchorBases = [owningRoot];
-      if (typeof payload?.cwd === 'string' && isAbsolute(payload.cwd) && resolve(payload.cwd) !== resolve(owningRoot)) {
-        anchorBases.push(payload.cwd);
+      const addAnchor = (rawDir) => {
+        if (typeof rawDir !== 'string' || !rawDir.trim()) return;
+        const r = resolveKernelDir(rawDir.trim(), owningRoot);
+        if (r && !anchorBases.includes(r)) anchorBases.push(r);
+      };
+      if (typeof payload?.cwd === 'string' && isAbsolute(payload.cwd)) addAnchor(payload.cwd);
+      for (const bagKey of ['tool_input', 'toolInput', 'input', 'args', 'arguments']) {
+        if (payload?.[bagKey] && typeof payload[bagKey] === 'object') {
+          for (const wd of extractAllToolWorkdirs(payload[bagKey])) addAnchor(wd);
+        }
+      }
+      for (const wd of extractAllToolWorkdirs(payload)) {
+        if (wd !== payload?.cwd) addAnchor(wd);
       }
       for (const p of safety.paths) {
         for (const baseDir of anchorBases) {

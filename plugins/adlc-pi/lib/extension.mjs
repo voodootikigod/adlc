@@ -20,6 +20,7 @@ import {
   checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
   envForLinkedWorktree,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from '@adlc/hook-engine';
 import {
@@ -276,14 +277,20 @@ export function createExtension({ env = process.env } = {}) {
       return `${cwdEnv.ADLC_TICKET ?? ''}|${mtime('.adlc/current-ticket.json')}|${storeStamp}`;
     }
 
+    const kernelizeCwd = (c, fb) =>
+      typeof c === 'string' && c.trim() !== ''
+        ? (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(c) ? resolveKernelDir(c, fb) : c)
+        : fb;
+
     function resolveEffectiveRoot(cwd) {
       if (!cwd) return activeCwd;
+      const eff = kernelizeCwd(cwd, activeCwd);
       return (
         resolveAdlcRoot(
-          cwd,
+          eff,
           env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null,
           handoffAdlcRoots
-        ) ?? cwd
+        ) ?? eff
       );
     }
 
@@ -496,9 +503,9 @@ export function createExtension({ env = process.env } = {}) {
       let secondaryShellTicketId = null;
       const probedRoots = [];
       if (!effectiveActive.ticket) {
-        const baseCallCwd = ctx?.cwd ?? activeCwd;
+        const baseCallCwd = kernelizeCwd(ctx?.cwd, activeCwd);
         const explicitWorkdirs = extractAllToolWorkdirs(event.input).map(
-          (w) => resolveTargetPathCandidates(w, baseCallCwd).kernelAbs || resolve(baseCallCwd, w)
+          (w) => resolveKernelDir(w, baseCallCwd)
         );
         const probeBase = explicitWorkdirs[0] ?? baseCallCwd;
         const rawProbes = [];
@@ -589,7 +596,15 @@ export function createExtension({ env = process.env } = {}) {
           // A mutating tool whose target cannot be extracted fails CLOSED.
           return { block: true, reason: `Blocked ${event.toolName}: no extractable target path (ticket ${effectiveActive.ticketId})` };
         }
-        const writeBaseDir = ctx.cwd ?? activeCwd;
+        const baseWriteCwd = kernelizeCwd(ctx.cwd, activeCwd);
+        const explicitWriteWds = extractAllToolWorkdirs(event.input).map((w) => resolveKernelDir(w, baseWriteCwd));
+        if (hasConflictingToolWorkdirs(event.input, baseWriteCwd) || new Set(explicitWriteWds).size > 1) {
+          const reason = `Blocked ${event.toolName}: conflicting working directories (ticket ${effectiveActive.ticketId})`;
+          ctx.ui.notify(reason, 'error');
+          noteGate({ ctx, type: 'rail-deny', detail: { tool: event.toolName, path: filePath, reason } });
+          return { block: true, reason };
+        }
+        const writeBaseDir = explicitWriteWds[0] ?? baseWriteCwd;
         const verdict = checkStructuredWrite(filePath, effectiveActive.ticket, effectiveRoot, {
           baseDir: writeBaseDir,
           env,
@@ -641,16 +656,16 @@ export function createExtension({ env = process.env } = {}) {
         if (typeof command !== 'string') {
           return { block: true, reason: `Blocked bash: no extractable command (ticket ${effectiveActive.ticketId})` };
         }
-        const baseCallCwd = ctx.cwd ?? effectiveRoot;
-        if (hasConflictingToolWorkdirs(event.input, baseCallCwd)) {
+        const baseCallCwd = kernelizeCwd(ctx.cwd, effectiveRoot);
+        const explicitWds = extractAllToolWorkdirs(event.input).map(
+          (w) => resolveKernelDir(w, baseCallCwd)
+        );
+        if (hasConflictingToolWorkdirs(event.input, baseCallCwd) || new Set(explicitWds).size > 1) {
           const conflictReason = 'mutating shell command specifies conflicting working directories; target paths cannot be verified against the frozen rails';
           ctx.ui.notify(`Blocked shell command: ${conflictReason}`, 'error');
           noteGate({ ctx, type: 'shell-deny', detail: { reason: conflictReason } });
           return { block: true, reason: `Blocked command: ${conflictReason} (ticket ${effectiveActive.ticketId})` };
         }
-        const explicitWds = extractAllToolWorkdirs(event.input).map(
-          (w) => resolveTargetPathCandidates(w, baseCallCwd).kernelAbs || resolve(baseCallCwd, w)
-        );
         const candidateWorkdirs =
           effectiveRoot !== activeCwd && explicitWds.length > 0
             ? explicitWds
@@ -721,7 +736,7 @@ export function createExtension({ env = process.env } = {}) {
       // Third-party (custom) tool coverage (spec 2.5): rail-check extractable
       // targets; record no-target unknown tools as unvetted.
       const custom = checkCustomTool(event.toolName, event.input, effectiveActive.ticket, effectiveRoot, {
-        cwd: ctx.cwd ?? effectiveRoot,
+        cwd: kernelizeCwd(ctx.cwd, effectiveRoot),
         env,
       });
       if (custom.decision === 'deny') {

@@ -14,7 +14,7 @@ import { TRUST_ROOT_RAILS, classifyTool, isNonFsUiTool, isShellTool, hasCommandL
 import { GITATTRIBUTES_PATH_RE, hasGitattributesShellAccess } from './command-flags.mjs';
 import { checkBuildGate, checkFlail, createPersistentTracker, resolveSessionId, getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey } from './session-tracker.mjs';
 import { evaluateGeminiStop, sanitizeField, sanitizeGlobList } from './gemini-stop-verify.mjs';
-import { anchorGeminiPath, checkGeminiTargetRailsAndXwt, resolveGeminiTarget, resolveTargetPathCandidates } from './gemini-paths.mjs';
+import { anchorGeminiPath, checkGeminiTargetRailsAndXwt, isGeminiDeleteOrMoveTool, resolveGeminiDir, resolveGeminiTarget, resolveTargetPathCandidates } from './gemini-paths.mjs';
 
 const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const TOOLCALL_KEYS = ['toolCall', 'tool_call', 'tool'];
@@ -124,7 +124,8 @@ export function checkRail({ filePath, tool, toolArgs = null, root = process.cwd(
   const resolvedCands = filePath ? resolveTargetPathCandidates(filePath, baseDir ?? root).candidates.map((c) => resolveRailPath(c, root)) : [];
   const cands = new Set([relative(root, abs).replace(/\\/g, '/'), resolveRailPath(filePath, root), ...resolvedCands, abs.replace(/\\/g, '/'), realpathOr(filePath).replace(/\\/g, '/')]);
   const insens = isCaseInsensitiveFsFn(root);
-  const hitRail = (r, np) => { const nr = r.replace(/\\/g, '/'); return isAbsolute(nr) ? (nr === np || globMatch(nr, np)) : isRailMatch(nr, np, { checkAncestorDir: false }); };
+  const checkAnc = isGeminiDeleteOrMoveTool(tool);
+  const hitRail = (r, np) => { const nr = r.replace(/\\/g, '/'); return isAbsolute(nr) ? (nr === np || globMatch(nr, np) || (checkAnc && nr.startsWith(`${np.replace(/\/+$/, '')}/`))) : isRailMatch(nr, np, { checkAncestorDir: checkAnc }); };
   for (const p of cands) {
     const np = String(p ?? '').replace(/\\/g, '/');
     let hit = pre.rails.find((r) => hitRail(r, np));
@@ -155,7 +156,7 @@ export function discoverRootFromTranscriptRecords(records, env = process.env, { 
   const found = [];
   for (const r of records) for (const c of extractToolCalls(r)) for (const p of [...extractAllToolWorkdirs(extractArgs({ toolCall: c })), ...extractFilePaths({ toolCall: c })]) {
     if (typeof p !== 'string' || !p.trim()) continue;
-    const rp = isAbsolute(p) ? p : (anchorBase ? resolve(anchorBase, p) : null); if (!rp) continue;
+    const rp = isAbsolute(p) ? resolveGeminiDir(p, anchorBase ?? process.cwd()) : (anchorBase ? resolveGeminiDir(p, anchorBase) : null); if (!rp) continue;
     const cand = findAdlcRoot(canonicalizeExisting(rp), env) ?? findAdlcRoot(rp, env); if (cand) found.push(cand);
   }
   if (!found.length) return null;
@@ -183,7 +184,7 @@ export function resolveWorkspaceRoot(payload, env = process.env) {
   const dyn = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...[...wds, ...fps].filter((s) => typeof s === 'string' && s.trim()).flatMap((s) => resolveTargetPathCandidates(s.trim(), outer ?? baseCwd).candidates), env === process.env ? nonPluginCwd() : null].filter((s) => typeof s === 'string' && s.trim());
   const upg = (c) => preferInnermostCheckout(c, dyn, { storeOverride, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true }) ?? c;
   const cands = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...WORKSPACE_KEYS.flatMap((k) => (Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]])), env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT, env === process.env ? nonPluginCwd() : null, env?.PWD, env?.INIT_CWD, ...wds.filter(isAbsolute)].filter((s) => typeof s === 'string' && s.trim());
-  for (const c of cands) { const f = findAdlcRoot(isAbsolute(c.trim()) ? c.trim() : join(baseCwd, c.trim()), env); if (f) return upg(f); }
+  for (const c of cands) { const ct = c.trim(); const f = findAdlcRoot(/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(ct) ? resolveGeminiDir(ct, baseCwd) : (isAbsolute(ct) ? ct : join(baseCwd, ct)), env); if (f) return upg(f); }
   return null;
 }
 
@@ -204,12 +205,13 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
       if (allP.some((p) => guard(p, env))) return deny('frozen rail — modification of master key or trust-root session secrets is strictly prohibited');
       if (cls !== 'readonly' && allP.some((p) => GITATTRIBUTES_PATH_RE.test(String(p)))) return deny('frozen rail — direct modification of .adlc/**, .booster/**, or .gitattributes is strictly prohibited');
     }
-    const earlyWs = declaredOuterWorkspace(payload, wsRoot);
-    if (hasConflictingToolWorkdirs(args, earlyWs ?? wsRoot ?? nonPluginCwd() ?? process.cwd())) return deny('conflicting working directories in tool arguments — failing closed');
+    const earlyBase = declaredOuterWorkspace(payload, wsRoot) ?? wsRoot ?? nonPluginCwd() ?? process.cwd();
+    if (hasConflictingToolWorkdirs(args, earlyBase) || new Set(extractAllToolWorkdirs(args).map((w) => resolveGeminiDir(w, earlyBase))).size > 1) return deny('conflicting working directories in tool arguments — failing closed');
     const isShell = isShellTool(tool, args); const swd = !isShell ? extractCwdFromArgs(args) : null;
     if (enforcing && typeof swd === 'string' && swd.trim()) {
-      const b = declaredOuterWorkspace(payload, isAbsolute(swd.trim()) ? swd.trim() : wsRoot) ?? wsRoot;
-      if (!b || !isPathInside(isAbsolute(swd.trim()) ? swd.trim() : (resolveTargetPathCandidates(swd.trim(), b).kernelAbs || resolve(b, swd.trim())), b)) return forceAsk('structured tool workdir targets path outside workspace', env);
+      const swdReal = resolveGeminiDir(swd, earlyBase);
+      const b = declaredOuterWorkspace(payload, swdReal) ?? wsRoot;
+      if (!b || !isPathInside(swdReal, b)) return forceAsk('structured tool workdir targets path outside workspace', env);
     }
     if (cls === 'readonly') {
       if (enforcing) {
@@ -232,7 +234,7 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
             return deny('frozen rail — direct modification of external ticket store is strictly prohibited');
           }
         }
-        const checked = checkGeminiTargetRailsAndXwt(raw, t, { tool, args, wsRoot, outerWs: b, env, enforcing, findAdlcRoot, checkRail });
+        const checked = checkGeminiTargetRailsAndXwt(raw, t, { tool, args, wsRoot, outerWs: b, env, enforcing, findAdlcRoot, checkRail, railPreconditions });
         if (checked.denyReason) return deny(checked.denyReason);
         if (enforcing && b && !isPathInside(can, b)) return forceAsk(`target path "${raw}" mutates outside workspace`, env);
         const eff = checked.primaryEff; if (!eff) continue;
@@ -250,8 +252,9 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
     }
     if (isShell) {
       const cmd = extractCommandString(args); const cw = extractCwdFromArgs(args);
-      const b = declaredOuterWorkspace(payload, cw && isAbsolute(cw) ? cw : wsRoot) ?? wsRoot;
-      const ec = (cw ? (isAbsolute(cw) ? cw : (b ? (resolveTargetPathCandidates(cw, b).kernelAbs || resolve(b, cw)) : null)) : null) ?? wsRoot ?? process.cwd();
+      const rawShellCwd = cw ?? [payload?.cwd, payload?.workingDirectory, payload?.working_directory].find((s) => typeof s === 'string' && s.trim()) ?? null;
+      const ec = (rawShellCwd ? resolveGeminiDir(rawShellCwd, earlyBase) : null) ?? wsRoot ?? process.cwd();
+      const b = declaredOuterWorkspace(payload, cw ? ec : wsRoot) ?? wsRoot;
       if (cmd) {
         const ro = isReadonlyCommand(cmd, { root: b ?? ec, cwd: ec, env });
         if ((isTrustRootSecretAccess(cmd, ovRe) || hasGitattributesShellAccess(cmd)) && !ro) return deny('shell modification of ticket store or trust-root rails is strictly prohibited');
@@ -289,7 +292,7 @@ export function runFromStdin(raw, envArg = process.env) {
   const wsRoot = resolveWorkspaceRoot(payload, env);
   const args = extractArgs(payload); const cls = classifyTool(toolName, args); const sid = resolveSessionId({ payload, env });
   const cmdCwd = extractCwdFromArgs(args);
-  const cmdCwdRoot = cmdCwd && isAbsolute(cmdCwd) ? findAdlcRoot(cmdCwd, env) : null;
+  const cmdCwdReal = cmdCwd ? resolveGeminiDir(cmdCwd, declaredOuterWorkspace(payload, wsRoot) ?? wsRoot ?? process.cwd()) : null; const cmdCwdRoot = cmdCwdReal ? findAdlcRoot(cmdCwdReal, env) : null;
   const pathRoots = new Set();
   const extractedPaths = extractFilePaths(payload);
   for (const p of extractedPaths) { for (const c of resolveGeminiTarget(p, payload, env, TARGET_DEPS).candidates) { const r = findAdlcRoot(c, env); if (r) pathRoots.add(r); } }
@@ -302,7 +305,7 @@ export function runFromStdin(raw, envArg = process.env) {
   const isShell = isShellTool(toolName, args); const cmd = extractCommandString(args);
   const verTarget = cmdCwdRoot ?? wsRoot ?? [...roots][0] ?? process.cwd();
   const isUnboundNonFsUi = !extractedPaths.length && isNonFsUiTool(toolName, args) && [...roots].every((r) => { const a = resolveActiveTicketId(r, env); return !a.id && !a.conflict; });
-  const isMut = isShell ? (!isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwd && isAbsolute(cmdCwd) ? cmdCwd : verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args })) : (isUnboundNonFsUi ? false : cls !== 'readonly');
+  const isMut = isShell ? (!isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwdReal ?? verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args })) : (isUnboundNonFsUi ? false : cls !== 'readonly');
   for (const r of roots) {
     const tr = createPersistentTracker(r, env); trackerCache.set(r, tr);
     tr.recordToolCall(sid, { isMutating: isMut }); if (tp) tr.recordTranscript(sid, tp);

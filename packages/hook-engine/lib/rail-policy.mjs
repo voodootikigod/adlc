@@ -3,7 +3,7 @@
 // ADLC harness enforcers.
 
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import {
   MANIFEST_TRUST_ROOT_RAILS,
   TICKET_TRUST_ROOT_RAILS,
@@ -214,6 +214,24 @@ export function findCrossWorktreeActiveRoots(root, { env = process.env, maxEntri
   return active;
 }
 
+function kernelResolveSingle(p, base) {
+  const origin = isAbsolute(p) ? parse(p).root : base;
+  const rel = resolveRailPath(p, origin);
+  return isAbsolute(rel) ? rel : resolve(origin, rel);
+}
+
+export function resolveKernelDir(dir, fallbackBase = process.cwd()) {
+  const raw = typeof dir === 'string' ? dir.trim() : '';
+  if (!raw) return fallbackBase;
+  const fb = typeof fallbackBase === 'string' && fallbackBase.trim() ? fallbackBase.trim() : process.cwd();
+  try {
+    const origin = isAbsolute(raw) ? parse(raw).root : kernelResolveSingle(fb, canonicalizePath(process.cwd()));
+    return kernelResolveSingle(raw, origin);
+  } catch {
+    return canonicalizePath(isAbsolute(raw) ? resolve(raw) : resolve(fb, raw));
+  }
+}
+
 /**
  * Resolve a tool/shell target path into all security-relevant absolute forms:
  *   - `abs`: lexical resolution against `baseDir`
@@ -233,7 +251,7 @@ export function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const canon = canonicalizePath(abs);
   let kernelAbs = canon;
   try {
-    const realBase = canonicalizePath(resolve(anchor));
+    const realBase = resolveKernelDir(anchor, process.cwd());
     const kernelRel = resolveRailPath(raw, realBase);
     kernelAbs = isAbsolute(kernelRel) ? kernelRel : resolve(realBase, kernelRel);
   } catch {

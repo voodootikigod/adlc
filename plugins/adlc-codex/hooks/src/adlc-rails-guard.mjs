@@ -8,12 +8,13 @@ import { isAbsolute, relative, resolve, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { isRailMatch, resolveRailPath } from '../../../../packages/core/lib/railpath.mjs';
-import { isDirectEntry as checkDirectEntry } from '../../../../packages/hook-engine/lib/entry.mjs';
+import { isDirectEntry as checkDirectEntry, resolveTrustedBin } from '../../../../packages/hook-engine/lib/entry.mjs';
 import {
   CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
   checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
   envForLinkedWorktree,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from '../../../../packages/hook-engine/lib/rail-policy.mjs';
 import { evaluateShellCommandSafety, isDirectoryDeletionCommand } from '../../../../packages/hook-engine/lib/shell-policy.mjs';
@@ -51,7 +52,6 @@ import {
   isRecoveryEligibleToolName,
   isBareInspectionPwd,
   matchRecoveryCommand,
-  resolveTrustedBinary,
   recordRecoveryUnderBand,
   resolveHandoffSessionIdLocal,
 } from './adlc-handoff-gate.mjs';
@@ -88,8 +88,7 @@ function notice(message) {
 // cannot import @adlc/core, and a hand-kept copy is what drifted before.
 import { globMatch } from '../../../../packages/core/lib/glob.mjs';
 
-const resolveWorkdirBase = (base, wd) =>
-  wd ? (resolveTargetPathCandidates(wd, base).kernelAbs || resolve(base, wd)) : base;
+const resolveWorkdirBase = (base, wd) => (wd ? resolveKernelDir(wd, base) : base);
 
 function collectStructuredTargets(
   value,
@@ -395,7 +394,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
 
 const toolCwd =
   typeof payload?.cwd === 'string' && payload.cwd.trim() !== ''
-    ? resolve(payload.cwd)
+    ? (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(payload.cwd) ? resolveKernelDir(payload.cwd, process.cwd()) : resolve(payload.cwd))
     : process.cwd();
 const rawStoreOverride = process.env.ADLC_TICKET_STORE ?? process.env.ADLC_TICKETS ?? null;
 const storeOverride = sanitizeDiscoveryStoreOverride(rawStoreOverride, toolCwd, process.cwd());
@@ -452,7 +451,7 @@ const root = findInnermostCheckoutRoot(toolCwd, { storeOverride, preserveSpellin
             subcommand: recoveryMatch.subcommand,
             sessionId,
             trustedEnv: process.env,
-            adlcBinPath: resolveTrustedBinary('adlc', process.env.PATH),
+            adlcBinPath: resolveTrustedBin('adlc', process.env.PATH),
             cwd: root,
           });
           process.exit(0); // allow — never gated on the audit record above succeeding
@@ -472,7 +471,7 @@ if (explicitEnforcement !== undefined && explicitEnforcement !== '1') {
 }
 
 const structuredTargets = collectStructuredTargets(payload, toolCwd, payload);
-const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolve(toolCwd, wd));
+const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolveWorkdirBase(toolCwd, wd));
 const shellInvocations = collectShellInvocations(payload);
 const shellTool = shellInvocations.length > 0;
 const nestedProbeStoreOverride =

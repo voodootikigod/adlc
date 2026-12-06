@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync9, openSync as openSync9, readSync as readSync5, realpathSync, statSync } from "node:fs";
+import { closeSync as closeSync9, lstatSync as lstatSync11, openSync as openSync9, readSync as readSync5, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute as isAbsolute5, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -5451,6 +5451,10 @@ var PASSING_VERDICT_VALUES = Object.freeze(/* @__PURE__ */ new Set([
   "complete",
   "completed"
 ]));
+var PROMPT_ONLY_VERDICT_LABEL_SRC = "(?:final\\s+)?(?:verdict|decision|status|outcome)\\s*[:=\\-\\u2013\\u2014]\\s*";
+var PROMPT_ONLY_FAIL_BODY_SRC = "(?:fail(?:ed|ing)?|needs[-_\\s]+attention|no[-_\\s]+ship|not[-_\\s]+approved|do[-_\\s]+not[-_\\s]+ship|cannot[-_\\s]+ship|reject(?:ed)?|revok(?:ed|e)|block(?:ed)?|den(?:y|ied)|error(?:ed)?|incomplete|abort(?:ed)?|cancel(?:led|ed)?|pending|unverified|unknown)(?:$|[\\s:;,.!?(\\[\\-\\u2013\\u2014])";
+var PROMPT_ONLY_FAIL_PREFIX_RE = new RegExp(`^(?:${PROMPT_ONLY_VERDICT_LABEL_SRC})?${PROMPT_ONLY_FAIL_BODY_SRC}`, "i");
+var PROMPT_ONLY_EXPLICIT_FAIL_LINE_RE = new RegExp(`^${PROMPT_ONLY_VERDICT_LABEL_SRC}${PROMPT_ONLY_FAIL_BODY_SRC}`, "i");
 
 // packages/hook-engine/lib/rail-policy.mjs
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
@@ -5474,6 +5478,8 @@ var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "FilePath",
   "path",
   "Path",
+  "file",
+  "filename",
   "notebook_path",
   "notebookPath",
   "TargetFile",

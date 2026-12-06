@@ -6,7 +6,7 @@ import { basename as basename6 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync11, openSync as openSync11, readSync as readSync6, realpathSync as realpathSync3, statSync as statSync2 } from "node:fs";
+import { closeSync as closeSync11, lstatSync as lstatSync13, openSync as openSync11, readSync as readSync6, realpathSync as realpathSync3, statSync as statSync2 } from "node:fs";
 import { delimiter, isAbsolute as isAbsolute6, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -86,7 +86,7 @@ function runCliCommand(bin, args, input, opts = {}) {
     } catch {
     }
   };
-  return new Promise((resolve15, reject) => {
+  return new Promise((resolve13, reject) => {
     let child;
     try {
       child = spawnFn(bin, args, {
@@ -140,7 +140,7 @@ function runCliCommand(bin, args, input, opts = {}) {
         if (code !== 0) {
           return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
         }
-        resolve15(stdout);
+        resolve13(stdout);
       });
       child.stdin.end(input);
     } catch (err) {
@@ -226,7 +226,7 @@ ${prompt}` : prompt;
   const effectiveNodeEnv = env && Object.prototype.hasOwnProperty.call(env, "NODE_ENV") ? env.NODE_ENV : process.env.NODE_ENV;
   const isTest = effectiveNodeEnv === "test";
   const spawnFn = isTest && typeof env?.__adlcCliSpawn === "function" ? env.__adlcCliSpawn : spawn2;
-  return new Promise((resolve15, reject) => {
+  return new Promise((resolve13, reject) => {
     let p;
     try {
       p = spawnFn(bin, args, { stdio: "pipe", env: sanitizeProviderEnv(env) });
@@ -271,7 +271,7 @@ ${prompt}` : prompt;
         if (isAgyTimeout(out)) {
           return reject(new Error("agy: timed out waiting for response"));
         }
-        resolve15({ text: out.trimEnd(), usage: null });
+        resolve13({ text: out.trimEnd(), usage: null });
       });
       p.stdin.end(input);
     } catch (e) {
@@ -11058,17 +11058,17 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) 
 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-import { existsSync as existsSync19, realpathSync as realpathSync7, lstatSync as lstatSync18 } from "node:fs";
-import { dirname as dirname18, isAbsolute as isAbsolute14, join as join26, parse as parse2, relative as relative9, resolve as resolve14 } from "node:path";
+import { existsSync as existsSync19, realpathSync as realpathSync7, lstatSync as lstatSync19 } from "node:fs";
+import { dirname as dirname18, isAbsolute as isAbsolute13, join as join26, parse as parse3, relative as relative8, resolve as resolve12 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 
 // packages/hook-engine/lib/pretool.mjs
-import { isAbsolute as isAbsolute8, resolve as resolve10 } from "node:path";
+import { isAbsolute as isAbsolute8 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // packages/hook-engine/lib/rail-policy.mjs
-import { existsSync as existsSync14, lstatSync as lstatSync13, readdirSync as readdirSync6, readFileSync as readFileSync16 } from "node:fs";
-import { dirname as dirname13, isAbsolute as isAbsolute7, join as join19, resolve as resolve9 } from "node:path";
+import { existsSync as existsSync14, lstatSync as lstatSync14, readdirSync as readdirSync6, readFileSync as readFileSync16 } from "node:fs";
+import { dirname as dirname13, isAbsolute as isAbsolute7, join as join19, parse as parse2, resolve as resolve9 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -11086,7 +11086,7 @@ function matchRailPath(rail, relPath, { checkAncestorDir = false } = {}) {
 }
 function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
   try {
-    const st = lstatSync13(filePath);
+    const st = lstatSync14(filePath);
     if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > maxBytes) return null;
     return readFileSync16(filePath, "utf8");
   } catch {
@@ -11096,7 +11096,7 @@ function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
 function scanDotWorktreesDir(baseDir, addCandidate, maxEntries) {
   const wtBase = join19(baseDir, ".worktrees");
   try {
-    const st = lstatSync13(wtBase);
+    const st = lstatSync14(wtBase);
     if (!st.isDirectory() || st.isSymbolicLink()) return;
   } catch {
     return;
@@ -11147,7 +11147,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     addCandidate(mainRoot);
     const worktreesMetaDir = join19(info.commonGitDir, "worktrees");
     try {
-      const wtSt = lstatSync13(worktreesMetaDir);
+      const wtSt = lstatSync14(worktreesMetaDir);
       if (wtSt.isDirectory() && !wtSt.isSymbolicLink()) {
         const entries = readdirSync6(worktreesMetaDir, { withFileTypes: true });
         let seen = 0;
@@ -11198,6 +11198,22 @@ function findCrossWorktreeActiveRoots(root, { env = process.env, maxEntries = 25
   }
   return active;
 }
+function kernelResolveSingle(p, base) {
+  const origin = isAbsolute7(p) ? parse2(p).root : base;
+  const rel = resolveRailPath(p, origin);
+  return isAbsolute7(rel) ? rel : resolve9(origin, rel);
+}
+function resolveKernelDir(dir, fallbackBase = process.cwd()) {
+  const raw = typeof dir === "string" ? dir.trim() : "";
+  if (!raw) return fallbackBase;
+  const fb = typeof fallbackBase === "string" && fallbackBase.trim() ? fallbackBase.trim() : process.cwd();
+  try {
+    const origin = isAbsolute7(raw) ? parse2(raw).root : kernelResolveSingle(fb, canonicalizePath(process.cwd()));
+    return kernelResolveSingle(raw, origin);
+  } catch {
+    return canonicalizePath(isAbsolute7(raw) ? resolve9(raw) : resolve9(fb, raw));
+  }
+}
 function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const raw = String(rawPath ?? "").trim();
   if (!raw) return { abs: "", canon: "", kernelAbs: "", candidates: [] };
@@ -11206,7 +11222,7 @@ function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const canon = canonicalizePath(abs);
   let kernelAbs = canon;
   try {
-    const realBase = canonicalizePath(resolve9(anchor));
+    const realBase = resolveKernelDir(anchor, process.cwd());
     const kernelRel = resolveRailPath(raw, realBase);
     kernelAbs = isAbsolute7(kernelRel) ? kernelRel : resolve9(realBase, kernelRel);
   } catch {
@@ -11528,6 +11544,8 @@ var EXTENDED_FILE_PATH_KEYS = Object.freeze([
   "FilePath",
   "path",
   "Path",
+  "file",
+  "filename",
   "notebook_path",
   "notebookPath",
   "TargetFile",
@@ -11728,10 +11746,11 @@ function evaluatePreTool({
   storeOverride = null,
   env = process.env
 } = {}) {
-  const effectiveBase = typeof cwd === "string" && cwd.trim() ? cwd : process.cwd();
+  const effectiveBase = typeof cwd === "string" && cwd.trim() ? resolveKernelDir(cwd) : process.cwd();
   const root = enclosingAdlcRoot(effectiveBase, { outerRoot, storeOverride });
   const normalizedTool = String(toolName ?? "").trim().toLowerCase();
-  if (hasConflictingToolWorkdirs(toolInput, effectiveBase)) {
+  const allWorkdirs = extractAllToolWorkdirs(toolInput);
+  if (hasConflictingToolWorkdirs(toolInput, effectiveBase) || new Set(allWorkdirs.map((w) => resolveKernelDir(w, effectiveBase))).size > 1) {
     return denyVerdict("conflicting working directory arguments in tool input", root);
   }
   const linkedActiveRoots = Array.isArray(rails) ? [] : findCrossWorktreeActiveRoots(root ?? effectiveBase, { env, storeOverride });
@@ -11763,7 +11782,7 @@ function evaluatePreTool({
   }
   const checkRoot = root ?? effectiveBase;
   const toolWorkdir = extractToolWorkdir(toolInput);
-  const pathBase = toolWorkdir ? isAbsolute8(toolWorkdir) ? toolWorkdir : resolve10(effectiveBase, toolWorkdir) : effectiveBase;
+  const pathBase = toolWorkdir ? resolveKernelDir(toolWorkdir, effectiveBase) : effectiveBase;
   if (SHELL_TOOL_NAMES.has(normalizedTool)) {
     const cmd = String(toolInput?.command ?? toolInput?.CommandLine ?? toolInput?.cmd ?? "");
     const res = evaluateShellCommandPolicy(cmd, {
@@ -11832,7 +11851,7 @@ import {
   openSync as openSync12,
   readSync as readSync7,
   closeSync as closeSync12,
-  lstatSync as lstatSync14,
+  lstatSync as lstatSync15,
   fstatSync as fstatSync5,
   readdirSync as readdirSync7,
   realpathSync as realpathSync4,
@@ -11902,7 +11921,7 @@ function detectEditChurn(logLines, threshold = DEFAULT_FLAIL_THRESHOLD) {
 }
 function checkRegularTranscriptInside(candidatePath, realRoot) {
   try {
-    const lst = lstatSync14(candidatePath);
+    const lst = lstatSync15(candidatePath);
     if (lst.isSymbolicLink() || !lst.isFile()) return null;
     const real = realpathSync4(candidatePath);
     const rel = relative5(realRoot, real);
@@ -11915,7 +11934,7 @@ function findNestedTranscript(dir, cid, realAppRoot, depth, state) {
   if (depth > MAX_BRAIN_SEARCH_DEPTH || state.visited >= MAX_BRAIN_DIRS_VISITED) return null;
   state.visited += 1;
   try {
-    const lst = lstatSync14(dir);
+    const lst = lstatSync15(dir);
     if (lst.isSymbolicLink() || !lst.isDirectory()) return null;
   } catch {
     return null;
@@ -12163,28 +12182,30 @@ function flailMessage({ path, count }) {
 }
 
 // packages/hook-engine/lib/command-verify.mjs
-import { existsSync as existsSync15, lstatSync as lstatSync15, realpathSync as realpathSync5 } from "node:fs";
+import { existsSync as existsSync15, lstatSync as lstatSync16, realpathSync as realpathSync5 } from "node:fs";
 import { homedir as homedir3, tmpdir as tmpdir2 } from "node:os";
-import { basename as basename5, dirname as dirname14, isAbsolute as isAbsolute10, join as join21, relative as relative6, resolve as resolve11 } from "node:path";
+import { basename as basename5, dirname as dirname14, isAbsolute as isAbsolute10, join as join21, relative as relative6, resolve as resolve10 } from "node:path";
 
 // packages/hook-engine/lib/gitattributes-glob.mjs
 var GITATTRIBUTES_PATH_RE = /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i;
-var GITATTRIBUTES_SHELL_RE = /(^|[\s=;,"'/\\$.()[\]])\.gitattributes(?=$|[\s=;,"'/\\$.()[\]])/i;
+var GITATTRIBUTES_SHELL_RE = /(^|[\s=;,"'/\\$.()[\]{}])\.gitattributes(?=$|[\s=;,"'/\\$.()[\]{}])/i;
 var GITATTR_TARGET = ".gitattributes";
 var GITATTR_FULL_MASK = (1 << GITATTR_TARGET.length + 1) - 1;
 var GITATTR_ACCEPT_BIT = 1 << GITATTR_TARGET.length;
+var GITATTR_STEP_LIMIT = 4096;
 function matchPosixCharClass(cls, ch) {
-  switch (cls) {
+  const c = cls.toLowerCase();
+  switch (c) {
     case "alpha":
     case "lower":
     case "upper":
       return ch >= "a" && ch <= "z";
     case "alnum":
     case "word":
-      return ch >= "a" && ch <= "z" || ch >= "0" && ch <= "9" || cls === "word" && ch === "_";
+      return ch >= "a" && ch <= "z" || ch >= "0" && ch <= "9" || c === "word" && ch === "_";
     case "digit":
     case "xdigit":
-      return ch >= "0" && ch <= "9" || cls === "xdigit" && ch >= "a" && ch <= "f";
+      return ch >= "0" && ch <= "9" || c === "xdigit" && ch >= "a" && ch <= "f";
     case "punct":
       return ch === ".";
     case "graph":
@@ -12202,20 +12223,23 @@ function parseGlobBracket(pat, start) {
     neg = true;
     i += 1;
   }
-  const preds = [];
+  const exactPreds = [];
+  const foldPreds = [];
   const first = i;
   while (i < pat.length) {
     if (pat[i] === "]" && i > first) {
-      return { fn: (ch) => {
-        const hit = preds.some((p) => p(ch));
-        return neg ? !hit : hit;
-      }, nextIdx: i + 1 };
+      return {
+        fn: (ch) => neg ? !exactPreds.some((p) => p(ch)) : exactPreds.some((p) => p(ch)) || foldPreds.some((p) => p(ch)),
+        nextIdx: i + 1
+      };
     }
     if (pat[i] === "[" && pat[i + 1] === ":") {
       const close = pat.indexOf(":]", i + 2);
       if (close > i + 2) {
         const cls = pat.slice(i + 2, close);
-        preds.push((ch) => matchPosixCharClass(cls, ch));
+        const pred = (ch) => matchPosixCharClass(cls, ch);
+        exactPreds.push(pred);
+        foldPreds.push(pred);
         i = close + 2;
         continue;
       }
@@ -12223,22 +12247,27 @@ function parseGlobBracket(pat, start) {
     if (i + 2 < pat.length && pat[i + 1] === "-" && pat[i + 2] !== "]") {
       const lo = pat[i];
       const hi = pat[i + 2];
-      preds.push((ch) => ch >= lo && ch <= hi);
+      const loL = lo.toLowerCase();
+      const hiL = hi.toLowerCase();
+      exactPreds.push((ch) => ch >= lo && ch <= hi);
+      foldPreds.push((ch) => ch >= loL && ch <= hiL);
       i += 3;
       continue;
     }
     const lit = pat[i];
-    preds.push((ch) => ch === lit);
+    const litL = lit.toLowerCase();
+    exactPreds.push((ch) => ch === lit);
+    foldPreds.push((ch) => ch === litL);
     i += 1;
   }
   return null;
 }
-function findMatchingGroup(pat, start, openCh, closeCh) {
+function findMatchingGroup(pat, start, openCh, closeCh, respectBrackets = openCh !== "{") {
   let depth = 0;
   let inBracket = false;
   for (let i = start; i < pat.length; i += 1) {
     const c = pat[i];
-    if (inBracket) {
+    if (respectBrackets && inBracket) {
       if (c === "[" && pat[i + 1] === ":") {
         const cl = pat.indexOf(":]", i + 2);
         if (cl > 0) {
@@ -12249,7 +12278,7 @@ function findMatchingGroup(pat, start, openCh, closeCh) {
       if (c === "]") inBracket = false;
       continue;
     }
-    if (c === "[") {
+    if (respectBrackets && c === "[") {
       inBracket = true;
       continue;
     }
@@ -12261,7 +12290,7 @@ function findMatchingGroup(pat, start, openCh, closeCh) {
   }
   return -1;
 }
-function splitTopLevelGroup(str, sep3) {
+function splitTopLevelGroup(str, sep3, respectBrackets = sep3 !== ",") {
   const parts = [];
   let start = 0;
   let braceD = 0;
@@ -12269,7 +12298,7 @@ function splitTopLevelGroup(str, sep3) {
   let inBracket = false;
   for (let i = 0; i < str.length; i += 1) {
     const c = str[i];
-    if (inBracket) {
+    if (respectBrackets && inBracket) {
       if (c === "[" && str[i + 1] === ":") {
         const cl = str.indexOf(":]", i + 2);
         if (cl > 0) {
@@ -12280,7 +12309,7 @@ function splitTopLevelGroup(str, sep3) {
       if (c === "]") inBracket = false;
       continue;
     }
-    if (c === "[") {
+    if (respectBrackets && c === "[") {
       inBracket = true;
       continue;
     }
@@ -12296,37 +12325,67 @@ function splitTopLevelGroup(str, sep3) {
   parts.push(str.slice(start));
   return parts;
 }
-function stepGitattrPattern(pat, initMask, depth = 0) {
-  if (depth > 8 || initMask === 0) return 0;
+function stepGitattrPattern(pat, initMask, depth, memo, budget) {
+  if (budget.exhausted) return GITATTR_FULL_MASK;
+  if (initMask === 0) return 0;
+  if (depth > 8) {
+    budget.exhausted = true;
+    return GITATTR_FULL_MASK;
+  }
+  const memoKey = `${pat}\0${initMask}`;
+  const cached = memo.get(memoKey);
+  if (cached !== void 0) return cached;
+  if (++budget.steps > budget.limit) {
+    budget.exhausted = true;
+    return GITATTR_FULL_MASK;
+  }
   let mask = initMask;
-  for (let i = 0; i < pat.length && mask !== 0; ) {
+  for (let i = 0; i < pat.length && mask !== 0 && !budget.exhausted; ) {
+    if (++budget.steps > budget.limit) {
+      budget.exhausted = true;
+      return GITATTR_FULL_MASK;
+    }
     const ch = pat[i];
     if ((ch === "@" || ch === "?" || ch === "+" || ch === "*" || ch === "!") && pat[i + 1] === "(") {
-      const close = findMatchingGroup(pat, i + 1, "(", ")");
+      const close = findMatchingGroup(pat, i + 1, "(", ")", true);
       if (close > i + 1) {
-        const alts = splitTopLevelGroup(pat.slice(i + 2, close), "|");
+        const alts = [...new Set(splitTopLevelGroup(pat.slice(i + 2, close), "|", true))];
         const stepUnion = (m) => {
           let acc = 0;
-          for (const a of alts) acc |= stepGitattrPattern(a, m, depth + 1);
+          for (const a of alts) {
+            if (++budget.steps > budget.limit) {
+              budget.exhausted = true;
+              return GITATTR_FULL_MASK;
+            }
+            acc |= stepGitattrPattern(a, m, depth + 1, memo, budget);
+            if (budget.exhausted) return GITATTR_FULL_MASK;
+          }
           return acc;
         };
-        if (ch === "@") mask = stepUnion(mask);
-        else if (ch === "?") mask |= stepUnion(mask);
-        else if (ch === "+" || ch === "*") {
+        if (ch === "@") {
+          mask = stepUnion(mask);
+          if (budget.exhausted) return GITATTR_FULL_MASK;
+        } else if (ch === "?") {
+          mask |= stepUnion(mask);
+          if (budget.exhausted) return GITATTR_FULL_MASK;
+        } else if (ch === "+" || ch === "*") {
           let total = ch === "*" ? mask : 0;
           let frontier = stepUnion(mask);
+          if (budget.exhausted) return GITATTR_FULL_MASK;
           total |= frontier;
-          while (frontier !== 0) {
+          while (frontier !== 0 && !budget.exhausted) {
             const nxt = stepUnion(frontier) & ~total;
+            if (budget.exhausted) return GITATTR_FULL_MASK;
             total |= nxt;
             frontier = nxt;
           }
           mask = total;
         } else {
           let next2 = 0;
-          for (let pos = 0; pos <= GITATTR_TARGET.length; pos += 1) {
+          for (let pos = 0; pos <= GITATTR_TARGET.length && !budget.exhausted; pos += 1) {
             if ((mask & 1 << pos) === 0) continue;
             const matched = stepUnion(1 << pos);
+            if (budget.exhausted) return GITATTR_FULL_MASK;
             for (let end = pos; end <= GITATTR_TARGET.length; end += 1) {
               if ((matched & 1 << end) === 0) next2 |= 1 << end;
             }
@@ -12338,24 +12397,39 @@ function stepGitattrPattern(pat, initMask, depth = 0) {
       }
     }
     if (ch === "{") {
-      const close = findMatchingGroup(pat, i, "{", "}");
+      const close = findMatchingGroup(pat, i, "{", "}", false);
       if (close > i) {
         const inner = pat.slice(i + 1, close);
-        const alts = splitTopLevelGroup(inner, ",");
-        let expanded = alts.length > 1 ? alts : null;
-        if (!expanded) {
-          const rm = /^([a-z])\.\.([a-z])$/.exec(inner);
-          if (rm) {
-            const a = rm[1].charCodeAt(0);
-            const b = rm[2].charCodeAt(0);
-            const step = a <= b ? 1 : -1;
-            expanded = [];
-            for (let c = a; step > 0 ? c <= b : c >= b; c += step) expanded.push(String.fromCharCode(c));
-          }
-        }
-        if (expanded) {
+        const alts = splitTopLevelGroup(inner, ",", false);
+        if (alts.length > 1) {
           let next2 = 0;
-          for (const a of expanded) next2 |= stepGitattrPattern(a, mask, depth + 1);
+          for (const a of new Set(alts)) {
+            if (++budget.steps > budget.limit) {
+              budget.exhausted = true;
+              return GITATTR_FULL_MASK;
+            }
+            next2 |= stepGitattrPattern(a, mask, depth + 1, memo, budget);
+            if (budget.exhausted) return GITATTR_FULL_MASK;
+          }
+          mask = next2;
+          i = close + 1;
+          continue;
+        }
+        const rm = /^([A-Za-z])\.\.([A-Za-z])(?:\.\.([+-]?\d+))?$/.exec(inner);
+        if (rm) {
+          const a = rm[1].charCodeAt(0);
+          const b = rm[2].charCodeAt(0);
+          const rawStep = rm[3] !== void 0 ? Math.abs(parseInt(rm[3], 10)) : 1;
+          const stepMag = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1;
+          const step = a <= b ? stepMag : -stepMag;
+          const chars = /* @__PURE__ */ new Set();
+          for (let c = a; step > 0 ? c <= b : c >= b; c += step) {
+            chars.add(String.fromCharCode(c).toLowerCase());
+          }
+          let next2 = 0;
+          for (let pos = 0; pos < GITATTR_TARGET.length; pos += 1) {
+            if ((mask & 1 << pos) !== 0 && chars.has(GITATTR_TARGET[pos])) next2 |= 1 << pos + 1;
+          }
           mask = next2;
           i = close + 1;
           continue;
@@ -12385,22 +12459,30 @@ function stepGitattrPattern(pat, initMask, depth = 0) {
         continue;
       }
     }
+    const chL = ch.toLowerCase();
     let next = 0;
     for (let pos = 0; pos < GITATTR_TARGET.length; pos += 1) {
-      if ((mask & 1 << pos) !== 0 && GITATTR_TARGET[pos] === ch) next |= 1 << pos + 1;
+      if ((mask & 1 << pos) !== 0 && GITATTR_TARGET[pos] === chL) next |= 1 << pos + 1;
     }
     mask = next;
     i += 1;
   }
+  if (budget.exhausted) return GITATTR_FULL_MASK;
+  memo.set(memoKey, mask);
   return mask;
 }
+function hasExplicitDotAnchor(normBase) {
+  return normBase.startsWith(".") || /[{,(|]\./.test(normBase) || /^\[\.\]|\[:punct:\]/.test(normBase) || normBase.startsWith("{") && /[{,],|,[}]/.test(normBase) && normBase.includes(".") || (/^[?*!]\(/.test(normBase) || /^[@+]\(/.test(normBase) && /(\(\||\|\||\|\))/.test(normBase)) && normBase.includes(".");
+}
 function isGitattributesGlobBasename(rawBase) {
-  const base = rawBase.toLowerCase();
-  if (!base || base.length > 256) return false;
-  if (!/[*?[\]{}@+!]/.test(base)) return base === GITATTR_TARGET;
-  const startsWithDot = base.startsWith(".") || base.startsWith("{") && /[{,]\./.test(base);
-  if (!startsWithDot || /^\.[*?]+$/.test(base)) return false;
-  return (stepGitattrPattern(base, 1) & GITATTR_ACCEPT_BIT) !== 0;
+  if (!rawBase) return false;
+  const normBase = rawBase.replace(/\*+/g, "*");
+  if (!/[*?[\]{}@+!]/.test(normBase)) return normBase.toLowerCase() === GITATTR_TARGET;
+  if (!hasExplicitDotAnchor(normBase) || /^\.[*?]+$/.test(normBase)) return false;
+  if (normBase.length > 256) return true;
+  const budget = { steps: 0, limit: GITATTR_STEP_LIMIT, exhausted: false };
+  const mask = stepGitattrPattern(normBase, 1, 0, /* @__PURE__ */ new Map(), budget);
+  return budget.exhausted || (mask & GITATTR_ACCEPT_BIT) !== 0;
 }
 function splitRawShellWords(cmd) {
   const out = [];
@@ -12418,7 +12500,7 @@ function splitRawShellWords(cmd) {
       cur += c;
       continue;
     }
-    if (/\s/.test(c) || c === ";" || c === "&" || c === "|" && parenDepth === 0) {
+    if (/\s/.test(c) || c === ";" || c === "&" || (c === "|" || c === "<" || c === ">") && parenDepth === 0) {
       if (cur) {
         out.push(cur);
         cur = "";
@@ -12429,6 +12511,60 @@ function splitRawShellWords(cmd) {
   }
   if (cur) out.push(cur);
   return out;
+}
+function lastTopLevelSlash(str) {
+  let braceD = 0;
+  let last = -1;
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str[i];
+    if (c === "{") braceD += 1;
+    else if (c === "}") braceD = Math.max(0, braceD - 1);
+    else if ((c === "/" || c === "\\") && braceD === 0) last = i;
+  }
+  return last;
+}
+function extractBasenameCandidates(cand) {
+  const sl0 = lastTopLevelSlash(cand);
+  const tail0 = sl0 >= 0 ? cand.slice(sl0 + 1) : cand;
+  if (!tail0.includes("{") || !tail0.includes("/") && !tail0.includes("\\")) {
+    return { bases: [tail0], overflow: false };
+  }
+  const bases = [];
+  const queue = [{ s: tail0, d: 0 }];
+  let overflow = false;
+  while (queue.length > 0) {
+    const { s, d } = queue.shift();
+    const sl = lastTopLevelSlash(s);
+    const t = sl >= 0 ? s.slice(sl + 1) : s;
+    if (!t.includes("{") || !t.includes("/") && !t.includes("\\")) {
+      bases.push(t);
+      continue;
+    }
+    let expanded = false;
+    for (let open = t.indexOf("{"); open >= 0; open = t.indexOf("{", open + 1)) {
+      const close = findMatchingGroup(t, open, "{", "}", false);
+      if (close <= open) continue;
+      const inner = t.slice(open + 1, close);
+      if (!inner.includes("/") && !inner.includes("\\")) continue;
+      const alts = [...new Set(splitTopLevelGroup(inner, ",", false))];
+      if (alts.length <= 1) continue;
+      if (d >= 4 || bases.length + queue.length + alts.length > 64) {
+        overflow = true;
+        break;
+      }
+      const pre = t.slice(0, open);
+      const post = t.slice(close + 1);
+      for (const alt of alts) queue.push({ s: `${pre}${alt}${post}`, d: d + 1 });
+      expanded = true;
+      break;
+    }
+    if (overflow) break;
+    if (!expanded) {
+      const idx = Math.max(t.lastIndexOf("/"), t.lastIndexOf("\\"));
+      bases.push(idx >= 0 ? t.slice(idx + 1) : t);
+    }
+  }
+  return { bases, overflow };
 }
 function hasGitattributesShellAccess(cmd) {
   if (typeof cmd !== "string" || !cmd) return false;
@@ -12455,11 +12591,16 @@ function hasGitattributesShellAccess(cmd) {
   };
   for (const tok of shellTokens(cmd)) addWord(tok);
   for (const rawWord of splitRawShellWords(cmd)) addWord(rawWord);
+  const seenBases = /* @__PURE__ */ new Set();
   for (const cand of cands) {
     if (/(^|[/\\])\.gitattributes$/i.test(cand)) return true;
-    const slash = Math.max(cand.lastIndexOf("/"), cand.lastIndexOf("\\"));
-    const base = slash >= 0 ? cand.slice(slash + 1) : cand;
-    if (isGitattributesGlobBasename(base)) return true;
+    const { bases, overflow } = extractBasenameCandidates(cand);
+    if (overflow && (cand.includes(".") || cand.includes("[:punct:]"))) return true;
+    for (const base of bases) {
+      if (seenBases.has(base)) continue;
+      seenBases.add(base);
+      if (isGitattributesGlobBasename(base)) return true;
+    }
   }
   return false;
 }
@@ -12524,11 +12665,11 @@ function hasUnsafeSafeBinFlags(bin, tokens) {
       return true;
     }
     if (bin === "rg") {
-      if (isLongFlagPrefix(t, "pre", 2) || isLongFlagPrefix(t, "pre-glob", 4) || isLongFlagPrefix(t, "hostname-bin", 2) || isLongFlagPrefix(t, "file", 2) || isLongFlagPrefix(t, "files-from", 7) || isLongFlagPrefix(t, "ignore-file", 8) || isLongFlagPrefix(t, "ignore-file-case-insensitive", 8) || isLongFlagPrefix(t, "search-zip", 7) || /^-[^-=]*[fz]/.test(t)) {
+      if (isLongFlagPrefix(t, "pre", 2) || isLongFlagPrefix(t, "pre-glob", 4) || isLongFlagPrefix(t, "hostname-bin", 2) || isLongFlagPrefix(t, "file", 2) || isLongFlagPrefix(t, "files-from", 7) || isLongFlagPrefix(t, "ignore-file", 8) || isLongFlagPrefix(t, "ignore-file-case-insensitive", 8) || isLongFlagPrefix(t, "search-zip", 7) || isLongFlagPrefix(t, "follow", 2) || /^-[^-=]*[fzL]/.test(t)) {
         return true;
       }
     } else if (bin === "grep") {
-      if (isLongFlagPrefix(t, "file", 1) || isLongFlagPrefix(t, "exclude-from", 2) && !/^--(exclude|exclude-dir|extended-regexp)(=|$)/.test(t) || isLongFlagPrefix(t, "devices", 3) || /^-[^-=]*[fD]/.test(t)) {
+      if (isLongFlagPrefix(t, "file", 1) || isLongFlagPrefix(t, "exclude-from", 2) && !/^--(exclude|exclude-dir|extended-regexp)(=|$)/.test(t) || isLongFlagPrefix(t, "devices", 2) || isLongFlagPrefix(t, "dereference-recursive", 3) || /^-[^-=]*[fDR]/.test(t)) {
         return true;
       }
     } else if (bin === "printf") {
@@ -12892,7 +13033,7 @@ function isUnauthorizedWorkspaceEscape(cmd, { root = null, cwd = root } = {}) {
       const nt = t.replace(/\\/g, "/");
       if (isCommandToken && isTrustedNodeExec(nt)) allowedExec.add(nt);
       if (checkAbs(nt, isCommandToken)) return true;
-    } else if (hasRoot && effCwd && (t.includes("/") || t.includes("\\")) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t) && !isPathInside(resolve11(effCwd, t), root)) return true;
+    } else if (hasRoot && effCwd && (t.includes("/") || t.includes("\\")) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t) && !isPathInside(resolve10(effCwd, t), root)) return true;
   }
   const re = /(?:^|[\s=;,"'`$(><])(\/[A-Za-z0-9_./~-]*)/g;
   let m;
@@ -12937,7 +13078,7 @@ function hasShellSymlinkOrSecretEscape(cmd, { root = process.cwd(), cwd = root, 
     const { abs, kernelAbs } = resolveTargetPathCandidates(t, effCwd);
     if (kernelAbs && kernelAbs !== abs && (isSecretStatePath(kernelAbs, env) || (isOutRedirect || !isCommandToken && !simpleRead) && isTrustRootOrSecretPath(kernelAbs, env) || !isAllowedSysExec(abs.replace(/\\/g, "/")) && root && !isPathInside(kernelAbs, root))) return true;
     try {
-      const isSym = lstatSync15(abs).isSymbolicLink();
+      const isSym = lstatSync16(abs).isSymbolicLink();
       if (isSym || existsSync15(abs)) {
         const can = realpathSync5(abs);
         if (isSecretStatePath(can, env)) return true;
@@ -12946,7 +13087,7 @@ function hasShellSymlinkOrSecretEscape(cmd, { root = process.cwd(), cwd = root, 
       }
     } catch {
       try {
-        if (lstatSync15(abs).isSymbolicLink()) return true;
+        if (lstatSync16(abs).isSymbolicLink()) return true;
       } catch {
       }
     }
@@ -12967,18 +13108,18 @@ function isReadonlyCommand(cmd, { root = process.cwd(), cwd = root, env = proces
   const checkPathArg = (t) => {
     if (isUnauthorizedWorkspaceEscape(t, { root }) || isTrustRootSecretAccess(t)) return false;
     if (!FILE_READER_BINS2.has(bin)) return true;
-    const res = isAbsolute10(t) ? t : resolve11(root, t);
+    const res = isAbsolute10(t) ? t : resolve10(root, t);
     const rel = relative6(root, res);
     if (rel.startsWith("..") || isAbsolute10(rel) || isTrustRootSecretAccess(res)) return false;
     try {
-      if (existsSync15(res) || lstatSync15(res).isSymbolicLink()) {
+      if (existsSync15(res) || lstatSync16(res).isSymbolicLink()) {
         const real = realpathSync5(res);
         const rr = relative6(root, real);
         if (rr.startsWith("..") || isAbsolute10(rr) || isTrustRootSecretAccess(real)) return false;
       }
     } catch {
       try {
-        if (lstatSync15(res).isSymbolicLink()) return false;
+        if (lstatSync16(res).isSymbolicLink()) return false;
       } catch {
       }
     }
@@ -12996,12 +13137,12 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
   if (/[\r\n;&|<>$`~]/.test(trimmed2) || /(^|\s)\/dev\//i.test(trimmed2) || /(^|\s)--(\s+|$)/.test(trimmed2)) return false;
   if (/(^|\s)(--prefix|--cwd|-C|--if-present|--test-name-pattern|--test-skip-pattern|--test-only|--passWithNoTests|--test-shard|--test-reporter-destination|--output|--output-dir|--output-directory|--destination|-o|--grep|-g|--require|--import|--loader|--experimental-loader|-r|--test-global-setup|--test-global-teardown|--test-update-snapshots|--test-coverage|--experimental-test-coverage|--watch|--watch-mode|--run|-w|--workspace|--workspaces|--include-workspace-root)\b/i.test(trimmed2)) return false;
   if (/(--require=|--import=|--loader=|--experimental-loader=|--test-shard=|--test-name-pattern=|--test-skip-pattern=|--test-reporter-destination=|--output=|--destination=|--test-global-setup=|--test-global-teardown=|--test-coverage=|--experimental-test-coverage=|--workspace=)/i.test(trimmed2)) return false;
-  const realRoot = root ? realpathOr2(resolve11(root)) : null;
+  const realRoot = root ? realpathOr2(resolve10(root)) : null;
   const wdBase = workdirAnchorBase ?? root ?? process.cwd();
   if (hasConflictingToolWorkdirs(toolArgs, wdBase)) return false;
   const cwd = extractToolWorkdir(toolArgs);
   if (typeof cwd === "string" && cwd) {
-    if (!root || !realRoot || relative6(realRoot, realpathOr2(isAbsolute10(cwd) ? cwd : resolve11(wdBase, cwd))) !== "") return false;
+    if (!root || !realRoot || relative6(realRoot, realpathOr2(resolveTargetPathCandidates(cwd, wdBase).kernelAbs || resolve10(wdBase, cwd))) !== "") return false;
   } else if (!allowImplicitCwd || !realRoot) return false;
   const tokens = tokenizeCommand2(trimmed2);
   if (realRoot) {
@@ -13011,7 +13152,7 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
       if (tok.startsWith("~")) return false;
       if (i === 0 && isTrustedNodeExec(tok.replace(/\\/g, "/"))) continue;
       if (tok.startsWith("/") || tok.startsWith("\\") || tok.includes("/") || tok.includes("\\") || tok.includes("..")) {
-        const rel = relative6(realRoot, realpathOr2(tok.startsWith("/") || tok.startsWith("\\") ? tok : resolve11(root, tok)));
+        const rel = relative6(realRoot, realpathOr2(tok.startsWith("/") || tok.startsWith("\\") ? tok : resolve10(root, tok)));
         if (rel.startsWith("..") || isAbsolute10(rel)) return false;
       }
     }
@@ -13029,7 +13170,7 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
 
 // packages/hook-engine/lib/session-tracker.mjs
 import { createHash as createHash4, createHmac as createHmac4, randomBytes as randomBytes2 } from "node:crypto";
-import { existsSync as existsSync16, readFileSync as readFileSync17, writeFileSync as writeFileSync7, renameSync as renameSync3, mkdirSync as mkdirSync7, statSync as statSync3, rmSync as rmSync4, lstatSync as lstatSync16, unlinkSync as unlinkSync5, openSync as openSync13, readSync as readSync8, writeSync, closeSync as closeSync13, fstatSync as fstatSync6, readdirSync as readdirSync8, realpathSync as realpathSync6, constants as fsConstants8 } from "node:fs";
+import { existsSync as existsSync16, readFileSync as readFileSync17, writeFileSync as writeFileSync7, renameSync as renameSync3, mkdirSync as mkdirSync7, statSync as statSync3, rmSync as rmSync4, lstatSync as lstatSync17, unlinkSync as unlinkSync5, openSync as openSync13, readSync as readSync8, writeSync, closeSync as closeSync13, fstatSync as fstatSync6, readdirSync as readdirSync8, realpathSync as realpathSync6, constants as fsConstants8 } from "node:fs";
 import { isAbsolute as isAbsolute11, join as join22, relative as relative7 } from "node:path";
 var DEFAULT_DEPTH_THRESHOLD = 50;
 var MAX_TRACKED_SESSIONS = 100;
@@ -13159,7 +13300,7 @@ function resolveSessionId({ payload, env = process.env } = {}) {
 }
 function readValidKeyFile(p, uid) {
   if (!existsSync16(p)) return null;
-  const st = lstatSync16(p);
+  const st = lstatSync17(p);
   if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 || uid !== null && st.uid !== uid || (st.mode & 63) !== 0) return null;
   const raw = readFileSync17(p, "utf8").trim();
   return raw.length >= 32 ? raw : null;
@@ -13251,7 +13392,7 @@ function getTestFilesMap(root) {
     for (const e of entries) {
       const fp = join22(dir, e.name);
       try {
-        if (lstatSync16(fp).isSymbolicLink()) {
+        if (lstatSync17(fp).isSymbolicLink()) {
           const r = relative7(realRoot, realpathSync6(fp));
           if (r.startsWith("..") || isAbsolute11(r)) continue;
         }
@@ -13293,7 +13434,7 @@ function verifyPreExistingTestFiles(root, initialTestFiles, ticket = null) {
 }
 var lockStat = (d) => {
   try {
-    const st = lstatSync16(d);
+    const st = lstatSync17(d);
     return { ino: st.ino, mtimeMs: st.mtimeMs };
   } catch {
     return null;
@@ -13346,7 +13487,7 @@ function computeBaselineSig(sessionID, s, root, env) {
   return createHmac4("sha256", k).update(JSON.stringify({ sessionID, t: s?.initialActiveTicket ?? null, h: s?.initialStoreHash ?? null, p: s?.initialPointer ?? null, tr: s?.initialTranscript ?? null, tf: s?.initialTestFiles ?? null, depth: s?.depth ?? 0, totalCalls: s?.totalCalls ?? 0, mutatingCalls: s?.mutatingCalls ?? 0, compacted: Boolean(s?.compacted), ended: Boolean(s?.ended), inv: Boolean(s?.invalidated), edits: Array.isArray(s?.edits) ? s.edits : [], warned: Array.isArray(s?.warned) ? s.warned : [], flailStatus: s?.flailStatus ? { verdict: s.flailStatus.verdict ?? "", summary: s.flailStatus.summary ?? "" } : null, lastTranscriptSize: s?.lastTranscriptSize ?? null, lastTranscriptHash: s?.lastTranscriptHash ?? null, lastExitCode: typeof s?.lastExitCode === "number" ? s.lastExitCode : null, ledgerSeq: s?.ledgerSeq ?? 0, ledgerMac: s?.ledgerMac ?? null })).digest("hex");
 }
 function openVerifiedRegular(filePath, maxBytes) {
-  const ls = lstatSync16(filePath);
+  const ls = lstatSync17(filePath);
   if (ls.isSymbolicLink() || !ls.isFile() || ls.size > maxBytes) return null;
   const fd = openSync13(filePath, fsConstants8.O_RDONLY | fsConstants8.O_NONBLOCK | (fsConstants8.O_NOFOLLOW ?? 0));
   try {
@@ -13488,7 +13629,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
         const op = openVerifiedRegular(ledgerPath2, HARD_MAX_LEDGER_BYTES);
         if (!op) {
           try {
-            const ls = lstatSync16(ledgerPath2);
+            const ls = lstatSync17(ledgerPath2);
             if (!ls.isSymbolicLink() && ls.isFile() && ls.size > HARD_MAX_LEDGER_BYTES) writeFileSync7(join22(adlcDir, ".ledger-quarantine"), JSON.stringify({ quarantinedAt: Date.now(), reason: "oversized_corrupt_ledger" }), { mode: 384 });
           } catch {
           }
@@ -13571,7 +13712,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
         const sorted = keys.filter((k) => k !== curSid).sort((a, b) => Boolean(data[a]?.ended) === Boolean(data[b]?.ended) ? (data[a]?.updatedAt ?? 0) - (data[b]?.updatedAt ?? 0) : data[a]?.ended ? -1 : 1);
         for (const k of sorted.slice(0, keys.length - MAX_TRACKED_SESSIONS)) delete data[k];
       }
-      if (existsSync16(storePath) && lstatSync16(storePath).isSymbolicLink()) return;
+      if (existsSync16(storePath) && lstatSync17(storePath).isSymbolicLink()) return;
       const tmp = `${storePath}.tmp.${process.pid}.${Date.now()}`;
       writeFileSync7(tmp, JSON.stringify(data, null, 2));
       renameSync3(tmp, storePath);
@@ -13623,7 +13764,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
         s.initialTestFiles = getTestFilesMap(root);
         const cf = join22(root, ".adlc", "current-ticket.json");
         if (existsSync16(cf)) try {
-          const st = lstatSync16(cf);
+          const st = lstatSync17(cf);
           ptr = { exists: true, ino: st.ino, dev: st.dev, size: st.size };
           s.initialPointer = ptr;
         } catch {
@@ -13634,7 +13775,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
     recordTranscript(sid, tp) {
       if (!tp) return;
       try {
-        const st = lstatSync16(tp);
+        const st = lstatSync17(tp);
         mutate(sid, (s) => {
           const h = computePrefixHash(tp, st.size);
           if (!s.initialTranscript) s.initialTranscript = { path: tp.slice(0, 512), ino: st.ino, dev: st.dev, hash: h, size: st.size };
@@ -13648,7 +13789,7 @@ function createPersistentTracker(root = process.cwd(), env = process.env) {
     recordToolResult(sid, { exitCode, transcriptPath } = {}) {
       let st = null;
       if (transcriptPath) try {
-        st = lstatSync16(transcriptPath);
+        st = lstatSync17(transcriptPath);
       } catch {
       }
       mutate(sid, (s) => {
@@ -13784,8 +13925,8 @@ function checkBuildGate({ sessionID, tracker, root = process.cwd(), env = proces
 }
 
 // packages/hook-engine/lib/gemini-stop-verify.mjs
-import { existsSync as existsSync18, lstatSync as lstatSync17 } from "node:fs";
-import { isAbsolute as isAbsolute12, join as join24, relative as relative8, resolve as resolve12 } from "node:path";
+import { existsSync as existsSync18, lstatSync as lstatSync18 } from "node:fs";
+import { join as join24 } from "node:path";
 import { homedir as homedir4 } from "node:os";
 
 // packages/gate-manifest/lib/session-usage.mjs
@@ -14309,7 +14450,7 @@ function checkTranscriptIntegrity(transcriptPath, tracker, sessionID, cont) {
     return cont("Session transcript path changed during session.");
   }
   try {
-    const curStat = lstatSync17(transcriptPath);
+    const curStat = lstatSync18(transcriptPath);
     if (initialTranscript && (curStat.ino !== initialTranscript.ino || curStat.dev !== initialTranscript.dev)) {
       return cont("Session transcript file identity (inode/device) changed during session.");
     }
@@ -14367,9 +14508,9 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
     let records = [];
     if (tp) {
       try {
-        const before = lstatSync17(tp);
+        const before = lstatSync18(tp);
         records = parseTranscriptRecords(tp, { readFull: true });
-        const after = lstatSync17(tp);
+        const after = lstatSync18(tp);
         if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
           records = parseTranscriptRecords(tp, { readFull: true });
         }
@@ -14450,10 +14591,10 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
         const unboundUi = !fps.length && isNonFsUiTool(name, args) && !initialActiveId && !initialActive.conflict;
         const isMut = !isShell && !unboundUi && classifyTool(name, args) !== "readonly";
         const rawWd = extractToolWorkdir(args);
-        const effAnchor = rawWd && typeof rawWd === "string" && rawWd.trim() ? isAbsolute12(rawWd.trim()) ? rawWd.trim() : resolve12(fileAnchorBase, rawWd.trim()) : fileAnchorBase;
+        const effAnchor = rawWd && typeof rawWd === "string" && rawWd.trim() ? resolveKernelDir(rawWd, fileAnchorBase) : fileAnchorBase;
         let callTargetsOuterOnly = false;
         if (isNested) {
-          const fpRoots = fps.filter((p) => typeof p === "string" && p.trim()).map((p) => isAbsolute12(p.trim()) ? p.trim() : resolve12(effAnchor, p.trim())).map((ap) => findAdlcRoot2(canonicalizeExisting2(ap), env) ?? findAdlcRoot2(ap, env)).filter(Boolean);
+          const fpRoots = fps.filter((p) => typeof p === "string" && p.trim()).map((p) => resolveTargetPathCandidates(p.trim(), effAnchor).kernelAbs).filter(Boolean).map((ap) => findAdlcRoot2(canonicalizeExisting2(ap), env) ?? findAdlcRoot2(ap, env)).filter(Boolean);
           const wdRoot = rawWd && typeof rawWd === "string" && rawWd.trim() ? findAdlcRoot2(canonicalizeExisting2(effAnchor), env) ?? findAdlcRoot2(effAnchor, env) : null;
           const allRoots = [...wdRoot ? [wdRoot] : [], ...fpRoots];
           if (allRoots.length > 0 && allRoots.every((cr) => canonicalizePath(cr) !== canonicalizePath(root))) {
@@ -14463,19 +14604,19 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
         if (!callTargetsOuterOnly) rootCallSeq++;
         if (isMut && !callTargetsOuterOnly) mutatingCallSeq++;
         if (isMut) {
-          if (fps.some((p) => GITATTRIBUTES_PATH_RE.test(p)) || overrideEscaped && fps.some((p) => overrideEscaped.test(p))) {
+          const fpCands = fps.flatMap((p) => [p, ...resolveTargetPathCandidates(p, effAnchor).candidates]);
+          if (fpCands.some((p) => GITATTRIBUTES_PATH_RE.test(p)) || overrideEscaped && fpCands.some((p) => overrideEscaped.test(p))) {
             return cont("Trust-root store or secret was modified during session.");
           }
-          if (fps.some((p) => isTrustRootOrSecretPath(p, env))) {
+          if (fpCands.some((p) => isTrustRootOrSecretPath(p, env))) {
             return cont("Tampering with trust-root secret or executable is strictly prohibited.");
           }
-          if (fps.some((p) => /(^|[/\\]|\.system_generated[/\\]logs[/\\])transcript.*\.jsonl$/i.test(p))) {
+          if (fpCands.some((p) => /(^|[/\\]|\.system_generated[/\\]logs[/\\])transcript.*\.jsonl$/i.test(p))) {
             return cont("Tampering with session transcript files is strictly prohibited.");
           }
           if (!callTargetsOuterOnly && fps.some((p) => {
-            const abs = isAbsolute12(p) ? p : resolve12(effAnchor, p);
-            const rel = relative8(root, abs);
-            return rel.startsWith("..") || isAbsolute12(rel);
+            const r2 = resolveTargetPathCandidates(p, effAnchor);
+            return !isPathInside(r2.kernelAbs || r2.abs, root);
           })) {
             return cont("File modification outside repository workspace detected.");
           }
@@ -14494,7 +14635,7 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
           const cmd = extractCommandString(args);
           const normCmd = String(cmd ?? "").replace(/\\/g, "/");
           const shellAnchorBase = isNested ? outerWs : root;
-          const actualCwd = rawWd && typeof rawWd === "string" && rawWd.trim() ? isAbsolute12(rawWd.trim()) ? rawWd.trim() : resolve12(shellAnchorBase, rawWd.trim()) : root;
+          const actualCwd = rawWd && typeof rawWd === "string" && rawWd.trim() ? resolveKernelDir(rawWd, shellAnchorBase) : root;
           const allowImplicit = hasUnambiguousWorkspaceCwd2(payload, env, root);
           const ro = isReadonlyCommand(cmd, { root: callTargetsOuterOnly ? outerWs : root, cwd: actualCwd, env });
           if (!ro && (isTrustRootSecretAccess(cmd, overrideEscaped) || hasGitattributesShellAccess(cmd)) || hasShellTrustRootSecretAccess(cmd, { root, cwd: actualCwd, env }) || hasShellSymlinkOrSecretEscape(cmd, { root, cwd: actualCwd, env }) || !ro && /(^|[\s=;,"'/$.()[\]])transcript.*\.jsonl/i.test(normCmd)) {
@@ -14592,16 +14733,20 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
 }
 
 // packages/hook-engine/lib/gemini-paths.mjs
-import { dirname as dirname17, isAbsolute as isAbsolute13, join as join25, resolve as resolve13 } from "node:path";
+import { dirname as dirname17, isAbsolute as isAbsolute12, join as join25, resolve as resolve11 } from "node:path";
 var DELETE_OR_MOVE_RE = /^(deletefile|removefile|renamefile|movefile|unlink|rmdir|deletedir|removedir)$/;
 function isGeminiDeleteOrMoveTool(tool) {
   return DELETE_OR_MOVE_RE.test(String(tool ?? "").toLowerCase().replace(/[^a-z]/g, ""));
+}
+function resolveGeminiDir(dir, base = process.cwd()) {
+  if (typeof dir !== "string" || !dir.trim()) return null;
+  return resolveKernelDir(dir.trim(), base);
 }
 function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
   const { nonPluginCwd: nonPluginCwd2, extractCwdFromArgs: extractCwdFromArgs2, extractArgs: extractArgs2, WORKSPACE_KEYS: WORKSPACE_KEYS2 = [] } = deps;
   if (!rawPath) return { abs: null, anchored: false, kernelAbs: null, candidates: [], bases: [] };
   const norm = typeof rawPath === "string" ? rawPath.replace(/\\/g, "/") : String(rawPath);
-  if (isAbsolute13(norm)) {
+  if (isAbsolute12(norm)) {
     const res = resolveTargetPathCandidates(norm, dirname17(norm));
     const candidates2 = [...new Set([res.kernelAbs, norm, ...res.candidates].filter(Boolean))];
     return { abs: norm, anchored: true, kernelAbs: res.kernelAbs || norm, candidates: candidates2, bases: [dirname17(norm)] };
@@ -14623,17 +14768,19 @@ function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
   let primaryBase = null;
   let lexicalAbs = null;
   if (ws) {
-    const absWs = isAbsolute13(ws) ? ws : resolve13(nonPluginCwd2?.() ?? process.cwd(), ws);
+    const nonPlug = nonPluginCwd2?.() ?? process.cwd();
+    const absWsLex = isAbsolute12(ws) ? ws : resolve11(nonPlug, ws);
+    const absWs = resolveKernelDir(ws, nonPlug);
     if (typeof wd === "string" && wd.trim() && norm !== wd.trim().replace(/\\/g, "/")) {
       const w = wd.trim();
-      const wdLex = isAbsolute13(w) ? w : resolve13(absWs, w);
-      primaryBase = isAbsolute13(w) ? w : resolveTargetPathCandidates(w, absWs).kernelAbs || wdLex;
+      const wdLex = isAbsolute12(w) ? w : resolve11(absWsLex, w);
+      primaryBase = resolveKernelDir(w, absWs);
       lexicalAbs = join25(wdLex, norm);
     } else {
       primaryBase = absWs;
-      lexicalAbs = join25(absWs, norm);
+      lexicalAbs = join25(absWsLex, norm);
     }
-  } else if (typeof wd === "string" && wd.trim() && isAbsolute13(wd.trim())) {
+  } else if (typeof wd === "string" && wd.trim() && isAbsolute12(wd.trim())) {
     const w = wd.trim();
     if (norm === w.replace(/\\/g, "/")) {
       const res = resolveTargetPathCandidates(w, dirname17(w));
@@ -14645,15 +14792,15 @@ function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
         bases: [dirname17(w)]
       };
     }
-    primaryBase = w;
+    primaryBase = resolveKernelDir(w, process.cwd());
     lexicalAbs = join25(w, norm);
   } else {
     return { abs: null, anchored: false, kernelAbs: null, candidates: [], bases: [] };
   }
   const bases = [primaryBase];
   if (!wd && payloadCwd) {
-    const absPayloadCwd = isAbsolute13(payloadCwd.trim()) ? payloadCwd.trim() : resolve13(primaryBase, payloadCwd.trim());
-    if (absPayloadCwd !== primaryBase && isPathInside(absPayloadCwd, primaryBase)) {
+    const absPayloadCwd = resolveKernelDir(payloadCwd.trim(), primaryBase);
+    if (absPayloadCwd !== primaryBase && (isPathInside(absPayloadCwd, primaryBase) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(payloadCwd))) {
       bases.push(absPayloadCwd);
     }
   }
@@ -14666,7 +14813,7 @@ function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
     if (r.kernelAbs) extraCands.push(r.kernelAbs);
     extraCands.push(...r.candidates);
   }
-  const kernelAbs = subdirKernel && subdirKernel !== join25(bases[1], norm) ? subdirKernel : primaryRes.kernelAbs || lexicalAbs;
+  const kernelAbs = subdirKernel && (subdirKernel !== join25(bases[1], norm) || !isPathInside(subdirKernel, primaryBase)) ? subdirKernel : primaryRes.kernelAbs || lexicalAbs;
   const candidates = [...new Set([kernelAbs, primaryRes.kernelAbs, ...extraCands, ...primaryRes.candidates, lexicalAbs].filter(Boolean))];
   return { abs: lexicalAbs, anchored: true, kernelAbs, candidates, bases };
 }
@@ -14682,14 +14829,16 @@ function checkGeminiTargetRailsAndXwt(raw, target, {
   env,
   enforcing,
   findAdlcRoot: findAdlcRoot2,
-  checkRail: checkRail2
+  checkRail: checkRail2,
+  railPreconditions: railPreconditions2
 }) {
-  const canonWs = wsRoot ? canonicalizePath(resolve13(wsRoot)) : null;
+  const anchorWs = wsRoot ?? outerWs;
+  const canonWs = anchorWs ? canonicalizePath(resolve11(anchorWs)) : null;
   const effSet = [];
   const seenEff = /* @__PURE__ */ new Set();
   const addEff = (r) => {
     if (!r) return;
-    const c = canonicalizePath(resolve13(r));
+    const c = canonicalizePath(resolve11(r));
     if (seenEff.has(c)) return;
     seenEff.add(c);
     effSet.push({ root: r, canon: c });
@@ -14706,15 +14855,33 @@ function checkGeminiTargetRailsAndXwt(raw, target, {
       if (v.decision === "deny") return { denyReason: `frozen rail \u2014 ${v.reason}`, primaryEff: eff };
     }
   }
-  if (enforcing) {
-    const anchorRoot = wsRoot ?? outerWs ?? effSet[0]?.root ?? target.bases[0];
-    const linkedActiveRoots = anchorRoot ? findCrossWorktreeActiveRoots(anchorRoot, { env }) : [];
+  if (enforcing && typeof railPreconditions2 === "function") {
+    const checkAncestorDir = isGeminiDeleteOrMoveTool(tool);
+    const currentRoot = wsRoot ?? effSet[0]?.root ?? null;
+    const selfCanon = currentRoot ? canonicalizePath(resolve11(currentRoot)) : null;
+    const anchorRoots = [...new Set([wsRoot, outerWs, effSet[0]?.root, target.bases[0]].filter(Boolean))];
+    const seenWts = /* @__PURE__ */ new Set();
+    const wtEnv = envForLinkedWorktree(env);
+    const linkedActiveRoots = [];
+    for (const ar of anchorRoots) {
+      for (const wt of discoverLinkedWorktrees(ar)) {
+        const key = canonicalizePath(resolve11(wt));
+        if (seenWts.has(key)) continue;
+        if (!checkAncestorDir && selfCanon && key === selfCanon) continue;
+        seenWts.add(key);
+        const pre = railPreconditions2({ root: wt, env: wtEnv });
+        if (pre.state === "active") {
+          linkedActiveRoots.push({ root: wt, rails: pre.rails, ticketId: pre.activeId });
+        } else if (pre.state === "deny") {
+          linkedActiveRoots.push({ root: wt, rails: [], error: pre.reason });
+        }
+      }
+    }
     if (linkedActiveRoots.length > 0) {
-      const checkAncestorDir = isGeminiDeleteOrMoveTool(tool);
-      for (const baseDir of target.bases.length ? target.bases : [anchorRoot]) {
+      for (const baseDir of target.bases.length ? target.bases : [anchorRoots[0]]) {
         const wtHit = checkLinkedWorktreeTarget(raw, {
           baseDir,
-          currentRoot: wsRoot ?? effSet[0]?.root ?? null,
+          currentRoot,
           checkAncestorDir,
           linkedActiveRoots
         });
@@ -14758,7 +14925,7 @@ var nonPluginCwd = () => {
 var loadStoreReadOnly2 = (root, env) => detectTicketStore({ root, ticketStore: env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || void 0, allowRecovery: true, env }).load();
 function storeExists(root, env) {
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
-  if (ov && typeof ov === "string" && ov.trim() && existsSync19(isAbsolute14(ov.trim()) ? ov.trim() : join26(root, ov.trim()))) return true;
+  if (ov && typeof ov === "string" && ov.trim() && existsSync19(isAbsolute13(ov.trim()) ? ov.trim() : join26(root, ov.trim()))) return true;
   return existsSync19(join26(root, ".adlc", "tickets.json")) || existsSync19(join26(root, ".adlc", "tickets", ".store.json"));
 }
 var canonicalizeExisting = (p) => !p || typeof p !== "string" ? p : canonicalizePath(p);
@@ -14804,24 +14971,24 @@ function hasPathLikeArgs(args, d = 0) {
   return false;
 }
 function findAdlcRoot(absPath, env = process.env) {
-  if (!absPath || typeof absPath !== "string" || !isAbsolute14(absPath)) return null;
+  if (!absPath || typeof absPath !== "string" || !isAbsolute13(absPath)) return null;
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
   const homeDir = resolveUserHome(env) || homedir5();
   const baseOpts = { storeOverride: ov, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true };
-  if (ov && isAbsolute14(ov) && existsSync19(ov)) {
+  if (ov && isAbsolute13(ov) && existsSync19(ov)) {
     const gitRoot = findInnermostCheckoutRoot(absPath, { ...baseOpts, storeOverride: null, requireStore: false });
-    for (const er of [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].filter((r) => typeof r === "string" && r.trim() && isAbsolute14(r.trim()))) {
+    for (const er of [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].filter((r) => typeof r === "string" && r.trim() && isAbsolute13(r.trim()))) {
       if (isPathInside(absPath, er)) return preferInnermostCheckout(er, [absPath], baseOpts);
     }
     if (gitRoot) return gitRoot;
     let cur = absPath;
     try {
-      if (!lstatSync18(absPath).isDirectory()) cur = dirname18(absPath);
+      if (!lstatSync19(absPath).isDirectory()) cur = dirname18(absPath);
     } catch {
       cur = dirname18(absPath);
     }
-    const { root: fsRoot } = parse2(cur);
-    const normHome = homeDir ? realpathOr3(resolve14(homeDir)) : null;
+    const { root: fsRoot } = parse3(cur);
+    const normHome = homeDir ? realpathOr3(resolve12(homeDir)) : null;
     while (true) {
       if (normHome && realpathOr3(cur) === normHome) break;
       if (existsSync19(join26(cur, ".adlc"))) return cur;
@@ -14834,9 +15001,9 @@ function findAdlcRoot(absPath, env = process.env) {
 }
 function declaredOuterWorkspace(payload, targetHint = null) {
   const base = nonPluginCwd() ?? process.cwd();
-  const all = WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]).filter((s) => typeof s === "string" && s.trim()).map((s) => isAbsolute14(s.trim()) ? s.trim() : resolve14(base, s.trim()));
+  const all = WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]).filter((s) => typeof s === "string" && s.trim()).map((s) => isAbsolute13(s.trim()) ? s.trim() : resolve12(base, s.trim()));
   if (!all.length) return null;
-  return typeof targetHint === "string" && targetHint.trim() && isAbsolute14(targetHint.trim()) ? all.find((w) => isPathInside(targetHint.trim(), w)) ?? all[0] : all[0];
+  return typeof targetHint === "string" && targetHint.trim() && isAbsolute13(targetHint.trim()) ? all.find((w) => isPathInside(targetHint.trim(), w)) ?? all[0] : all[0];
 }
 var TARGET_DEPS = { nonPluginCwd, extractCwdFromArgs, extractArgs, WORKSPACE_KEYS };
 var anchorPath = (rawPath, payload, env = null) => anchorGeminiPath(rawPath, payload, env, TARGET_DEPS);
@@ -14865,8 +15032,8 @@ function railPreconditions({ root = process.cwd(), env = process.env } = {}) {
   if (ov && typeof ov === "string" && ov.trim()) {
     const raw = ov.trim();
     custom.push(raw, `${raw}/**`, `${raw}/*`);
-    if (isAbsolute14(raw)) {
-      const rel = relative9(root, raw);
+    if (isAbsolute13(raw)) {
+      const rel = relative8(root, raw);
       if (!rel.startsWith("..")) custom.push(rel, `${rel}/**`);
     } else custom.push(join26(root, raw), `${join26(root, raw)}/**`);
   }
@@ -14876,13 +15043,14 @@ function checkRail({ filePath, tool, toolArgs = null, root = process.cwd(), base
   if (classifyTool(tool, toolArgs) === "readonly") return { decision: "allow", reason: `tool "${tool}" is read-only` };
   const pre = railPreconditions({ root, env });
   if (pre.state !== "active") return { decision: pre.state === "deny" ? "deny" : "allow", reason: pre.reason };
-  const abs = isAbsolute14(filePath) ? filePath : join26(root, filePath);
+  const abs = isAbsolute13(filePath) ? filePath : join26(root, filePath);
   const resolvedCands = filePath ? resolveTargetPathCandidates(filePath, baseDir ?? root).candidates.map((c) => resolveRailPath(c, root)) : [];
-  const cands = /* @__PURE__ */ new Set([relative9(root, abs).replace(/\\/g, "/"), resolveRailPath(filePath, root), ...resolvedCands, abs.replace(/\\/g, "/"), realpathOr3(filePath).replace(/\\/g, "/")]);
+  const cands = /* @__PURE__ */ new Set([relative8(root, abs).replace(/\\/g, "/"), resolveRailPath(filePath, root), ...resolvedCands, abs.replace(/\\/g, "/"), realpathOr3(filePath).replace(/\\/g, "/")]);
   const insens = isCaseInsensitiveFsFn(root);
+  const checkAnc = isGeminiDeleteOrMoveTool(tool);
   const hitRail = (r, np) => {
     const nr = r.replace(/\\/g, "/");
-    return isAbsolute14(nr) ? nr === np || globMatch2(nr, np) : isRailMatch(nr, np, { checkAncestorDir: false });
+    return isAbsolute13(nr) ? nr === np || globMatch2(nr, np) || checkAnc && nr.startsWith(`${np.replace(/\/+$/, "")}/`) : isRailMatch(nr, np, { checkAncestorDir: checkAnc });
   };
   for (const p of cands) {
     const np = String(p ?? "").replace(/\\/g, "/");
@@ -14920,7 +15088,7 @@ function discoverRootFromTranscriptRecords(records, env = process.env, { anchorB
   const found = [];
   for (const r of records) for (const c of extractToolCalls(r)) for (const p of [...extractAllToolWorkdirs(extractArgs({ toolCall: c })), ...extractFilePaths({ toolCall: c })]) {
     if (typeof p !== "string" || !p.trim()) continue;
-    const rp = isAbsolute14(p) ? p : anchorBase ? resolve14(anchorBase, p) : null;
+    const rp = isAbsolute13(p) ? resolveGeminiDir(p, anchorBase ?? process.cwd()) : anchorBase ? resolveGeminiDir(p, anchorBase) : null;
     if (!rp) continue;
     const cand = findAdlcRoot(canonicalizeExisting(rp), env) ?? findAdlcRoot(rp, env);
     if (cand) found.push(cand);
@@ -14931,14 +15099,14 @@ function discoverRootFromTranscriptRecords(records, env = process.env, { anchorB
 }
 function hasUnambiguousWorkspaceCwd(payload, env = process.env, expectedRoot = null) {
   const baseCwd = nonPluginCwd() ?? process.cwd();
-  const toCan = (s) => canonicalizePath(isAbsolute14(s.trim()) ? resolve14(s.trim()) : resolve14(baseCwd, s.trim()));
+  const toCan = (s) => canonicalizePath(isAbsolute13(s.trim()) ? resolve12(s.trim()) : resolve12(baseCwd, s.trim()));
   const uniq = [...new Set(WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]).filter((s) => typeof s === "string" && s.trim()).map(toCan))];
   const expDir = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot].find((s) => typeof s === "string" && s.trim());
   const expEnv = [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].find((s) => typeof s === "string" && s.trim());
   if (uniq.length > 1 && !expDir && !expEnv) return false;
   if (typeof expectedRoot === "string" && expectedRoot.trim()) {
     const imp = expDir ?? (uniq.length === 1 ? uniq[0] : null) ?? expEnv ?? (env === process.env ? nonPluginCwd() : null) ?? env?.PWD ?? env?.INIT_CWD ?? null;
-    return Boolean(imp && toCan(imp) === canonicalizePath(resolve14(expectedRoot.trim())));
+    return Boolean(imp && toCan(imp) === canonicalizePath(resolve12(expectedRoot.trim())));
   }
   return true;
 }
@@ -14951,9 +15119,10 @@ function resolveWorkspaceRoot(payload, env = process.env) {
   const fps = isToolPayload(payload) ? extractFilePaths(payload) : [];
   const dyn = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...[...wds, ...fps].filter((s) => typeof s === "string" && s.trim()).flatMap((s) => resolveTargetPathCandidates(s.trim(), outer ?? baseCwd).candidates), env === process.env ? nonPluginCwd() : null].filter((s) => typeof s === "string" && s.trim());
   const upg = (c) => preferInnermostCheckout(c, dyn, { storeOverride, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true }) ?? c;
-  const cands = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]), env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT, env === process.env ? nonPluginCwd() : null, env?.PWD, env?.INIT_CWD, ...wds.filter(isAbsolute14)].filter((s) => typeof s === "string" && s.trim());
+  const cands = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]), env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT, env === process.env ? nonPluginCwd() : null, env?.PWD, env?.INIT_CWD, ...wds.filter(isAbsolute13)].filter((s) => typeof s === "string" && s.trim());
   for (const c of cands) {
-    const f = findAdlcRoot(isAbsolute14(c.trim()) ? c.trim() : join26(baseCwd, c.trim()), env);
+    const ct = c.trim();
+    const f = findAdlcRoot(/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(ct) ? resolveGeminiDir(ct, baseCwd) : isAbsolute13(ct) ? ct : join26(baseCwd, ct), env);
     if (f) return upg(f);
   }
   return null;
@@ -14978,17 +15147,18 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
       if (allP.some((p) => guard(p, env))) return deny("frozen rail \u2014 modification of master key or trust-root session secrets is strictly prohibited");
       if (cls !== "readonly" && allP.some((p) => GITATTRIBUTES_PATH_RE.test(String(p)))) return deny("frozen rail \u2014 direct modification of .adlc/**, .booster/**, or .gitattributes is strictly prohibited");
     }
-    const earlyWs = declaredOuterWorkspace(payload, wsRoot);
-    if (hasConflictingToolWorkdirs(args, earlyWs ?? wsRoot ?? nonPluginCwd() ?? process.cwd())) return deny("conflicting working directories in tool arguments \u2014 failing closed");
+    const earlyBase = declaredOuterWorkspace(payload, wsRoot) ?? wsRoot ?? nonPluginCwd() ?? process.cwd();
+    if (hasConflictingToolWorkdirs(args, earlyBase) || new Set(extractAllToolWorkdirs(args).map((w) => resolveGeminiDir(w, earlyBase))).size > 1) return deny("conflicting working directories in tool arguments \u2014 failing closed");
     const isShell = isShellTool(tool, args);
     const swd = !isShell ? extractCwdFromArgs(args) : null;
     if (enforcing && typeof swd === "string" && swd.trim()) {
-      const b = declaredOuterWorkspace(payload, isAbsolute14(swd.trim()) ? swd.trim() : wsRoot) ?? wsRoot;
-      if (!b || !isPathInside(isAbsolute14(swd.trim()) ? swd.trim() : resolveTargetPathCandidates(swd.trim(), b).kernelAbs || resolve14(b, swd.trim()), b)) return forceAsk("structured tool workdir targets path outside workspace", env);
+      const swdReal = resolveGeminiDir(swd, earlyBase);
+      const b = declaredOuterWorkspace(payload, swdReal) ?? wsRoot;
+      if (!b || !isPathInside(swdReal, b)) return forceAsk("structured tool workdir targets path outside workspace", env);
     }
     if (cls === "readonly") {
       if (enforcing) {
-        for (const raw of paths) if (raw && !isAbsolute14(raw.replace(/\\/g, "/"))) {
+        for (const raw of paths) if (raw && !isAbsolute13(raw.replace(/\\/g, "/"))) {
           const t = resolveGeminiTarget(raw, payload, env, TARGET_DEPS);
           const b = declaredOuterWorkspace(payload, t.kernelAbs ?? t.abs) ?? wsRoot;
           if (!t.anchored || !b || t.candidates.some((c) => !isPathInside(c, b))) return forceAsk(`relative path "${raw}" escapes workspace`, env);
@@ -15009,13 +15179,13 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
         const can = t.kernelAbs ?? canonicalizeExisting(abs);
         const b = declaredOuterWorkspace(payload, can) ?? declaredOuterWorkspace(payload, abs) ?? wsRoot;
         if (enforcing && ov && typeof ov === "string" && ov.trim()) {
-          const ovAbs = isAbsolute14(ov.trim()) ? ov.trim() : resolve14(wsRoot ?? b ?? process.cwd(), ov.trim());
+          const ovAbs = isAbsolute13(ov.trim()) ? ov.trim() : resolve12(wsRoot ?? b ?? process.cwd(), ov.trim());
           const ovCan = canonicalizeExisting(ovAbs);
           if (t.candidates.some((p) => p === ovAbs || p === ovCan || isPathInside(p, ovAbs) || isPathInside(p, ovCan))) {
             return deny("frozen rail \u2014 direct modification of external ticket store is strictly prohibited");
           }
         }
-        const checked = checkGeminiTargetRailsAndXwt(raw, t, { tool, args, wsRoot, outerWs: b, env, enforcing, findAdlcRoot, checkRail });
+        const checked = checkGeminiTargetRailsAndXwt(raw, t, { tool, args, wsRoot, outerWs: b, env, enforcing, findAdlcRoot, checkRail, railPreconditions });
         if (checked.denyReason) return deny(checked.denyReason);
         if (enforcing && b && !isPathInside(can, b)) return forceAsk(`target path "${raw}" mutates outside workspace`, env);
         const eff = checked.primaryEff;
@@ -15037,8 +15207,9 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
     if (isShell) {
       const cmd = extractCommandString(args);
       const cw = extractCwdFromArgs(args);
-      const b = declaredOuterWorkspace(payload, cw && isAbsolute14(cw) ? cw : wsRoot) ?? wsRoot;
-      const ec = (cw ? isAbsolute14(cw) ? cw : b ? resolveTargetPathCandidates(cw, b).kernelAbs || resolve14(b, cw) : null : null) ?? wsRoot ?? process.cwd();
+      const rawShellCwd = cw ?? [payload?.cwd, payload?.workingDirectory, payload?.working_directory].find((s) => typeof s === "string" && s.trim()) ?? null;
+      const ec = (rawShellCwd ? resolveGeminiDir(rawShellCwd, earlyBase) : null) ?? wsRoot ?? process.cwd();
+      const b = declaredOuterWorkspace(payload, cw ? ec : wsRoot) ?? wsRoot;
       if (cmd) {
         const ro = isReadonlyCommand(cmd, { root: b ?? ec, cwd: ec, env });
         if ((isTrustRootSecretAccess(cmd, ovRe) || hasGitattributesShellAccess(cmd)) && !ro) return deny("shell modification of ticket store or trust-root rails is strictly prohibited");
@@ -15085,7 +15256,8 @@ function runFromStdin(raw, envArg = process.env) {
   const cls = classifyTool(toolName, args);
   const sid = resolveSessionId({ payload, env });
   const cmdCwd = extractCwdFromArgs(args);
-  const cmdCwdRoot = cmdCwd && isAbsolute14(cmdCwd) ? findAdlcRoot(cmdCwd, env) : null;
+  const cmdCwdReal = cmdCwd ? resolveGeminiDir(cmdCwd, declaredOuterWorkspace(payload, wsRoot) ?? wsRoot ?? process.cwd()) : null;
+  const cmdCwdRoot = cmdCwdReal ? findAdlcRoot(cmdCwdReal, env) : null;
   const pathRoots = /* @__PURE__ */ new Set();
   const extractedPaths = extractFilePaths(payload);
   for (const p of extractedPaths) {
@@ -15107,7 +15279,7 @@ function runFromStdin(raw, envArg = process.env) {
     const a = resolveActiveTicketId2(r, env);
     return !a.id && !a.conflict;
   });
-  const isMut = isShell ? !isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwd && isAbsolute14(cmdCwd) ? cmdCwd : verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args }) : isUnboundNonFsUi ? false : cls !== "readonly";
+  const isMut = isShell ? !isReadonlyCommand(cmd, { root: verTarget, cwd: cmdCwdReal ?? verTarget, env }) && !isVerificationCommand(cmd, { root: verTarget, workdirAnchorBase: declaredOuterWorkspace(payload, verTarget), toolArgs: args }) : isUnboundNonFsUi ? false : cls !== "readonly";
   for (const r of roots) {
     const tr = createPersistentTracker(r, env);
     trackerCache.set(r, tr);
@@ -15194,7 +15366,7 @@ function onStop(payload, { env = process.env } = {}) {
   });
 }
 function printStatus(root = process.cwd(), env = process.env, payload = {}) {
-  const r = findAdlcRoot(isAbsolute14(root) ? root : join26(process.cwd(), root), env) ?? root;
+  const r = findAdlcRoot(isAbsolute13(root) ? root : join26(process.cwd(), root), env) ?? root;
   const a = resolveActiveTicketId2(r, env);
   const tr = createPersistentTracker(r, env);
   const sid = resolveSessionId({ payload, env });
@@ -15209,7 +15381,7 @@ Session Compacted: ${tr.isCompacted(sid)}
 Flail Status: ${fl.verdict.toUpperCase()}${fl.summary ? ` (${fl.summary})` : ""}`);
 }
 function printDoctor(root = process.cwd(), env = process.env) {
-  const r = findAdlcRoot(isAbsolute14(root) ? root : join26(process.cwd(), root), env) ?? root;
+  const r = findAdlcRoot(isAbsolute13(root) ? root : join26(process.cwd(), root), env) ?? root;
   console.log(`--- ADLC Gemini Doctor ---
 Node Version: ${process.version}
 Root Directory: ${r}

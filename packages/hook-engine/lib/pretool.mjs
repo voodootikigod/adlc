@@ -4,10 +4,11 @@
 // in-session trust roots, and cross-worktree active ticket rail resolution
 // across all 7 ADLC harnesses.
 
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   collectPatchPaths,
+  extractAllToolWorkdirs,
   extractToolWorkdir,
   findInnermostCheckoutRoot,
   hasConflictingToolWorkdirs,
@@ -24,6 +25,7 @@ import {
   findCrossWorktreeActiveRoots,
   matchRailPath,
   mergeTrustRootRails,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from './rail-policy.mjs';
 import {
@@ -67,7 +69,7 @@ const DELETE_OR_MOVE_TOOL_NAMES = new Set([
 ]);
 
 export const EXTENDED_FILE_PATH_KEYS = Object.freeze([
-  'file_path', 'filePath', 'FilePath', 'path', 'Path',
+  'file_path', 'filePath', 'FilePath', 'path', 'Path', 'file', 'filename',
   'notebook_path', 'notebookPath', 'TargetFile', 'target_file',
   'targetFile', 'target', 'target_path', 'targetPath',
   'AbsolutePath', 'TargetContentPath', 'TargetDir',
@@ -265,11 +267,12 @@ export function evaluatePreTool({
   storeOverride = null,
   env = process.env,
 } = {}) {
-  const effectiveBase = typeof cwd === 'string' && cwd.trim() ? cwd : process.cwd();
+  const effectiveBase = typeof cwd === 'string' && cwd.trim() ? resolveKernelDir(cwd) : process.cwd();
   const root = enclosingAdlcRoot(effectiveBase, { outerRoot, storeOverride });
   const normalizedTool = String(toolName ?? '').trim().toLowerCase();
 
-  if (hasConflictingToolWorkdirs(toolInput, effectiveBase)) {
+  const allWorkdirs = extractAllToolWorkdirs(toolInput);
+  if (hasConflictingToolWorkdirs(toolInput, effectiveBase) || new Set(allWorkdirs.map((w) => resolveKernelDir(w, effectiveBase))).size > 1) {
     return denyVerdict('conflicting working directory arguments in tool input', root);
   }
 
@@ -315,9 +318,7 @@ export function evaluatePreTool({
 
   const checkRoot = root ?? effectiveBase;
   const toolWorkdir = extractToolWorkdir(toolInput);
-  const pathBase = toolWorkdir
-    ? (isAbsolute(toolWorkdir) ? toolWorkdir : resolve(effectiveBase, toolWorkdir))
-    : effectiveBase;
+  const pathBase = toolWorkdir ? resolveKernelDir(toolWorkdir, effectiveBase) : effectiveBase;
 
   if (SHELL_TOOL_NAMES.has(normalizedTool)) {
     const cmd = String(toolInput?.command ?? toolInput?.CommandLine ?? toolInput?.cmd ?? '');

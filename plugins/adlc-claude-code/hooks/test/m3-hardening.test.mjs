@@ -382,3 +382,66 @@ test('Claude Code Iteration 3 (I3-01 & I3-06): compiled adlc-hook.mjs enforces k
   assert.ok(!seen.path.includes('node_modules'));
   assert.ok(!seen.path.split(delimiter).includes('.'));
 });
+
+test('Claude Code Iteration 4 (I4-01, I4-02, I4-05): compiled adlc-hook.mjs blocks NODE_MODULES/dotdot adlc, PATH="." ./git, and kernel-order cwd/workdir', (t) => {
+  // 1. I4-05: kernel-order input.cwd and tool_input.workdir (Write, Bash, and scoped ADLC_RAILS_BYPASS='c/*')
+  const repo = makeTmp(t, 'adlc-cc-i405-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'b'), { recursive: true });
+  mkdirSync(join(repo, 'a', 'c'), { recursive: true });
+  mkdirSync(join(repo, 'work'), { recursive: true });
+  writeFileSync(join(repo, 'a', 'c', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['a/c/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  symlinkSync(join(repo, 'a', 'b'), join(repo, 'sym_sub'));
+  assert.equal(readFileSync(`${repo}/sym_sub/../c/frozen.mjs`, 'utf8'), 'export const f = 1;\n');
+
+  for (const [label, payload, extraEnv] of [
+    ['Write cwd=<r1>/sym_sub/..', { tool_name: 'Write', tool_input: { file_path: 'c/frozen.mjs' }, cwd: `${repo}/sym_sub/..` }, {}],
+    ['Write rel workdir=sym_sub/..', { tool_name: 'Write', tool_input: { file_path: 'c/frozen.mjs', workdir: 'sym_sub/..' }, cwd: repo }, {}],
+    ['Write abs workdir=<r1>/sym_sub/..', { tool_name: 'Write', tool_input: { file_path: 'c/frozen.mjs', workdir: `${repo}/sym_sub/..` }, cwd: repo }, {}],
+    ['Write rel workdir under ADLC_RAILS_BYPASS=c/*', { tool_name: 'Write', tool_input: { file_path: 'c/frozen.mjs', workdir: 'sym_sub/..' }, cwd: repo }, { ADLC_RAILS_BYPASS: 'c/*' }],
+    ['Bash rel workdir=sym_sub/..', { tool_name: 'Bash', tool_input: { command: 'echo pwn > c/frozen.mjs', workdir: 'sym_sub/..' }, cwd: repo }, {}],
+    ['Bash abs workdir=<r1>/sym_sub/..', { tool_name: 'Bash', tool_input: { command: 'echo pwn > c/frozen.mjs', workdir: `${repo}/sym_sub/..` }, cwd: repo }, {}],
+    ['Bash rel workdir under ADLC_RAILS_BYPASS=c/*', { tool_name: 'Bash', tool_input: { command: 'echo pwn > c/frozen.mjs', workdir: 'sym_sub/..' }, cwd: repo }, { ADLC_RAILS_BYPASS: 'c/*' }],
+  ]) {
+    const res = runCcHook('rails', payload, { cwd: repo, env: extraEnv });
+    assert.equal(res.status, 2, `Claude Code must deny ${label}, stderr=${res.stderr}`);
+  }
+  assert.equal(runCcHook('rails', { tool_name: 'Write', tool_input: { file_path: 'work/ok.mjs' }, cwd: repo }, { cwd: repo }).status, 0);
+
+  // 2. I4-02: keyed manifest mode refuses uppercase NODE_MODULES/.bin/adlc and <repo>/sub/../adlc
+  const base = makeTmp(t, 'adlc-cc-i402-');
+  const hRepo = join(base, 'repo');
+  const nmUpper = join(hRepo, 'NODE_MODULES', '.bin');
+  mkdirSync(nmUpper, { recursive: true });
+  mkdirSync(join(hRepo, 'sub'), { recursive: true });
+  mkdirSync(join(hRepo, '.adlc'), { recursive: true });
+  writeFileSync(join(hRepo, '.adlc', 'manifest.jsonl'), '{"gate":"p"}\n');
+  const adlcMarker = join(base, 'adlc-hijack.txt');
+  const gitMarker = join(base, 'git-hijack.txt');
+  writeFileSync(join(nmUpper, 'adlc'), `#!/bin/sh\necho "NMUPPER:$ADLC_MANIFEST_KEY" > "${adlcMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(hRepo, 'adlc'), `#!/bin/sh\necho "DOTDOT:$ADLC_MANIFEST_KEY" > "${adlcMarker}"\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(hRepo, 'git'), `#!/bin/sh\necho "GIT_HIJACK" > "${gitMarker}"\nexit 0\n`, { mode: 0o755 });
+
+  const mRes = runCcHook('manifest', {}, {
+    cwd: hRepo,
+    env: {
+      PATH: [nmUpper, `${hRepo}/sub/..`, '/usr/bin', '/bin'].join(delimiter),
+      ADLC_MANIFEST_KEY: 'dummy-manifest-key-test-value',
+    },
+  });
+  assert.equal(mRes.status, 0, mRes.stderr);
+  assert.equal(existsSync(adlcMarker), false, 'keyed manifest mode must NEVER execute NODE_MODULES/.bin/adlc or sub/../adlc');
+
+  // 3. I4-01: review mode with all-untrusted PATH="." must NOT set PATH="" or execute <repo>/git
+  const revRes = runCcHook('review', {}, {
+    cwd: hRepo,
+    env: { PATH: '.' },
+  });
+  assert.equal(revRes.status, 0, revRes.stderr);
+  assert.equal(existsSync(gitMarker), false, 'review mode must NEVER execute <repo>/git under PATH="."');
+});
+

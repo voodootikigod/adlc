@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
-import { existsSync as existsSync5, readFileSync as readFileSync3, realpathSync as realpathSync5, opendirSync as opendirSync2, lstatSync as lstatSync5, openSync as openSync5, fstatSync as fstatSync4, closeSync as closeSync5, constants } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync3, realpathSync as realpathSync5, opendirSync as opendirSync2, lstatSync as lstatSync6, openSync as openSync5, fstatSync as fstatSync4, closeSync as closeSync5, constants } from "node:fs";
 import { isAbsolute as isAbsolute6, relative as relative3, resolve as resolve4, join as join8, basename as basename2, extname, dirname as dirname7 } from "node:path";
 import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath4 } from "node:url";
 
@@ -108,7 +108,7 @@ function scrubHookSecretsInPlace(env = process.env, names = HOOK_SECRET_ENV_VARS
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync2, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync2, lstatSync as lstatSync4, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
 import { delimiter, isAbsolute as isAbsolute3, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2403,6 +2403,50 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) 
     }
   }
 }
+function isUntrustedPathDir(dir) {
+  if (typeof dir !== "string" || dir.length === 0) return true;
+  if (!isAbsolute3(dir)) return true;
+  if (dir.toLowerCase().includes("node_modules")) return true;
+  if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
+  return false;
+}
+function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
+  if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  const kept = [];
+  for (const dir of pathEnv.split(sep)) {
+    if (isUntrustedPathDir(dir)) continue;
+    let realDir = dir;
+    try {
+      realDir = realpathSync3(dir);
+    } catch {
+      try {
+        if (lstatSync4(dir).isSymbolicLink()) continue;
+      } catch {
+      }
+      kept.push(dir);
+      continue;
+    }
+    if (isUntrustedPathDir(realDir)) continue;
+    if (process.platform !== "win32") {
+      try {
+        const st = statSync3(realDir);
+        if ((st.mode & 2) !== 0) continue;
+      } catch {
+        continue;
+      }
+    }
+    kept.push(dir);
+  }
+  return kept.join(sep);
+}
+function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
+  if (impl !== resolveTrustedBinary) {
+    return impl(name, pathEnv);
+  }
+  const cleanPath = sanitizeTrustedPath(pathEnv);
+  if (!cleanPath) return null;
+  return impl(name, cleanPath);
+}
 
 // plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
 import { spawnSync as spawnSync2 } from "node:child_process";
@@ -2534,7 +2578,7 @@ import { spawnSync } from "node:child_process";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
-import { existsSync as existsSync3, lstatSync as lstatSync4, openSync as openSync3, fstatSync as fstatSync2, readSync as readSync3, closeSync as closeSync3, opendirSync, constants as fsConstants2 } from "node:fs";
+import { existsSync as existsSync3, lstatSync as lstatSync5, openSync as openSync3, fstatSync as fstatSync2, readSync as readSync3, closeSync as closeSync3, opendirSync, constants as fsConstants2 } from "node:fs";
 import { dirname as dirname5, isAbsolute as isAbsolute4, join as join6 } from "node:path";
 var MAX_STORE_FILE_BYTES = 8 * 1024 * 1024;
 var MAX_STORE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -2660,9 +2704,9 @@ function snapshot(backend, tickets) {
   });
 }
 function loadLegacy(path) {
-  const stat = lstatSync4(path);
+  const stat = lstatSync5(path);
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`${path} must be a non-symlink file`);
-  const parent = lstatSync4(dirname5(path));
+  const parent = lstatSync5(dirname5(path));
   if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname5(path)} must be a non-symlink directory`);
   let parsed;
   try {
@@ -2674,9 +2718,9 @@ function loadLegacy(path) {
   return snapshot("legacy", parsed.tickets);
 }
 function loadDirectory(path) {
-  const stat = lstatSync4(path);
+  const stat = lstatSync5(path);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${path} must be a non-symlink directory`);
-  const parent = lstatSync4(dirname5(path));
+  const parent = lstatSync5(dirname5(path));
   if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname5(path)} must be a non-symlink directory`);
   let manifest;
   try {
@@ -2834,7 +2878,7 @@ function tailBytes(path, maxBytes) {
 var BYPASS_RECORD_TIMEOUT_MS = 5e3;
 function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd } = {}) {
   if (repoManifestChainIsSigned(cwd ?? process.cwd())) return false;
-  const adlcBinPath = resolveTrustedBinary("adlc", process.env.PATH);
+  const adlcBinPath = resolveTrustedBin("adlc", process.env.PATH);
   if (!adlcBinPath) return false;
   let resolvedBinPath = adlcBinPath;
   try {
@@ -3112,7 +3156,7 @@ async function main() {
             subcommand: recoveryMatch.subcommand,
             sessionId,
             trustedEnv: process.env,
-            adlcBinPath: resolveTrustedBinary("adlc", process.env.PATH),
+            adlcBinPath: resolveTrustedBin("adlc", process.env.PATH),
             cwd: projectRoot
           });
           process.exit(0);
@@ -3540,7 +3584,7 @@ function repoManifestChainIsSigned(repoRoot) {
     if (existsSync5(segDir)) {
       let segDirStat;
       try {
-        segDirStat = lstatSync5(segDir);
+        segDirStat = lstatSync6(segDir);
       } catch {
         return true;
       }
@@ -3575,7 +3619,7 @@ function repoManifestChainIsSigned(repoRoot) {
     if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
     let st;
     try {
-      st = lstatSync5(file);
+      st = lstatSync6(file);
     } catch {
       return true;
     }
@@ -3649,7 +3693,7 @@ function scrubSecrets(env = process.env) {
 async function main2() {
   if (!existsSync5(".adlc")) process.exit(0);
   const trustedEnvSnapshot = { ...process.env };
-  const trustedAdlcBinPath = resolveTrustedBinary("adlc", trustedEnvSnapshot.PATH);
+  const trustedAdlcBinPath = resolveTrustedBin("adlc", trustedEnvSnapshot.PATH);
   let payload = {};
   const raw = await stdinText();
   if (raw.trim()) {

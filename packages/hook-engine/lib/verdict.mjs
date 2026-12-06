@@ -20,22 +20,37 @@ const NESTED_OBJECT_KEYS = [
   'result', 'review', 'outcome', 'verdict', 'status',
   'decision', 'state', 'gateDecision', 'reviewVerdict',
 ];
-const PROMPT_ONLY_FAIL_PREFIX_RE = /^(?:(?:final\s+)?(?:verdict|decision|status|outcome)\s*[:=\-\u2013\u2014]\s*)?(?:fail(?:ed|ing)?|needs[-_\s]+attention|no[-_\s]+ship|not[-_\s]+approved|do[-_\s]+not[-_\s]+ship|cannot[-_\s]+ship|reject(?:ed)?|revok(?:ed|e)|block(?:ed)?|den(?:y|ied)|error(?:ed)?|incomplete|abort(?:ed)?|cancel(?:led|ed)?|pending|unverified|unknown)(?:$|[\s:;,.!?(\[\-\u2013\u2014])/i;
+const PROMPT_ONLY_VERDICT_LABEL_SRC = '(?:final\\s+)?(?:verdict|decision|status|outcome)\\s*[:=\\-\\u2013\\u2014]\\s*';
+const PROMPT_ONLY_FAIL_BODY_SRC = '(?:fail(?:ed|ing)?|needs[-_\\s]+attention|no[-_\\s]+ship|not[-_\\s]+approved|do[-_\\s]+not[-_\\s]+ship|cannot[-_\\s]+ship|reject(?:ed)?|revok(?:ed|e)|block(?:ed)?|den(?:y|ied)|error(?:ed)?|incomplete|abort(?:ed)?|cancel(?:led|ed)?|pending|unverified|unknown)(?:$|[\\s:;,.!?(\\[\\-\\u2013\\u2014])';
+const PROMPT_ONLY_FAIL_PREFIX_RE = new RegExp(`^(?:${PROMPT_ONLY_VERDICT_LABEL_SRC})?${PROMPT_ONLY_FAIL_BODY_SRC}`, 'i');
+const PROMPT_ONLY_EXPLICIT_FAIL_LINE_RE = new RegExp(`^${PROMPT_ONLY_VERDICT_LABEL_SRC}${PROMPT_ONLY_FAIL_BODY_SRC}`, 'i');
 
-function normalizePromptOnlyVerdictText(text) {
-  let s = String(text ?? '').trim().toLowerCase();
+function normalizePromptOnlyVerdictLine(line) {
+  let s = String(line ?? '').trim().toLowerCase();
   let prev;
   do {
     prev = s;
-    s = s.replace(/^(?:[#>]+\s*|[-*+]\s+)/, '');
+    s = s.replace(/^(?:[#>]+\s*|[-*+]\s+|\d+[.)]\s+)/, '');
   } while (s !== prev);
-  const firstLine = s.split(/\r?\n/, 1)[0].trim();
-  return firstLine
-    .replace(/[*`]+/g, '')
-    .replace(/[[\]]+/g, ' ')
+  return s
+    .replace(/[*`~]+/g, '')
+    .replace(/[[\]()]+/g, ' ')
     .replace(/(^|[\s:;,.!?(\-\u2013\u2014])_+|_+(?=$|[\s:;,.!?)\-\u2013\u2014])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function isFailingPromptOnlyVerdict(text) {
+  const lines = String(text ?? '')
+    .split(/\r?\n/)
+    .map(normalizePromptOnlyVerdictLine)
+    .filter(Boolean);
+  if (lines.length === 0) return true;
+  if (PROMPT_ONLY_FAIL_PREFIX_RE.test(lines[0])) return true;
+  for (let i = 1; i < lines.length; i += 1) {
+    if (PROMPT_ONLY_EXPLICIT_FAIL_LINE_RE.test(lines[i])) return true;
+  }
+  return false;
 }
 
 function isRecord(value) {
@@ -119,8 +134,7 @@ export function classifyManifestEntryVerdict(entry) {
         // recordPromptOnlyVerdict records free-form operator prose under
         // `data.verdict` with `data.promptOnly === true` (e.g. premortem /
         // parallax `--record-verdict`). Non-empty non-failing prose is accepted.
-        const cleaned = normalizePromptOnlyVerdictText(norm);
-        if (!cleaned || PROMPT_ONLY_FAIL_PREFIX_RE.test(cleaned)) return 'fail';
+        if (isFailingPromptOnlyVerdict(norm)) return 'fail';
         hasPositive = true;
       } else {
         return 'fail';

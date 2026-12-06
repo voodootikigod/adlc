@@ -421,7 +421,7 @@ function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {}) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync3, lstatSync as lstatSync6, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
 import { delimiter, isAbsolute as isAbsolute5, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -7567,10 +7567,54 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) 
     }
   }
 }
+function isUntrustedPathDir(dir) {
+  if (typeof dir !== "string" || dir.length === 0) return true;
+  if (!isAbsolute5(dir)) return true;
+  if (dir.toLowerCase().includes("node_modules")) return true;
+  if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
+  return false;
+}
+function sanitizeTrustedPath(pathEnv, { sep: sep2 = delimiter } = {}) {
+  if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  const kept = [];
+  for (const dir of pathEnv.split(sep2)) {
+    if (isUntrustedPathDir(dir)) continue;
+    let realDir = dir;
+    try {
+      realDir = realpathSync4(dir);
+    } catch {
+      try {
+        if (lstatSync6(dir).isSymbolicLink()) continue;
+      } catch {
+      }
+      kept.push(dir);
+      continue;
+    }
+    if (isUntrustedPathDir(realDir)) continue;
+    if (process.platform !== "win32") {
+      try {
+        const st = statSync3(realDir);
+        if ((st.mode & 2) !== 0) continue;
+      } catch {
+        continue;
+      }
+    }
+    kept.push(dir);
+  }
+  return kept.join(sep2);
+}
+function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
+  if (impl !== resolveTrustedBinary) {
+    return impl(name, pathEnv);
+  }
+  const cleanPath = sanitizeTrustedPath(pathEnv);
+  if (!cleanPath) return null;
+  return impl(name, cleanPath);
+}
 
 // packages/hook-engine/lib/rail-policy.mjs
-import { existsSync as existsSync3, lstatSync as lstatSync6, readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname5, isAbsolute as isAbsolute6, join as join7, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync3, lstatSync as lstatSync7, readdirSync, readFileSync as readFileSync2 } from "node:fs";
+import { dirname as dirname5, isAbsolute as isAbsolute6, join as join7, parse as parse2, resolve as resolve3 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -7588,7 +7632,7 @@ function matchRailPath(rail, relPath, { checkAncestorDir = false } = {}) {
 }
 function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
   try {
-    const st = lstatSync6(filePath);
+    const st = lstatSync7(filePath);
     if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > maxBytes) return null;
     return readFileSync2(filePath, "utf8");
   } catch {
@@ -7598,7 +7642,7 @@ function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
 function scanDotWorktreesDir(baseDir, addCandidate, maxEntries) {
   const wtBase = join7(baseDir, ".worktrees");
   try {
-    const st = lstatSync6(wtBase);
+    const st = lstatSync7(wtBase);
     if (!st.isDirectory() || st.isSymbolicLink()) return;
   } catch {
     return;
@@ -7649,7 +7693,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     addCandidate(mainRoot);
     const worktreesMetaDir = join7(info.commonGitDir, "worktrees");
     try {
-      const wtSt = lstatSync6(worktreesMetaDir);
+      const wtSt = lstatSync7(worktreesMetaDir);
       if (wtSt.isDirectory() && !wtSt.isSymbolicLink()) {
         const entries = readdirSync(worktreesMetaDir, { withFileTypes: true });
         let seen = 0;
@@ -7686,6 +7730,22 @@ function envForLinkedWorktree(env = process.env) {
   delete next.ADLC_TICKETS;
   return next;
 }
+function kernelResolveSingle(p, base) {
+  const origin = isAbsolute6(p) ? parse2(p).root : base;
+  const rel = resolveRailPath(p, origin);
+  return isAbsolute6(rel) ? rel : resolve3(origin, rel);
+}
+function resolveKernelDir(dir, fallbackBase = process.cwd()) {
+  const raw = typeof dir === "string" ? dir.trim() : "";
+  if (!raw) return fallbackBase;
+  const fb = typeof fallbackBase === "string" && fallbackBase.trim() ? fallbackBase.trim() : process.cwd();
+  try {
+    const origin = isAbsolute6(raw) ? parse2(raw).root : kernelResolveSingle(fb, canonicalizePath(process.cwd()));
+    return kernelResolveSingle(raw, origin);
+  } catch {
+    return canonicalizePath(isAbsolute6(raw) ? resolve3(raw) : resolve3(fb, raw));
+  }
+}
 function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const raw = String(rawPath ?? "").trim();
   if (!raw) return { abs: "", canon: "", kernelAbs: "", candidates: [] };
@@ -7694,7 +7754,7 @@ function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const canon = canonicalizePath(abs);
   let kernelAbs = canon;
   try {
-    const realBase = canonicalizePath(resolve3(anchor));
+    const realBase = resolveKernelDir(anchor, process.cwd());
     const kernelRel = resolveRailPath(raw, realBase);
     kernelAbs = isAbsolute6(kernelRel) ? kernelRel : resolve3(realBase, kernelRel);
   } catch {
@@ -7894,7 +7954,7 @@ function evaluateShellCommandSafety(commandText, { isDirDelete = isDirectoryDele
 }
 
 // plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
-import { existsSync as existsSync6, readFileSync as readFileSync4, realpathSync as realpathSync6, opendirSync as opendirSync2, lstatSync as lstatSync7, openSync as openSync5, fstatSync as fstatSync4, closeSync as closeSync5, constants } from "node:fs";
+import { existsSync as existsSync6, readFileSync as readFileSync4, realpathSync as realpathSync6, opendirSync as opendirSync2, lstatSync as lstatSync8, openSync as openSync5, fstatSync as fstatSync4, closeSync as closeSync5, constants } from "node:fs";
 import { isAbsolute as isAbsolute8, relative as relative4, resolve as resolve5, join as join10, basename as basename2, extname, dirname as dirname8 } from "node:path";
 import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath4 } from "node:url";
 import { spawnSync as spawnSync2 } from "node:child_process";
@@ -8126,7 +8186,7 @@ function tailBytes(path, maxBytes) {
 var BYPASS_RECORD_TIMEOUT_MS = 5e3;
 function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd } = {}) {
   if (repoManifestChainIsSigned(cwd ?? process.cwd())) return false;
-  const adlcBinPath = resolveTrustedBinary("adlc", process.env.PATH);
+  const adlcBinPath = resolveTrustedBin("adlc", process.env.PATH);
   if (!adlcBinPath) return false;
   let resolvedBinPath = adlcBinPath;
   try {
@@ -8404,7 +8464,7 @@ async function main() {
             subcommand: recoveryMatch.subcommand,
             sessionId,
             trustedEnv: process.env,
-            adlcBinPath: resolveTrustedBinary("adlc", process.env.PATH),
+            adlcBinPath: resolveTrustedBin("adlc", process.env.PATH),
             cwd: projectRoot
           });
           process.exit(0);
@@ -8832,7 +8892,7 @@ function repoManifestChainIsSigned(repoRoot) {
     if (existsSync6(segDir)) {
       let segDirStat;
       try {
-        segDirStat = lstatSync7(segDir);
+        segDirStat = lstatSync8(segDir);
       } catch {
         return true;
       }
@@ -8867,7 +8927,7 @@ function repoManifestChainIsSigned(repoRoot) {
     if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
     let st;
     try {
-      st = lstatSync7(file);
+      st = lstatSync8(file);
     } catch {
       return true;
     }
@@ -8941,7 +9001,7 @@ function scrubSecrets(env = process.env) {
 async function main2() {
   if (!existsSync6(".adlc")) process.exit(0);
   const trustedEnvSnapshot = { ...process.env };
-  const trustedAdlcBinPath = resolveTrustedBinary("adlc", trustedEnvSnapshot.PATH);
+  const trustedAdlcBinPath = resolveTrustedBin("adlc", trustedEnvSnapshot.PATH);
   let payload = {};
   const raw = await stdinText();
   if (raw.trim()) {
@@ -9103,7 +9163,7 @@ function fail4(message) {
 function notice(message) {
   console.error(`adlc-rails-guard: ${message}`);
 }
-var resolveWorkdirBase = (base, wd) => wd ? resolveTargetPathCandidates(wd, base).kernelAbs || resolve6(base, wd) : base;
+var resolveWorkdirBase = (base, wd) => wd ? resolveKernelDir(wd, base) : base;
 function collectStructuredTargets(value, defaultBase, rootPayload = value, inheritedWorkdirs = [], out = []) {
   const emitWithWorkdirs = (raw, workdirs) => {
     if (!raw.trim()) return;
@@ -9341,7 +9401,7 @@ async function main3() {
     if (existsSync7(atStart) && !isPathInside(atStart, resolvedStart)) return null;
     return trimmed2;
   }
-  const toolCwd = typeof payload?.cwd === "string" && payload.cwd.trim() !== "" ? resolve6(payload.cwd) : process.cwd();
+  const toolCwd = typeof payload?.cwd === "string" && payload.cwd.trim() !== "" ? /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(payload.cwd) ? resolveKernelDir(payload.cwd, process.cwd()) : resolve6(payload.cwd) : process.cwd();
   const rawStoreOverride = process.env.ADLC_TICKET_STORE ?? process.env.ADLC_TICKETS ?? null;
   const storeOverride = sanitizeDiscoveryStoreOverride2(rawStoreOverride, toolCwd, process.cwd());
   const root = findInnermostCheckoutRoot(toolCwd, { storeOverride, preserveSpelling: true }) ?? toolCwd;
@@ -9369,7 +9429,7 @@ async function main3() {
               subcommand: recoveryMatch.subcommand,
               sessionId,
               trustedEnv: process.env,
-              adlcBinPath: resolveTrustedBinary("adlc", process.env.PATH),
+              adlcBinPath: resolveTrustedBin("adlc", process.env.PATH),
               cwd: root
             });
             process.exit(0);
@@ -9387,7 +9447,7 @@ async function main3() {
     fail4("ADLC_P4_ENFORCEMENT must be 0, 1, or unset");
   }
   const structuredTargets = collectStructuredTargets(payload, toolCwd, payload);
-  const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolve6(toolCwd, wd));
+  const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolveWorkdirBase(toolCwd, wd));
   const shellInvocations = collectShellInvocations(payload);
   const shellTool = shellInvocations.length > 0;
   const nestedProbeStoreOverride = storeOverride && (!isAbsolute9(storeOverride) && (!isPathInside(resolve6(root, storeOverride), root) || !existsSync7(resolve6(root, storeOverride))) || isAbsolute9(storeOverride) && isPathInside(storeOverride, root)) ? null : storeOverride;

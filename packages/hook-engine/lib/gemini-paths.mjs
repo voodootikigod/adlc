@@ -6,8 +6,9 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { canonicalizePath, isPathInside } from '@adlc/core';
 import {
   checkLinkedWorktreeTarget,
+  discoverLinkedWorktrees,
   envForLinkedWorktree,
-  findCrossWorktreeActiveRoots,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from './rail-policy.mjs';
 
@@ -17,6 +18,11 @@ const DELETE_OR_MOVE_RE = /^(deletefile|removefile|renamefile|movefile|unlink|rm
 
 export function isGeminiDeleteOrMoveTool(tool) {
   return DELETE_OR_MOVE_RE.test(String(tool ?? '').toLowerCase().replace(/[^a-z]/g, ''));
+}
+
+export function resolveGeminiDir(dir, base = process.cwd()) {
+  if (typeof dir !== 'string' || !dir.trim()) return null;
+  return resolveKernelDir(dir.trim(), base);
 }
 
 export function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
@@ -40,15 +46,17 @@ export function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
   let primaryBase = null;
   let lexicalAbs = null;
   if (ws) {
-    const absWs = isAbsolute(ws) ? ws : resolve((nonPluginCwd?.() ?? process.cwd()), ws);
+    const nonPlug = nonPluginCwd?.() ?? process.cwd();
+    const absWsLex = isAbsolute(ws) ? ws : resolve(nonPlug, ws);
+    const absWs = resolveKernelDir(ws, nonPlug);
     if (typeof wd === 'string' && wd.trim() && norm !== wd.trim().replace(/\\/g, '/')) {
       const w = wd.trim();
-      const wdLex = isAbsolute(w) ? w : resolve(absWs, w);
-      primaryBase = isAbsolute(w) ? w : (resolveTargetPathCandidates(w, absWs).kernelAbs || wdLex);
+      const wdLex = isAbsolute(w) ? w : resolve(absWsLex, w);
+      primaryBase = resolveKernelDir(w, absWs);
       lexicalAbs = join(wdLex, norm);
     } else {
       primaryBase = absWs;
-      lexicalAbs = join(absWs, norm);
+      lexicalAbs = join(absWsLex, norm);
     }
   } else if (typeof wd === 'string' && wd.trim() && isAbsolute(wd.trim())) {
     const w = wd.trim();
@@ -62,7 +70,7 @@ export function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
         bases: [dirname(w)],
       };
     }
-    primaryBase = w;
+    primaryBase = resolveKernelDir(w, process.cwd());
     lexicalAbs = join(w, norm);
   } else {
     return { abs: null, anchored: false, kernelAbs: null, candidates: [], bases: [] };
@@ -70,8 +78,8 @@ export function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
 
   const bases = [primaryBase];
   if (!wd && payloadCwd) {
-    const absPayloadCwd = isAbsolute(payloadCwd.trim()) ? payloadCwd.trim() : resolve(primaryBase, payloadCwd.trim());
-    if (absPayloadCwd !== primaryBase && isPathInside(absPayloadCwd, primaryBase)) {
+    const absPayloadCwd = resolveKernelDir(payloadCwd.trim(), primaryBase);
+    if (absPayloadCwd !== primaryBase && (isPathInside(absPayloadCwd, primaryBase) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(payloadCwd))) {
       bases.push(absPayloadCwd);
     }
   }
@@ -85,7 +93,7 @@ export function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
     extraCands.push(...r.candidates);
   }
   const kernelAbs =
-    subdirKernel && subdirKernel !== join(bases[1], norm)
+    subdirKernel && (subdirKernel !== join(bases[1], norm) || !isPathInside(subdirKernel, primaryBase))
       ? subdirKernel
       : (primaryRes.kernelAbs || lexicalAbs);
   const candidates = [...new Set([kernelAbs, primaryRes.kernelAbs, ...extraCands, ...primaryRes.candidates, lexicalAbs].filter(Boolean))];
@@ -99,9 +107,10 @@ export function anchorGeminiPath(rawPath, payload, env, deps) {
 }
 
 export function checkGeminiTargetRailsAndXwt(raw, target, {
-  tool, args, wsRoot, outerWs, env, enforcing, findAdlcRoot, checkRail,
+  tool, args, wsRoot, outerWs, env, enforcing, findAdlcRoot, checkRail, railPreconditions,
 }) {
-  const canonWs = wsRoot ? canonicalizePath(resolve(wsRoot)) : null;
+  const anchorWs = wsRoot ?? outerWs;
+  const canonWs = anchorWs ? canonicalizePath(resolve(anchorWs)) : null;
   const effSet = [];
   const seenEff = new Set();
   const addEff = (r) => {
@@ -127,16 +136,34 @@ export function checkGeminiTargetRailsAndXwt(raw, target, {
     }
   }
 
-  // 2. Check linked worktrees (handles sibling worktrees, unbound primary, and delete_file ancestor dirs).
-  if (enforcing) {
-    const anchorRoot = wsRoot ?? outerWs ?? effSet[0]?.root ?? target.bases[0];
-    const linkedActiveRoots = anchorRoot ? findCrossWorktreeActiveRoots(anchorRoot, { env }) : [];
+  // 2. Check linked worktrees (handles sibling & nested worktrees, unbound primary, and delete_file ancestor dirs).
+  if (enforcing && typeof railPreconditions === 'function') {
+    const checkAncestorDir = isGeminiDeleteOrMoveTool(tool);
+    const currentRoot = wsRoot ?? effSet[0]?.root ?? null;
+    const selfCanon = currentRoot ? canonicalizePath(resolve(currentRoot)) : null;
+    const anchorRoots = [...new Set([wsRoot, outerWs, effSet[0]?.root, target.bases[0]].filter(Boolean))];
+    const seenWts = new Set();
+    const wtEnv = envForLinkedWorktree(env);
+    const linkedActiveRoots = [];
+    for (const ar of anchorRoots) {
+      for (const wt of discoverLinkedWorktrees(ar)) {
+        const key = canonicalizePath(resolve(wt));
+        if (seenWts.has(key)) continue;
+        if (!checkAncestorDir && selfCanon && key === selfCanon) continue;
+        seenWts.add(key);
+        const pre = railPreconditions({ root: wt, env: wtEnv });
+        if (pre.state === 'active') {
+          linkedActiveRoots.push({ root: wt, rails: pre.rails, ticketId: pre.activeId });
+        } else if (pre.state === 'deny') {
+          linkedActiveRoots.push({ root: wt, rails: [], error: pre.reason });
+        }
+      }
+    }
     if (linkedActiveRoots.length > 0) {
-      const checkAncestorDir = isGeminiDeleteOrMoveTool(tool);
-      for (const baseDir of (target.bases.length ? target.bases : [anchorRoot])) {
+      for (const baseDir of (target.bases.length ? target.bases : [anchorRoots[0]])) {
         const wtHit = checkLinkedWorktreeTarget(raw, {
           baseDir,
-          currentRoot: wsRoot ?? effSet[0]?.root ?? null,
+          currentRoot,
           checkAncestorDir,
           linkedActiveRoots,
         });

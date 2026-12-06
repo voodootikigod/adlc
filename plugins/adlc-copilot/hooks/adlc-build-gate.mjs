@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // plugins/adlc-copilot/hooks/src/adlc-build-gate.mjs
-import { existsSync as existsSync3, readFileSync as readFileSync2, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, writeSync, realpathSync as realpathSync4, lstatSync as lstatSync5, readdirSync } from "node:fs";
+import { existsSync as existsSync3, readFileSync as readFileSync2, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, writeSync, realpathSync as realpathSync4, lstatSync as lstatSync6, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { isAbsolute as isAbsolute5, join as join6, dirname as dirname5, relative as relative2, resolve as resolve3 } from "node:path";
 
@@ -331,7 +331,7 @@ function resolveActiveTicketId({ root = ".", env = process.env } = {}) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync3, lstatSync as lstatSync5, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
 import { delimiter, isAbsolute as isAbsolute4, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2603,6 +2603,50 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) 
     }
   }
 }
+function isUntrustedPathDir(dir) {
+  if (typeof dir !== "string" || dir.length === 0) return true;
+  if (!isAbsolute4(dir)) return true;
+  if (dir.toLowerCase().includes("node_modules")) return true;
+  if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
+  return false;
+}
+function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
+  if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  const kept = [];
+  for (const dir of pathEnv.split(sep)) {
+    if (isUntrustedPathDir(dir)) continue;
+    let realDir = dir;
+    try {
+      realDir = realpathSync3(dir);
+    } catch {
+      try {
+        if (lstatSync5(dir).isSymbolicLink()) continue;
+      } catch {
+      }
+      kept.push(dir);
+      continue;
+    }
+    if (isUntrustedPathDir(realDir)) continue;
+    if (process.platform !== "win32") {
+      try {
+        const st = statSync3(realDir);
+        if ((st.mode & 2) !== 0) continue;
+      } catch {
+        continue;
+      }
+    }
+    kept.push(dir);
+  }
+  return kept.join(sep);
+}
+function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
+  if (impl !== resolveTrustedBinary) {
+    return impl(name, pathEnv);
+  }
+  const cleanPath = sanitizeTrustedPath(pathEnv);
+  if (!cleanPath) return null;
+  return impl(name, cleanPath);
+}
 
 // plugins/adlc-copilot/hooks/src/adlc-build-gate.mjs
 function emitDeny(reason) {
@@ -2762,14 +2806,14 @@ function manifestChainIsSigned(repoRoot) {
     if (existsSync3(root)) files.push(root);
     const segDir = join6(repoRoot, ".adlc", "manifest.d");
     if (existsSync3(segDir)) {
-      if (!lstatSync5(segDir).isDirectory()) return true;
+      if (!lstatSync6(segDir).isDirectory()) return true;
       const names = readdirSync(segDir);
       if (names.length > MANIFEST_SCAN_MAX_FILES) return true;
       for (const name of names) if (name.endsWith(".jsonl")) files.push(join6(segDir, name));
     }
     for (const file of files) {
       if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
-      const st = lstatSync5(file);
+      const st = lstatSync6(file);
       if (!st.isFile() || st.size > MANIFEST_SCAN_MAX_BYTES_PER_FILE) return true;
       for (const line of readFileSync2(file, "utf8").split("\n")) {
         if (!line.trim()) continue;
@@ -2784,7 +2828,7 @@ function manifestChainIsSigned(repoRoot) {
 }
 function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd } = {}) {
   if (manifestChainIsSigned(cwd ?? process.cwd())) return false;
-  const adlcBinPath = resolveTrustedBinary("adlc", process.env.PATH);
+  const adlcBinPath = resolveTrustedBin("adlc", process.env.PATH);
   if (!adlcBinPath) return false;
   let binPath = adlcBinPath;
   try {

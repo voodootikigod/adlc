@@ -361,6 +361,8 @@ test('Iteration 3 (I3-04): Cursor decide() and compiled adlc-pretool.bundle.mjs 
 
   const smuggled = [
     { label: 'nested items[].file_path', tool_input: { items: [{ file_path: join(boundRepo, 'src', 'frozen.mjs') }] } },
+    { label: 'nested items[].file (NB-1)', tool_input: { items: [{ file: join(boundRepo, 'src', 'frozen.mjs') }] } },
+    { label: 'nested items[].filename (NB-1)', tool_input: { items: [{ filename: join(boundRepo, 'src', 'frozen.mjs') }] } },
     { label: 'nested payload.uri uppercase FILE://', tool_input: { payload: { uri: `FILE://${join(boundRepo, 'src', 'frozen.mjs')}` } } },
     { label: 'nested payload.Uri mixed File://', tool_input: { payload: { Uri: `File://${join(boundRepo, 'src', 'frozen.mjs')}` } } },
     { label: 'nested items[].workdir', tool_input: { items: [{ workdir: boundRepo }] } },

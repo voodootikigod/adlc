@@ -27,12 +27,11 @@ import {
   isDeleteOrMoveTool,
   isNonFsUiTool,
   isShellTool,
-  NON_FS_UI_TOOL_NAMES,
-  normalizeToolName,
+  isSmuggleCheckedUiTool,
   railPreconditions,
 } from '../rails-checker.mjs';
 import { normalizeRootPath } from '../lib/workspace-resolve.mjs';
-import { findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout } from '@adlc/core';
+import { extractAllToolWorkdirs, findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout } from '@adlc/core';
 import {
   checkLinkedWorktreeTarget,
   decodeFileUriOrPath,
@@ -40,6 +39,7 @@ import {
   envForLinkedWorktree,
   EXTENDED_FILE_PATH_KEYS,
   isDirectEntry,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from '../lib/hook-engine-bridge.mjs';
 
@@ -216,7 +216,24 @@ export function absoluteRoot(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!isAbsolute(trimmed)) return null;
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) {
+    return normalizeRootPath(resolveKernelDir(trimmed));
+  }
   return normalizeRootPath(trimmed);
+}
+
+function extractPayloadWorkdirs(payload, fallbackBase) {
+  const out = [];
+  if (!payload || typeof payload !== 'object') return out;
+  for (const bagKey of INPUT_BAG_KEYS) {
+    const bag = payload[bagKey];
+    if (!bag || typeof bag !== 'object') continue;
+    for (const wd of extractAllToolWorkdirs(bag)) {
+      const resolved = resolveKernelDir(wd, fallbackBase ?? process.cwd());
+      if (resolved && !out.includes(resolved)) out.push(resolved);
+    }
+  }
+  return out;
 }
 
 /**
@@ -386,14 +403,23 @@ export function resolveOwningInternal(payload, filePath, fallback, env = process
   const payloadCwd = absoluteRoot(payload?.cwd);
   const rawCands = [];
   const anchorBases = [];
+  const xwtAnchorBases = [];
   let primaryKernelAbs = null;
+  let primaryLexAbs = null;
+  let subKernelAbs = null;
+  let subKernelEscapedViaSymlink = false;
+  const extraWorkdirKernels = [];
+
   if (filePath && (isAbsolute(filePath) || base != null)) {
     const primaryAnchor = base ?? dirname(filePath);
     anchorBases.push(primaryAnchor);
     const primaryRes = resolveTargetPathCandidates(filePath, primaryAnchor);
-    primaryKernelAbs = primaryRes.kernelAbs ?? null;
+    primaryKernelAbs = primaryRes.kernelAbs || null;
+    primaryLexAbs = primaryRes.abs || null;
     if (primaryKernelAbs) rawCands.push(primaryKernelAbs);
     rawCands.push(...primaryRes.candidates);
+
+    const subCandidates = [];
     if (
       !isAbsolute(filePath) &&
       payloadCwd &&
@@ -402,12 +428,44 @@ export function resolveOwningInternal(payload, filePath, fallback, env = process
       contains(base, payloadCwd) &&
       preferInnermostCheckout(base, [payloadCwd], { requireStore: false, preserveSpelling: true }) === base
     ) {
-      anchorBases.push(payloadCwd);
-      const subRes = resolveTargetPathCandidates(filePath, payloadCwd);
-      if (subRes.kernelAbs) rawCands.push(subRes.kernelAbs);
+      subCandidates.push({ dir: payloadCwd, isWorkdir: false });
+    }
+    if (!isAbsolute(filePath)) {
+      for (const wd of extractPayloadWorkdirs(payload, payloadCwd ?? base)) {
+        if (wd === primaryAnchor) continue;
+        if (
+          base != null &&
+          contains(base, wd) &&
+          preferInnermostCheckout(base, [wd], { requireStore: false, preserveSpelling: true }) === base
+        ) {
+          if (!subCandidates.some((s) => s.dir === wd)) subCandidates.push({ dir: wd, isWorkdir: true });
+        } else {
+          xwtAnchorBases.push(wd);
+          const wdRes = resolveTargetPathCandidates(filePath, wd);
+          if (wdRes.kernelAbs) extraWorkdirKernels.push(wdRes.kernelAbs);
+          rawCands.push(...wdRes.candidates);
+        }
+      }
+    }
+    for (const { dir } of subCandidates) {
+      anchorBases.push(dir);
+      const subRes = resolveTargetPathCandidates(filePath, dir);
+      if (subRes.kernelAbs) {
+        rawCands.push(subRes.kernelAbs);
+        if (!subKernelAbs) {
+          subKernelAbs = subRes.kernelAbs;
+        }
+        if (subRes.kernelAbs !== subRes.abs) {
+          if (roots.length > 0 && !roots.some((r) => contains(climbIfCwdOnly(r), subRes.kernelAbs))) {
+            subKernelEscapedViaSymlink = true;
+            extraWorkdirKernels.push(subRes.kernelAbs);
+          }
+        }
+      }
       rawCands.push(...subRes.candidates);
     }
   }
+
   const targetCandidates = [...new Set(rawCands.filter(Boolean))];
   if (targetCandidates.length > 0) {
     const upgradeWorktree = (chosen) => {
@@ -422,16 +480,31 @@ export function resolveOwningInternal(payload, filePath, fallback, env = process
       );
     };
     const climbedRoots = roots.map((raw) => climbIfCwdOnly(raw));
-    const kernelOwning = primaryKernelAbs
-      ? climbedRoots
-          .filter((raw) => contains(raw, primaryKernelAbs))
+    const bestRootContaining = (targetPath) =>
+      climbedRoots
+        .filter((raw) => contains(raw, targetPath))
+        .map((raw) => ({ raw, real: realpathDeepest(resolve(raw)) }))
+        .sort((a, b) => b.real.length - a.real.length)[0] ?? null;
+
+    const escapingExtraKernel = extraWorkdirKernels.find(
+      (k) => !climbedRoots.some((r) => contains(r, k)),
+    ) ?? null;
+
+    let owning = null;
+    if (!subKernelEscapedViaSymlink && !escapingExtraKernel) {
+      if (primaryKernelAbs) {
+        owning = bestRootContaining(primaryKernelAbs);
+        if (!owning && subKernelAbs && primaryKernelAbs === primaryLexAbs) {
+          owning = bestRootContaining(subKernelAbs);
+        }
+      } else {
+        owning = climbedRoots
+          .filter((raw) => targetCandidates.some((c) => contains(raw, c)))
           .map((raw) => ({ raw, real: realpathDeepest(resolve(raw)) }))
-          .sort((a, b) => b.real.length - a.real.length)[0]
-      : null;
-    const owning = kernelOwning ?? climbedRoots
-      .filter((raw) => targetCandidates.some((c) => contains(raw, c)))
-      .map((raw) => ({ raw, real: realpathDeepest(resolve(raw)) }))
-      .sort((a, b) => b.real.length - a.real.length)[0];
+          .sort((a, b) => b.real.length - a.real.length)[0] ?? null;
+      }
+    }
+
     if (owning) {
       return {
         root: upgradeWorktree(owning.raw),
@@ -439,13 +512,29 @@ export function resolveOwningInternal(payload, filePath, fallback, env = process
         outerRoot: owning.raw,
         candidates: targetCandidates,
         anchorBases,
+        xwtAnchorBases,
       };
     }
+
     const climbedBase = climbIfCwdOnly(base);
-    if (climbedBase != null && !targetCandidates.some((c) => contains(climbedBase, c))) {
-      const linkedOwner = discoverLinkedWorktrees(climbedBase).find((wt) =>
-        targetCandidates.some((c) => contains(wt, c))
-      );
+    const kernelTargets = [...new Set([escapingExtraKernel, primaryKernelAbs, subKernelAbs, ...extraWorkdirKernels].filter(Boolean))];
+    const effectiveKernelTargets = kernelTargets.length > 0 ? kernelTargets : targetCandidates;
+    const baseContainsKernel = climbedBase != null && !escapingExtraKernel && !subKernelEscapedViaSymlink && (
+      primaryKernelAbs
+        ? contains(climbedBase, primaryKernelAbs) || (Boolean(subKernelAbs) && primaryKernelAbs === primaryLexAbs && contains(climbedBase, subKernelAbs))
+        : targetCandidates.some((c) => contains(climbedBase, c))
+    );
+    const kernelEscaped = (climbedRoots.length > 0 && !owning) || (climbedBase != null && !baseContainsKernel);
+
+    if (climbedBase != null && kernelEscaped) {
+      const searchRoots = [...new Set([climbedBase, ...climbedRoots].filter(Boolean))];
+      let linkedOwner = null;
+      for (const sr of searchRoots) {
+        linkedOwner = discoverLinkedWorktrees(sr).find((wt) =>
+          effectiveKernelTargets.some((c) => contains(wt, c))
+        ) ?? null;
+        if (linkedOwner) break;
+      }
       if (linkedOwner) {
         return {
           root: linkedOwner,
@@ -453,11 +542,12 @@ export function resolveOwningInternal(payload, filePath, fallback, env = process
           outerRoot: climbedBase,
           candidates: targetCandidates,
           anchorBases,
+          xwtAnchorBases,
         };
       }
     }
-    if (fallback == null && climbedBase != null && !targetCandidates.some((c) => contains(climbedBase, c))) {
-      return { root: null, absFile, outerRoot: null, candidates: targetCandidates, anchorBases };
+    if (fallback == null && climbedBase != null && kernelEscaped) {
+      return { root: null, absFile, outerRoot: null, candidates: targetCandidates, anchorBases, xwtAnchorBases };
     }
     if (climbedBase != null) {
       return {
@@ -466,17 +556,18 @@ export function resolveOwningInternal(payload, filePath, fallback, env = process
         outerRoot: climbedBase,
         candidates: targetCandidates,
         anchorBases,
+        xwtAnchorBases,
       };
     }
   }
   const climbedForBase = base != null ? climbIfCwdOnly(base) : null;
   const resolvedBase = climbedForBase != null
-    ? (preferInnermostCheckout(climbedForBase, [payload?.cwd], {
+    ? (preferInnermostCheckout(climbedForBase, [payloadCwd ?? payload?.cwd], {
         storeOverride: storeOverrideForNestedProbe(rawStoreOverride, climbedForBase),
         preserveSpelling: true,
       }) ?? climbedForBase)
     : null;
-  return { root: resolvedBase, absFile, outerRoot: climbedForBase, candidates: targetCandidates, anchorBases };
+  return { root: resolvedBase, absFile, outerRoot: climbedForBase, candidates: targetCandidates, anchorBases, xwtAnchorBases };
 }
 
 export function resolveOwning(payload, filePath, fallback, env = process.env) {
@@ -529,14 +620,13 @@ export function unresolvedRootVerdict(tool, env = process.env) {
 export function decide(payload, { root, env = process.env } = {}) {
   try {
     const tool = extractToolName(payload);
-    const normTool = normalizeToolName(tool);
     const filePaths = extractFilePaths(payload);
     if (!filePaths.length) {
       const cls = classifyTool(tool);
-      const isUiTool = NON_FS_UI_TOOL_NAMES.has(normTool);
+      const isUiTool = isSmuggleCheckedUiTool(tool);
       const cleanUiTool = isUiTool && isNonFsUiTool(tool, payload);
 
-      // Pathless pure-read tools (and clean pathless todo_write) and shell tools
+      // Pathless pure-read tools (and clean pathless todo_write/create_diagram) and shell tools
       // are allowed without requiring root preconditions.
       if (cls === 'readonly' && (!isUiTool || cleanUiTool)) {
         return { permission: 'allow' };
@@ -571,7 +661,7 @@ export function decide(payload, { root, env = process.env } = {}) {
               }) ?? r)
             : r;
         const chosen =
-          preferInnermostCheckout(climbed, [payload?.cwd], {
+          preferInnermostCheckout(climbed, [absoluteRoot(payload?.cwd) ?? payload?.cwd], {
             storeOverride: storeOverrideForNestedProbe(rawStoreOverride, climbed),
             preserveSpelling: true,
           }) ?? climbed;
@@ -599,6 +689,37 @@ export function decide(payload, { root, env = process.env } = {}) {
             `(Shell commands are allowed in-session and gated by the CI rail-freeze check instead.)`,
         };
       }
+      if (!cleanUiTool && env?.ADLC_P4_ENFORCEMENT !== '0') {
+        const wtEnv = envForLinkedWorktree(env);
+        const seenWts = new Set();
+        for (const { root: r, outerRoot } of rootPairs) {
+          for (const anchor of [r, outerRoot]) {
+            if (!anchor) continue;
+            for (const wt of discoverLinkedWorktrees(anchor)) {
+              const realWt = realpathDeepest(resolve(wt));
+              if (seenWts.has(realWt)) continue;
+              seenWts.add(realWt);
+              const wtPre = railPreconditions({ root: wt, env: wtEnv });
+              if (wtPre.state === 'deny') {
+                return {
+                  permission: 'deny',
+                  user_message: `ADLC rails-guard: blocked "${tool || 'unknown'}" — ${wtPre.reason}`,
+                  agent_message: `The linked worktree rail trust state failed closed: ${wtPre.reason}. Fix the ticket/rail state rather than working around the guard.`,
+                };
+              }
+              if (wtPre.state === 'active') {
+                return {
+                  permission: 'deny',
+                  user_message: `ADLC rails-guard: blocked "${tool || 'unknown'}" — a structured mutating tool with no verifiable target path while linked worktree enforcement is active`,
+                  agent_message:
+                    `A structured mutating tool (or disqualified UI tool) reached the rail guard while a linked worktree has active frozen rails, ` +
+                    `but exposed no inspectable file path, so it cannot be verified against the frozen rails and is denied.`,
+                };
+              }
+            }
+          }
+        }
+      }
       return { permission: 'allow' };
     }
 
@@ -606,12 +727,12 @@ export function decide(payload, { root, env = process.env } = {}) {
     // if ANY is a frozen rail. Resolve the owning root AND the absolute path per
     // path (multi-root safe) — pass the ABSOLUTE path to checkRail so it never
     // re-joins a primary-root-relative path against a different owning root.
-    // A pure read-only tool is never rail-gated, unless a NON_FS_UI_TOOL_NAMES tool
-    // smuggles file paths (which must be rail-checked!).
-    if (classifyTool(tool) === 'readonly' && !NON_FS_UI_TOOL_NAMES.has(normTool)) {
+    // A pure read-only tool is never rail-gated, unless a smuggle-checked UI tool
+    // carries file paths (which must be rail-checked!).
+    if (classifyTool(tool) === 'readonly' && !isSmuggleCheckedUiTool(tool)) {
       return { permission: 'allow' };
     }
-    const checkAncestorDir = isDeleteOrMoveTool(tool) || NON_FS_UI_TOOL_NAMES.has(normTool);
+    const checkAncestorDir = isDeleteOrMoveTool(tool) || isSmuggleCheckedUiTool(tool);
     const payloadCwd = absoluteRoot(payload?.cwd);
     const declaredRoots = candidateRoots(payload);
     const owners = filePaths.map((filePath) => {
@@ -619,6 +740,11 @@ export function decide(payload, { root, env = process.env } = {}) {
         const explicitBases = [root];
         if (!isAbsolute(filePath) && payloadCwd && payloadCwd !== root && contains(root, payloadCwd)) {
           explicitBases.push(payloadCwd);
+        }
+        if (!isAbsolute(filePath)) {
+          for (const wd of extractPayloadWorkdirs(payload, payloadCwd ?? root)) {
+            if (!explicitBases.includes(wd)) explicitBases.push(wd);
+          }
         }
         const explicitCandidates = [
           ...new Set(explicitBases.flatMap((b) => resolveTargetPathCandidates(filePath, b).candidates)),
@@ -717,7 +843,11 @@ export function decide(payload, { root, env = process.env } = {}) {
           }
         }
         if (linkedActiveRoots.length > 0) {
-          const checkBases = owned.anchorBases?.length ? owned.anchorBases : [owned.root];
+          const checkBases = [...new Set([
+            ...(owned.anchorBases?.length ? owned.anchorBases : [owned.root]),
+            ...(!isAbsolute(filePath) && payloadCwd ? [payloadCwd] : []),
+            ...(owned.xwtAnchorBases ?? []),
+          ].filter(Boolean))];
           for (const baseDir of checkBases) {
             const wtHit = checkLinkedWorktreeTarget(filePath, {
               baseDir,

@@ -10,7 +10,7 @@ import {
   closeSync as closeSync3,
   statSync as statSync3,
   opendirSync,
-  lstatSync as lstatSync3,
+  lstatSync as lstatSync4,
   constants as fsConstants2
 } from "node:fs";
 import { join as join4, isAbsolute as isAbsolute3 } from "node:path";
@@ -220,7 +220,7 @@ function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync2, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { closeSync as closeSync2, lstatSync as lstatSync3, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
 import { delimiter, isAbsolute as isAbsolute2, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2102,11 +2102,24 @@ function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
   const kept = [];
   for (const dir of pathEnv.split(sep)) {
     if (isUntrustedPathDir(dir)) continue;
+    let realDir = dir;
+    try {
+      realDir = realpathSync2(dir);
+    } catch {
+      try {
+        if (lstatSync3(dir).isSymbolicLink()) continue;
+      } catch {
+      }
+      kept.push(dir);
+      continue;
+    }
+    if (isUntrustedPathDir(realDir)) continue;
     if (process.platform !== "win32") {
       try {
-        const st = statSync2(dir);
+        const st = statSync2(realDir);
         if ((st.mode & 2) !== 0) continue;
       } catch {
+        continue;
       }
     }
     kept.push(dir);
@@ -2118,7 +2131,9 @@ function buildTrustedChildEnv(env = process.env, { keyed = false, key = void 0 }
   for (const k of Object.keys(childEnv)) {
     if (k === "PATH" || process.platform === "win32" && k.toUpperCase() === "PATH") {
       if (typeof childEnv[k] === "string") {
-        childEnv[k] = sanitizeTrustedPath(childEnv[k]);
+        const sanitized = sanitizeTrustedPath(childEnv[k]);
+        if (sanitized.length > 0) childEnv[k] = sanitized;
+        else delete childEnv[k];
       }
     }
   }
@@ -2127,6 +2142,14 @@ function buildTrustedChildEnv(env = process.env, { keyed = false, key = void 0 }
     childEnv.ADLC_MANIFEST_KEY = effectiveKey;
   }
   return childEnv;
+}
+function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
+  if (impl !== resolveTrustedBinary) {
+    return impl(name, pathEnv);
+  }
+  const cleanPath = sanitizeTrustedPath(pathEnv);
+  if (!cleanPath) return null;
+  return impl(name, cleanPath);
 }
 var NODE_SHEBANG_RE = /^#!\s*(?:\/\S*\/env\s+(?:-[^\s]+\s+)*node(?:\.exe)?|\/\S*\/node(?:\.exe)?)(?:\s|$)/i;
 function isNodeScriptPath(filePath) {
@@ -2240,7 +2263,7 @@ function segmentUlid(name) {
 function isRegularFile(path) {
   let stat = null;
   try {
-    stat = lstatSync3(path);
+    stat = lstatSync4(path);
   } catch {
     stat = null;
   }
@@ -2420,7 +2443,7 @@ function readLedgerByTicket(repoRoot, n = DEFAULT_LEDGER_ROWS) {
   return [...latestByTicket.values()].slice(-n);
 }
 function defaultRunExport(repoRoot, outPath, { env = process.env, resolveTrustedBinaryImpl = resolveTrustedBinary } = {}) {
-  const adlcBin = resolveTrustedBinaryImpl("adlc", env.PATH);
+  const adlcBin = resolveTrustedBin("adlc", env.PATH, resolveTrustedBinaryImpl);
   if (!adlcBin) return Promise.resolve(false);
   const inv = resolveTrustedNodeInvocation(adlcBin, ["ticket", "store", "export", "--output", outPath]);
   return new Promise((resolve2) => {
@@ -2470,6 +2493,7 @@ export {
   readLedgerTail,
   readTicketsViaExport,
   readdirBounded,
+  resolveTrustedBin,
   resolveTrustedBinary,
   resolveTrustedNodeInvocation,
   sanitizeTrustedPath,

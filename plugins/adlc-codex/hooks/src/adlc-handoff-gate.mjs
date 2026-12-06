@@ -32,7 +32,7 @@ import {
   HOOK_SECRET_ENV_VARS as CORE_HOOK_SECRET_ENV_VARS,
   scrubHookSecretsInPlace,
 } from '../../../../packages/core/lib/trusted-binary.mjs';
-import { isDirectEntry as checkDirectEntry } from '../../../../packages/hook-engine/lib/entry.mjs';
+import { isDirectEntry as checkDirectEntry, resolveTrustedBin } from '../../../../packages/hook-engine/lib/entry.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -1024,7 +1024,7 @@ async function main() {
   const trustedEnvSnapshot = { ...process.env };
   // Resolved from the PRE-import PATH — see resolveTrustedBinary's comment
   // for why this must happen before loadContextHandoff runs project code.
-  const trustedAdlcBinPath = resolveTrustedBinary('adlc', trustedEnvSnapshot.PATH);
+  const trustedAdlcBinPath = resolveTrustedBin('adlc', trustedEnvSnapshot.PATH);
 
   let payload = {};
   const raw = await stdinText();

@@ -2,7 +2,7 @@
 // resolution/spawning shared across @adlc/hook-engine and all 8 plugins.
 
 import { spawnSync } from 'node:child_process';
-import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
@@ -75,12 +75,27 @@ export function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
   const kept = [];
   for (const dir of pathEnv.split(sep)) {
     if (isUntrustedPathDir(dir)) continue;
+    let realDir = dir;
+    try {
+      realDir = realpathSync(dir);
+    } catch {
+      // Strip dangling or cyclic symlinks; keep genuinely nonexistent absolute
+      // directories so pure unit tests stay deterministic.
+      try {
+        if (lstatSync(dir).isSymbolicLink()) continue;
+      } catch {
+        // nonexistent path
+      }
+      kept.push(dir);
+      continue;
+    }
+    if (isUntrustedPathDir(realDir)) continue;
     if (process.platform !== 'win32') {
       try {
-        const st = statSync(dir);
+        const st = statSync(realDir);
         if ((st.mode & 0o002) !== 0) continue;
       } catch {
-        // Keep nonexistent absolute directories so pure unit tests stay deterministic.
+        continue;
       }
     }
     kept.push(dir);
@@ -92,8 +107,9 @@ export function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
  * Non-mutating child env builder:
  * 1. Scrubs all 4 ADLC signing/admin secrets via `scrubHookSecrets(env)`.
  * 2. Sanitizes `PATH` (and Windows case-insensitive `Path`) via
- *    `sanitizeTrustedPath` whenever present (never synthesizes `PATH` on
- *    hermetic `env: {}` inputs).
+ *    `sanitizeTrustedPath` whenever present, deleting `PATH` when all entries
+ *    are stripped (never leaving `PATH=""`, which triggers POSIX `.` cwd
+ *    fallback), and never synthesizing `PATH` on hermetic `env: {}` inputs.
  * 3. Re-attaches ONLY `ADLC_MANIFEST_KEY` when an explicit non-empty `key`
  *    is passed, or when `keyed: true` and `env.ADLC_MANIFEST_KEY` is non-empty.
  *
@@ -106,7 +122,9 @@ export function buildTrustedChildEnv(env = process.env, { keyed = false, key = u
   for (const k of Object.keys(childEnv)) {
     if (k === 'PATH' || (process.platform === 'win32' && k.toUpperCase() === 'PATH')) {
       if (typeof childEnv[k] === 'string') {
-        childEnv[k] = sanitizeTrustedPath(childEnv[k]);
+        const sanitized = sanitizeTrustedPath(childEnv[k]);
+        if (sanitized.length > 0) childEnv[k] = sanitized;
+        else delete childEnv[k];
       }
     }
   }
@@ -115,6 +133,32 @@ export function buildTrustedChildEnv(env = process.env, { keyed = false, key = u
     childEnv.ADLC_MANIFEST_KEY = effectiveKey;
   }
   return childEnv;
+}
+
+/**
+ * Resolve a trusted executable `name` from `pathEnv` AFTER stripping untrusted
+ * PATH entries (empty, relative, case-insensitive `node_modules`, `.`/`..`
+ * segments, dangling symlinks, symlinks into untrusted/world-writable dirs,
+ * and POSIX world-writable dirs) via `sanitizeTrustedPath`.
+ *
+ * - When `impl === resolveTrustedBinary` (production), sanitizes `pathEnv`
+ *   first and returns `null` immediately if empty (NEVER falls back to raw
+ *   `pathEnv`).
+ * - When a custom mock `impl !== resolveTrustedBinary` is injected by tests,
+ *   passes `(name, pathEnv)` straight through to preserve mock assertions.
+ *
+ * @param {string} name
+ * @param {unknown} pathEnv
+ * @param {(name: string, pathEnv: unknown) => string | null} [impl]
+ * @returns {string | null}
+ */
+export function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
+  if (impl !== resolveTrustedBinary) {
+    return impl(name, pathEnv);
+  }
+  const cleanPath = sanitizeTrustedPath(pathEnv);
+  if (!cleanPath) return null;
+  return impl(name, cleanPath);
 }
 
 /**
@@ -151,7 +195,7 @@ export function resolveTrustedAdlcCommand({
   if (isMockSpawnSeam) {
     return 'adlc';
   }
-  return resolveTrustedBinaryImpl('adlc', env?.PATH);
+  return resolveTrustedBin('adlc', env?.PATH, resolveTrustedBinaryImpl);
 }
 
 const NODE_SHEBANG_RE =

@@ -73,7 +73,7 @@ import { homedir, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
-import { findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout } from '../../../../packages/core/lib/workspace-root.mjs';
+import { extractAllToolWorkdirs, findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout } from '../../../../packages/core/lib/workspace-root.mjs';
 import { classifyShellCommand, shellTokens, looksPathLike } from '../../../../packages/core/lib/shell.mjs';
 import {
   resolveTrustedBinary,
@@ -97,6 +97,7 @@ import {
 import {
   buildTrustedChildEnv,
   isDirectEntry as isDirectEntryShared,
+  resolveTrustedBin,
   resolveTrustedNodeInvocation,
 } from '../../../../packages/hook-engine/lib/entry.mjs';
 import {
@@ -106,6 +107,7 @@ import {
   envForLinkedWorktree,
   findCrossWorktreeActiveRoots,
   matchRailPath,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from '../../../../packages/hook-engine/lib/rail-policy.mjs';
 import {
@@ -336,7 +338,7 @@ const ADLC_CLI_TIMEOUT_MS = 5000;
  * exists or it could not be started; untrustedBinaryReason tells those apart.
  */
 function runAdlc(args, { keyed = false, cwd = undefined } = {}) {
-  const candidate = resolveTrustedBinary('adlc', process.env.PATH);
+  const candidate = resolveTrustedBin('adlc', process.env.PATH);
   if (!candidate) return null;
   const env = buildTrustedChildEnv(process.env, { keyed });
   const options = {
@@ -405,7 +407,9 @@ async function main() {
   // the tool may run in a subdir while CLAUDE_PROJECT_DIR points at the repo root,
   // and `file_path: "secret.js"` is relative to the tool's cwd, not the root.
   initialProcessCwd = process.cwd();
-  baseDir = typeof input.cwd === 'string' && input.cwd.length > 0 ? resolve(input.cwd) : process.cwd();
+  baseDir = typeof input.cwd === 'string' && input.cwd.length > 0
+    ? resolveKernelDir(input.cwd, initialProcessCwd)
+    : initialProcessCwd;
 
   // Operate in the project root so the tools resolve `.adlc/` correctly.
   // When CLAUDE_PROJECT_DIR points at an outer checkout while `input.cwd` (or an
@@ -414,10 +418,17 @@ async function main() {
   // ticket lookups bind to the worktree rather than the outer `.worktrees/` prefix.
   const storeOverrideForRoot = process.env.ADLC_TICKET_STORE || process.env.ADLC_TICKETS || null;
   const homeDirForRoot = realOrSelf(process.env.HOME || homedir());
+  const rawToolWorkdirs = input?.tool_input && typeof input.tool_input === 'object'
+    ? extractAllToolWorkdirs(input.tool_input).map((w) => resolveKernelDir(w, baseDir))
+    : [];
+  const targetAnchor = rawToolWorkdirs[0] ?? baseDir;
   const rawTargetCandidates = targetFilePaths(input)
     .filter((p) => typeof p === 'string' && p.trim().length > 0)
-    .map((p) => resolve(baseDir, p.trim()));
-  const rawProjectDir = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+    .map((p) => resolveTargetPathCandidates(p.trim(), targetAnchor).kernelAbs || resolve(targetAnchor, p.trim()));
+  const rawProjectDirRaw = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+  const rawProjectDir = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawProjectDirRaw)
+    ? resolveKernelDir(rawProjectDirRaw, initialProcessCwd)
+    : rawProjectDirRaw;
   initialOuterDir = resolve(rawProjectDir);
   const dir = (() => {
     if (!process.env.CLAUDE_PROJECT_DIR) return rawProjectDir;
@@ -428,7 +439,7 @@ async function main() {
       preserveSpelling: true,
     };
     if (rawTargetCandidates.length === 0) {
-      return preferInnermostCheckout(process.env.CLAUDE_PROJECT_DIR, [input.cwd], preferOpts);
+      return preferInnermostCheckout(process.env.CLAUDE_PROJECT_DIR, [targetAnchor], preferOpts);
     }
     const perTargetRoots = rawTargetCandidates.map((cand) =>
       preferInnermostCheckout(process.env.CLAUDE_PROJECT_DIR, [cand], preferOpts)
@@ -1415,6 +1426,12 @@ function rails(input) {
     return out;
   };
 
+  const toolWorkdirs = input?.tool_input && typeof input.tool_input === 'object'
+    ? extractAllToolWorkdirs(input.tool_input).map((w) => resolveKernelDir(w, baseDir ?? process.cwd()))
+    : [];
+  const hasConflictingWorkdirs = new Set(toolWorkdirs).size > 1;
+  const anchors = [...new Set([...toolWorkdirs, baseDir ?? process.cwd()])];
+
   // Enforce rails of any verified nested linked worktree targeted in a mixed edit
   // (including symlinked parent directories and kernel-order symlink+`..` paths)
   // even when process.cwd() stayed in the outer repository.
@@ -1423,7 +1440,7 @@ function rails(input) {
     const storeOverride = process.env.ADLC_TICKET_STORE || process.env.ADLC_TICKETS || null;
     const homeDir = realOrSelf(process.env.HOME || homedir());
     for (const fp of fps) {
-      const { candidates } = resolveTargetPathCandidates(fp, baseDir ?? process.cwd());
+      const candidates = [...new Set(anchors.flatMap((anc) => resolveTargetPathCandidates(fp, anc).candidates))];
       const checkedOwning = new Set();
       for (const absTarget of candidates) {
         const owningRoot = findInnermostCheckoutRoot(absTarget, {
@@ -1533,28 +1550,36 @@ function rails(input) {
       }
     }
   }
+  if (linkedActive.length > 0 && hasConflictingWorkdirs) {
+    return bypassOrDeny(
+      'conflicting-workdir-bypass',
+      'tool payload specifies conflicting working directories; target paths cannot be verified.'
+    );
+  }
   if (linkedActive.length > 0 && fps.length > 0) {
     for (const fp of fps) {
-      const wtHit = checkLinkedWorktreeTarget(fp, {
-        baseDir: baseDir ?? process.cwd(),
-        currentRoot: process.cwd(),
-        checkAncestorDir,
-        linkedActiveRoots: linkedActive,
-      });
-      if (wtHit.hit) {
-        const tag = wtHit.worktreeAncestor
-          ? `linked-worktree-ancestor (${wtHit.linkedWorktree})`
-          : `rail ${wtHit.rail ?? '(trust-state error)'} (ticket ${wtHit.ticketId ?? '?'})`;
-        const reason = wtHit.error
-          ? `${wtHit.error}; rails cannot be verified, so edits are blocked.`
-          : wtHit.worktreeAncestor
-            ? `${wtHit.resolvedPath} targets ancestor directory of linked worktree ${wtHit.linkedWorktree} with active frozen rails. Deleting or moving an active linked worktree is blocked during build.`
-            : `${wtHit.resolvedPath} is a frozen rail declared by ticket ${wtHit.ticketId ?? '?'} in checkout ${wtHit.linkedWorktree} (rails: "${wtHit.rail}"). Edits to frozen rails are blocked during build.`;
-        bypassOrDeny(
-          tag,
-          reason,
-          { auditCwd: wtHit.linkedWorktree ?? process.cwd(), targetOverride: [wtHit.resolvedPath] }
-        );
+      for (const anc of anchors) {
+        const wtHit = checkLinkedWorktreeTarget(fp, {
+          baseDir: anc,
+          currentRoot: process.cwd(),
+          checkAncestorDir,
+          linkedActiveRoots: linkedActive,
+        });
+        if (wtHit.hit) {
+          const tag = wtHit.worktreeAncestor
+            ? `linked-worktree-ancestor (${wtHit.linkedWorktree})`
+            : `rail ${wtHit.rail ?? '(trust-state error)'} (ticket ${wtHit.ticketId ?? '?'})`;
+          const reason = wtHit.error
+            ? `${wtHit.error}; rails cannot be verified, so edits are blocked.`
+            : wtHit.worktreeAncestor
+              ? `${wtHit.resolvedPath} targets ancestor directory of linked worktree ${wtHit.linkedWorktree} with active frozen rails. Deleting or moving an active linked worktree is blocked during build.`
+              : `${wtHit.resolvedPath} is a frozen rail declared by ticket ${wtHit.ticketId ?? '?'} in checkout ${wtHit.linkedWorktree} (rails: "${wtHit.rail}"). Edits to frozen rails are blocked during build.`;
+          bypassOrDeny(
+            tag,
+            reason,
+            { auditCwd: wtHit.linkedWorktree ?? process.cwd(), targetOverride: [wtHit.resolvedPath] }
+          );
+        }
       }
     }
   }
@@ -1722,26 +1747,36 @@ function rails(input) {
     return failClosed(`could not extract the target path from this ${input.tool_name ?? 'edit'} payload;`, 'unparsed-edit-target-bypass');
   }
 
+  if (hasConflictingWorkdirs) {
+    return failClosed('tool payload specifies conflicting working directories;', 'conflicting-workdir-bypass');
+  }
+
   // Collect EVERY target path that hits a rail (a multi-file edit must be denied
   // if ANY path is a rail, and EACH hit must be audited on bypass).
   const hits = [];
-  const anchor = baseDir ?? process.cwd();
+  const primaryAnchor = anchors[0];
   const curRoot = process.cwd();
   const realRoot = repoRoot();
   for (const fp of fps) {
-    // Match kernel-order, symlink-resolved, AND lexical forms so neither a
-    // symlink/.. target nor a symlinked rail can dodge railDecls. Keep the
-    // kernel-resolved path first so ADLC_RAILS_BYPASS scope checks and audit
-    // logs record the true destination path (e.g. a/c/frozen.mjs).
-    const relReal = toRepoRelative(fp);
-    const relLex = toRepoRelativeLexical(fp);
-    const relCandidates = [relReal];
-    if (!relCandidates.includes(relLex)) relCandidates.push(relLex);
-    for (const cand of resolveTargetPathCandidates(fp, anchor).candidates) {
-      const r1 = relative(realRoot, realResolve(cand)).split('\\').join('/');
-      const r2 = relative(curRoot, cand).split('\\').join('/');
-      if (!relCandidates.includes(r1)) relCandidates.push(r1);
-      if (!relCandidates.includes(r2)) relCandidates.push(r2);
+    // Match kernel-order (from explicit workdir first), symlink-resolved, AND
+    // lexical forms so neither a symlink/.. target nor a symlinked rail can
+    // dodge railDecls. Keep primaryAnchor's kernel-resolved path first so
+    // ADLC_RAILS_BYPASS scope checks record the true destination path.
+    const relCandidates = [];
+    const addRel = (r) => {
+      if (typeof r === 'string' && !relCandidates.includes(r)) relCandidates.push(r);
+    };
+    for (const anc of anchors) {
+      const res = resolveTargetPathCandidates(fp, anc);
+      if (res.kernelAbs) addRel(relative(realRoot, realResolve(res.kernelAbs)).split('\\').join('/'));
+      for (const cand of res.candidates) {
+        addRel(relative(realRoot, realResolve(cand)).split('\\').join('/'));
+        addRel(relative(curRoot, cand).split('\\').join('/'));
+      }
+    }
+    if (primaryAnchor === (baseDir ?? curRoot)) {
+      addRel(toRepoRelative(fp));
+      addRel(toRepoRelativeLexical(fp));
     }
     let matched = null;
     for (const rel of relCandidates) {
@@ -2705,7 +2740,7 @@ function tryRecoveryOrInspectionException(input) {
   const trustedEnvSnapshot = { ...process.env };
   // Resolved from the PRE-import PATH — see resolveTrustedBinary's comment
   // for why this must happen before loadContextHandoff runs project code.
-  const trustedAdlcBinPath = resolveTrustedBinary('adlc', trustedEnvSnapshot.PATH);
+  const trustedAdlcBinPath = resolveTrustedBin('adlc', trustedEnvSnapshot.PATH);
   const sessionId = resolveSessionId(input, { isSafeSessionId });
 
   // resolveContextHandoffEntry only resolves the package's on-disk location

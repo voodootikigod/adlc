@@ -7,6 +7,7 @@ export {
   checkLinkedWorktreeTarget,
   discoverLinkedWorktrees,
   envForLinkedWorktree,
+  resolveKernelDir,
   resolveTargetPathCandidates,
 } from '@adlc/hook-engine/rail-policy';
 export {

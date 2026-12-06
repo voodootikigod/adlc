@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import {
@@ -111,4 +111,27 @@ test('resolveGateBin rejects untrusted PATH candidates, resolves trusted binary,
     }),
     null,
   );
+
+  // 5. I4-01: all-untrusted PATH is deleted (never "")
+  const allBad = gateSpawnEnv({ PATH: ['.', 'node_modules/.bin'].join(delimiter) });
+  assert.equal('PATH' in allBad, false);
+  assert.equal(allBad.PATH, undefined);
+
+  // 6. I4-02: uppercase NODE_MODULES, sub/.., and 0700 symlink to node_modules/.bin all rejected
+  const nmUpper = join(base, 'repo', 'NODE_MODULES', '.bin');
+  const subDir = join(base, 'repo', 'sub');
+  const symParent = join(base, 'sym-parent');
+  mkdirSync(nmUpper, { recursive: true });
+  mkdirSync(subDir, { recursive: true });
+  mkdirSync(symParent, { recursive: true, mode: 0o700 });
+  chmodSync(symParent, 0o700);
+  writeFileSync(join(nmUpper, 'adlc'), '#!/bin/sh\necho hostile\n', { mode: 0o755 });
+  writeFileSync(join(base, 'repo', 'adlc'), '#!/bin/sh\necho hostile\n', { mode: 0o755 });
+  const symToNm = join(symParent, 'alias-bin');
+  symlinkSync(hostileNm, symToNm);
+  assert.equal(
+    resolveGateBin('adlc', { env: { PATH: [nmUpper, `${join(base, 'repo')}/sub/..`, symToNm].join(delimiter) } }),
+    null,
+  );
 });
+

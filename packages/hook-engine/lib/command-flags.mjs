@@ -103,7 +103,8 @@ export function hasUnsafeSafeBinFlags(bin, tokens) {
         isLongFlagPrefix(t, 'ignore-file', 8) ||
         isLongFlagPrefix(t, 'ignore-file-case-insensitive', 8) ||
         isLongFlagPrefix(t, 'search-zip', 7) ||
-        /^-[^-=]*[fz]/.test(t)
+        isLongFlagPrefix(t, 'follow', 2) ||
+        /^-[^-=]*[fzL]/.test(t)
       ) {
         return true;
       }
@@ -111,8 +112,9 @@ export function hasUnsafeSafeBinFlags(bin, tokens) {
       if (
         isLongFlagPrefix(t, 'file', 1) ||
         (isLongFlagPrefix(t, 'exclude-from', 2) && !/^--(exclude|exclude-dir|extended-regexp)(=|$)/.test(t)) ||
-        isLongFlagPrefix(t, 'devices', 3) ||
-        /^-[^-=]*[fD]/.test(t)
+        isLongFlagPrefix(t, 'devices', 2) ||
+        isLongFlagPrefix(t, 'dereference-recursive', 3) ||
+        /^-[^-=]*[fDR]/.test(t)
       ) {
         return true;
       }

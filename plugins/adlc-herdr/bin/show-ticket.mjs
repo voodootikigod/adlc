@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { sanitize } from '../lib/sanitize.mjs';
 import {
   buildTrustedChildEnv,
-  resolveTrustedBinary,
+  resolveTrustedBin,
   resolveTrustedNodeInvocation,
 } from '../lib/adlc-state.mjs';
 
@@ -20,7 +20,7 @@ if (!repoRoot || !/^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(ticketId ?? '')) {
 }
 
 let output = '';
-const adlcBin = resolveTrustedBinary('adlc', process.env.PATH);
+const adlcBin = resolveTrustedBin('adlc', process.env.PATH);
 if (!adlcBin) {
   output = `could not read ticket ${ticketId}: trusted adlc binary not found on PATH`;
 } else {
