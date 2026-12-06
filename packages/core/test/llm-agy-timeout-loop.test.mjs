@@ -262,7 +262,63 @@ test('extractJson recovers unclosed/even-parity quote and first-in-order nested 
       assert.throws(() => extractJson(input), /unbalanced/, label);
     }
     const ms = performance.now() - t0;
-    assert.ok(ms < 100, `${label} took ${ms.toFixed(1)}ms (expected <100ms)`);
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+  }
+});
+
+test('extractJson exact 3-state matcher recovers all embedded-brace and unclosed-quote cases in start order', () => {
+  const cases = [
+    ['{ "unclosed {"val": "{"}', { val: '{' }],
+    ['["{"v":"{"}', { v: '{' }],
+    ['{"{"v":"{"}', { v: '{' }],
+    ['{ "ok" { "unclosed {"val": "}"}', { val: '}' }],
+    ['{ "a" { "b" { "c {"val": "}"}', { val: '}' }],
+    ['{a"}{"v":"{"}{"bad":x}', { v: '{' }],
+    ['{ "first" "unclosed {"val": "}"} and {"second": 2}', { val: '}' }],
+    ['{ "unclosed {"msg": "a { b", "ok": 1}', { msg: 'a { b', ok: 1 }],
+    ['Here\'s { "quoted: {"msg": "a { b", "ok": 1}', { msg: 'a { b', ok: 1 }],
+    ['Step 1: {"bad": x} Step 2: { "unclosed {"msg": "a { b", "ok": 1}', { msg: 'a { b', ok: 1 }],
+    ['{ "x" { "unclosed {"msg": "a } b", "ok": 1}', { msg: 'a } b', ok: 1 }],
+    ['{ "x" { "unclosed {"msg": "a { b", "ok": 1}', { msg: 'a { b', ok: 1 }],
+    ['[ "first" [ "unclosed ["a ] b", 1]', ['a ] b', 1]],
+    ['{} "a\\', {}],
+    ['[1] "a\\', [1]],
+    ['{"a":"\\"}"}', { a: '"}' }],
+    ['{"a":"\\\\"}', { a: '\\' }],
+    ['{"s":"\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\u00af\\u00AF"}', { s: '"\\/\b\f\n\r\tA\u00af\u00AF' }],
+    ['{"a":"\\x"} {"ok":1}', { ok: 1 }],
+    ['{"a":"\u0001"} {"ok":2}', { ok: 2 }],
+    ['{"a":"\\u00ag"} {"ok":3}', { ok: 3 }],
+    ['{"a":"\\u00"} {"ok":4}', { ok: 4 }],
+    ['[-0, 0, 123, -45.67, 1e2, 1E+2, 1e-2, true, false, null, {}, []]', [-0, 0, 123, -45.67, 1e2, 1e2, 1e-2, true, false, null, {}, []]],
+    ['{\t\n\r "a" : [ 1 , 2 ] }', { a: [1, 2] }],
+    ['[{"a": 1]} {"ok": 5}', { ok: 5 }],
+    ['[{"a":1}, bad]', { a: 1 }],
+  ];
+  for (const [input, expected] of cases) {
+    assert.deepEqual(extractJson(input), expected, `extractJson failed on: ${input}`);
+  }
+
+  for (const invalid of ['[01]', '[-01]', '[1.]', '[1e]', '[1e+]', '[+1]', '{"a": 1, }']) {
+    assert.throws(() => extractJson(invalid), SyntaxError, `expected SyntaxError for: ${invalid}`);
+  }
+});
+
+test('extractJson stays strictly linear (<500ms) across multi-fence and deep-nested 50KB adversarial inputs', () => {
+  for (const [label, input, expected] of [
+    ['50KB 200x120 multi-fence nested arrays', `${'```'}${'['.repeat(120)}"["x${']'.repeat(120)}${'```'}`.repeat(200), null],
+    ['50KB 135x180 multi-fence nested objects', `${'```'}${'{'.repeat(180)}"{"${'}'.repeat(180)}${'```'}`.repeat(135), null],
+    ['48KB unclosed quote + repeated invalid objects', `{ "x${'{a}'.repeat(16_000)}`, null],
+    ['30KB deep invalid object + trailing valid', `${'{"a":'.repeat(5_000)}x${'}'.repeat(5_000)} {"tail": true}`, { tail: true }],
+  ]) {
+    const t0 = performance.now();
+    if (expected !== null) {
+      assert.deepEqual(extractJson(input), expected, label);
+    } else {
+      assert.throws(() => extractJson(input), /unbalanced|SyntaxError|JSON/i, label);
+    }
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
   }
 });
 

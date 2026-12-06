@@ -161,9 +161,10 @@ export const OPERATORS = [
     name: 'null-return',
     apply(line, ctx) {
       const masked = getCodeMask(line, ctx);
-      const m = masked.match(/^(\s*)(return\s+(?!null\b)(?!;)\S.*?)(\s*)$/);
+      const trimmedEnd = masked.trimEnd();
+      const m = trimmedEnd.match(/^(\s*)(return\s+(?!null\b)(?!;)\S[^\r\n\u2028\u2029]*)$/);
       if (!m) return null;
-      return `${line.slice(0, m[1].length)}return null;${line.slice(m[1].length + m[2].length)}`;
+      return `${line.slice(0, m[1].length)}return null;${line.slice(trimmedEnd.length)}`;
     },
   },
   {

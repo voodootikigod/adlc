@@ -35,12 +35,22 @@ export const RISK_TIER_PATTERNS = Object.freeze({
   ]),
 });
 
-export function matchRiskTier(path) {
-  const norm = normalizeRelPath(path);
+function matchNormalizedRiskTier(norm) {
+  if (!norm) return null;
   for (const [tier, patterns] of Object.entries(RISK_TIER_PATTERNS)) {
     for (const pattern of patterns) {
       if (globMatch(pattern, norm)) return { tier, pattern };
     }
+  }
+  return null;
+}
+
+export function matchRiskTier(path) {
+  const raw = String(path ?? '');
+  const posixHit = matchNormalizedRiskTier(normalizeRelPath(raw, { convertBackslashes: false }));
+  if (posixHit) return posixHit;
+  if (raw.includes('\\')) {
+    return matchNormalizedRiskTier(normalizeRelPath(raw, { convertBackslashes: true }));
   }
   return null;
 }
@@ -67,8 +77,9 @@ function isPlainRecord(val) {
   return Boolean(val && typeof val === 'object' && !Array.isArray(val));
 }
 
-function normalizeRelPath(p) {
-  const raw = String(p ?? '').trim().replace(/\\/g, '/');
+function normalizeRelPath(p, { convertBackslashes = false } = {}) {
+  let raw = String(p ?? '').trim();
+  if (convertBackslashes) raw = raw.replace(/\\/g, '/');
   if (!raw) return '';
   const absolute = raw.startsWith('/');
   const stack = [];
@@ -88,6 +99,16 @@ function normalizeRelPath(p) {
   return absolute ? `/${joined}` : joined;
 }
 
+function canonicalMatchKey(p) {
+  const raw = String(p ?? '');
+  const posixNorm = normalizeRelPath(raw, { convertBackslashes: false });
+  if (!raw.includes('\\')) return posixNorm;
+  if (matchNormalizedRiskTier(posixNorm) || raw.split(/[\\/]/).includes('..')) {
+    return posixNorm;
+  }
+  return normalizeRelPath(raw, { convertBackslashes: true });
+}
+
 function extractDataFileList(filesVal) {
   if (Array.isArray(filesVal)) {
     return filesVal.filter((f) => typeof f === 'string' && f.trim() !== '');
@@ -99,19 +120,19 @@ function extractDataFileList(filesVal) {
 }
 
 function filesOverlapOrUnscoped(entry, matches) {
-  const gatedPaths = new Set(matches.map((m) => normalizeRelPath(m.path)));
+  const gatedPaths = new Set(matches.map((m) => canonicalMatchKey(m.path)));
   const dataObj = isPlainRecord(entry?.data) ? entry.data : null;
   if (dataObj && hasOwn(dataObj, 'files')) {
     const dataFiles = extractDataFileList(dataObj.files);
     if (!dataFiles || dataFiles.length === 0) return false;
-    if (!dataFiles.some((p) => gatedPaths.has(normalizeRelPath(p)))) return false;
+    if (!dataFiles.some((p) => gatedPaths.has(canonicalMatchKey(p)))) return false;
   }
   const files = entry && entry.files;
   if (files === undefined || files === null) return true;
   if (!isPlainRecord(files)) return false;
   const recorded = Object.keys(files);
   if (recorded.length === 0) return true;
-  return recorded.some((p) => gatedPaths.has(normalizeRelPath(p)));
+  return recorded.some((p) => gatedPaths.has(canonicalMatchKey(p)));
 }
 
 function entryIsScoped(entry) {

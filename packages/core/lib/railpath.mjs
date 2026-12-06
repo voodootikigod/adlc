@@ -107,11 +107,21 @@ export function resolveRailPath(filePath, root) {
   const backedByDisk = walked !== null
     ? relative(realRoot, walked.existingPath).includes('\\')
     : lstatOrNull(final) !== null;
-  return backedByDisk ? rel : rel.split('\\').join('/');
+  if (!backedByDisk && !rel.includes('/')) {
+    const winSegs = rel.split('\\');
+    if (
+      !winSegs.some((s) => s === '' || s === '.' || s === '..') &&
+      lstatOrNull(join(realRoot, ...winSegs)) !== null
+    ) {
+      return winSegs.join('/');
+    }
+  }
+  return rel;
 }
 
-function normalizeRailInput(p) {
-  const raw = String(p ?? '').trim().replace(/\\/g, '/');
+function normalizeRailInput(p, { convertBackslashes = IS_WIN32 } = {}) {
+  let raw = String(p ?? '').trim();
+  if (convertBackslashes) raw = raw.replace(/\\/g, '/');
   if (!raw) return '';
   const absolute = raw.startsWith('/');
   const stack = [];
@@ -135,14 +145,7 @@ function isOutsideRootPath(rel) {
   return rel === '..' || rel.startsWith('../') || isAbsolute(rel);
 }
 
-/**
- * True if deleting or moving directory `targetPath` could destroy files matching `rail`.
- * Call ONLY for directory-affecting operations (rm, rmdir, mv, unlink, delete/rename/move)
- * — never for single-file edits/writes.
- */
-export function isAncestorDirOfRail(targetPath, rail) {
-  const normRail = normalizeRailInput(rail);
-  const normDir = normalizeRailInput(targetPath);
+function matchAncestorDirNormalized(normDir, normRail) {
   if (!normRail) return false;
   if (normDir === '' || normDir === '.') return true;
   if (isOutsideRootPath(normDir)) return false;
@@ -165,15 +168,26 @@ export function isAncestorDirOfRail(targetPath, rail) {
 }
 
 /**
- * Canonical rail matcher.
- * - `checkAncestorDir: false` (default, for file edits/writes/patches): direct
- *   glob match only, so `**` rails never over-block ordinary sibling files.
- * - `checkAncestorDir: true` (for directory delete/move/rename): direct match
- *   or `isAncestorDirOfRail(targetPath, rail)`.
+ * True if deleting or moving directory `targetPath` could destroy files matching `rail`.
+ * Call ONLY for directory-affecting operations (rm, rmdir, mv, unlink, delete/rename/move)
+ * — never for single-file edits/writes.
  */
-export function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {}) {
-  const normRail = normalizeRailInput(rail);
-  const normTarget = normalizeRailInput(targetPath);
+export function isAncestorDirOfRail(targetPath, rail) {
+  const rawTarget = String(targetPath ?? '');
+  const rawRail = String(rail ?? '');
+  if (matchAncestorDirNormalized(normalizeRailInput(rawTarget), normalizeRailInput(rawRail))) {
+    return true;
+  }
+  if (!IS_WIN32 && (rawTarget.includes('\\') || rawRail.includes('\\'))) {
+    return matchAncestorDirNormalized(
+      normalizeRailInput(rawTarget, { convertBackslashes: true }),
+      normalizeRailInput(rawRail, { convertBackslashes: true }),
+    );
+  }
+  return false;
+}
+
+function matchRailNormalized(normRail, normTarget, checkAncestorDir) {
   if (!normRail) return false;
   if (isOutsideRootPath(normTarget)) return false;
   if (
@@ -184,7 +198,30 @@ export function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {})
     return true;
   }
   if (checkAncestorDir) {
-    return isAncestorDirOfRail(normTarget, normRail);
+    return matchAncestorDirNormalized(normTarget, normRail);
+  }
+  return false;
+}
+
+/**
+ * Canonical rail matcher.
+ * - `checkAncestorDir: false` (default, for file edits/writes/patches): direct
+ *   glob match only, so `**` rails never over-block ordinary sibling files.
+ * - `checkAncestorDir: true` (for directory delete/move/rename): direct match
+ *   or `isAncestorDirOfRail(targetPath, rail)`.
+ */
+export function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {}) {
+  const rawRail = String(rail ?? '');
+  const rawTarget = String(targetPath ?? '');
+  if (matchRailNormalized(normalizeRailInput(rawRail), normalizeRailInput(rawTarget), checkAncestorDir)) {
+    return true;
+  }
+  if (!IS_WIN32 && (rawRail.includes('\\') || rawTarget.includes('\\'))) {
+    return matchRailNormalized(
+      normalizeRailInput(rawRail, { convertBackslashes: true }),
+      normalizeRailInput(rawTarget, { convertBackslashes: true }),
+      checkAncestorDir,
+    );
   }
   return false;
 }

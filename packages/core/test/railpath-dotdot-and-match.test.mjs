@@ -122,4 +122,58 @@ test('resolveRailPath resolves POSIX backslash and drive-letter-shaped symlinks 
   assert.equal(resolveRailPath('src\\frozen.mjs', root), 'src/frozen.mjs');
 });
 
+test('POSIX literal backslash filenames preserve backslashes in resolveRailPath and never escape isRailMatch', (t) => {
+  if (process.platform === 'win32') return;
+  const root = tmp(t, 'railpath-posix-bs-');
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(join(root, 'src/app.ts'), 'export const app = 1;\n');
+  writeFileSync(join(root, 'src/frozen.mjs'), 'export const frozen = 1;\n');
+  writeFileSync(join(root, 'src/..\\exist.mjs'), 'export const exist = 1;\n');
+  writeFileSync(join(root, 'src/exist\\bs.mjs'), 'export const bs = 1;\n');
+
+  for (const raw of [
+    '..\\evil.mjs',
+    '..\\..\\evil.mjs',
+    '\\evil.mjs',
+    '.\\evil.mjs',
+    'foo\\bar.mjs',
+    'src\\..\\frozen.mjs',
+    'src/foo\\bar.mjs',
+    'src/..\\evil.mjs',
+    'src/..\\exist.mjs',
+    'src/exist\\bs.mjs',
+  ]) {
+    assert.equal(resolveRailPath(raw, root), raw, `resolveRailPath must preserve POSIX literal backslash: ${raw}`);
+  }
+  assert.equal(resolveRailPath('src\\app.ts', root), 'src/app.ts');
+  assert.equal(resolveRailPath('src\\frozen.mjs', root), 'src/frozen.mjs');
+
+  for (const [rail, target] of [
+    ['**', '..\\evil.mjs'],
+    ['**', '\\evil.mjs'],
+    ['*.mjs', 'foo\\bar.mjs'],
+    ['src/*.mjs', 'src/foo\\bar.mjs'],
+    ['src/*.mjs', 'src/..\\evil.mjs'],
+    ['src/**', 'src/..\\exist.mjs'],
+    ['src/*.mjs', 'src/exist\\bs.mjs'],
+    ['.adlc/**', '.adlc/..\\secret.json'],
+    ['.github/workflows/**', '.github/workflows/..\\ci.yml'],
+    ['src\\api.d.ts', 'src/api.d.ts'],
+  ]) {
+    assert.equal(isRailMatch(rail, target), true, `expected isRailMatch(${rail}, ${target}) === true`);
+  }
+
+  for (const [rail, target] of [
+    ['src/frozen.mjs', '..\\outside.mjs'],
+    ['src/frozen.mjs', 'a\\b'],
+    ['src/frozen.mjs', 'docs/foo.mjs'],
+  ]) {
+    assert.equal(isRailMatch(rail, target), false, `expected isRailMatch(${rail}, ${target}) === false`);
+  }
+
+  assert.equal(isAncestorDirOfRail('src', 'src\\frozen.mjs'), true);
+  assert.equal(isAncestorDirOfRail('src/..\\sub', 'src/..\\sub/frozen.mjs'), true);
+  assert.equal(isAncestorDirOfRail('docs', 'src\\frozen.mjs'), false);
+});
+
 

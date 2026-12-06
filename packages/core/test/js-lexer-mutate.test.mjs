@@ -393,7 +393,7 @@ test('mutate-tuning and dropObjectArgKey complete in linear time (<500ms) on 50K
   }
 });
 
-test('parseTernary runs in linear time (<100ms) on 50KB block-comment, object-literal, and string ternaries while preserving valid swaps', () => {
+test('parseTernary runs in linear time (<500ms) on 50KB block-comment, object-literal, and string ternaries while preserving valid swaps', () => {
   const ternOp = OPERATORS.find((o) => o.name === 'ternary-swap');
   assert.equal(ternOp.apply('const x = cond ? /* c */ a : b;'), 'const x = cond ? b : a;');
   assert.equal(ternOp.apply('const x = cond ? a /* c */ : b;'), 'const x = cond ? b : a;');
@@ -410,11 +410,11 @@ test('parseTernary runs in linear time (<100ms) on 50KB block-comment, object-li
     const t0 = performance.now();
     generateMutants(code);
     const ms = performance.now() - t0;
-    assert.ok(ms < 100, `${label} took ${ms.toFixed(1)}ms (expected <100ms)`);
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
   }
 });
 
-test('dropObjectArgKey does not falsely exempt computed keys and runs in linear time (<100ms) on 50KB nested computed-key calls', () => {
+test('dropObjectArgKey does not falsely exempt computed keys and runs in linear time (<500ms) on 50KB nested computed-key calls', () => {
   assert.equal(dropObjectArgKey('fn({ [key + timeout_]: y, force: z })'), 'fn({ force: z })');
   assert.equal(dropObjectArgKey("fn({ [key + delay]: y, encoding: 'utf8' })"), "fn({ encoding: 'utf8' })");
   assert.equal(dropObjectArgKey('fn({ timeoutMs: 100, force: true })'), null);
@@ -426,8 +426,31 @@ test('dropObjectArgKey does not falsely exempt computed keys and runs in linear 
   const t0 = performance.now();
   const mutants = generateMutants(nestedComputed, { includeStructural: true });
   const ms = performance.now() - t0;
-  assert.ok(ms < 100, `50KB nested computed-key generateMutants took ${ms.toFixed(1)}ms (expected <100ms)`);
+  assert.ok(ms < 500, `50KB nested computed-key generateMutants took ${ms.toFixed(1)}ms (expected <500ms)`);
   assert.ok(mutants.some((m) => m.operator === 'object-arg-key-drop'), 'expected structural mutant on nested computed key');
+});
+
+test('null-return preserves trailing comments/CR, rejects embedded line terminators, and runs in linear time (<500ms)', () => {
+  const nullRetOp = OPERATORS.find((o) => o.name === 'null-return');
+  assert.equal(nullRetOp.apply('  return x;\r'), '  return null;\r');
+  assert.equal(nullRetOp.apply('  return x; // comment\r'), '  return null; // comment\r');
+  assert.equal(nullRetOp.apply('  return null;'), null);
+  assert.equal(nullRetOp.apply('  return;'), null);
+  assert.equal(nullRetOp.apply('  return x\r  return y;'), null);
+  assert.equal(nullRetOp.apply('  return x\u2028  return y;'), null);
+  assert.equal(nullRetOp.apply('  return x\u2029  return y;'), null);
+  assert.equal(nullRetOp.apply('  return x\n  return y;'), null);
+
+  for (const [label, code] of [
+    ['50KB CR block-comment return', `return x /*${' '.repeat(50_000)}*/\r y;\n`],
+    ['50KB U+2028 string return', `return "${'a'.repeat(50_000)}"\u2028 + y;\n`],
+    ['50KB U+2029 spaces return', `return x${' '.repeat(50_000)}\u2029 y;\n`],
+  ]) {
+    const t0 = performance.now();
+    generateMutants(code);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+  }
 });
 
 

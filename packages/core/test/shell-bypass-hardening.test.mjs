@@ -1456,4 +1456,74 @@ test('cp/mv target synthesis preserves POSIX literal backslashes and drive-shape
   assert.ok(cpDrive.paths.includes('C:/frozen.mjs'), `expected C:/frozen.mjs in ${JSON.stringify(cpDrive.paths)}`);
 });
 
+test('unquoted heredoc backslash-newline continuations (forward and reverse) fail closed and extract downstream targets', () => {
+  const attacks = [
+    ['forward single continuation', 'cat <<EOF\nEO\\\nF\necho PWN > src/frozen.mjs\nEOF'],
+    ['forward multi continuation', 'cat <<EOF\nE\\\nO\\\nF\necho PWN > src/frozen.mjs\nEOF'],
+    ['forward trailing empty line', 'cat <<EOF\nEOF\\\n\necho PWN > src/frozen.mjs\nEOF'],
+    ['forward <<- tab-stripped continuation', 'cat <<-EOF\n\tEO\\\nF\necho PWN > src/frozen.mjs\nEOF'],
+    ['forward <<- empty-tab continuation', 'cat <<-EOF\n\t\\\n\t\tEO\\\nF\necho PWN > src/frozen.mjs\nEOF'],
+    ['stacked heredocs with continuation', 'cat <<A <<B\nA\\\n\nB\necho PWN > src/frozen.mjs\nA\nB'],
+    ['redirected heredoc to safe file', 'cat <<EOF > safe2.txt\nEO\\\nF\necho PWN > src/frozen.mjs\nEOF'],
+    ['reverse bash+dash continuation bypass', "cat <<EOF\nhello\\\nEOF\ncat <<'HIDE'\nEOF\necho PWN > src/frozen.mjs\nexit 0\nHIDE"],
+    ['reverse 3-backslash continuation bypass', "cat <<EOF\nhello\\\\\\\nEOF\ncat <<'HIDE'\nEOF\necho PWN > src/frozen.mjs\nexit 0\nHIDE"],
+    ['reverse <<- tab-stripped continuation bypass', "cat <<-EOF\n\thello\\\nEOF\ncat <<'HIDE'\n\tEOF\necho PWN > src/frozen.mjs\nexit 0\nHIDE"],
+  ];
+
+  for (const [label, cmd] of attacks) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, `${label}: expected readOnly=false`);
+    assert.equal(c.opaque, true, `${label}: expected opaque=true`);
+    assert.equal(c.mutating, true, `${label}: expected mutating=true`);
+    assert.ok(c.paths.includes('src/frozen.mjs'), `${label}: expected src/frozen.mjs in ${JSON.stringify(c.paths)}`);
+  }
+
+  for (const [label, cmd] of [
+    ['single-quoted heredoc delimiter', "cat <<'EOF'\nEO\\\nF\nEOF"],
+    ['double-quoted heredoc delimiter', 'cat <<"EOF"\nEO\\\nF\nEOF'],
+    ['backslash-quoted heredoc delimiter', 'cat <<\\EOF\nEO\\\nF\nEOF'],
+    ['even backslashes before newline', 'cat <<EOF\nhello\\\\\nEOF'],
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, true, `${label}: expected readOnly=true`);
+    assert.equal(c.opaque, false, `${label}: expected opaque=false`);
+  }
+
+  const bigHeredoc = `cat <<EOF\n${'a\\\n'.repeat(16_000)}EOF`;
+  const t0 = performance.now();
+  const res = classifyShellCommand(bigHeredoc);
+  const ms = performance.now() - t0;
+  assert.equal(res.readOnly, false);
+  assert.equal(res.opaque, true);
+  assert.ok(ms < 500, `50KB heredoc continuation took ${ms.toFixed(1)}ms (expected <500ms)`);
+});
+
+test('node --test and npm test target path check stays linear (<500ms) on 50KB repeated .test. tokens', () => {
+  for (const ok of [
+    'node --test foo.test.mjs',
+    'node --test src/foo.spec.ts',
+    'node --test tests/a.mjs',
+    'node --test __tests__/unit.mjs',
+    'npm test -- foo.spec.mjs',
+  ]) {
+    assert.equal(classifyShellCommand(ok).readOnly, true, ok);
+  }
+
+  for (const bad of [
+    'node --test foo.test.',
+    'node --test a/foo.test.mjs/bar',
+    'node --test src/app.mjs',
+    'npm test -- src/app.mjs',
+  ]) {
+    assert.equal(classifyShellCommand(bad).readOnly, false, bad);
+  }
+
+  const dosCmd = `node --test ${'.test.'.repeat(8_333)}/x`;
+  const t0 = performance.now();
+  const c = classifyShellCommand(dosCmd);
+  const ms = performance.now() - t0;
+  assert.equal(c.readOnly, false);
+  assert.ok(ms < 500, `50KB .test. target took ${ms.toFixed(1)}ms (expected <500ms)`);
+});
+
 

@@ -857,7 +857,7 @@ var SECRET_PATTERNS = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key block"],
   [/\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/i, "a bearer token"],
   [INLINE_ASSIGNMENT, "an inline credential assignment"],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, "a JWT"]
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, "a JWT"]
 ];
 
 // packages/core/lib/js-lexer.mjs
@@ -4949,12 +4949,21 @@ var RISK_TIER_PATTERNS = Object.freeze({
     ".gitlab-ci.yml"
   ])
 });
-function matchRiskTier(path) {
-  const norm = normalizeRelPath(path);
+function matchNormalizedRiskTier(norm) {
+  if (!norm) return null;
   for (const [tier, patterns] of Object.entries(RISK_TIER_PATTERNS)) {
     for (const pattern of patterns) {
       if (globMatch3(pattern, norm)) return { tier, pattern };
     }
+  }
+  return null;
+}
+function matchRiskTier(path) {
+  const raw = String(path ?? "");
+  const posixHit = matchNormalizedRiskTier(normalizeRelPath(raw, { convertBackslashes: false }));
+  if (posixHit) return posixHit;
+  if (raw.includes("\\")) {
+    return matchNormalizedRiskTier(normalizeRelPath(raw, { convertBackslashes: true }));
   }
   return null;
 }
@@ -4985,8 +4994,9 @@ function hasOwn(obj, key) {
 function isPlainRecord(val) {
   return Boolean(val && typeof val === "object" && !Array.isArray(val));
 }
-function normalizeRelPath(p) {
-  const raw = String(p ?? "").trim().replace(/\\/g, "/");
+function normalizeRelPath(p, { convertBackslashes = false } = {}) {
+  let raw = String(p ?? "").trim();
+  if (convertBackslashes) raw = raw.replace(/\\/g, "/");
   if (!raw) return "";
   const absolute = raw.startsWith("/");
   const stack = [];
@@ -5005,6 +5015,15 @@ function normalizeRelPath(p) {
   const joined = stack.join("/");
   return absolute ? `/${joined}` : joined;
 }
+function canonicalMatchKey(p) {
+  const raw = String(p ?? "");
+  const posixNorm = normalizeRelPath(raw, { convertBackslashes: false });
+  if (!raw.includes("\\")) return posixNorm;
+  if (matchNormalizedRiskTier(posixNorm) || raw.split(/[\\/]/).includes("..")) {
+    return posixNorm;
+  }
+  return normalizeRelPath(raw, { convertBackslashes: true });
+}
 function extractDataFileList(filesVal) {
   if (Array.isArray(filesVal)) {
     return filesVal.filter((f) => typeof f === "string" && f.trim() !== "");
@@ -5015,19 +5034,19 @@ function extractDataFileList(filesVal) {
   return null;
 }
 function filesOverlapOrUnscoped(entry, matches) {
-  const gatedPaths = new Set(matches.map((m) => normalizeRelPath(m.path)));
+  const gatedPaths = new Set(matches.map((m) => canonicalMatchKey(m.path)));
   const dataObj = isPlainRecord(entry?.data) ? entry.data : null;
   if (dataObj && hasOwn(dataObj, "files")) {
     const dataFiles = extractDataFileList(dataObj.files);
     if (!dataFiles || dataFiles.length === 0) return false;
-    if (!dataFiles.some((p) => gatedPaths.has(normalizeRelPath(p)))) return false;
+    if (!dataFiles.some((p) => gatedPaths.has(canonicalMatchKey(p)))) return false;
   }
   const files = entry && entry.files;
   if (files === void 0 || files === null) return true;
   if (!isPlainRecord(files)) return false;
   const recorded = Object.keys(files);
   if (recorded.length === 0) return true;
-  return recorded.some((p) => gatedPaths.has(normalizeRelPath(p)));
+  return recorded.some((p) => gatedPaths.has(canonicalMatchKey(p)));
 }
 function entryIsScoped(entry) {
   const hasTicket = typeof entry?.ticket === "string" && entry.ticket.trim() !== "";
@@ -5229,7 +5248,13 @@ function resolveRailPath(filePath, root) {
   if (IS_WIN322) return rel.split("\\").join("/");
   if (!rel.includes("\\")) return rel;
   const backedByDisk = walked !== null ? relative3(realRoot, walked.existingPath).includes("\\") : lstatOrNull(final) !== null;
-  return backedByDisk ? rel : rel.split("\\").join("/");
+  if (!backedByDisk && !rel.includes("/")) {
+    const winSegs = rel.split("\\");
+    if (!winSegs.some((s) => s === "" || s === "." || s === "..") && lstatOrNull(join16(realRoot, ...winSegs)) !== null) {
+      return winSegs.join("/");
+    }
+  }
+  return rel;
 }
 
 // packages/core/lib/mutate-tuning.mjs
@@ -5693,7 +5718,7 @@ var ASSIGNMENT_RULES = [
   // `name = value` — an unquoted value up to whitespace or a quote.
   [new RegExp(`(${NAME})(?!["'\`])[^\\s"'\`]{8,}`, "gi"), (_m, prefix) => `${prefix}${MASKED_SECRET}`],
   // `scheme://user:password@host` — the password in URL userinfo.
-  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s@/]+(?=@)/gi, (_m, prefix) => `${prefix}${MASKED_SECRET}`],
+  [/((?<![a-z0-9_+.-])[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s@/]+(?=@)/gi, (_m, prefix) => `${prefix}${MASKED_SECRET}`],
   // `Authorization: Basic <base64 user:pass>`.
   [/(\bBasic\s+)[A-Za-z0-9+/]{8,}={0,2}/g, (_m, prefix) => `${prefix}${MASKED_SECRET}`]
 ];

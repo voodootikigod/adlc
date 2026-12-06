@@ -14,11 +14,24 @@
  * (CommonMark) — that guards against inline ```` ``` ```` runs being read as openers.
  */
 export function matchFenceOpen(line) {
-  const m = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-  if (!m) return null;
-  const char = m[1][0];
-  if (char === '`' && m[2].includes('`')) return null;
-  return { char, len: m[1].length };
+  let i = 0;
+  while (i < 3 && i < line.length && line.charCodeAt(i) === 32) i += 1;
+  const ch = line[i];
+  if (ch !== '`' && ch !== '~') return null;
+  let j = i;
+  while (j < line.length && line[j] === ch) j += 1;
+  const len = j - i;
+  if (len < 3) return null;
+  const info = line.slice(j);
+  if (/[\r\n\u2028\u2029]/.test(info)) return null;
+  if (ch === '`' && info.includes('`')) return null;
+  return { char: ch, len };
+}
+
+function stripTrailingCr(line) {
+  let end = line.length;
+  while (end > 0 && line.charCodeAt(end - 1) === 13) end -= 1;
+  return end === line.length ? line : line.slice(0, end);
 }
 
 /**
@@ -75,7 +88,7 @@ export function computeFencedLines(content, { unclosedToEof = true } = {}) {
   let pending = []; // interior lines of the current, not-yet-closed fence
   const commit = () => { for (const n of pending) fenced.add(n); pending = []; };
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].replace(/\r+$/, ''); // normalize CRLF / trailing CR run
+    const line = stripTrailingCr(lines[i]); // normalize CRLF / trailing CR run
     if (line.includes('\r')) {
       // embedded bare CR — cannot reason about line breaks; fail closed by
       // force-closing (interior seen so far was legitimately fenced → commit it).

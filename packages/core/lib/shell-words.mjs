@@ -376,3 +376,9 @@ export function hasUnquotedHeredocExpansion(body) {
   }
   return false;
 }
+
+export function endsWithOddBackslashes(line) {
+  let count = 0;
+  for (let p = line.length - 1; p >= 0 && line[p] === '\\'; p -= 1) count += 1;
+  return (count & 1) === 1;
+}

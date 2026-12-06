@@ -206,3 +206,17 @@ test('non-string and empty input is returned unchanged', () => {
   assert.equal(maskRemovedSecrets(undefined), undefined);
   assert.equal(maskRemovedSecrets(null), null);
 });
+
+test('URL userinfo masking handles compound schemes and stays linear (<500ms) on 50x1998B hyphenated removed lines', () => {
+  assert.equal(maskSecretText('git+https://bot:TopSecret99@github.com/org/repo.git'), `git+https://bot:${MASKED_SECRET}@github.com/org/repo.git`);
+  assert.equal(maskSecretText('https://alice:P4ssw0rd!@example.com/path'), `https://alice:${MASKED_SECRET}@example.com/path`);
+  assert.equal(maskSecretText('postgres://admin:S3cretPassw0rd@db:5432/x'), `postgres://admin:${MASKED_SECRET}@db:5432/x`);
+
+  const lines = Array.from({ length: 50 }, () => `-${'a-'.repeat(999)}`);
+  const diff = fileDiff('big.txt', lines);
+  const t0 = performance.now();
+  const masked = maskRemovedSecrets(diff);
+  const ms = performance.now() - t0;
+  assert.equal(masked, diff);
+  assert.ok(ms < 500, `50x1998B hyphenated removed lines took ${ms.toFixed(1)}ms (expected <500ms)`);
+});

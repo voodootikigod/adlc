@@ -2,7 +2,7 @@
 // Internal helper module: imported by shell.mjs and bundled automatically.
 
 import { scanShellStructure, tokenizeCommandWords, tokenizeCommandWordsDetailed, trimPosix } from './shell-lexer.mjs';
-import { isSafeRepoRelativePath, isTrustedVerbPath, unwrapCommandPrefix } from './shell-prefix.mjs';
+import { isSafeRepoRelativePath, isSafeTestTargetPath, isTrustedVerbPath, unwrapCommandPrefix } from './shell-prefix.mjs';
 
 const GIT_VALUE_GLOBAL_FLAGS = new Set([
   '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix',
@@ -43,7 +43,6 @@ const NODE_TEST_SAFE_VALUE_FLAGS = new Set([
   '--test-timeout', '--test-shard',
 ]);
 const SAFE_TEST_REPORTERS = new Set(['spec', 'tap', 'dot', 'junit', 'lcov']);
-const SAFE_TEST_TARGET_RE = /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$/i;
 
 const NODE_CHECK_SAFE_BOOL_FLAGS = new Set([
   '--check', '-c', '--no-warnings', '--experimental-strip-types',
@@ -198,7 +197,7 @@ export function isReadOnlyNodeTest(segment) {
       return false;
     }
     if (!afterDoubleDash && tok.startsWith('-')) return false;
-    if (!isSafeRepoRelativePath(tok) || !SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, '/'))) return false;
+    if (!isSafeRepoRelativePath(tok) || !isSafeTestTargetPath(tok)) return false;
     sawPositional = true;
   }
   return true;
@@ -292,7 +291,7 @@ export function isReadOnlyNpmTest(segment) {
       }
       return false;
     }
-    if (!isSafeRepoRelativePath(tok) || !SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, '/'))) return false;
+    if (!isSafeRepoRelativePath(tok) || !isSafeTestTargetPath(tok)) return false;
   }
   return true;
 }

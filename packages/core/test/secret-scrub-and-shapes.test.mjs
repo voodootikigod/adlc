@@ -118,3 +118,27 @@ test('secret-shapes detects ADLC manifest/private/signing/admin assignments and 
     );
   }
 });
+
+test('JWT secret pattern detects real JWTs and stays linear (<500ms) on 50KB repeated eyJ- runs', () => {
+  const sampleJwt = ['eyJ', 'hbGciOiJIUzI1NiJ9', '.', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', '.', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV'].join('');
+  assert.ok(redactSecrets(`bearer ${sampleJwt}`).includes('[REDACTED]'));
+  assert.ok(!redactSecrets(`bearer ${sampleJwt}`).includes('eyJzdWI'));
+  assert.throws(
+    () => assertPublishableFinding({ file: 'a.mjs', desc: `saw ${sampleJwt}` }),
+    /a JWT/i,
+  );
+
+  const longRun = 'eyJ-'.repeat(12_500);
+  const t0 = performance.now();
+  assert.equal(redactSecrets(longRun), longRun);
+  const msRedact = performance.now() - t0;
+  assert.ok(msRedact < 500, `50KB redactSecrets took ${msRedact.toFixed(1)}ms (expected <500ms)`);
+
+  const t1 = performance.now();
+  assert.throws(
+    () => assertPublishableFinding({ desc: 'ok', evidence: longRun }),
+    /too long|size|bytes|characters|limit|4096/i,
+  );
+  const msAssert = performance.now() - t1;
+  assert.ok(msAssert < 500, `50KB assertPublishableFinding took ${msAssert.toFixed(1)}ms (expected <500ms)`);
+});

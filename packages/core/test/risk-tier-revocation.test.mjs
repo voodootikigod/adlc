@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decideAdversarialReviewNotice, matchRiskTier } from '../lib/risk-tier.mjs';
+import { classifyRiskTier, decideAdversarialReviewNotice, matchRiskTier } from '../lib/risk-tier.mjs';
 
 const GATED = ['src/auth/login.mjs'];
 
@@ -278,6 +278,58 @@ test('scoped revocation invalidates earlier approved revisions so pre-revocation
         { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r1' } },
         { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'r2' } },
         { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', revision: 'r3' } },
+      ],
+    }).needed,
+    false,
+  );
+});
+
+test('POSIX literal-backslash paths stay risk-gated and cannot be satisfied by spoofed collapsed approvals', () => {
+  assert.equal(matchRiskTier('.github/workflows/..\\evil.yml')?.tier, 'ci-cd-supply-chain');
+  assert.equal(matchRiskTier('src/auth/..\\evil.mjs')?.tier, 'auth-trust-boundary');
+  assert.equal(matchRiskTier('db/migrations/..\\drop.mjs')?.tier, 'schema-migration');
+  assert.equal(matchRiskTier('secrets/..\\leak.txt')?.tier, 'secrets');
+  assert.equal(classifyRiskTier(['.github/workflows/..\\evil.yml']).gated, true);
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: ['.github/workflows/..\\evil.yml'],
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', files: { '.github/evil.yml': 'abc' }, data: { verdict: 'approve' } },
+      ],
+    }).needed,
+    true,
+  );
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: ['.github/workflows/..\\evil.yml'],
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve', files: ['.github/evil.yml'] } },
+      ],
+    }).needed,
+    true,
+  );
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: ['.github/workflows/..\\evil.yml'],
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', files: { '.github/workflows/..\\evil.yml': 'abc' }, data: { verdict: 'approve' } },
+      ],
+    }).needed,
+    false,
+  );
+
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: ['./src\\auth\\login.mjs'],
+      ticketId: 'T1',
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', files: { 'src/auth/login.mjs': 'abc' }, data: { verdict: 'approve' } },
       ],
     }).needed,
     false,

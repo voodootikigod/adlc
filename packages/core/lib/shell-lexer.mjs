@@ -2,6 +2,7 @@
 // Zero dependencies, single-pass linear-time scanners.
 
 import {
+  endsWithOddBackslashes,
   EXPANSION_DOLLAR_NEXT,
   hasAnyBraceExpansion,
   hasClosingBracket,
@@ -20,12 +21,8 @@ import {
 import { hasAnyVarFdRedirect } from './shell-prefix.mjs';
 
 export {
-  NON_POSIX_WHITESPACE_RE,
-  stripShellLineContinuations,
-  tokenizeCommandWords,
-  tokenizeCommandWordsDetailed,
-  tokenizeShellWords,
-  trimPosix,
+  NON_POSIX_WHITESPACE_RE, stripShellLineContinuations, trimPosix,
+  tokenizeCommandWords, tokenizeCommandWordsDetailed, tokenizeShellWords,
 };
 
 const FD_DUP_WORD_RE = /^(?:[0-9]+-?|-)$/;
@@ -291,13 +288,21 @@ export function scanShellStructure(text) {
       for (let h = 0; h < pendingHeredocs.length; h += 1) {
         const { delim, stripTabs, quoted } = pendingHeredocs[h];
         const bodyLines = [];
+        const contParts = [];
         let matched = false;
         while (idx < s.length) {
           const nlIdx = s.indexOf('\n', idx);
-          const lineEnd = nlIdx === -1 ? s.length : nlIdx;
-          const rawLine = s.slice(idx, lineEnd);
-          const checkLine = stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
+          const rawLine = s.slice(idx, nlIdx === -1 ? s.length : nlIdx);
           idx = nlIdx === -1 ? s.length : nlIdx + 1;
+          const part = stripTabs && contParts.length === 0 ? rawLine.replace(/^\t+/, '') : rawLine;
+          if (!quoted && nlIdx !== -1 && endsWithOddBackslashes(rawLine)) {
+            hasOpaqueSyntax = true;
+            if (part.length > 1) contParts.push(part.slice(0, -1));
+            bodyLines.push(rawLine);
+            continue;
+          }
+          const checkLine = contParts.length > 0 ? `${contParts.join('')}${part}` : part;
+          contParts.length = 0;
           if (checkLine === delim) { matched = true; break; }
           if (!quoted) bodyLines.push(rawLine);
         }

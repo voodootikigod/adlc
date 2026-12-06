@@ -211,6 +211,13 @@ var init_cli_providers = __esm({
   }
 });
 
+// packages/core/lib/llm-json.mjs
+var init_llm_json = __esm({
+  "packages/core/lib/llm-json.mjs"() {
+    init_define_ADLC_MCP_BUILD_METADATA();
+  }
+});
+
 // packages/core/lib/llm-agy.mjs
 import { spawn as spawn2 } from "node:child_process";
 import { StringDecoder as StringDecoder2 } from "node:string_decoder";
@@ -311,6 +318,7 @@ var init_llm_agy = __esm({
   "packages/core/lib/llm-agy.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
     init_cli_providers();
+    init_llm_json();
     DEFAULT_HTTP_TIMEOUT_MS = 3e5;
     MAX_TIMEOUT_MS = 2147483647;
   }
@@ -941,7 +949,7 @@ var init_secret_shapes = __esm({
       [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key block"],
       [/\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/i, "a bearer token"],
       [INLINE_ASSIGNMENT, "an inline credential assignment"],
-      [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, "a JWT"]
+      [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, "a JWT"]
     ];
   }
 });
@@ -5698,7 +5706,13 @@ function resolveRailPath(filePath, root) {
   if (IS_WIN322) return rel.split("\\").join("/");
   if (!rel.includes("\\")) return rel;
   const backedByDisk = walked !== null ? relative3(realRoot, walked.existingPath).includes("\\") : lstatOrNull(final) !== null;
-  return backedByDisk ? rel : rel.split("\\").join("/");
+  if (!backedByDisk && !rel.includes("/")) {
+    const winSegs = rel.split("\\");
+    if (!winSegs.some((s) => s === "" || s === "." || s === "..") && lstatOrNull(join15(realRoot, ...winSegs)) !== null) {
+      return winSegs.join("/");
+    }
+  }
+  return rel;
 }
 var MAX_SYMLINK_HOPS, IS_WIN322;
 var init_railpath = __esm({
@@ -6257,7 +6271,7 @@ var init_diff_mask = __esm({
       // `name = value` — an unquoted value up to whitespace or a quote.
       [new RegExp(`(${NAME})(?!["'\`])[^\\s"'\`]{8,}`, "gi"), (_m, prefix) => `${prefix}${MASKED_SECRET}`],
       // `scheme://user:password@host` — the password in URL userinfo.
-      [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s@/]+(?=@)/gi, (_m, prefix) => `${prefix}${MASKED_SECRET}`],
+      [/((?<![a-z0-9_+.-])[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s@/]+(?=@)/gi, (_m, prefix) => `${prefix}${MASKED_SECRET}`],
       // `Authorization: Basic <base64 user:pass>`.
       [/(\bBasic\s+)[A-Za-z0-9+/]{8,}={0,2}/g, (_m, prefix) => `${prefix}${MASKED_SECRET}`]
     ];

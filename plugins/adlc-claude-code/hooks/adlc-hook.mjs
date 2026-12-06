@@ -994,6 +994,11 @@ function hasUnquotedHeredocExpansion(body) {
   }
   return false;
 }
+function endsWithOddBackslashes(line) {
+  let count = 0;
+  for (let p = line.length - 1; p >= 0 && line[p] === "\\"; p -= 1) count += 1;
+  return (count & 1) === 1;
+}
 
 // packages/core/lib/shell-prefix.mjs
 var ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -1396,6 +1401,16 @@ function hasAnyVarFdRedirect(line, startIdx = 0) {
   }
   return false;
 }
+var SAFE_TEST_DIR_RE = /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)/i;
+function isSafeTestTargetPath(tok) {
+  const norm = tok.replace(/\\/g, "/");
+  if (SAFE_TEST_DIR_RE.test(norm)) return true;
+  const base = norm.slice(norm.lastIndexOf("/") + 1).toLowerCase();
+  const testIdx = base.indexOf(".test.");
+  if (testIdx !== -1 && testIdx + 6 < base.length) return true;
+  const specIdx = base.indexOf(".spec.");
+  return specIdx !== -1 && specIdx + 6 < base.length;
+}
 
 // packages/core/lib/shell-lexer.mjs
 var FD_DUP_WORD_RE = /^(?:[0-9]+-?|-)$/;
@@ -1668,13 +1683,21 @@ function scanShellStructure(text) {
       for (let h = 0; h < pendingHeredocs.length; h += 1) {
         const { delim, stripTabs, quoted } = pendingHeredocs[h];
         const bodyLines = [];
+        const contParts = [];
         let matched = false;
         while (idx < s.length) {
           const nlIdx = s.indexOf("\n", idx);
-          const lineEnd = nlIdx === -1 ? s.length : nlIdx;
-          const rawLine = s.slice(idx, lineEnd);
-          const checkLine = stripTabs ? rawLine.replace(/^\t+/, "") : rawLine;
+          const rawLine = s.slice(idx, nlIdx === -1 ? s.length : nlIdx);
           idx = nlIdx === -1 ? s.length : nlIdx + 1;
+          const part = stripTabs && contParts.length === 0 ? rawLine.replace(/^\t+/, "") : rawLine;
+          if (!quoted && nlIdx !== -1 && endsWithOddBackslashes(rawLine)) {
+            hasOpaqueSyntax = true;
+            if (part.length > 1) contParts.push(part.slice(0, -1));
+            bodyLines.push(rawLine);
+            continue;
+          }
+          const checkLine = contParts.length > 0 ? `${contParts.join("")}${part}` : part;
+          contParts.length = 0;
           if (checkLine === delim) {
             matched = true;
             break;
@@ -2254,7 +2277,6 @@ var NODE_TEST_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--test-shard"
 ]);
 var SAFE_TEST_REPORTERS = /* @__PURE__ */ new Set(["spec", "tap", "dot", "junit", "lcov"]);
-var SAFE_TEST_TARGET_RE = /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$/i;
 var NODE_CHECK_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "--check",
   "-c",
@@ -2475,7 +2497,7 @@ function isReadOnlyNodeTest(segment) {
       return false;
     }
     if (!afterDoubleDash && tok.startsWith("-")) return false;
-    if (!isSafeRepoRelativePath(tok) || !SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, "/"))) return false;
+    if (!isSafeRepoRelativePath(tok) || !isSafeTestTargetPath(tok)) return false;
     sawPositional = true;
   }
   return true;
@@ -2569,7 +2591,7 @@ function isReadOnlyNpmTest(segment) {
       }
       return false;
     }
-    if (!isSafeRepoRelativePath(tok) || !SAFE_TEST_TARGET_RE.test(tok.replace(/\\/g, "/"))) return false;
+    if (!isSafeRepoRelativePath(tok) || !isSafeTestTargetPath(tok)) return false;
   }
   return true;
 }

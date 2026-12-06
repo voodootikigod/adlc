@@ -374,3 +374,15 @@ export function hasAnyVarFdRedirect(line, startIdx = 0) {
   }
   return false;
 }
+
+const SAFE_TEST_DIR_RE = /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)/i;
+
+export function isSafeTestTargetPath(tok) {
+  const norm = tok.replace(/\\/g, '/');
+  if (SAFE_TEST_DIR_RE.test(norm)) return true;
+  const base = norm.slice(norm.lastIndexOf('/') + 1).toLowerCase();
+  const testIdx = base.indexOf('.test.');
+  if (testIdx !== -1 && testIdx + 6 < base.length) return true;
+  const specIdx = base.indexOf('.spec.');
+  return specIdx !== -1 && specIdx + 6 < base.length;
+}
