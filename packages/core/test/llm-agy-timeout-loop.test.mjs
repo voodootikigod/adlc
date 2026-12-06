@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PROVIDER_MODELS } from '../lib/model-defaults.mjs';
 import { CLAUDE_CLI_MODELS, CODEX_CLI_MODELS, sanitizeProviderEnv } from '../lib/cli-providers.mjs';
-import { complete, detectProvider, parseAgyTimeoutMs, DEFAULT_PROVIDER_MODELS as fromLlm } from '../lib/llm.mjs';
+import { complete, detectProvider, extractJson, parseAgyTimeoutMs, DEFAULT_PROVIDER_MODELS as fromLlm } from '../lib/llm.mjs';
 
 test('DEFAULT_PROVIDER_MODELS aligns API and CLI provider defaults while preserving agy display labels', () => {
   assert.equal(fromLlm, DEFAULT_PROVIDER_MODELS);
@@ -213,3 +213,25 @@ test('HTTP timeouts and parseAgyTimeoutMs clamp to 32-bit signed max, and sync s
   assert.equal(res.status, 0, `bare-loop stdin.end cleanup failed: ${res.stderr}`);
   assert.ok(Date.now() - started < 4000, 'bare-loop process must exit promptly after sync stdin.end failure');
 });
+
+test('extractJson handles nested/prose/unclosed-quote edge cases and stays linear (<500ms) on 50KB adversarial inputs', () => {
+  assert.deepEqual(extractJson('Note [see {"ok": true}] done'), { ok: true });
+  assert.deepEqual(extractJson('First {not json} then {"second": 2}'), { second: 2 });
+  assert.deepEqual(extractJson('Stray "quote in prose {"val": 42}'), { val: 42 });
+  assert.deepEqual(extractJson('Broken {"draft": "unclosed then {"ok": 1}'), { ok: 1 });
+  assert.throws(() => extractJson('{bad}'), SyntaxError);
+
+  for (const [label, input, errRe] of [
+    ['50KB bare {', '{'.repeat(50_000), /unbalanced/],
+    ['50KB bare [', '['.repeat(50_000), /unbalanced/],
+    ['50KB fenced {', `\`\`\`json\n${'{'.repeat(50_000)}\n\`\`\``, /unbalanced/],
+    ['50KB nested invalid', `${'[0,'.repeat(8_000)}x${']'.repeat(8_000)}`, /./],
+    ['50KB unclosed fence spaces', `\`\`\`${' '.repeat(50_000)}`, /no JSON/],
+  ]) {
+    const t0 = performance.now();
+    assert.throws(() => extractJson(input), errRe, label);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+  }
+});
+

@@ -4,37 +4,21 @@
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SYSTEM_BIN_PATH_RE = /^\/(?:usr\/(?:local\/)?)?s?bin\/[A-Za-z0-9._+-]+$/;
 
-const DANGEROUS_ENV_VARS = new Set([
-  'PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP',
-  'RIPGREP_CONFIG_PATH', 'GREP_OPTIONS',
-  'SIMPLE_BACKUP_SUFFIX', 'VERSION_CONTROL',
-  'NODE_OPTIONS', 'NODE_PATH', 'NODE_V8_COVERAGE', 'NODE_COMPILE_CACHE',
-  'NODE_EXTRA_CA_CERTS', 'NODE_REDIRECT_WARNINGS', 'NODE_ICU_DATA', 'SSLKEYLOGFILE',
-  'BASH_ENV', 'ENV', 'IFS', 'SHELL', 'EDITOR', 'VISUAL', 'PAGER',
-  'LESSOPEN', 'LESSCLOSE', 'LESSHISTFILE', 'ZDOTDIR', 'FPATH',
-  'GCONV_PATH', 'LOCPATH', 'HOSTALIASES', 'LOCALDOMAIN', 'RES_OPTIONS', 'GLIBC_TUNABLES',
-  'KRB5_TRACE', 'KRB5_CONFIG', 'TAR_OPTIONS', 'GZIP', 'BZIP', 'BZIP2', 'XZ_OPT',
-  'GEM_HOME', 'GEM_PATH',
-  'ADLC_DIR', 'ADLC_CONFIG', 'ADLC_ROOT', 'ADLC_TICKET_STORE',
+const SAFE_ENV_VARS = new Set([
+  'NODE_ENV', 'CI', 'TERM', 'COLORTERM',
+  'NO_COLOR', 'FORCE_COLOR', 'CLICOLOR', 'CLICOLOR_FORCE',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'LC_COLLATE', 'LC_MESSAGES', 'LC_NUMERIC', 'LC_TIME',
+  'TZ', 'COLUMNS', 'LINES', 'DEBUG', 'VERBOSE',
+  'ADLC_TICKET', 'ADLC_LIVE_AGY',
 ]);
 const CWD_ENV_VARS = new Set(['CDPATH', 'GIT_DIR', 'GIT_WORK_TREE']);
 
 export function isDangerousEnvVar(name) {
-  return (
-    DANGEROUS_ENV_VARS.has(name) ||
-    name.startsWith('LD_') ||
-    name.startsWith('DYLD_') ||
-    /^PERL/i.test(name) ||
-    /^PYTHON/i.test(name) ||
-    /^RUBY/i.test(name) ||
-    /^AWK/i.test(name) ||
-    /^OPENSSL_/i.test(name) ||
-    /^npm_config_/i.test(name) ||
-    /^GIT_/i.test(name) ||
-    /^CURL_/i.test(name) ||
-    /^WGET/i.test(name) ||
-    /^XDG_/i.test(name)
-  );
+  return !SAFE_ENV_VARS.has(name);
+}
+
+export function isBenignLocalAssignVar(name) {
+  return typeof name === 'string' && name.length > 0 && !/[A-Z]/.test(name) && !name.startsWith('npm_config_');
 }
 
 export function isCwdEnvVar(name) {
@@ -61,6 +45,7 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
   const envAssignments = [];
   let changesCwd = false;
   let opaque = false;
+  let usedEnvWrapper = false;
   let idx = 0;
 
   while (idx < words.length && (words[idx] === '(' || words[idx] === '{' || words[idx] === '!')) {
@@ -79,13 +64,14 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
     }
     const v = baseVerb(tok);
     if (v === 'env') {
+      usedEnvWrapper = true;
       if (!isTrustedVerbPath(tok) || wordMeta?.[idx]?.obfuscated) opaque = true;
       idx += 1;
       while (idx < words.length) {
         const arg = words[idx];
         if (arg === '--') { idx += 1; break; }
         if (arg === '-') { idx += 1; continue; }
-        if (ENV_ASSIGNMENT_RE.test(arg)) {
+        if (ENV_ASSIGNMENT_RE.test(arg) || (!arg.startsWith('-') && arg.includes('='))) {
           envAssignments.push(arg.slice(0, arg.indexOf('=')));
           idx += 1;
           continue;
@@ -242,6 +228,7 @@ export function unwrapCommandPrefix(words, wordMeta = null) {
     envAssignments,
     changesCwd,
     opaque,
+    usedEnvWrapper,
     verbObfuscated: Boolean(wordMeta?.[idx]?.obfuscated),
     argObfuscated: wordMeta ? wordMeta.slice(idx + 1).map((m) => Boolean(m.obfuscated)) : [],
   };
@@ -259,6 +246,33 @@ const NODE_EVAL_FLAG_RE = /^(?:-[a-zA-Z]*[ep]|--eval|--print)(?:=|$)/;
 const SHORT_C_FLAG_RE = /^-[a-zA-Z]*c$/;
 const SHORT_E_FLAG_RE = /^-[a-zA-Z]*e$/;
 
+const VERSION_HELP_LONG_ONLY = new Set(['--version', '--help']);
+const VERSION_HELP_PY_NET = new Set(['-V', '--version', '-h', '--help']);
+const VERSION_HELP_NODE_NPM = new Set(['-v', '--version', '-h', '--help']);
+const VERSION_HELP_FILE = new Set(['-v', '--version', '--help']);
+const SAFE_VERSION_HELP_FLAGS = new Map([
+  ['sh', VERSION_HELP_LONG_ONLY], ['bash', VERSION_HELP_LONG_ONLY], ['dash', VERSION_HELP_LONG_ONLY],
+  ['zsh', VERSION_HELP_LONG_ONLY], ['ksh', VERSION_HELP_LONG_ONLY], ['fish', VERSION_HELP_LONG_ONLY],
+  ['python', VERSION_HELP_PY_NET], ['python3', VERSION_HELP_PY_NET],
+  ['node', VERSION_HELP_NODE_NPM], ['npm', VERSION_HELP_NODE_NPM],
+  ['ruby', VERSION_HELP_LONG_ONLY], ['perl', VERSION_HELP_LONG_ONLY], ['php', VERSION_HELP_LONG_ONLY],
+  ['lua', VERSION_HELP_LONG_ONLY], ['deno', VERSION_HELP_LONG_ONLY], ['bun', VERSION_HELP_LONG_ONLY],
+  ['curl', VERSION_HELP_PY_NET], ['wget', VERSION_HELP_PY_NET],
+  ['sort', VERSION_HELP_LONG_ONLY], ['file', VERSION_HELP_FILE],
+]);
+
+export function isSafeVersionOrHelpOnly(
+  verb,
+  args,
+  { hasInputRedirect = false, hasPipe = false, hasEnvAssignments = false, hasObfuscatedArgs = false } = {},
+) {
+  if (hasInputRedirect || hasPipe || hasEnvAssignments || hasObfuscatedArgs) return false;
+  const allowed = SAFE_VERSION_HELP_FLAGS.get(verb);
+  if (!allowed) return false;
+  const clean = args.filter((a) => a !== '(' && a !== ')');
+  return clean.length === 1 && allowed.has(clean[0]);
+}
+
 export function hasPythonOpenWriteCall(s) {
   if (!s.includes('open') || !s.includes(',')) return false;
   const modeRe = /,[ \t\n]*['"][^'"\nwax+]*[wax+][^'"\n]*['"]/g;
@@ -273,6 +287,19 @@ export function hasPythonOpenWriteCall(s) {
     if (/\bopen[ \t]*\(/.test(searchFrom)) sawOpenSinceClose = true;
     if (sawOpenSinceClose) return true;
     lastChecked = m.index;
+  }
+  return false;
+}
+
+export function hasInterpreterArgMutation(u) {
+  if (u.verb === 'python' || u.verb === 'python3') {
+    return u.args.some((arg) => hasPythonOpenWriteCall(arg) || INTERPRETER_MUTATION_API_RE.test(arg));
+  }
+  if (u.verb === 'ruby') {
+    return u.args.some((arg) => FILE_RUBY_WRITE_RE.test(arg) || INTERPRETER_MUTATION_API_RE.test(arg));
+  }
+  if (u.verb === 'node') {
+    return u.args.some((arg) => INTERPRETER_MUTATION_API_RE.test(arg));
   }
   return false;
 }

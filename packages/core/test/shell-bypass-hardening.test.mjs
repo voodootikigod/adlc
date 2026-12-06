@@ -1293,3 +1293,109 @@ test('analyzeCopyMoveArgs stays O(N) on many -t flags and awk/sed handle 150K po
     assert.equal(c.readOnly, false);
   }
 });
+
+test('verb-aware version/help guard rejects stdin-executing flags, pipes, input redirects, and env assignments on shells and interpreters', () => {
+  for (const cmd of [
+    `echo 'open("src/frozen.mjs","w").write("x")' | python3 -v > safe2.txt`,
+    `python3 -v > safe2.txt <<'EOF'\nopen("src/frozen.mjs","w").write("x")\nEOF`,
+    `python3 -v <<< 'open("src/frozen.mjs","w").write("x")' && touch safe2.txt`,
+    `bash -v <<< 'echo x > src/frozen.mjs'`,
+    `bash -h <<< 'echo x > src/frozen.mjs'`,
+    `dash -v <<'EOF'\necho x > src/frozen.mjs\nEOF`,
+    `sh -v <<'EOF'\necho x > src/frozen.mjs\nEOF`,
+    `ruby -v <<< 'File.write("src/frozen.mjs","x")'`,
+    `lua -v <<< 'print(1)'`,
+    'python3 -v',
+    'bash -v',
+    'bash -h',
+    'python3 --version < safe.txt > safe2.txt',
+    'echo hi | python3 --version > safe2.txt',
+    'NODE_ENV=test python3 --version > safe2.txt',
+    'python3 -V --help',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, `expected readOnly=false for: ${cmd}`);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+    assert.equal(shellHasOpaqueMutation(cmd), true, `expected shellHasOpaqueMutation=true for: ${cmd}`);
+  }
+
+  for (const safeVersion of ['python3 --version', 'python3 -V', 'node -v', 'bash --version', 'ruby --version']) {
+    const c = classifyShellCommand(safeVersion);
+    assert.equal(c.opaque, false, `expected opaque=false for standalone ${safeVersion}`);
+    assert.equal(c.mutating, false, `expected mutating=false for standalone ${safeVersion}`);
+  }
+});
+
+test('interpreter mutation detection is scoped to interpreter verbs and strict SAFE_ENV_VARS allowlist rejects arbitrary env assignments', () => {
+  for (const cmd of [
+    `flock safe.txt -c 'echo x > src/frozen.mjs # File.write'`,
+    `flock safe.txt -c 'echo x > src/frozen.mjs # open("x","w")'`,
+    `flock safe.txt -c 'echo x > src/frozen.mjs # node writeFile'`,
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.mutating, false, `unrelated verb must not trigger interpreter mutation: ${cmd}`);
+  }
+
+  for (const cmd of [
+    `FOO=File.write script -q -c 'echo x > src/frozen.mjs' /dev/null`,
+    'FOO=File.write adlc gate-manifest verify',
+    'FOO=File.write git format-patch -1 -o src',
+    `env SHELLOPTS=xtrace PS4='$(echo x > src/frozen.mjs)' python3 --version > safe2.txt`,
+    `PYENV_DEBUG=1 PS4='$(echo x > src/frozen.mjs)' python3 --version > safe2.txt`,
+    'PYENV_HOOK_PATH=./safe_hooks python3 --version > safe2.txt',
+    'env PYENV_HOOK_PATH=./safe_hooks python3 --version > safe2.txt',
+    `BASHOPTS=xtrace PS4='$(id)' echo ok > safe2.txt`,
+    'PROMPT_COMMAND="rm src/frozen.mjs" echo ok > safe2.txt',
+    `env 'BASH_FUNC_echo%%=() { rm src/frozen.mjs; }' echo ok > safe2.txt`,
+    'ASDF_DIR=./x echo ok > safe2.txt',
+    'MISE_CONFIG_FILE=./x echo ok > safe2.txt',
+    'RBENV_ROOT=./x echo ok > safe2.txt',
+    'FOO=bar echo ok > safe2.txt',
+    'p=bar echo ok > safe2.txt',
+    'p=bar; echo ok > safe2.txt',
+    'SHELLOPTS=xtrace; echo "$x" > safe2.txt',
+    'npm_config_script_shell=./evil.sh; echo "$x" > safe2.txt',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.readOnly, false, cmd);
+    assert.equal(c.opaque, true, `expected opaque=true for: ${cmd}`);
+  }
+
+  // Allowlisted benign env vars remain non-opaque on transparent commands
+  for (const cmd of [
+    'NODE_ENV=test echo ok > safe2.txt',
+    'CI=1 LANG=C echo ok > safe2.txt',
+  ]) {
+    const c = classifyShellCommand(cmd);
+    assert.equal(c.mutating, true, cmd);
+    assert.equal(c.opaque, false, cmd);
+  }
+
+  // Single-segment non-mutating scripts and bare single-package npm install preserve existing contract
+  assert.equal(shellHasOpaqueMutation('./script.sh'), false);
+  assert.equal(shellHasOpaqueMutation('../bin/x'), false);
+  const npmInstall = classifyShellCommand('npm install left-pad');
+  assert.equal(npmInstall.mutating, true);
+  assert.equal(npmInstall.opaque, false);
+  assert.ok(npmInstall.paths.includes('package.json'));
+});
+
+test('analyzeCopyMoveArgs enforces O(N) time and memory on single long destinations, duplicate sources, and long slash prefixes', () => {
+  const srcs = Array.from({ length: 4500 }, (_, i) => `f${i}`).join(' ');
+  for (const [label, cmd, expectOpaque] of [
+    ['cp long positional dest', `cp ${srcs} ${'d'.repeat(25_000)}`, true],
+    ['cp long -t dest', `cp -t ${'d'.repeat(25_000)} ${srcs}`, true],
+    ['cp dup sources + backslash dest', `cp ${'a '.repeat(12_500)}${'\\\\'.repeat(12_500)}`, false],
+    ['cp long leading-slash source', `cp ${'/'.repeat(25_000)}a b`, false],
+  ]) {
+    const t0 = performance.now();
+    const res = classifyShellCommand(cmd);
+    const ms = performance.now() - t0;
+    assert.equal(res.opaque, expectOpaque, label);
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+    const totalPathBytes = res.paths.reduce((acc, p) => acc + p.length, 0);
+    assert.ok(totalPathBytes < 1_000_000, `${label} path bytes=${totalPathBytes} exceeded O(N) bound`);
+  }
+});
+

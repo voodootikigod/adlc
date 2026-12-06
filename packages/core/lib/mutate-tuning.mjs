@@ -13,7 +13,7 @@ export function identifierSegments(name) {
   return String(name)
     .replace(/[_$\d]+/g, ' ')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, '$1 ')
     .trim()
     .split(/\s+/)
     .filter(Boolean)
@@ -41,6 +41,15 @@ const TUNING_PHRASES = new Set([
   'maxage', 'keepalive', 'maxbuffer', 'highwatermark', 'maxbytes',
 ]);
 
+let MIN_TUNING_PHRASE_LEN = Infinity;
+let MAX_TUNING_PHRASE_LEN = 0;
+const TUNING_FIRST_CHARS = new Set();
+for (const phrase of TUNING_PHRASES) {
+  if (phrase.length < MIN_TUNING_PHRASE_LEN) MIN_TUNING_PHRASE_LEN = phrase.length;
+  if (phrase.length > MAX_TUNING_PHRASE_LEN) MAX_TUNING_PHRASE_LEN = phrase.length;
+  TUNING_FIRST_CHARS.add(phrase[0]);
+}
+
 /** True when `name` names an unobservable tuning knob rather than a countable boundary. */
 export function isTuningIdentifier(name) {
   const segs = identifierSegments(name);
@@ -49,17 +58,38 @@ export function isTuningIdentifier(name) {
   if (DISCRETE_TAIL.has(tail)) return false;
   if (MAGNITUDE_UNIT_TAIL.has(tail)) return true;
   for (let i = 0; i < segs.length; i += 1) {
+    if (!TUNING_FIRST_CHARS.has(segs[i][0])) continue;
     let joined = '';
     for (let j = i; j < segs.length; j += 1) {
       joined += segs[j];
-      if (TUNING_PHRASES.has(joined)) return true;
+      if (joined.length > MAX_TUNING_PHRASE_LEN) break;
+      if (joined.length >= MIN_TUNING_PHRASE_LEN && TUNING_PHRASES.has(joined)) return true;
     }
   }
   return false;
 }
 
-const ASSIGNMENT_RE = /(['"`]?)([A-Za-z_$][\w$]*)\1\s*[:=]\s*(-?\d[\d\s*+\-/_.]*)/g;
 const ZERO_VALUE_RE = /^-?0+$/;
+
+function isIdentStartCode(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+}
+
+function isIdentCharCode(c) {
+  return isIdentStartCode(c) || (c >= 48 && c <= 57);
+}
+
+function isWsChar(ch) {
+  return ch === ' ' || ch === '\t' || /\s/.test(ch);
+}
+
+function isNumericTailChar(ch) {
+  const c = ch.charCodeAt(0);
+  if ((c >= 48 && c <= 57) || c === 32 || c === 9 || c === 42 || c === 43 || c === 45 || c === 47 || c === 95 || c === 46) {
+    return true;
+  }
+  return /\s/.test(ch);
+}
 
 /**
  * Blank out comments, strings, templates, regexes, and non-zero tuning assignments
@@ -72,27 +102,65 @@ export function maskTuningAssignments(line, ctx) {
   const codeMask = hasCodeMask ? ctx.codeMask : scan.codeMask;
   const commentFreeMask = hasCommentFreeMask ? ctx.commentFreeMask : scan.commentFreeMask;
   const chars = codeMask.split('');
+  const len = codeMask.length;
+  let minLeftBound = 0;
 
-  for (const m of commentFreeMask.matchAll(ASSIGNMENT_RE)) {
-    const [full, quote, key, value] = m;
-    if (!isTuningIdentifier(key)) continue;
-    if (ZERO_VALUE_RE.test(value.trim())) continue;
+  for (let i = 0; i < len; i += 1) {
+    const sep = codeMask[i];
+    if (sep !== ':' && sep !== '=') continue;
 
-    const afterKey = m.index + quote.length + key.length + quote.length;
-    let sepIdx = -1;
-    for (let k = afterKey; k < m.index + full.length; k += 1) {
-      const ch = commentFreeMask[k];
-      if (ch === ':' || ch === '=') {
-        sepIdx = k;
-        break;
+    let r = i + 1;
+    while (r < len && isWsChar(commentFreeMask[r])) r += 1;
+    const valStart = r;
+    if (r < len && commentFreeMask[r] === '-') r += 1;
+    if (r >= len || commentFreeMask.charCodeAt(r) < 48 || commentFreeMask.charCodeAt(r) > 57) {
+      minLeftBound = i + 1;
+      if (valStart > i + 1) i = valStart - 1;
+      continue;
+    }
+    r += 1;
+    while (r < len && isNumericTailChar(commentFreeMask[r])) r += 1;
+    const valEnd = r;
+
+    let l = i - 1;
+    while (l >= minLeftBound && isWsChar(commentFreeMask[l])) l -= 1;
+    let matchStart = -1;
+    let key = '';
+    if (l >= minLeftBound) {
+      const ch = commentFreeMask[l];
+      if (ch === "'" || ch === '"' || ch === '`') {
+        const idEnd = l;
+        let idStart = idEnd;
+        while (idStart > minLeftBound && isIdentCharCode(commentFreeMask.charCodeAt(idStart - 1))) idStart -= 1;
+        if (
+          idStart < idEnd &&
+          isIdentStartCode(commentFreeMask.charCodeAt(idStart)) &&
+          idStart - 1 >= minLeftBound &&
+          commentFreeMask[idStart - 1] === ch
+        ) {
+          key = commentFreeMask.slice(idStart, idEnd);
+          matchStart = idStart - 1;
+        }
+      } else if (isIdentCharCode(ch.charCodeAt(0))) {
+        const idEnd = l + 1;
+        let idStart = idEnd;
+        while (idStart > minLeftBound && isIdentCharCode(commentFreeMask.charCodeAt(idStart - 1))) idStart -= 1;
+        if (idStart < idEnd && isIdentStartCode(commentFreeMask.charCodeAt(idStart))) {
+          key = commentFreeMask.slice(idStart, idEnd);
+          matchStart = idStart;
+        }
       }
     }
-    // Require the separator to be live code (not inside a string literal).
-    if (sepIdx === -1 || (codeMask[sepIdx] !== ':' && codeMask[sepIdx] !== '=')) continue;
 
-    for (let k = m.index; k < m.index + full.length; k += 1) {
-      chars[k] = ' ';
+    if (matchStart !== -1 && isTuningIdentifier(key)) {
+      const value = commentFreeMask.slice(valStart, valEnd).trim();
+      if (!ZERO_VALUE_RE.test(value)) {
+        for (let k = matchStart; k < valEnd; k += 1) chars[k] = ' ';
+      }
     }
+
+    minLeftBound = valEnd;
+    i = valEnd - 1;
   }
 
   return chars.join('');

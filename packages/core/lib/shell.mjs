@@ -16,12 +16,12 @@ import {
   trimPosix,
 } from './shell-lexer.mjs';
 import {
-  FILE_RUBY_WRITE_RE,
-  hasPythonOpenWriteCall,
-  INTERPRETER_MUTATION_API_RE,
+  hasInterpreterArgMutation,
   INTERPRETER_VERBS,
+  isBenignLocalAssignVar,
   isCwdEnvVar,
   isDangerousEnvVar,
+  isSafeVersionOrHelpOnly,
   isTrustedVerbPath,
   segmentHasOpaqueInterpreterFlag,
   SHELL_BIN_VERBS,
@@ -42,7 +42,6 @@ import {
   isReadOnlyNodeCheck,
   isReadOnlyNodeTest,
   isReadOnlyNpmTest,
-  isVersionOrHelpOnly,
   printfHasVarAssign,
   SAFE_STDOUT_VERBS,
 } from './shell-commands.mjs';
@@ -123,6 +122,9 @@ const GIT_MUTATING_SUBCOMMANDS = new Set([
 ]);
 const SIMPLE_READ_ONLY_VERBS = new Set(['pwd', 'ls', 'rg', 'grep', 'cat', 'head', 'tail', 'wc', 'nl']);
 const AWK_VERBS = new Set(['awk', 'gawk', 'mawk', 'nawk']);
+const KNOWN_TRANSPARENT_VERBS = new Set([
+  'sed', 'curl', 'wget', 'sort', 'uniq', 'xxd', 'file', 'find', 'cd', 'pushd', 'popd', '',
+]);
 const WRITE_OPTION_WORD_RE = /^--(?:output|output-file|test-reporter-destination|reporter-destination|out-file|save|write|in-place|pre|pre-glob|hostname-bin)(?:=(.+)|$)/;
 
 function unwrapDetailed(seg) {
@@ -201,13 +203,9 @@ function isReadOnlySegment(segment, parsed = null) {
 }
 
 function hasMutationFromScan(scan, entries) {
-  const s = scan.stripped;
   if (scan.hasFileRedirect) return true;
-  if (hasPythonOpenWriteCall(s) || FILE_RUBY_WRITE_RE.test(s)) return true;
-  const checkInterpApi = INTERPRETER_MUTATION_API_RE.test(s);
-  for (const { seg, unwrap: u } of entries) {
-    if (checkInterpApi && INTERPRETER_MUTATION_API_RE.test(seg) && /\b(?:node|python3?|ruby)\b/.test(seg)) return true;
-    if (segmentHasMutation(u)) return true;
+  for (const { unwrap: u } of entries) {
+    if (segmentHasMutation(u) || hasInterpreterArgMutation(u)) return true;
   }
   return false;
 }
@@ -227,9 +225,10 @@ function hasOpaqueMutationFromScan(scan, entries) {
   for (const entry of entries) {
     const { seg, words, unwrap: u } = entry;
     if (u.opaque || u.verbObfuscated) return true;
-    if (u.envAssignments.some(isDangerousEnvVar)) return true;
+    const allowLocalExpanding = u.verb === '' && !u.usedEnvWrapper && scan.hasExpansion;
+    if (u.envAssignments.some((name) => isDangerousEnvVar(name) && !(allowLocalExpanding && isBenignLocalAssignVar(name)))) return true;
     if (segmentHasOpaqueInterpreterFlag(words, hasSingleLiteralWrite)) return true;
-    const isMut = segmentHasMutation(u);
+    const isMut = segmentHasMutation(u) || hasInterpreterArgMutation(u);
     if (isMut && (scan.hadLineContinuation || hasObfuscatedOption(u))) return true;
     if (u.rawVerb && !isTrustedVerbPath(u.rawVerb) && (isCompoundOrRedirected || isMut)) return true;
     if (u.verb === 'git' && (gitHasDangerousGlobalFlag(u.args) || GIT_MUTATING_SUBCOMMANDS.has(gitSubcommand(u.args)))) return true;
@@ -252,27 +251,29 @@ function hasOpaqueMutationFromScan(scan, entries) {
     if (u.verb === 'adlc' && u.args[0] === 'hollow-test' && !isReadOnlyAdlcHollowTest(seg)) return true;
     if (u.verb === 'adlc' && u.args[0] === 'preflight' && !isReadOnlyAdlcPreflight(seg)) return true;
     if (u.verb === 'adlc' && u.args[0] === 'rails-guard' && !isReadOnlyAdlcRailsGuard(seg)) return true;
-    if (u.verb === 'npm' && analyzeNpmArgs(u.args, isCompoundOrRedirected).opaque) return true;
-    if (SHELL_BIN_VERBS.has(u.verb) && !isVersionOrHelpOnly(u.args)) return true;
+    if (u.verb === 'npm') {
+      if (analyzeNpmArgs(u.args, isCompoundOrRedirected).opaque) return true;
+      if (isMut && !isCompoundOrRedirected) continue;
+    }
+    const vOpts = { hasInputRedirect: scan.hasInputRedirect, hasPipe: scan.hasPipe, hasEnvAssignments: u.envAssignments.length > 0, hasObfuscatedArgs: u.argObfuscated.some(Boolean) };
+    if (SHELL_BIN_VERBS.has(u.verb) && !isSafeVersionOrHelpOnly(u.verb, u.args, vOpts)) return true;
     if ((u.verb === 'eval' || u.verb === 'exec' || u.verb === 'source' || u.verb === '.') && u.args.length > 0) return true;
     if (u.verb === 'node') {
       if (isReadOnlyNodeTest(seg) && !(isCompoundOrRedirected && hasFlagOrPrefix(u.args, '--test-reporter-destination'))) continue;
-      if (isReadOnlyNodeCheck(seg) || isVersionOrHelpOnly(u.args)) continue;
+      if (isReadOnlyNodeCheck(seg) || isSafeVersionOrHelpOnly(u.verb, u.args, vOpts)) continue;
       if (hasSingleLiteralWrite && entries.length === 1) continue;
       return true;
     }
     if (INTERPRETER_VERBS.has(u.verb)) {
-      if (isVersionOrHelpOnly(u.args)) continue;
+      if (isSafeVersionOrHelpOnly(u.verb, u.args, vOpts)) continue;
       if (hasSingleLiteralWrite && entries.length === 1 && (u.verb === 'python' || u.verb === 'python3' || u.verb === 'ruby')) continue;
       return true;
     }
-    if (isCompoundOrRedirected) {
+    if (isCompoundOrRedirected || isMut) {
       const knownTransparent =
         (u.verb === 'git' ? isReadOnlyGitSegment(seg, u) : isReadOnlySegment(seg, entry)) ||
         SAFE_STDOUT_VERBS.has(u.verb) || MUTATING_VERBS.has(u.verb) ||
-        u.verb === 'sed' || AWK_VERBS.has(u.verb) || u.verb === 'curl' || u.verb === 'wget' ||
-        u.verb === 'sort' || u.verb === 'uniq' || u.verb === 'xxd' || u.verb === 'file' ||
-        u.verb === 'find' || u.verb === 'cd' || u.verb === 'pushd' || u.verb === 'popd' || u.verb === '';
+        KNOWN_TRANSPARENT_VERBS.has(u.verb) || AWK_VERBS.has(u.verb);
       if (!knownTransparent) return true;
     }
   }

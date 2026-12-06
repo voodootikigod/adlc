@@ -267,7 +267,7 @@ ${prompt}` : prompt;
         if (isAgyTimeout(out)) {
           return reject(new Error("agy: timed out waiting for response"));
         }
-        resolve8({ text: out.replace(/\s+$/, ""), usage: null });
+        resolve8({ text: out.trimEnd(), usage: null });
       });
       p.stdin.end(input);
     } catch (e) {
@@ -282,6 +282,13 @@ ${prompt}` : prompt;
       }
     }
   });
+}
+
+// packages/core/lib/model-family.mjs
+var AMBIGUOUS_ROUTERS = /* @__PURE__ */ new Set(["agy", "antigravity", "jetski"]);
+var MAX_AMBIGUOUS_ROUTER_LEN = 0;
+for (const r of AMBIGUOUS_ROUTERS) {
+  if (r.length + 4 > MAX_AMBIGUOUS_ROUTER_LEN) MAX_AMBIGUOUS_ROUTER_LEN = r.length + 4;
 }
 
 // packages/core/lib/llm.mjs
@@ -4945,28 +4952,45 @@ function readlinkOrNull(p) {
   }
 }
 function walk(start, segments) {
-  const queue = [...segments];
-  let cur = start;
+  const stack = [];
+  for (let i = segments.length - 1; i >= 0; i -= 1) stack.push(segments[i]);
+  let rootPrefix = parse(start).root;
+  const curParts = segmentsOf(start);
+  let missingDepth = 0;
   let hops = 0;
-  while (queue.length > 0) {
-    const seg = queue.shift();
+  const curPath = () => curParts.length === 0 ? rootPrefix : join16(rootPrefix, curParts.join("/"));
+  while (stack.length > 0) {
+    const seg = stack.pop();
     if (seg === ".") continue;
     if (seg === "..") {
-      cur = join16(cur, "..");
+      if (curParts.length > 0) curParts.pop();
+      if (missingDepth > 0) missingDepth -= 1;
       continue;
     }
-    const next = join16(cur, seg);
+    curParts.push(seg);
+    if (missingDepth > 0) {
+      missingDepth += 1;
+      continue;
+    }
+    const next = curPath();
     const st = lstatOrNull(next);
-    if (st?.isSymbolicLink()) {
+    if (st === null) {
+      missingDepth = 1;
+      continue;
+    }
+    if (st.isSymbolicLink()) {
       const target = ++hops > MAX_SYMLINK_HOPS ? null : readlinkOrNull(next);
       if (target === null) return null;
-      if (isAbsolute5(target)) cur = parse(target).root;
-      queue.unshift(...segmentsOf(target));
-      continue;
+      curParts.pop();
+      if (isAbsolute5(target)) {
+        rootPrefix = parse(target).root;
+        curParts.length = 0;
+      }
+      const targetSegs = segmentsOf(target);
+      for (let i = targetSegs.length - 1; i >= 0; i -= 1) stack.push(targetSegs[i]);
     }
-    cur = next;
   }
-  return cur;
+  return curPath();
 }
 function resolveRailPath(filePath, root) {
   const realRoot = realpathOr(root);
@@ -4977,7 +5001,7 @@ function resolveRailPath(filePath, root) {
 
 // packages/core/lib/mutate-tuning.mjs
 function identifierSegments(name) {
-  return String(name).replace(/[_$\d]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").trim().split(/\s+/).filter(Boolean).map((s) => s.toLowerCase());
+  return String(name).replace(/[_$\d]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ").trim().split(/\s+/).filter(Boolean).map((s) => s.toLowerCase());
 }
 var DISCRETE_TAIL = /* @__PURE__ */ new Set([
   "retries",
@@ -5067,6 +5091,14 @@ var TUNING_PHRASES = /* @__PURE__ */ new Set([
   "highwatermark",
   "maxbytes"
 ]);
+var MIN_TUNING_PHRASE_LEN = Infinity;
+var MAX_TUNING_PHRASE_LEN = 0;
+var TUNING_FIRST_CHARS = /* @__PURE__ */ new Set();
+for (const phrase of TUNING_PHRASES) {
+  if (phrase.length < MIN_TUNING_PHRASE_LEN) MIN_TUNING_PHRASE_LEN = phrase.length;
+  if (phrase.length > MAX_TUNING_PHRASE_LEN) MAX_TUNING_PHRASE_LEN = phrase.length;
+  TUNING_FIRST_CHARS.add(phrase[0]);
+}
 function isTuningIdentifier(name) {
   const segs = identifierSegments(name);
   if (segs.length === 0) return false;
@@ -5074,10 +5106,12 @@ function isTuningIdentifier(name) {
   if (DISCRETE_TAIL.has(tail)) return false;
   if (MAGNITUDE_UNIT_TAIL.has(tail)) return true;
   for (let i = 0; i < segs.length; i += 1) {
+    if (!TUNING_FIRST_CHARS.has(segs[i][0])) continue;
     let joined = "";
     for (let j = i; j < segs.length; j += 1) {
       joined += segs[j];
-      if (TUNING_PHRASES.has(joined)) return true;
+      if (joined.length > MAX_TUNING_PHRASE_LEN) break;
+      if (joined.length >= MIN_TUNING_PHRASE_LEN && TUNING_PHRASES.has(joined)) return true;
     }
   }
   return false;
@@ -5103,6 +5137,26 @@ var NON_CALL_KEYWORDS = /* @__PURE__ */ new Set([
   "case",
   "new"
 ]);
+function isWs(ch) {
+  return ch === " " || ch === "	" || /\s/.test(ch);
+}
+function isIdentCharCode(c) {
+  return c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c === 95 || c === 36;
+}
+function isIdentStartCode(c) {
+  return c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 36;
+}
+function trailingWordBefore(str, endExclusive) {
+  let end = endExclusive - 1;
+  while (end >= 0 && isWs(str[end])) end -= 1;
+  if (end < 0) return { endIdx: -1, endChar: "", word: "" };
+  const endChar = str[end];
+  if (!isIdentCharCode(endChar.charCodeAt(0))) return { endIdx: end, endChar, word: "" };
+  let start = end;
+  while (start > 0 && isIdentCharCode(str.charCodeAt(start - 1))) start -= 1;
+  if (!isIdentStartCode(str.charCodeAt(start))) return { endIdx: end, endChar, word: "" };
+  return { endIdx: end, endChar, word: str.slice(start, end + 1) };
+}
 function dropObjectArgKey(line, ctx) {
   if (typeof line !== "string") return null;
   if (line.includes("\n") || line.includes("\r")) return null;
@@ -5110,151 +5164,104 @@ function dropObjectArgKey(line, ctx) {
   const masked = ctx?.codeMask ?? scan.codeMask;
   const commentFree = ctx?.commentFreeMask ?? scan.commentFreeMask;
   if (masked.includes("...")) return null;
-  let parenDepth = 0;
-  let braceDepth = 0;
-  let bracketDepth = 0;
-  for (let i = 0; i < masked.length; i++) {
+  const len = masked.length;
+  const matchIdx = new Int32Array(len);
+  matchIdx.fill(-1);
+  const stack = [];
+  const candidates = [];
+  for (let i = 0; i < len; i += 1) {
     const ch = masked[i];
-    if (ch === "(") parenDepth++;
-    else if (ch === ")") {
-      parenDepth--;
-      if (parenDepth < 0) return null;
-    } else if (ch === "{") braceDepth++;
-    else if (ch === "}") {
-      braceDepth--;
-      if (braceDepth < 0) return null;
-    } else if (ch === "[") bracketDepth++;
-    else if (ch === "]") {
-      bracketDepth--;
-      if (bracketDepth < 0) return null;
+    if (ch === "(" || ch === "[" || ch === "{") {
+      const top = stack.length > 0 ? stack[stack.length - 1] : null;
+      const frame = { ch, idx: i, enclosingParen: ch === "{" && top?.ch === "(" ? top.idx : -1, commas: ch === "{" ? [] : null, closeBrace: -1 };
+      stack.push(frame);
+      if (ch === "{" && frame.enclosingParen !== -1) candidates.push(frame);
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      const want = ch === ")" ? "(" : ch === "]" ? "[" : "{";
+      if (stack.length === 0 || stack[stack.length - 1].ch !== want) return null;
+      const frame = stack.pop();
+      matchIdx[frame.idx] = i;
+      matchIdx[i] = frame.idx;
+      if (ch === "}") frame.closeBrace = i;
+    } else if (ch === "," && stack.length > 0 && stack[stack.length - 1].ch === "{") {
+      stack[stack.length - 1].commas.push(i);
     }
   }
-  if (parenDepth !== 0 || braceDepth !== 0 || bracketDepth !== 0) return null;
+  if (stack.length !== 0) return null;
   if (/\b(?:const|let|var)\s*\{/.test(masked)) return null;
   if (/}\s*=/.test(masked)) return null;
   if (/\b(?:import|export|function)\b/.test(masked)) return null;
   if (/=>/.test(masked)) return null;
-  for (let i = 0; i < masked.length; i++) {
-    if (masked[i] !== "{") continue;
-    const openBrace = i;
-    let depth = 1;
-    let closeBrace = -1;
-    for (let j = openBrace + 1; j < masked.length; j++) {
-      if (masked[j] === "{") depth++;
-      else if (masked[j] === "}") {
-        depth--;
-        if (depth === 0) {
-          closeBrace = j;
-          break;
+  const callParenCache = /* @__PURE__ */ new Map();
+  const isCallParen = (parenIdx) => {
+    if (callParenCache.has(parenIdx)) return callParenCache.get(parenIdx);
+    const before = trailingWordBefore(masked, parenIdx);
+    let ok2 = false;
+    if (before.endIdx >= 0) {
+      if (before.word) {
+        ok2 = !NON_CALL_KEYWORDS.has(before.word);
+      } else if (before.endChar === "]") {
+        ok2 = true;
+      } else if (before.endChar === ")") {
+        const matchingP = matchIdx[before.endIdx];
+        if (matchingP > 0) {
+          const prior = trailingWordBefore(masked, matchingP);
+          ok2 = !(prior.word && NON_CALL_KEYWORDS.has(prior.word));
+        } else {
+          ok2 = true;
         }
       }
     }
-    if (closeBrace === -1) continue;
-    let pDepth = 0, bDepth = 0, brDepth = 0;
-    let enclosingParen = -1;
-    for (let k = openBrace - 1; k >= 0; k--) {
-      const c = masked[k];
-      if (c === ")") pDepth++;
-      else if (c === "(") {
-        if (pDepth === 0 && bDepth === 0 && brDepth === 0) {
-          enclosingParen = k;
+    callParenCache.set(parenIdx, ok2);
+    return ok2;
+  };
+  for (let c = 0; c < candidates.length; c += 1) {
+    const { idx: openBrace, closeBrace, enclosingParen, commas } = candidates[c];
+    if (closeBrace === -1 || commas.length === 0) continue;
+    if (!isCallParen(enclosingParen)) continue;
+    const props = [];
+    let segStart = openBrace + 1;
+    for (let ci = 0; ci <= commas.length; ci += 1) {
+      const segEnd = ci < commas.length ? commas[ci] : closeBrace;
+      let pStart = segStart;
+      while (pStart < segEnd && isWs(line[pStart])) pStart += 1;
+      let pEnd = segEnd;
+      while (pEnd > pStart && isWs(line[pEnd - 1])) pEnd -= 1;
+      let hasCodeChar = false;
+      for (let m = pStart; m < pEnd; m += 1) {
+        if (!isWs(masked[m])) {
+          hasCodeChar = true;
           break;
         }
-        pDepth--;
-      } else if (c === "}") bDepth++;
-      else if (c === "{") {
-        if (pDepth === 0 && bDepth === 0 && brDepth === 0) break;
-        bDepth--;
-      } else if (c === "]") brDepth++;
-      else if (c === "[") {
-        if (pDepth === 0 && bDepth === 0 && brDepth === 0) break;
-        brDepth--;
       }
-    }
-    if (enclosingParen === -1) continue;
-    const beforeParen = masked.slice(0, enclosingParen).trimEnd();
-    if (!beforeParen) continue;
-    const calleeMatch = beforeParen.match(/([a-zA-Z_$][\w$]*)$/);
-    if (!calleeMatch && !beforeParen.endsWith(")") && !beforeParen.endsWith("]")) {
-      continue;
-    }
-    if (calleeMatch) {
-      const word = calleeMatch[1];
-      if (NON_CALL_KEYWORDS.has(word)) continue;
-    }
-    if (beforeParen.endsWith(")")) {
-      let d = 0;
-      let matchingP = -1;
-      for (let k = beforeParen.length - 1; k >= 0; k--) {
-        if (beforeParen[k] === ")") d++;
-        else if (beforeParen[k] === "(") {
-          d--;
-          if (d === 0) {
-            matchingP = k;
+      if (pStart < pEnd && hasCodeChar) {
+        let colonIdx = -1;
+        for (let m = pStart; m < pEnd; m += 1) {
+          const ch = masked[m];
+          if (ch === "(" || ch === "{" || ch === "[") {
+            const jump = matchIdx[m];
+            if (jump > m && jump < pEnd) m = jump;
+          } else if (ch === ":") {
+            colonIdx = m;
             break;
           }
         }
+        const keyEnd = colonIdx !== -1 ? colonIdx : pEnd;
+        const rawKey = commentFree.slice(pStart, keyEnd).trim();
+        const key = rawKey.replace(/^['"`](.*)['"`]$/, "$1").trim();
+        props.push({ start: pStart, end: pEnd, key });
       }
-      if (matchingP > 0) {
-        const priorWord = beforeParen.slice(0, matchingP).trimEnd().match(/([a-zA-Z_$][\w$]*)$/);
-        if (priorWord && NON_CALL_KEYWORDS.has(priorWord[1])) continue;
-      }
-    }
-    const props = [];
-    let segStart = openBrace + 1;
-    let curParen = 0, curBrace = 0, curBracket = 0;
-    for (let j = openBrace + 1; j <= closeBrace; j++) {
-      if (j === closeBrace || curParen === 0 && curBrace === 0 && curBracket === 0 && masked[j] === ",") {
-        const segText = line.slice(segStart, j);
-        const maskedSegText = masked.slice(segStart, j);
-        const trimmed2 = segText.trim();
-        if (trimmed2.length > 0 && maskedSegText.trim().length > 0) {
-          const leadMatch = segText.match(/^\s*/)[0].length;
-          const trailMatch = segText.match(/\s*$/)[0].length;
-          const pStart = segStart + leadMatch;
-          const pEnd = j - trailMatch;
-          let colonIdx = -1;
-          let subP = 0, subB = 0, subBr = 0;
-          for (let m = pStart; m < pEnd; m++) {
-            const ch = masked[m];
-            if (ch === "(") subP++;
-            else if (ch === ")") subP--;
-            else if (ch === "{") subB++;
-            else if (ch === "}") subB--;
-            else if (ch === "[") subBr++;
-            else if (ch === "]") subBr--;
-            else if (ch === ":" && subP === 0 && subB === 0 && subBr === 0) {
-              colonIdx = m;
-              break;
-            }
-          }
-          const rawKey = (colonIdx !== -1 ? commentFree.slice(pStart, colonIdx) : commentFree.slice(pStart, pEnd)).trim();
-          const key = rawKey.replace(/^['"`](.*)['"`]$/, "$1").trim();
-          props.push({ start: pStart, end: pEnd, key });
-        }
-        segStart = j + 1;
-      } else {
-        const ch = masked[j];
-        if (ch === "(") curParen++;
-        else if (ch === ")") curParen--;
-        else if (ch === "{") curBrace++;
-        else if (ch === "}") curBrace--;
-        else if (ch === "[") curBracket++;
-        else if (ch === "]") curBracket--;
-      }
+      segStart = segEnd + 1;
     }
     if (props.length < 2) continue;
     const nonExemptIndices = [];
-    for (let pIdx = 0; pIdx < props.length; pIdx++) {
+    for (let pIdx = 0; pIdx < props.length; pIdx += 1) {
       const k = props[pIdx].key;
-      const isExempt = EXEMPT_KEYS.has(k) || isTuningIdentifier(k);
-      if (!isExempt) {
-        nonExemptIndices.push(pIdx);
-      }
+      if (!EXEMPT_KEYS.has(k) && !isTuningIdentifier(k)) nonExemptIndices.push(pIdx);
     }
     if (nonExemptIndices.length < 1) continue;
     const dropIdx = nonExemptIndices[nonExemptIndices.length - 1];
-    return line.slice(0, openBrace + 1) + " " + props.filter((_, idx) => idx !== dropIdx).map((p) => line.slice(p.start, p.end).trim()).join(", ") + " " + line.slice(closeBrace);
+    return `${line.slice(0, openBrace + 1)} ${props.filter((_, idx) => idx !== dropIdx).map((p) => line.slice(p.start, p.end).trim()).join(", ")} ${line.slice(closeBrace)}`;
   }
   return null;
 }

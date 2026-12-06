@@ -38,25 +38,47 @@ function readlinkOrNull(p) {
  * back into an existing directory. Returns null on a symlink loop or vanished link.
  */
 function walk(start, segments) {
-  const queue = [...segments];
-  let cur = start;
+  const stack = [];
+  for (let i = segments.length - 1; i >= 0; i -= 1) stack.push(segments[i]);
+  let rootPrefix = parse(start).root;
+  const curParts = segmentsOf(start);
+  let missingDepth = 0;
   let hops = 0;
-  while (queue.length > 0) {
-    const seg = queue.shift();
+
+  const curPath = () => (curParts.length === 0 ? rootPrefix : join(rootPrefix, curParts.join('/')));
+
+  while (stack.length > 0) {
+    const seg = stack.pop();
     if (seg === '.') continue;
-    if (seg === '..') { cur = join(cur, '..'); continue; }
-    const next = join(cur, seg);
-    const st = lstatOrNull(next);
-    if (st?.isSymbolicLink()) {
-      const target = ++hops > MAX_SYMLINK_HOPS ? null : readlinkOrNull(next);
-      if (target === null) return null;
-      if (isAbsolute(target)) cur = parse(target).root;
-      queue.unshift(...segmentsOf(target));
+    if (seg === '..') {
+      if (curParts.length > 0) curParts.pop();
+      if (missingDepth > 0) missingDepth -= 1;
       continue;
     }
-    cur = next;
+    curParts.push(seg);
+    if (missingDepth > 0) {
+      missingDepth += 1;
+      continue;
+    }
+    const next = curPath();
+    const st = lstatOrNull(next);
+    if (st === null) {
+      missingDepth = 1;
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      const target = ++hops > MAX_SYMLINK_HOPS ? null : readlinkOrNull(next);
+      if (target === null) return null;
+      curParts.pop();
+      if (isAbsolute(target)) {
+        rootPrefix = parse(target).root;
+        curParts.length = 0;
+      }
+      const targetSegs = segmentsOf(target);
+      for (let i = targetSegs.length - 1; i >= 0; i -= 1) stack.push(targetSegs[i]);
+    }
   }
-  return cur;
+  return curPath();
 }
 
 /**

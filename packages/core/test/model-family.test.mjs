@@ -176,3 +176,19 @@ test('supports @-versioned model IDs, variation selectors, spaced transport pref
     assert.equal(normalizeProviderFamily(ambiguous, { allowUnknown: true }), '', `allowUnknown: ${ambiguous}`);
   }
 });
+
+test('normalizeProviderFamily stays linear (<500ms) on 50KB whitespace-separated tokens and repeated transport prefixes', () => {
+  assert.equal(normalizeProviderFamily('a g y claude-sonnet-4-6'), 'anthropic');
+  assert.equal(normalizeProviderFamily('a n t i g r a v i t y - c l i'), '');
+
+  for (const [label, input] of [
+    ['50KB spaced tokens', 'a '.repeat(25_000)],
+    ['50KB repeated transport prefixes', 'api:'.repeat(12_500)],
+  ]) {
+    const t0 = performance.now();
+    assert.equal(normalizeProviderFamily(input), '', label);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+  }
+});
+

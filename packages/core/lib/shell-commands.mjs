@@ -114,12 +114,6 @@ export function gitHasDangerousGlobalFlag(args) {
   return false;
 }
 
-export function isVersionOrHelpOnly(args) {
-  const clean = args.filter((a) => a !== '(' && a !== ')');
-  if (clean.length === 0) return false;
-  return clean.every((a) => a === '-v' || a === '-V' || a === '--version' || a === '-h' || a === '--help');
-}
-
 export function isReadOnlyGitBranch(segment) {
   if (!/^git[ \t]+branch(?=$|[ \t])/.test(segment)) return false;
   const tokens = tokenizeCommandWords(segment, { keepEmpty: true });

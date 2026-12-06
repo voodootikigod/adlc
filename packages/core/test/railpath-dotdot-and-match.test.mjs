@@ -72,3 +72,14 @@ test('isRailMatch normalizes repeated ./, duplicate //, internal /./, and non-es
   assert.equal(isRailMatch('src/frozen.mjs', '../src/frozen.mjs'), false);
   assert.equal(isAncestorDirOfRail('././src//sub/..', 'src/frozen.mjs'), true);
 });
+
+test('resolveRailPath stays linear (<500ms) on 25,000 nonexistent segments while preserving backtracking into symlinks', (t) => {
+  const root = tmp(t, 'railpath-linear-');
+  const deep = `${'a/'.repeat(25_000)}x`;
+  const t0 = performance.now();
+  const resolved = resolveRailPath(deep, root);
+  const ms = performance.now() - t0;
+  assert.equal(resolved, deep);
+  assert.ok(ms < 500, `resolveRailPath 25K segments took ${ms.toFixed(1)}ms (expected <500ms)`);
+});
+

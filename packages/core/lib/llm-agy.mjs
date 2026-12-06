@@ -90,7 +90,7 @@ export function agySend({ apiKey, model, system, prompt, timeoutMs }, env = proc
         if (isAgyTimeout(out)) {
           return reject(new Error('agy: timed out waiting for response'));
         }
-        resolve({ text: out.replace(/\s+$/, ''), usage: null });
+        resolve({ text: out.trimEnd(), usage: null });
       });
       p.stdin.end(input);
     } catch (e) {
@@ -104,53 +104,128 @@ export function agySend({ apiKey, model, system, prompt, timeoutMs }, env = proc
   });
 }
 
-function scanBalancedJson(cleaned) {
-  let searchFrom = 0;
+function collectBalancedJsonSpans(cleaned, startAt = 0) {
+  const spans = [];
+  const stack = [];
+  let braceCount = 0;
+  let bracketCount = 0;
   let sawOpener = false;
   let sawUnbalanced = false;
-  let lastParseError = null;
-  while (searchFrom < cleaned.length) {
-    const rel = cleaned.slice(searchFrom).search(/[[{]/);
-    if (rel === -1) break;
-    sawOpener = true;
-    const start = searchFrom + rel;
-    const open = cleaned[start];
-    const close = open === '{' ? '}' : ']';
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    let balancedEnd = -1;
-    for (let i = start; i < cleaned.length; i++) {
-      const ch = cleaned[i];
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (ch === '\\') escaped = true;
-        else if (ch === '"') inString = false;
-        continue;
-      }
-      if (ch === '"') inString = true;
-      else if (ch === open) depth++;
-      else if (ch === close) {
-        depth--;
-        if (depth === 0) {
-          balancedEnd = i;
-          break;
-        }
-      }
-    }
-    if (balancedEnd === -1) {
-      sawUnbalanced = true;
-      searchFrom = start + 1;
+  let inString = false;
+  let escaped = false;
+  let firstQuotePos = -1;
+  let openStringPos = -1;
+
+  for (let i = startAt; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
       continue;
     }
-    try {
-      return { ok: true, value: JSON.parse(cleaned.slice(start, balancedEnd + 1)) };
-    } catch (err) {
-      lastParseError = err;
-      searchFrom = start + 1;
+    if (ch === '"' && stack.length > 0) {
+      if (firstQuotePos === -1) firstQuotePos = i;
+      inString = true;
+      openStringPos = i;
+      continue;
+    }
+    if (ch === '{') {
+      sawOpener = true;
+      stack.push({ open: '{', idx: i });
+      braceCount += 1;
+      continue;
+    }
+    if (ch === '[') {
+      sawOpener = true;
+      stack.push({ open: '[', idx: i });
+      bracketCount += 1;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      const want = ch === '}' ? '{' : '[';
+      const available = want === '{' ? braceCount : bracketCount;
+      if (available === 0) continue;
+      while (stack.length > 0) {
+        const frame = stack.pop();
+        if (frame.open === '{') braceCount -= 1;
+        else bracketCount -= 1;
+        if (frame.open === want) {
+          spans.push({ start: frame.idx, end: i, topLevel: stack.length === 0 });
+          break;
+        }
+        sawUnbalanced = true;
+      }
     }
   }
+
+  if (stack.length > 0) sawUnbalanced = true;
+  return { spans, sawOpener, sawUnbalanced, firstQuotePos, unclosedStringPos: inString ? openStringPos : -1 };
+}
+
+function scanBalancedJson(cleaned) {
+  const pass1 = collectBalancedJsonSpans(cleaned, 0);
+  const spans = pass1.spans;
+  let sawOpener = pass1.sawOpener;
+  let sawUnbalanced = pass1.sawUnbalanced;
+
+  // An unclosed quote inside an early unmatched opener flips string parity to EOF;
+  // one trailing O(N) pass starting past the first quote recovers later valid JSON.
+  if (pass1.unclosedStringPos !== -1) {
+    const retryStart = pass1.firstQuotePos !== -1 ? pass1.firstQuotePos + 1 : pass1.unclosedStringPos + 1;
+    const pass2 = collectBalancedJsonSpans(cleaned, retryStart);
+    if (pass2.sawOpener) sawOpener = true;
+    if (pass2.sawUnbalanced) sawUnbalanced = true;
+    for (let i = 0; i < pass2.spans.length; i += 1) spans.push(pass2.spans[i]);
+  }
+
+  if (spans.length === 0) {
+    return { ok: false, sawOpener, sawUnbalanced, lastParseError: null };
+  }
+
+  spans.sort((a, b) => a.start - b.start);
+  let lastParseError = null;
+  for (let i = 0; i < spans.length; i += 1) {
+    const sp = spans[i];
+    if (!sp.topLevel) continue;
+    try {
+      return { ok: true, value: JSON.parse(cleaned.slice(sp.start, sp.end + 1)) };
+    } catch (err) {
+      lastParseError = err;
+    }
+  }
+
+  let nestedBudget = cleaned.length * 2 + 65_536;
+  for (let i = 0; i < spans.length; i += 1) {
+    const sp = spans[i];
+    if (sp.topLevel) continue;
+    const spanLen = sp.end - sp.start + 1;
+    if (spanLen > nestedBudget) continue;
+    nestedBudget -= spanLen;
+    try {
+      return { ok: true, value: JSON.parse(cleaned.slice(sp.start, sp.end + 1)) };
+    } catch (err) {
+      lastParseError = err;
+    }
+  }
+
   return { ok: false, sawOpener, sawUnbalanced, lastParseError };
+}
+
+function extractFencedBodies(text) {
+  const bodies = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const open = text.indexOf('```', pos);
+    if (open === -1) break;
+    let bodyStart = open + 3;
+    if (text.slice(bodyStart, bodyStart + 4).toLowerCase() === 'json') bodyStart += 4;
+    const close = text.indexOf('```', bodyStart);
+    if (close === -1) break;
+    bodies.push(text.slice(bodyStart, close));
+    pos = close + 3;
+  }
+  return bodies;
 }
 
 /**
@@ -160,9 +235,8 @@ function scanBalancedJson(cleaned) {
  */
 export function extractJson(text) {
   if (typeof text !== 'string') throw new Error('extractJson: input is not a string');
-  const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
-  for (const match of text.matchAll(fenceRegex)) {
-    const fenced = scanBalancedJson(match[1]);
+  for (const body of extractFencedBodies(text)) {
+    const fenced = scanBalancedJson(body);
     if (fenced.ok) return fenced.value;
   }
   const cleaned = text.replace(/```(?:json)?/gi, '');

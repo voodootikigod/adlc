@@ -6,7 +6,7 @@ import {
   generateMutants,
   scanJsLexemes as fromMutate,
 } from '../lib/mutate.mjs';
-import { maskTuningAssignments } from '../lib/mutate-tuning.mjs';
+import { isTuningIdentifier, maskTuningAssignments } from '../lib/mutate-tuning.mjs';
 import { dropObjectArgKey } from '../lib/structural-mutate.mjs';
 
 test('scanJsLexemes is re-exported identically from mutate.mjs and satisfies lossless partition and length invariants', () => {
@@ -359,3 +359,37 @@ test('scanJsLexemes completes in linear time (<500ms) on 50KB unclosed regex-cla
     assert.ok(elapsedMs < 500, `${label} took ${elapsedMs.toFixed(1)}ms (expected <500ms)`);
   }
 });
+
+test('mutate-tuning and dropObjectArgKey complete in linear time (<500ms) on 50KB adversarial inputs while preserving quoted/unquoted masking', () => {
+  // Exact functional parity on quoted keys, unquoted keys, and zero sentinels
+  const quoted = `const cfg = { 'timeoutMs': 5000, retries: 3 };`;
+  const maskedQuoted = maskTuningAssignments(quoted);
+  assert.equal(maskedQuoted.length, quoted.length);
+  assert.doesNotMatch(maskedQuoted, /5000/);
+  assert.match(maskedQuoted, /3/);
+
+  const zeroSentinel = 'const timeoutMs = 0;';
+  assert.match(maskTuningAssignments(zeroSentinel), /0/);
+
+  const inString = 'const s = "timeoutMs = 5000"; const count = 2;';
+  assert.match(maskTuningAssignments(inString), /2/);
+
+  for (const [label, fn] of [
+    ['50KB string literal via generateMutants', () => generateMutants(`const s = "${'a'.repeat(50_000)}";`)],
+    ['50KB identifier via generateMutants', () => generateMutants(`const ${'a'.repeat(50_000)} = 1;`)],
+    ['50KB segmented isTuningIdentifier', () => assert.equal(isTuningIdentifier(`${'a_'.repeat(25_000)}b`), false)],
+    ['50KB uppercase isTuningIdentifier', () => assert.equal(isTuningIdentifier('A'.repeat(50_000)), false)],
+    ['50KB nested braces dropObjectArgKey', () => assert.equal(dropObjectArgKey(`fn(${'{'.repeat(25_000)}${'}'.repeat(25_000)})`), null)],
+    ['50KB nested exempt calls dropObjectArgKey', () => {
+      let s = '1';
+      for (let i = 0; i < 2000; i += 1) s = `fn({encoding:${s},force:1})`;
+      assert.equal(dropObjectArgKey(s), null);
+    }],
+  ]) {
+    const t0 = performance.now();
+    fn();
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+  }
+});
+

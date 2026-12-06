@@ -1,7 +1,7 @@
 // Target path extraction and strict safe-flag allowlist checkers for copy/move,
 // chmod/chown, and find helpers used by shell.mjs.
 
-import { isVersionOrHelpOnly } from './shell-commands.mjs';
+import { isSafeVersionOrHelpOnly } from './shell-prefix.mjs';
 import {
   analyzeCurlArgs,
   analyzeSortArgs,
@@ -48,17 +48,21 @@ const COPY_MOVE_SPECS = {
 const CHMOD_CHOWN_SAFE_LONG = new Set(['--silent', '--quiet', '--verbose', '--changes']);
 const CHMOD_CHOWN_SAFE_SHORT = 'fvc';
 
+const COPY_MOVE_MAX_DIR_LEN = 4096;
+const COPY_MOVE_MAX_SYNTH_BYTES = 262_144;
+
+function normalizePosixPath(p) {
+  const s = String(p ?? '').replace(/\\/g, '/');
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end -= 1;
+  return end === s.length ? s : s.slice(0, end);
+}
+
 function posixBasename(p) {
-  const clean = String(p ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const clean = normalizePosixPath(p);
   if (!clean) return '';
   const idx = clean.lastIndexOf('/');
   return idx === -1 ? clean : clean.slice(idx + 1);
-}
-
-function joinPosix(dir, base) {
-  const cleanDir = String(dir ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
-  if (cleanDir === '' || cleanDir === '.') return base;
-  return `${cleanDir}/${base}`;
 }
 
 export function analyzeCopyMoveArgs(verb, args, { collectTargets = true } = {}) {
@@ -130,24 +134,36 @@ export function analyzeCopyMoveArgs(verb, args, { collectTargets = true } = {}) 
     singleLnBase = posixBasename(positionals[0]);
     if (!singleLnBase || singleLnBase === '.' || singleLnBase === '..') opaque = true;
   }
-  if (!collectTargets) return { opaque, targets: [] };
 
   const uniqueDirs = targetDirs.length > 0 ? [...new Set(targetDirs)] : [];
+  let activeCleanDir = null;
+  let srcEnd = 0;
+  let synthLimitExceeded = false;
+  if (uniqueDirs.length === 1 && positionals.length > 0) {
+    activeCleanDir = normalizePosixPath(uniqueDirs[0]);
+    srcEnd = positionals.length;
+  } else if (uniqueDirs.length === 0 && positionals.length >= 2) {
+    activeCleanDir = normalizePosixPath(positionals[positionals.length - 1]);
+    srcEnd = positionals.length - 1;
+  }
+  if (activeCleanDir !== null && (activeCleanDir.length > COPY_MOVE_MAX_DIR_LEN || activeCleanDir.length * srcEnd > COPY_MOVE_MAX_SYNTH_BYTES)) {
+    opaque = true;
+    synthLimitExceeded = true;
+  }
+  if (!collectTargets) return { opaque, targets: [] };
+
   const targets = new Set();
   for (const dir of uniqueDirs) targets.add(dir);
   for (const pos of positionals) targets.add(pos);
 
-  if (uniqueDirs.length === 1) {
-    const dir = uniqueDirs[0];
-    for (const src of positionals) {
-      const base = posixBasename(src);
-      if (base && base !== '.' && base !== '..') targets.add(joinPosix(dir, base));
-    }
-  } else if (uniqueDirs.length === 0 && positionals.length >= 2) {
-    const dest = positionals[positionals.length - 1];
-    for (let k = 0; k < positionals.length - 1; k += 1) {
+  if (activeCleanDir !== null && !synthLimitExceeded) {
+    const prefix = (activeCleanDir === '' || activeCleanDir === '.') ? '' : `${activeCleanDir}/`;
+    const seenBases = new Set();
+    for (let k = 0; k < srcEnd; k += 1) {
       const base = posixBasename(positionals[k]);
-      if (base && base !== '.' && base !== '..') targets.add(joinPosix(dest, base));
+      if (!base || base === '.' || base === '..' || seenBases.has(base)) continue;
+      seenBases.add(base);
+      targets.add(prefix ? `${prefix}${base}` : base);
     }
   } else if (singleLnBase && singleLnBase !== '.' && singleLnBase !== '..') {
     targets.add(singleLnBase);
@@ -347,7 +363,7 @@ const NPM_INSTALL_TARGET_PATHS = ['package.json', 'package-lock.json', 'npm-shri
 export function analyzeNpmArgs(args, isCompoundOrRedirected = false) {
   const clean = args.filter((a) => a && a !== '(' && a !== ')');
   const sub = clean[0] ?? '';
-  if (NPM_OPAQUE_SUBCOMMANDS.has(sub) || (sub.startsWith('-') && !isVersionOrHelpOnly(clean))) {
+  if (NPM_OPAQUE_SUBCOMMANDS.has(sub) || (sub.startsWith('-') && !isSafeVersionOrHelpOnly('npm', clean))) {
     return { mutating: true, opaque: true, targets: NPM_INSTALL_TARGET_PATHS };
   }
   if (sub !== 'install') {

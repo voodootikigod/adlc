@@ -35,6 +35,8 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
   let quote = null;
   let atWordStart = true;
   let hasFileRedirect = false;
+  let hasInputRedirect = false;
+  let hasPipe = false;
   let hasProcessSubstitution = false;
   let hasExpansion = false;
   let hasOpaqueSyntax = false;
@@ -177,6 +179,7 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       }
     }
     if (c === '<' && line[i + 1] === '<' && line[i + 2] === '<') {
+      hasInputRedirect = true;
       atWordStart = true;
       current += '<<<';
       i += 2;
@@ -189,6 +192,7 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
         i += 1;
         continue;
       }
+      hasInputRedirect = true;
       let k = i + 2;
       const stripTabs = line[k] === '-';
       if (stripTabs) k += 1;
@@ -204,6 +208,9 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       i += 1;
       continue;
     }
+    if (c === '<' && arithStack.length === 0) {
+      hasInputRedirect = true;
+    }
     if ((c === '&' && line[i + 1] === '&') || (c === '|' && line[i + 1] === '|')) {
       segments.push(current);
       current = '';
@@ -212,6 +219,7 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
       continue;
     }
     if (c === ';' || c === '&' || c === '|') {
+      if (c === '|') hasPipe = true;
       segments.push(current);
       current = '';
       atWordStart = true;
@@ -222,7 +230,7 @@ function scanCommandLine(line, segments, pendingHeredocs, arithStack) {
   }
 
   segments.push(current);
-  return { unterminated: quote !== null, hasFileRedirect, hasProcessSubstitution, hasExpansion, hasOpaqueSyntax };
+  return { unterminated: quote !== null, hasFileRedirect, hasInputRedirect, hasPipe, hasProcessSubstitution, hasExpansion, hasOpaqueSyntax };
 }
 
 /**
@@ -237,6 +245,8 @@ export function scanShellStructure(text) {
   const segments = [];
   const strippedLines = [];
   let hasFileRedirect = false;
+  let hasInputRedirect = false;
+  let hasPipe = false;
   let hasProcessSubstitution = false;
   let hasExpansion = false;
   let hasOpaqueSyntax = s.includes('\0');
@@ -250,6 +260,8 @@ export function scanShellStructure(text) {
     stripped: strippedLines.join('\n'),
     unterminated: true,
     hasFileRedirect,
+    hasInputRedirect,
+    hasPipe,
     hasProcessSubstitution,
     hasExpansion,
     hasOpaqueSyntax,
@@ -266,6 +278,8 @@ export function scanShellStructure(text) {
     const pendingHeredocs = [];
     const scanned = scanCommandLine(logical.line, segments, pendingHeredocs, arithStack);
     if (scanned.hasFileRedirect) hasFileRedirect = true;
+    if (scanned.hasInputRedirect) hasInputRedirect = true;
+    if (scanned.hasPipe) hasPipe = true;
     if (scanned.hasProcessSubstitution) hasProcessSubstitution = true;
     if (scanned.hasExpansion) hasExpansion = true;
     if (scanned.hasOpaqueSyntax) hasOpaqueSyntax = true;
@@ -302,6 +316,8 @@ export function scanShellStructure(text) {
     stripped: strippedLines.join('\n'),
     unterminated: false,
     hasFileRedirect,
+    hasInputRedirect,
+    hasPipe,
     hasProcessSubstitution,
     hasExpansion,
     hasOpaqueSyntax,

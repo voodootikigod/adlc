@@ -2,7 +2,7 @@
 // managers, and filter utilities (`curl`, `wget`, `sort`, `uniq`, `xxd`, `file`,
 // `npm`). Internal helper module imported by shell-targets.mjs / shell.mjs.
 
-import { isVersionOrHelpOnly } from './shell-commands.mjs';
+import { isSafeVersionOrHelpOnly } from './shell-prefix.mjs';
 
 const CURL_SAFE_BOOL_LONG = new Set([
   '--silent', '--show-error', '--fail', '--location', '--head', '--include',
@@ -53,7 +53,7 @@ const XXD_SINGLE_DASH_LONG = new Set([
 ]);
 
 export function analyzeCurlArgs(args) {
-  if (isVersionOrHelpOnly(args)) return { mutating: false, opaque: false, targets: [] };
+  if (isSafeVersionOrHelpOnly('curl', args)) return { mutating: false, opaque: false, targets: [] };
   let mutating = false;
   let opaque = false;
   let outputCount = 0;
@@ -118,7 +118,7 @@ export function analyzeCurlArgs(args) {
 }
 
 export function analyzeWgetArgs(args) {
-  if (isVersionOrHelpOnly(args)) return { mutating: false, opaque: false, targets: [] };
+  if (isSafeVersionOrHelpOnly('wget', args)) return { mutating: false, opaque: false, targets: [] };
   let opaque = false;
   let outputCount = 0;
   const targets = [];
@@ -182,7 +182,7 @@ export function analyzeWgetArgs(args) {
 }
 
 export function analyzeSortArgs(args) {
-  if (isVersionOrHelpOnly(args)) return { mutating: false, opaque: false, targets: [] };
+  if (isSafeVersionOrHelpOnly('sort', args)) return { mutating: false, opaque: false, targets: [] };
   let mutating = false;
   let opaque = false;
   const targets = [];
@@ -303,7 +303,7 @@ const FILE_SAFE_BOOL_LONG = new Set([
 const FILE_SAFE_BOOL_SHORT = new Set(['b', 'i', 'L', 'z', 'k', 'N', 'h', 'v']);
 
 export function analyzeFileArgs(args) {
-  if (isVersionOrHelpOnly(args)) return { mutating: false, opaque: false };
+  if (isSafeVersionOrHelpOnly('file', args)) return { mutating: false, opaque: false };
   let afterDoubleDash = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];

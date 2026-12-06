@@ -5,24 +5,30 @@
 const AMBIGUOUS_ROUTERS = new Set(['agy', 'antigravity', 'jetski']);
 const TRANSPORT_NAMES = new Set(['subscription', 'api', 'gateway']);
 const INVISIBLE_CHARS_RE = /[\p{Cf}\u034F\u180E\uFE00-\uFE0F]/gu;
+let MAX_AMBIGUOUS_ROUTER_LEN = 0;
+for (const r of AMBIGUOUS_ROUTERS) {
+  if (r.length + 4 > MAX_AMBIGUOUS_ROUTER_LEN) MAX_AMBIGUOUS_ROUTER_LEN = r.length + 4;
+}
 
 function cleanModelText(raw) {
   return raw.normalize('NFKC').replace(INVISIBLE_CHARS_RE, '').trim().toLowerCase();
 }
 
 function stripTransportPrefixes(cleaned) {
-  let cur = cleaned;
-  while (true) {
-    const colonIdx = cur.indexOf(':');
+  let start = 0;
+  while (start < cleaned.length) {
+    const colonIdx = cleaned.indexOf(':', start);
     if (colonIdx === -1) break;
-    const head = cur.slice(0, colonIdx).replace(/\s+/g, '');
+    const head = cleaned.slice(start, colonIdx).replace(/\s+/g, '');
     if (!TRANSPORT_NAMES.has(head)) break;
-    cur = cur.slice(colonIdx + 1).trim();
+    start = colonIdx + 1;
+    while (start < cleaned.length && /\s/.test(cleaned[start])) start += 1;
   }
-  return cur;
+  return start === 0 ? cleaned : cleaned.slice(start).trim();
 }
 
 function isAmbiguousRouterToken(folded) {
+  if (folded.length > MAX_AMBIGUOUS_ROUTER_LEN) return false;
   if (AMBIGUOUS_ROUTERS.has(folded)) return true;
   for (const r of AMBIGUOUS_ROUTERS) {
     if (folded === `${r}-cli` || folded === `${r}_cli`) return true;
@@ -79,12 +85,18 @@ function matchAmbiguousRouter(stripped) {
       }
     }
   }
-  const tokens = stripped.split(/\s+/).filter(Boolean);
   let acc = '';
-  for (let i = 0; i < tokens.length; i += 1) {
-    acc += tokens[i];
+  let pos = 0;
+  while (pos < stripped.length) {
+    while (pos < stripped.length && /\s/.test(stripped[pos])) pos += 1;
+    if (pos >= stripped.length) break;
+    let end = pos;
+    while (end < stripped.length && !/\s/.test(stripped[end])) end += 1;
+    acc += stripped.slice(pos, end);
+    pos = end;
+    if (acc.length > MAX_AMBIGUOUS_ROUTER_LEN) break;
     if (isAmbiguousRouterToken(acc)) {
-      return { matched: true, embeddedModel: tokens.slice(i + 1).join(' ') };
+      return { matched: true, embeddedModel: stripped.slice(pos).trim() };
     }
   }
   return { matched: false, embeddedModel: '' };
