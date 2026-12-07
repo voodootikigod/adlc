@@ -20,6 +20,9 @@ import { checkPreflight, auditGateManifest, auditAdversarialReview } from '../li
 import { runGate } from '../lib/gate-tool.mjs';
 import { runGateKeyless } from '../lib/keyless-bridge.mjs';
 import { buildProsecuteTool, captureDiff } from '../lib/prosecute-tool.mjs';
+import { namesAFile, normalizeRails } from '../rails-checker.mjs';
+import { isOwnPluginEntry } from '../lib/scaffold.mjs';
+import { parseFenced } from '../lib/prosecute-runner.mjs';
 
 function makeTmp(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -550,4 +553,51 @@ test('OpenCode Iteration 4 (I4-01 & I4-05): watcher restores frozen rail under a
     'deny',
   );
 });
+
+test('OpenCode Iteration 9 (I9-EX-03, I9-EX-05, I9-EX-08): 100KB O(N) closure across rails-checker, scaffold, and prosecute-runner', (t) => {
+  const repo = makeTmp(t, 'adlc-oc-i9-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const ok = 1;\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  const env = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' };
+
+  // Functional equivalence checks
+  assert.deepEqual(normalizeRails(['./src///', '/test//']), ['src/**', 'test/**']);
+  assert.equal(namesAFile('src/app.mjs', repo, { fileKeyed: true }), true);
+  assert.equal(namesAFile('src/', repo, { fileKeyed: true }), false);
+  assert.equal(isOwnPluginEntry('/opt/plugins/adlc-opencode///'), true);
+  assert.deepEqual(parseFenced('```json\n{"ok":true}\n```'), { ok: true });
+  assert.equal(checkToolCall({ tool: 'bash', args: { command: 'env chmod 000 src' }, root: repo, env }).decision, 'deny');
+
+  // Warm up JIT once
+  checkToolCall({ tool: 'bash', args: { command: 'env touch src/app.mjs' }, root: repo, env });
+  normalizeRails(['src/']);
+  namesAFile('src/a', repo);
+  isOwnPluginEntry('/a/b/');
+  parseFenced('```json\n{}\n```');
+
+  const checkON = (label, fn, verify) => {
+    const cpu0 = process.cpuUsage();
+    const t0 = performance.now();
+    const res = fn();
+    const dt = performance.now() - t0;
+    const cpu = process.cpuUsage(cpu0);
+    const cpuMs = (cpu.user + cpu.system) / 1e3;
+    verify(res);
+    assert.ok(dt < 500, `${label} wall ${dt.toFixed(2)}ms >= 500ms`);
+    assert.ok(cpuMs < 250, `${label} cpu ${cpuMs.toFixed(2)}ms >= 250ms`);
+  };
+
+  const slashes = `${'/'.repeat(100000)}a`;
+  checkON('I9-EX-03 100KB env touch', () => checkToolCall({ tool: 'bash', args: { command: `${'env '.repeat(25000)}touch src/app.mjs` }, root: repo, env }), (r) => assert.equal(r.decision, 'allow'));
+  checkON('I9-EX-05 100KB normalizeRails', () => normalizeRails([slashes]), (r) => assert.deepEqual(r, ['a']));
+  checkON('I9-EX-05 100KB namesAFile', () => namesAFile(slashes, repo), (r) => assert.equal(r, false));
+  checkON('I9-EX-05 100KB isOwnPluginEntry', () => isOwnPluginEntry(slashes), (r) => assert.equal(r, false));
+  checkON('I9-EX-08 100KB parseFenced unclosed', () => parseFenced(`\`\`\`${' '.repeat(100000)}x`), (r) => assert.equal(r, null));
+});
+
 

@@ -58,7 +58,7 @@ export function extractCommand(payload) {
 // Obvious write indicators in a shell command: output redirection, in-place
 // editors, and file-moving/removing utilities. Deliberately coarse — this is
 // an advisory string match, not a parser.
-const WRITE_INDICATOR_RE = /(?:>>?|\b(?:rm|mv|cp|tee|dd|truncate|touch|ln|install|rsync|shred|unlink)\b|\bsed\b[^|;&]*\s-[a-zA-Z]*i|\bperl\b[^|;&]*\s-[a-zA-Z]*i)/;
+const WRITE_INDICATOR_RE = /(?:>>?|\b(?:rm|mv|cp|tee|dd|truncate|touch|ln|install|rsync|shred|unlink)\b|\b(?:sed|perl)\b(?:(?!\b(?:sed|perl)\b)[^|;&])*\s-[a-zA-Z]*i)/;
 
 /**
  * The literal (wildcard-free) prefix of a rail glob, used for the substring

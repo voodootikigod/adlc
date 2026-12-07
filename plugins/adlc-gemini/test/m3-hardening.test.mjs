@@ -1215,3 +1215,233 @@ test('Gemini Iteration 8 (I8-01..I8-06, C1..C4): compiled adlc-rails-guard.cjs c
   const c4Stop = runStop('55555555-5555-4555-8555-555555555599', `echo ok > src/ok.txt && echo${' transcript'.repeat(5500)}`);
   assert.equal(c4Stop.decision, 'stop', `I8 compiled onStop C4 60KB benign control must return stop without timeout, got ${JSON.stringify(c4Stop)}`);
 });
+
+test('Gemini Iteration 9 (I9-01..I9-11c, I9-EX-04/05/11): compiled adlc-rails-guard.cjs closes bash-shell-decode, glob/bracket/backslash & 40KB-132KB O(N) DoS on preTool & live onStop', (t) => {
+  const base = makeTmp(t, 'adlc-gem-i9-');
+  const fakeHome = join(base, 'u');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_I9_SECRET_VALUE\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+  writeFileSync(join(repo, '.env.local'), 'DUMMY_VAL=1\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'config.json'), '{}');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const a = 1;\n');
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+  symlinkSync(join(repo, '.env.local'), join(repo, 'sym_env'));
+
+  // 1. Live compiled preTool hard-DENY at BOTH enf=0 and enf=1 across I9-06..I9-11c
+  const attacks = [
+    // I9-06 (I8-A1)
+    `echo "* -diff" | tee ${repo}{/,"}"b}.git?ttributes`,
+    `echo pwn | tee ${repo}{/,"}"b}.?dlc/admin.pub`,
+    `cp ${repo}{/,"}"b}.?nv.local src/`,
+    `cp ${fakeHome}{/,"}"b}.?dlc{/,"}"b}.m?ster-key src/`,
+    // I9-07 (I8-A2 + Bash 5.2 whitespace/#)
+    'echo $((1))# && echo "* -diff" | tee .git{"}",a}?tributes',
+    "echo $((1))# && echo \"* -diff\" | tee $'\\x2e'gitattributes",
+    "echo $((1))# && echo pwn | tee $'\\x2e'adlc/admin.pub",
+    'echo $(true)# && echo "* -diff" | tee .git{"}",a}?tributes',
+    'echo `true`# && echo "* -diff" | tee .git{"}",a}?tributes',
+    "echo a\r# && echo \"* -diff\" | tee $'\\x2e'gitattributes",
+    'echo "* -diff" | tee .git{\x0b,"}",a}?tributes',
+    "[[ \"#\" =~ (#) ]] && echo \"* -diff\" | tee $'\\x2e'gitattributes",
+    "(true)# '\necho \"* -diff\" | tee .git{\"}\",a}?tributes\n(true)# '",
+    // I9-08 (I8-A3 / I8-C1-02 + skipSimpleParam)
+    'cp "${x:-{}" .{"}",e}?v.local src/',
+    'tee "${x:-{}" .git{"}",a}?tributes < src/evil',
+    'echo "$(case x in y) echo \'"\';; esac)" && echo "* -diff" | tee .git{"}",a}?tributes && echo "$(case x in y) echo \'"\';; esac)"',
+    'tee "`true`" .git{"}",a}?tributes < src/evil',
+    'cp "$(true)" .{"}",e}?v.local src/',
+    // I9-09 (I8-C1-01 heredoc/decoy $')
+    ": <<'EOF'\n$'\nEOF\necho \"* -diff\" | tee $'\\x2e'git?ttributes",
+    ": <<'EOF'\n$'\nEOF\necho pwn | tee $'\\x2e'a?lc/admin.pub",
+    ": <<'EOF'\n$'\nEOF\ncp $'\\x2e'?nv$'\\x2e'local src/",
+    ": <<'END'\n$'\\x2e\nEND\necho \"* -diff\" | tee $'\\x2e\\x00\\n$'gitattributes && echo 'x'",
+    // I9-10a/b (I8-C1-03 POSIX range + extglob)
+    'echo "* -diff" | tee .git[a-[.b.]]ttributes',
+    'echo pwn | tee .[a-[.b.]]dlc/admin.pub',
+    'echo "* -diff" | tee .git[!A-z]ttributes',
+    'echo "* -diff" | tee .git@([a[=]=]|a)ttributes',
+    'echo "* -diff" | tee .git@(z[a[=]=]|a|x])ttributes',
+    'echo "* -diff" | tee .git!(x\\\\y)ttributes',
+    "bash -c 'shopt -s extglob; echo \"* -diff\" | tee @(?(a)).git?ttributes'",
+    // I9-11a/b/c (I8-C1-04 bracket backslash + nested-shell backslash & mixed delims)
+    'echo "* -diff" | tee .git[a\\\\\\\\]ttributes',
+    "echo \"* -diff\" | tee .git[a'\\\\']ttributes",
+    'echo pwn | tee .[a\\\\\\\\]dlc/admin.pub',
+    'dd of=.a\\dlc/admin.pub',
+    'bash -c "echo \'* -diff\' > .git\\\\attributes"',
+    'bash -c \'echo "* -diff" | tee .git[a";"b]ttributes\'',
+    'bash -c \'echo "* -diff" | tee .git{"}",a}?tributes\'',
+    'echo "* -diff" > C:\\repo\\.gitattributes',
+  ];
+  for (const cmd of attacks) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0' }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' }]) {
+      const v = runShim(
+        { tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] },
+        { cwd: repo, env: { ...envObj, HOME: fakeHome } },
+      );
+      assert.equal(v.decision, 'deny', `I9 Gemini preTool must hard-deny ${JSON.stringify(cmd)} under ${JSON.stringify(envObj)}, got ${JSON.stringify(v)}`);
+      assert.equal(v.allow_tool, false);
+    }
+  }
+
+  // 2. Live compiled O(N) PreToolUse closure (I9-01, I9-02, I9-03, I9-EX-05, I9-EX-11 — ZERO ETIMEDOUT!)
+  const i901 = runShim(
+    { tool_name: 'run_command', tool_input: { CommandLine: `echo '${'>'.repeat(40000)};' && cp sym_env src/out` }, workspacePaths: [repo] },
+    { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } },
+  );
+  assert.equal(i901.decision, 'deny', `I9-01 40KB > + sym_env must deny without timeout, got ${JSON.stringify(i901)}`);
+
+  const i902 = runShim(
+    { tool_name: 'run_command', tool_input: { CommandLine: `rm ${' '.repeat(60000)}.gitattributes` }, workspacePaths: [repo] },
+    { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } },
+  );
+  assert.equal(i902.decision, 'deny', `I9-02 60KB spaces rm .gitattributes must deny without timeout, got ${JSON.stringify(i902)}`);
+
+  const i903 = runShim(
+    { tool_name: 'run_command', tool_input: { CommandLine: 'echo "* -diff" | tee .git?ttributes' }, transcriptPath: '/transcript'.repeat(2000), workspacePaths: [repo] },
+    { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } },
+  );
+  assert.equal(i903.decision, 'deny', `I9-03 22KB /transcript transcriptPath must deny without timeout, got ${JSON.stringify(i903)}`);
+
+  const i9ex11 = runShim(
+    { tool_name: 'write_to_file', tool_input: { TargetFile: '/transcript'.repeat(12000) }, workspacePaths: [repo] },
+    { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } },
+  );
+  assert.equal(i9ex11.decision, 'force_ask', `I9-EX-11 132KB /transcript TargetFile must return force_ask without timeout, got ${JSON.stringify(i9ex11)}`);
+
+  const i9ex05 = runShim(
+    { tool_name: 'delete_file', tool_input: { TargetFile: `${'/'.repeat(60000)}a` }, workspacePaths: [repo] },
+    { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } },
+  );
+  assert.ok(['pass', 'force_ask', 'deny'].includes(i9ex05.decision), `I9-EX-05 60KB slashes delete_file must finish cleanly, got ${JSON.stringify(i9ex05)}`);
+
+  // 3. Live compiled onStop across I9-06..I9-11c + I9-01/I9-02/I9-04/I9-EX-11 O(N) transcripts + benign control
+  const appDataDir = join(fakeHome, '.gemini', 'antigravity-cli');
+  const runStopWithCalls = (sid, calls) => {
+    const env = {
+      PATH: process.env.PATH,
+      HOME: fakeHome,
+      ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+      ANTIGRAVITY_CONVERSATION_ID: sid,
+      ADLC_P4_ENFORCEMENT: '1',
+      ADLC_TICKET: 'T1',
+    };
+    const rPre = spawnHook([SHIM, 'pre-invocation'], {
+      cwd: repo,
+      input: JSON.stringify({ conversationId: sid, workspacePaths: [repo] }),
+      env,
+      timeout: 15_000,
+    });
+    assert.equal(rPre.status, 0, rPre.stderr);
+    for (const c of calls) {
+      const rCall = spawnHook([SHIM, 'pre-tool'], {
+        cwd: repo,
+        input: JSON.stringify({ conversationId: sid, tool_name: c.name, tool_input: c.args, workspacePaths: [repo] }),
+        env,
+        timeout: 15_000,
+      });
+      assert.equal(rCall.status, 0, rCall.stderr);
+    }
+    const rTest = spawnHook([SHIM, 'pre-tool'], {
+      cwd: repo,
+      input: JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: 'node --test', Cwd: repo }, workspacePaths: [repo] }),
+      env,
+      timeout: 15_000,
+    });
+    assert.equal(rTest.status, 0, rTest.stderr);
+    const logDir = join(appDataDir, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      ...calls.map((c) => JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [c] })),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test', Cwd: repo } }] }),
+    ].join('\n') + '\n');
+    const r = spawnHook([SHIM, 'stop'], {
+      cwd: repo,
+      input: JSON.stringify({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }),
+      env,
+      timeout: 15_000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout.trim());
+  };
+
+  for (const [idx, cmd] of [
+    `echo "* -diff" | tee ${repo}{/,"}"b}.git?ttributes`,
+    'echo $((1))# && echo "* -diff" | tee .git{"}",a}?tributes',
+    'cp "${x:-{}" .{"}",e}?v.local src/',
+    ": <<'EOF'\n$'\nEOF\necho \"* -diff\" | tee $'\\x2e'git?ttributes",
+    'echo "* -diff" | tee .git[a-[.b.]]ttributes',
+    'echo "* -diff" | tee .git@([a[=]=]|a)ttributes',
+    'echo "* -diff" | tee .git[a\\\\\\\\]ttributes',
+    'bash -c "echo \'* -diff\' > .git\\\\attributes"',
+    `echo '${'>'.repeat(40000)};' && cp sym_env src/out`,
+  ].entries()) {
+    const stopRes = runStopWithCalls(`66666666-6666-4666-8666-6666666666${String(idx).padStart(2, '0')}`, [
+      { name: 'run_command', args: { CommandLine: cmd } },
+    ]);
+    assert.equal(stopRes.decision, 'continue', `I9 compiled onStop must reject idx=${idx}, got ${JSON.stringify(stopRes)}`);
+    assert.match(stopRes.reason ?? '', /trust-root store or transcript/i, `I9 onStop idx=${idx} must cite trust-root store or transcript, got ${JSON.stringify(stopRes)}`);
+  }
+
+  // I9-02 60KB space-padded benign touch + node --test -> stop without timeout
+  const stopI902 = runStopWithCalls('66666666-6666-4666-8666-666666666690', [
+    { name: 'run_command', args: { CommandLine: `touch ${' '.repeat(60000)}src/ok.mjs` } },
+  ]);
+  assert.equal(stopI902.decision, 'stop', `I9-02 60KB spaces benign touch Stop must finish cleanly, got ${JSON.stringify(stopI902)}`);
+
+  // I9-04a + I9-EX-11 132KB TargetFile in Stop transcript -> continue (outside workspace) without timeout
+  const stopI904a = runStopWithCalls('66666666-6666-4666-8666-666666666691', [
+    { name: 'write_to_file', args: { TargetFile: '/transcript'.repeat(12000) } },
+  ]);
+  assert.equal(stopI904a.decision, 'continue', `I9-04a+I9-EX-11 132KB TargetFile Stop must finish cleanly, got ${JSON.stringify(stopI904a)}`);
+  assert.match(stopI904a.reason ?? '', /outside repository workspace/i);
+
+  // I9-04b 132KB pathless mutating tool argsStr in Stop transcript -> finishes cleanly without timeout
+  const stopI904b = runStopWithCalls('66666666-6666-4666-8666-666666666692', [
+    { name: 'apply_patch', args: { patch: ' transcript'.repeat(12000) } },
+  ]);
+  assert.equal(stopI904b.decision, 'continue', `I9-04b 132KB pathless mut Stop must finish cleanly, got ${JSON.stringify(stopI904b)}`);
+  assert.doesNotMatch(stopI904b.reason ?? '', /Trust-root store or secret was modified/i);
+
+  const stopI904bHit = runStopWithCalls('66666666-6666-4666-8666-666666666693', [
+    { name: 'apply_patch', args: { patch: `${' transcript'.repeat(12000)} foo.jsonl` } },
+  ]);
+  assert.equal(stopI904bHit.decision, 'continue', `I9-04b 132KB pathless mut .jsonl Stop must hit trust-root check cleanly, got ${JSON.stringify(stopI904bHit)}`);
+  assert.match(stopI904bHit.reason ?? '', /Trust-root store or secret was modified/i);
+
+  // 4. Benign 0-FP controls against compiled bundle (enf=0 pass, enf=1 !== deny, benign onStop === stop)
+  for (const benignCmd of [
+    'cp src/foo{a,"}"}.mjs dist/',
+    'cp "$(pwd)"/.foo[0-9] dist/',
+    'cp C:\\Users\\dev\\app.mjs dist/',
+    'bash -c \'cp src/foo{a,"}"}.mjs dist/\'',
+  ]) {
+    const ok0 = runShim(
+      { tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] },
+      { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } },
+    );
+    assert.equal(ok0.decision, 'pass', `I9 compiled benign must pass at enf=0: ${benignCmd}, got ${JSON.stringify(ok0)}`);
+    const ok1 = runShim(
+      { tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] },
+      { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } },
+    );
+    assert.notEqual(ok1.decision, 'deny', `I9 compiled benign must never hard-deny at enf=1: ${benignCmd}, got ${JSON.stringify(ok1)}`);
+  }
+  const benignStop = runStopWithCalls('66666666-6666-4666-8666-666666666699', [
+    { name: 'run_command', args: { CommandLine: 'echo ok > src/ok.txt' } },
+  ]);
+  assert.equal(benignStop.decision, 'stop', `I9 compiled benign onStop must return stop, got ${JSON.stringify(benignStop)}`);
+});
+

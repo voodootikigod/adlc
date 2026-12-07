@@ -10853,7 +10853,7 @@ function checkLinkedWorktreeTarget(rawPath, {
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // packages/hook-engine/lib/shell-policy.mjs
-var DIR_DELETE_CMD_RE = /(?:^|[\s;&|()])(?:(?:command|env|sudo|busybox)\s+)*(?:[A-Za-z0-9_./-]+\/)?(?:(?:rm|rmdir|mv|unlink)\b|git\s+(?:rm|clean)\b|find\b[^\n;|&]*\s-delete\b)/;
+var DIR_DELETE_CMD_RE = /(?:^|[\s;&|()])(?:(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]+\/)?(?:(?:rm|rmdir|mv|unlink)\b|git\s+(?:rm|clean)\b)|\s-delete\b(?<=(?:^|[\s;&|()])(?:(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]+\/)?find\b(?:(?!\s-delete\b)[^\n;|&])*\s-delete)/;
 function isDirectoryDeletionCommand(command) {
   return DIR_DELETE_CMD_RE.test(String(command ?? ""));
 }
@@ -12051,7 +12051,7 @@ function extractCommand(payload) {
   }
   return "";
 }
-var WRITE_INDICATOR_RE = /(?:>>?|\b(?:rm|mv|cp|tee|dd|truncate|touch|ln|install|rsync|shred|unlink)\b|\bsed\b[^|;&]*\s-[a-zA-Z]*i|\bperl\b[^|;&]*\s-[a-zA-Z]*i)/;
+var WRITE_INDICATOR_RE = /(?:>>?|\b(?:rm|mv|cp|tee|dd|truncate|touch|ln|install|rsync|shred|unlink)\b|\b(?:sed|perl)\b(?:(?!\b(?:sed|perl)\b)[^|;&])*\s-[a-zA-Z]*i)/;
 function literalPrefix(glob) {
   const idx = glob.search(/[*?[\]{]/);
   const prefix = idx === -1 ? glob : glob.slice(0, idx);

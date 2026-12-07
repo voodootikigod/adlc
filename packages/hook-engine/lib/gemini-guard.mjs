@@ -14,7 +14,7 @@ import { TRUST_ROOT_RAILS, classifyTool, isNonFsUiTool, isShellTool, hasCommandL
 import { GITATTRIBUTES_PATH_RE, hasGitattributesShellAccess } from './command-flags.mjs';
 import { checkBuildGate, checkFlail, createPersistentTracker, resolveSessionId, getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey } from './session-tracker.mjs';
 import { evaluateGeminiStop, sanitizeField, sanitizeGlobList } from './gemini-stop-verify.mjs';
-import { anchorGeminiPath, checkGeminiTargetRailsAndXwt, isGeminiDeleteOrMoveTool, resolveGeminiDir, resolveGeminiTarget, resolveTargetPathCandidates } from './gemini-paths.mjs';
+import { anchorGeminiPath, checkGeminiTargetRailsAndXwt, deepestExistingAncestor, isGeminiDeleteOrMoveTool, resolveGeminiDir, resolveGeminiTarget, resolveTargetPathCandidates } from './gemini-paths.mjs';
 
 const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const TOOLCALL_KEYS = ['toolCall', 'tool_call', 'tool'];
@@ -67,22 +67,22 @@ function hasPathLikeArgs(args, d = 0) {
 }
 
 export function findAdlcRoot(absPath, env = process.env) {
-  if (!absPath || typeof absPath !== 'string' || !isAbsolute(absPath)) return null;
+  if (!absPath || typeof absPath !== 'string' || !isAbsolute(absPath)) return null; const start = deepestExistingAncestor(absPath);
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
   const homeDir = resolveUserHome(env) || homedir();
   const baseOpts = { storeOverride: ov, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true };
   if (ov && isAbsolute(ov) && existsSync(ov)) {
-    const gitRoot = findInnermostCheckoutRoot(absPath, { ...baseOpts, storeOverride: null, requireStore: false });
+    const gitRoot = findInnermostCheckoutRoot(start, { ...baseOpts, storeOverride: null, requireStore: false });
     for (const er of [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].filter((r) => typeof r === 'string' && r.trim() && isAbsolute(r.trim()))) {
-      if (isPathInside(absPath, er)) return preferInnermostCheckout(er, [absPath], baseOpts);
+      if (isPathInside(absPath, er)) return preferInnermostCheckout(er, [start], baseOpts);
     }
     if (gitRoot) return gitRoot;
-    let cur = absPath; try { if (!lstatSync(absPath).isDirectory()) cur = dirname(absPath); } catch { cur = dirname(absPath); }
+    let cur = start; try { if (!lstatSync(start).isDirectory()) cur = dirname(start); } catch { cur = dirname(start); }
     const { root: fsRoot } = parse(cur); const normHome = homeDir ? realpathOr(resolve(homeDir)) : null;
     while (true) { if (normHome && realpathOr(cur) === normHome) break; if (existsSync(join(cur, '.adlc'))) return cur; if (cur === fsRoot) break; cur = dirname(cur); }
     return null;
   }
-  return findInnermostCheckoutRoot(absPath, baseOpts);
+  return findInnermostCheckoutRoot(start, baseOpts);
 }
 
 function declaredOuterWorkspace(payload, targetHint = null) {
@@ -125,7 +125,7 @@ export function checkRail({ filePath, tool, toolArgs = null, root = process.cwd(
   const cands = new Set([relative(root, abs).replace(/\\/g, '/'), resolveRailPath(filePath, root), ...resolvedCands, abs.replace(/\\/g, '/'), realpathOr(filePath).replace(/\\/g, '/')]);
   const insens = isCaseInsensitiveFsFn(root);
   const checkAnc = isGeminiDeleteOrMoveTool(tool);
-  const hitRail = (r, np) => { const nr = r.replace(/\\/g, '/'); return isAbsolute(nr) ? (nr === np || globMatch(nr, np) || (checkAnc && nr.startsWith(`${np.replace(/\/+$/, '')}/`))) : isRailMatch(nr, np, { checkAncestorDir: checkAnc }); };
+  const hitRail = (r, np) => { const nr = r.replace(/\\/g, '/'); return isAbsolute(nr) ? (nr === np || globMatch(nr, np) || (checkAnc && nr.startsWith(`${np.replace(/(?<!\/)\/+$/, '')}/`))) : isRailMatch(nr, np, { checkAncestorDir: checkAnc }); };
   for (const p of cands) {
     const np = String(p ?? '').replace(/\\/g, '/');
     let hit = pre.rails.find((r) => hitRail(r, np));
@@ -181,7 +181,7 @@ export function resolveWorkspaceRoot(payload, env = process.env) {
   const homeDir = resolveUserHome(env) || homedir(); const baseCwd = nonPluginCwd() ?? process.cwd();
   const outer = declaredOuterWorkspace(payload); const wds = extractAllToolWorkdirs(extractArgs(payload));
   const fps = isToolPayload(payload) ? extractFilePaths(payload) : [];
-  const dyn = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...[...wds, ...fps].filter((s) => typeof s === 'string' && s.trim()).flatMap((s) => resolveTargetPathCandidates(s.trim(), outer ?? baseCwd).candidates), env === process.env ? nonPluginCwd() : null].filter((s) => typeof s === 'string' && s.trim());
+  const dyn = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...[...wds, ...fps].filter((s) => typeof s === 'string' && s.trim()).flatMap((s) => resolveTargetPathCandidates(s.trim(), outer ?? baseCwd).candidates), env === process.env ? nonPluginCwd() : null].filter((s) => typeof s === 'string' && s.trim()).map((s) => deepestExistingAncestor(s));
   const upg = (c) => preferInnermostCheckout(c, dyn, { storeOverride, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true }) ?? c;
   const cands = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...WORKSPACE_KEYS.flatMap((k) => (Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]])), env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT, env === process.env ? nonPluginCwd() : null, env?.PWD, env?.INIT_CWD, ...wds.filter(isAbsolute)].filter((s) => typeof s === 'string' && s.trim());
   for (const c of cands) { const ct = c.trim(); const f = findAdlcRoot(/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(ct) ? resolveGeminiDir(ct, baseCwd) : (isAbsolute(ct) ? ct : join(baseCwd, ct)), env); if (f) return upg(f); }

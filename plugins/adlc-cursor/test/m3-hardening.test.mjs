@@ -981,3 +981,57 @@ test('Cursor Iteration 5 (I5-01 & I5-P3): compiled pretool & shell-advisory enfo
     'allow',
   );
 });
+
+test('Cursor Iteration 9 (I9-05 & I9-EX-02): compiled adlc-shell-advisory.bundle.mjs closes 100KB-200KB env/find/sed/perl ReDoS and preserves find -name=find -delete equivalence', (t) => {
+  const repo = makeTmp(t, 'adlc-cur-i9-');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  writeFileSync(join(repo, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T-I9', title: 'i9', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T-I9' }));
+
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I9' };
+
+  // 1. Live compiled adlc-shell-advisory.bundle.mjs handles 100KB-200KB env/find/sed/perl in linear time (< 3s)
+  for (const [label, command] of [
+    ['100KB env', `${'env '.repeat(25000)}echo ok`],
+    ['100KB find', `${'find '.repeat(20000)}foo`],
+    ['100KB sed', `${'sed '.repeat(25000)}x`],
+    ['100KB perl', `${'perl '.repeat(20000)}x`],
+    ['200KB combined', `${'env find sed perl '.repeat(11000)}x`],
+  ]) {
+    const t0 = performance.now();
+    const r = spawnHook([SHELL_ADV_BUNDLE], {
+      cwd: repo,
+      input: JSON.stringify({ command, workspace_roots: [repo] }),
+      env,
+      timeout: 15_000,
+    });
+    const dt = performance.now() - t0;
+    assert.equal(r.status, 0, `${label} failed: ${r.stderr}`);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.permission, 'allow', `${label} must allow (advisory only), got ${JSON.stringify(out)}`);
+    assert.ok(dt < 3000, `${label} took ${dt.toFixed(1)}ms (>= 3000ms)`);
+  }
+
+  // 2. Semantic equivalence: find . -name=find -delete / "find" / "a/find" targeting frozen ancestor dir still advises
+  for (const cmd of [
+    'find src -name=find -delete',
+    'find src -name "find" -delete',
+    'find src -name "a/find" -delete',
+  ]) {
+    const r = spawnHook([SHELL_ADV_BUNDLE], {
+      cwd: repo,
+      input: JSON.stringify({ command: cmd, workspace_roots: [repo] }),
+      env,
+      timeout: 15_000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.permission, 'allow');
+    assert.match(out.agent_message ?? '', /ADVISORY/, `Cursor shell-advisory must advise on ${cmd}, got ${JSON.stringify(out)}`);
+  }
+});
+

@@ -89,9 +89,9 @@ export const TESTED_CEILING = '0.7.4';
  * a newer major/minor — or unparseable output — degrades to a warning token.
  */
 export function versionGate(versionOutput, ceiling) {
-  const match = typeof versionOutput === 'string' ? versionOutput.match(/(\d+)\.(\d+)\.(\d+)/) : null;
+  const match = typeof versionOutput === 'string' ? versionOutput.match(/(?<!\d)(\d+)\.(\d+)\.(\d+)/) : null;
   if (!match) return { supported: false, token: 'untested herdr version (unparseable)' };
-  const ceilMatch = typeof ceiling === 'string' ? ceiling.match(/(\d+)\.(\d+)\.(\d+)/) : null;
+  const ceilMatch = typeof ceiling === 'string' ? ceiling.match(/(?<!\d)(\d+)\.(\d+)\.(\d+)/) : null;
   if (!ceilMatch) throw new TypeError(`versionGate ceiling must be an x.y.z string, got ${ceiling}`);
   const version = match.slice(1, 3).map(Number);
   const ceil = ceilMatch.slice(1, 3).map(Number);

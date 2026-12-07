@@ -132,7 +132,7 @@ export function checkGateArgv({ gate, args = [], ticket, root }) {
       if (t === '--dir' && typeof nested[i + 1] === 'string') effectiveDir = nested[i + 1].trim();
       else if (t.startsWith('--dir=')) effectiveDir = t.slice('--dir='.length).trim();
     }
-    const denied = vetLedger(`${effectiveDir.replace(/\/+$/, '')}/manifest.jsonl`);
+    const denied = vetLedger(`${effectiveDir.replace(/(?<!\/)\/+$/, '')}/manifest.jsonl`);
     if (denied) return denied;
   } else if (!RAILS_SAFE_GATES.has(g)) {
     // Not proven read-only-by-default (hollow-test, review-calibration,

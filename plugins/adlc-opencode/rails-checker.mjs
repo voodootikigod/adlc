@@ -198,8 +198,8 @@ export function normalizeRails(rails) {
   for (const r of rails) {
     if (typeof r !== 'string') continue;
     const stripped = r.trim().replace(/^\.?\/+/, ''); // drop leading ./ or /
-    const dirIntent = /\/+$/.test(stripped);          // a trailing slash means "this dir's contents"
-    let norm = stripped.replace(/\/+$/, '');
+    const dirIntent = stripped.endsWith('/');          // a trailing slash means "this dir's contents"
+    let norm = stripped.replace(/(?<!\/)\/+$/, '');
     if (norm === '') continue;
     if (dirIntent) norm = `${norm}/**`;               // `test/` → `test/**`
     out.push(norm);
@@ -394,7 +394,7 @@ export function namesAFile(target, root = process.cwd(), { fileKeyed = false } =
   const raw = String(target ?? '').replace(/\\/g, '/');
   // A trailing slash is the caller SAYING directory; never second-guess it.
   if (/\/$/.test(raw)) return false;
-  const rel = raw.replace(/\/+$/, '');
+  const rel = raw.replace(/(?<!\/)\/+$/, '');
   if (rel === '') return false;
   try {
     const abs = isAbsolute(rel) ? rel : join(root, rel);
@@ -1129,7 +1129,7 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
             if (t === '--dir' && typeof nested[i + 1] === 'string') effectiveDir = nested[i + 1].trim();
             else if (t.startsWith('--dir=')) effectiveDir = t.slice('--dir='.length).trim();
           }
-          const denied = vetLedger(`${effectiveDir.replace(/\/+$/, '')}/manifest.jsonl`);
+          const denied = vetLedger(`${effectiveDir.replace(/(?<!\/)\/+$/, '')}/manifest.jsonl`);
           if (denied) return denied;
         } else if (!RAILS_SAFE_GATES.has(gate)) {
           // (2) not proven read-only-by-default (hollow-test, review-calibration,
@@ -1377,7 +1377,7 @@ export function checkShellCall({ command, workdir, workdirs, root = process.cwd(
   }
   const checkAncestorDir =
     isDirectoryDeletionCommand(command) ||
-    /(?:^|[\s;&|()])(?:(?:command|env|sudo|busybox)\s+)*(?:[A-Za-z0-9_./-]+\/)?(?:chmod|chown)\b/.test(
+    /(?:^|[\s;&|()])(?:(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]+\/)?(?:chmod|chown)\b/.test(
       String(command ?? ''),
     );
   for (const target of c.paths) {

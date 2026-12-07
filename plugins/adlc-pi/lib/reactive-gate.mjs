@@ -265,7 +265,7 @@ function walkRegularFiles(root, relDir, out, { recursive = true } = {}) {
 function expandPorcelainFiles(root, rawPaths) {
   const expanded = [];
   for (const p of rawPaths) {
-    const trimmed = String(p ?? '').replace(/\/+$/, '');
+    const trimmed = String(p ?? '').replace(/(?<!\/)\/+$/, '');
     if (!trimmed) continue;
     const abs = absPath(root, trimmed);
     let isDir = false;

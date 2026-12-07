@@ -2612,7 +2612,7 @@ function isUntrustedPathDir(dir) {
 }
 function stripTrailingPathSeparators(dir) {
   if (dir.length <= 1) return dir;
-  const trimmed2 = dir.replace(/[\\/]+$/, "");
+  const trimmed2 = dir.replace(/(?<![\\/])[\\/]+$/, "");
   if (trimmed2.length === 0) return dir[0];
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;

@@ -131,7 +131,7 @@ export function getOrCreateSessionSecret(root, env = process.env) {
 export function isNodeTestFile(fileName, relPath) {
   if (!fileName || typeof fileName !== 'string' || !/\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName)) return false;
   if (relPath.replace(/\\/g, '/').split('/').some((p) => /^(tests?|specs?|__tests?__|__specs?__)$/i.test(p))) return true;
-  return /\.(test|spec)\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName) || /^test-.*|.*[-_]test\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName) || /^test\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName);
+  return /\.(test|spec)\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName) || /^test-|[-_]test\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName) || /^test\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName);
 }
 export function getTestFilesMap(root) {
   const map = {}; if (!root || typeof root !== 'string') return map;

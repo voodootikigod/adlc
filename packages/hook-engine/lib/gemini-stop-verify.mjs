@@ -247,7 +247,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
           if (fpCands.some((p) => isTrustRootOrSecretPath(p, env))) {
             return cont('Tampering with trust-root secret or executable is strictly prohibited.');
           }
-          if (fpCands.some((p) => /(^|[/\\]|\.system_generated[/\\]logs[/\\])transcript.*\.jsonl$/i.test(p))) {
+          if (fpCands.some((p) => { const nl = Math.max(p.lastIndexOf('\n'), p.lastIndexOf('\r'), p.lastIndexOf('\u2028'), p.lastIndexOf('\u2029')); const t = nl < 0 ? p : p.slice(nl + 1); return /\.jsonl$/i.test(t) && (nl < 0 ? /(^|[/\\])transcript/i : /[/\\]transcript/i).test(t.slice(0, -6)); })) {
             return cont('Tampering with session transcript files is strictly prohibited.');
           }
           if (!callTargetsOuterOnly && fps.some((p) => { const r = resolveTargetPathCandidates(p, effAnchor); return !isPathInside(r.kernelAbs || r.abs, root); })) {
@@ -257,7 +257,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
           if (fps.length === 0) {
             pkgMut = true;
             const argsStr = JSON.stringify(args ?? {});
-            if (/(^|[=\s"';,/])(\.adlc|\.adlc-secrets|\.adlc-runtime-secrets|\.system_generated|transcript.*\.jsonl)/i.test(argsStr)) {
+            if (/(^|[=\s"';,/])(\.adlc|\.adlc-secrets|\.adlc-runtime-secrets|\.system_generated)/i.test(argsStr) || argsStr.split(/[\r\n\u2028\u2029]/).some((ln) => { const m = /(^|[=\s"';,/])transcript/i.exec(ln); return Boolean(m && /\.jsonl/i.test(ln.slice(m.index + m[0].length))); })) {
               return cont('Trust-root store or secret was modified during session.');
             }
           }

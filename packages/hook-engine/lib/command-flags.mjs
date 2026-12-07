@@ -250,7 +250,7 @@ export function collectShellCandidateTokens(cmd) {
       if (isCommandToken) expectingCmd = false;
       items.push({ rawToken: cleaned, isOutRedirect: outRedir, isCommandToken });
     }
-    for (const rm of src.match(/[><]+\s*([^<>&|;\s]+)/g) ?? []) {
+    for (const rm of src.match(/(?<![><])[><]+(?![><])\s*(?!\s)([^<>&|;\s]+)/g) ?? []) {
       const target = unquote(rm.replace(/^[0-9]*[><]+\s*/, '').trim());
       if (target) items.push({ rawToken: target, isOutRedirect: rm.includes('>'), isCommandToken: false });
     }

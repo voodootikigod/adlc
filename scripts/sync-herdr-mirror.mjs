@@ -49,7 +49,7 @@ export function transformReadme(text) {
   const body = String(text)
     // inline links: [text](../path)
     .replace(
-      /\]\((?:\.\.\/)+([^)]+)\)/g,
+      /\]\((?:\.\.\/)+(?!\.\.\/(?!\)))([^)]+)\)/g,
       `](https://github.com/${MONOREPO}/blob/main/$1)`,
     )
     // reference-style definitions: [label]: ../path  (preserve the whitespace,

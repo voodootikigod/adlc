@@ -86,19 +86,21 @@ function parseGlobBracket(pat, start) {
       if (exotic) return { fn: () => true, nextIdx: i + 1 };
       return {
         fn: (ch) => neg
-          ? !(exact.has(ch) || ranges.some(([lo, hi]) => ch >= lo && ch <= hi))
+          ? !(exact.has(ch) || ranges.some(([lo, hi]) => ch >= lo && ch <= hi && !(lo >= 'A' && lo <= 'Z' && hi >= 'a' && hi <= 'z')))
           : (exact.has(ch) || fold.has(ch) || ranges.some(([lo, hi, loL, hiL]) => (ch >= lo && ch <= hi) || (ch >= loL && ch <= hiL))),
         nextIdx: i + 1,
       };
     }
+    if (pat[i] === '\\') return { failClosed: true, nextIdx: pat.length };
     const d = pat[i + 1];
     if (pat[i] === '[' && (d === ':' || d === '=' || d === '.')) {
       const close = pat.indexOf(`${d}]`, i + 2);
       if (close <= i + 2 || pat.slice(i + 2, close).includes(']')) return { failClosed: true, nextIdx: pat.length };
       exotic = true; i = close + 2; continue;
     }
-    if (i + 2 < pat.length && pat[i + 1] === '-' && pat[i + 2] !== ']') {
+    if (i + 2 < pat.length && d === '-' && pat[i + 2] !== ']') {
       const lo = pat[i]; const hi = pat[i + 2];
+      if (hi === '\\' || (hi === '[' && (pat[i + 3] === ':' || pat[i + 3] === '=' || pat[i + 3] === '.'))) return { failClosed: true, nextIdx: pat.length };
       ranges.push([lo, hi, lo.toLowerCase(), hi.toLowerCase()]);
       i += 3; continue;
     }
@@ -112,31 +114,24 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
   const fullMask = (1 << (target.length + 1)) - 1;
   if (budget.exhausted) return fullMask;
   if (initMask === 0) return 0;
-  if (depth > 8) {
-    budget.exhausted = true;
-    return fullMask;
-  }
+  if (depth > 8) { budget.exhausted = true; return fullMask; }
   const memoKey = `${pat}\0${initMask}`;
   const cached = memo.get(memoKey);
   if (cached !== undefined) return cached;
-  if (++budget.steps > budget.limit) {
-    budget.exhausted = true;
-    return fullMask;
-  }
+  if (++budget.steps > budget.limit) { budget.exhausted = true; return fullMask; }
   let mask = initMask;
   for (let i = 0; i < pat.length && mask !== 0 && !budget.exhausted; ) {
-    if (++budget.steps > budget.limit) {
-      budget.exhausted = true;
-      return fullMask;
-    }
+    if (++budget.steps > budget.limit) { budget.exhausted = true; return fullMask; }
     const ch = pat[i];
     if ((ch === '@' || ch === '?' || ch === '+' || ch === '*' || ch === '!') && pat[i + 1] === '(') {
       const close = findMatchingGroup(pat, i + 1, '(', ')', true);
+      if (close < 0 && pat.indexOf(')', i + 2) >= 0) { budget.exhausted = true; return fullMask; }
       if (close > i + 1) {
         const body = pat.slice(i + 2, close);
         if (
           (body.includes('{') && hasExpandableBrace(pat.slice(i + 2))) ||
-          (ch === '!' && (body.includes('!(') || /\[[:.=]/.test(body) || /[A-Z]/.test(body)))
+          /\[[:.=]/.test(body) || body.includes('\\') ||
+          (ch === '!' && (body.includes('!(') || /[A-Z]/.test(body)))
         ) {
           budget.exhausted = true;
           return fullMask;
@@ -240,10 +235,7 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
     if (ch === '[') {
       const parsed = parseGlobBracket(pat, i);
       if (parsed) {
-        if (parsed.failClosed) {
-          budget.exhausted = true;
-          return fullMask;
-        }
+        if (parsed.failClosed) { budget.exhausted = true; return fullMask; }
         let next = 0;
         for (let pos = 0; pos < target.length; pos += 1) {
           if ((mask & (1 << pos)) !== 0 && parsed.fn(target[pos])) next |= (1 << (pos + 1));
@@ -273,7 +265,7 @@ function hasExplicitDotAnchor(normBase) {
     /[{,(|]\./.test(normBase) ||
     /^\[\.\]|\[:punct:\]|^\[\[[=.]/.test(normBase) ||
     (normBase.startsWith('{') && /[{,],|,[}]/.test(normBase) && normBase.includes('.')) ||
-    ((/^[?*!]\(/.test(normBase) || (/^[@+]\(/.test(normBase) && /(\(\||\|\||\|\))/.test(normBase))) && normBase.includes('.'))
+    (/^[?*!@+]\(/.test(normBase) && normBase.includes('.'))
   );
 }
 
@@ -302,20 +294,24 @@ function collectShellWords(srcs) {
     const stripped = w.replace(/^[0-9]*[<>]+/, '').replace(/["']/g, '');
     if (!stripped) return;
     cands.add(stripped);
-    if (stripped.includes('\\')) cands.add(stripped.replace(/\\(.)/g, '$1'));
+    if (stripped.includes('\\')) { cands.add(stripped.replace(/\\(.)/g, '$1')); cands.add(stripped.replace(/\\+/g, '')); }
     const eq = stripped.indexOf('=');
     if (eq > 0 && eq < stripped.length - 1) {
       const rhs = stripped.slice(eq + 1);
       cands.add(rhs);
-      if (rhs.includes('\\')) cands.add(rhs.replace(/\\(.)/g, '$1'));
+      if (rhs.includes('\\')) { cands.add(rhs.replace(/\\(.)/g, '$1')); cands.add(rhs.replace(/\\+/g, '')); }
     }
   };
   for (const s of srcs) {
-    for (const tok of shellTokens(s)) addWord(tok);
+    for (const tok of shellTokens(s)) {
+      addWord(tok);
+      if (/[[\]{}(]/.test(tok) && /[\s;&|<>]/.test(tok) && /["'\\]/.test(tok) && (tok.includes('.') || /\[[:.=]/.test(tok))) for (const sub of shellTokens(tok)) addWord(sub);
+    }
     for (const rawWord of splitRawShellWords(s)) addWord(rawWord);
   }
   return cands;
 }
+const hasNestedShellMixed = (s) => (s.includes('.') || /\[[:.=]/.test(s)) && /[[\]{}(]/.test(s) && /["'\\]/.test(s) && /(?:^|[\s;&|()/])(?:(?:ba|z|da|k|a)?sh|eval)\b/.test(s) && shellTokens(s).some((t) => t.length < s.length && (t.includes('.') || /\[[:.=]/.test(t)) && hasMixedQuotedGlobDelims(t));
 
 /**
  * Quote-, backslash-, ANSI-C-, and glob/brace/extglob-aware `.gitattributes`
@@ -329,10 +325,10 @@ export function hasGitattributesShellAccess(cmd) {
     if (GITATTRIBUTES_SHELL_RE.test(s)) return true;
     const norm = s.replace(/\\/g, '/');
     if (GITATTRIBUTES_SHELL_RE.test(norm)) return true;
-    const unescaped = s.replace(/\\(.)/g, '$1').replace(/["'`]/g, '');
+    const unescaped = s.replace(/[\\"'`]/g, '');
     if (GITATTRIBUTES_SHELL_RE.test(unescaped)) return true;
     const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, '$2').replace(/[[\]{}()\\*?`"'$]/g, '');
-    if (GITATTRIBUTES_SHELL_RE.test(deobf) || hasMixedQuotedGlobDelims(s)) return true;
+    if (GITATTRIBUTES_SHELL_RE.test(deobf) || hasMixedQuotedGlobDelims(s) || hasNestedShellMixed(s)) return true;
   }
 
   const allowBareCmd = isSafeBareDotCommand(cmd);
@@ -344,12 +340,15 @@ export function hasGitattributesShellAccess(cmd) {
     if (overflow && (cand.includes('.') || /\[[:=.]/.test(cand))) return true;
     for (const p of paths) {
       const sl = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
-      const base = sl >= 0 ? p.slice(sl + 1) : p;
-      const allowBareWildcard = allowBareCmd && sl < 0;
-      const key = `${allowBareWildcard ? '1' : '0'}\0${base}`;
-      if (seenBases.has(key)) continue;
-      seenBases.add(key);
-      if (matchesGlobTargets([GITATTR_TARGET], base, { allowBareWildcard, totalBudget })) return true;
+      const pSl = p.lastIndexOf('/');
+      const bases = pSl !== sl ? [[sl, p.slice(sl + 1)], [pSl, pSl >= 0 ? p.slice(pSl + 1) : p]] : [[sl, sl >= 0 ? p.slice(sl + 1) : p]];
+      for (const [sep, base] of bases) {
+        const allowBareWildcard = allowBareCmd && sep < 0;
+        const key = `${allowBareWildcard ? '1' : '0'}\0${base}`;
+        if (seenBases.has(key)) continue;
+        seenBases.add(key);
+        if (matchesGlobTargets([GITATTR_TARGET], base, { allowBareWildcard, totalBudget })) return true;
+      }
     }
   }
   return false;
@@ -363,7 +362,7 @@ export function hasTrustRootGlobAccess(cmd) {
   if (typeof cmd !== 'string' || !cmd) return false;
   const dec = decodeBashAnsiCQuotes(cmd);
   const srcs = dec !== cmd ? [cmd, dec] : [cmd];
-  if (srcs.some((s) => hasMixedQuotedGlobDelims(s))) return true;
+  if (srcs.some((s) => hasMixedQuotedGlobDelims(s) || hasNestedShellMixed(s))) return true;
   const allowBareCmd = isSafeBareDotCommand(cmd);
   const seenSegs = new Set();
   const totalBudget = { steps: 0, limit: TOTAL_GLOB_STEP_LIMIT }; const expandBudget = { chars: 0 };
@@ -372,8 +371,9 @@ export function hasTrustRootGlobAccess(cmd) {
     if (overflow && (cand.includes('.') || /\[[:=.]/.test(cand))) return true;
     for (const p of paths) {
       const hasSlash = p.includes('/') || p.includes('\\');
-      const segs = p.split(/[/\\]+/).filter(Boolean);
-      const allowBareWildcard = allowBareCmd && !hasSlash && segs.length === 1;
+      const winSegs = p.split(/[/\\]+/).filter(Boolean);
+      const segs = p.includes('\\') ? [...new Set([...winSegs, ...p.split(/\/+/).filter(Boolean)])] : winSegs;
+      const allowBareWildcard = allowBareCmd && !hasSlash && winSegs.length === 1;
       for (const seg of segs) {
         if (!/[*?[\]{}@+!]/.test(seg)) {
           if ((paths.length > 1 || p !== cand) && TRUST_ROOT_GLOB_TARGETS.includes(seg.toLowerCase())) return true;

@@ -42,7 +42,7 @@ function normalizePromptOnlyVerdictLine(line) {
   return s
     .replace(/[*`~]+/g, '')
     .replace(/[[\]()]+/g, ' ')
-    .replace(/(^|[\s:;,.!?(\-\u2013\u2014])_+|_+(?=$|[\s:;,.!?)\-\u2013\u2014])/g, '$1')
+    .replace(/(^|[\s:;,.!?(\-\u2013\u2014])_+|(?<!_)_+(?=$|[\s:;,.!?)\-\u2013\u2014])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }

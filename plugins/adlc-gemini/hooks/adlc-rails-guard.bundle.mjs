@@ -11058,7 +11058,7 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) 
 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-import { existsSync as existsSync19, realpathSync as realpathSync7, lstatSync as lstatSync19 } from "node:fs";
+import { existsSync as existsSync20, realpathSync as realpathSync7, lstatSync as lstatSync19 } from "node:fs";
 import { dirname as dirname18, isAbsolute as isAbsolute13, join as join26, parse as parse3, relative as relative8, resolve as resolve12 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 
@@ -11342,7 +11342,7 @@ function checkLinkedWorktreeTarget(rawPath, {
 }
 
 // packages/hook-engine/lib/shell-policy.mjs
-var DIR_DELETE_CMD_RE = /(?:^|[\s;&|()])(?:(?:command|env|sudo|busybox)\s+)*(?:[A-Za-z0-9_./-]+\/)?(?:(?:rm|rmdir|mv|unlink)\b|git\s+(?:rm|clean)\b|find\b[^\n;|&]*\s-delete\b)/;
+var DIR_DELETE_CMD_RE = /(?:^|[\s;&|()])(?:(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]+\/)?(?:(?:rm|rmdir|mv|unlink)\b|git\s+(?:rm|clean)\b)|\s-delete\b(?<=(?:^|[\s;&|()])(?:(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]+\/)?find\b(?:(?!\s-delete\b)[^\n;|&])*\s-delete)/;
 function isDirectoryDeletionCommand(command) {
   return DIR_DELETE_CMD_RE.test(String(command ?? ""));
 }
@@ -11872,7 +11872,11 @@ var MAX_BRAIN_DIRS_VISITED = 128;
 function normalizeError(line) {
   if (typeof line !== "string") return "";
   if (line.length > 2048) line = line.slice(0, 2048);
-  return line.toLowerCase().replace(/0x[0-9a-f]+/gi, "").replace(/"[^"]*"/g, "").replace(/'[^']*'/g, "").replace(/\b[A-Za-z]:\\[^\s]*/g, "").replace(/\b\S+\/[^\s]*/g, "").replace(/\/[^\s]*/g, "").replace(/\d+/g, "").replace(/\s+/g, " ").trim();
+  return line.toLowerCase().replace(/0x[0-9a-f]+/gi, "").replace(/"[^"]*"/g, "").replace(/'[^']*'/g, "").replace(/\b[A-Za-z]:\\[^\s]*/g, "").replace(/\S+/g, (tok) => {
+    const sl = tok.lastIndexOf("/");
+    const w = sl > 0 ? tok.slice(0, sl).search(/\w/) : -1;
+    return w >= 0 ? tok.slice(0, w) : tok;
+  }).replace(/\/[^\s]*/g, "").replace(/\d+/g, "").replace(/\s+/g, " ").trim();
 }
 function detectRepeatedErrors(steps, maxRepeat = DEFAULT_ERROR_REPEAT_THRESHOLD) {
   const counts = /* @__PURE__ */ new Map();
@@ -11972,7 +11976,13 @@ function resolveTranscriptPath({ payload, conversationId, env = process.env } = 
   const cid = cidFromPayload ?? (typeof conversationId === "string" && conversationId !== "default_session" ? conversationId : null) ?? (typeof cidFromEnv === "string" && cidFromEnv !== "default_session" ? cidFromEnv : null);
   if (typeof direct === "string" && direct.trim()) {
     const trimmed2 = direct.trim();
-    if (!trimmed2.split(/[/\\]/).includes("..") && /(^|[/\\]).*transcript.*\.jsonl$/i.test(trimmed2)) {
+    if (!trimmed2.split(/[/\\]/).includes("..") && (() => {
+      const nl = Math.max(trimmed2.lastIndexOf("\n"), trimmed2.lastIndexOf("\r"), trimmed2.lastIndexOf("\u2028"), trimmed2.lastIndexOf("\u2029"));
+      const tail = nl < 0 ? trimmed2 : trimmed2.slice(nl + 1);
+      if (!/\.jsonl$/i.test(tail)) return false;
+      const sep3 = nl < 0 ? 0 : tail.search(/[/\\]/);
+      return sep3 >= 0 && /transcript/i.test(tail.slice(sep3, -6));
+    })()) {
       const allowedRoots = [
         ...appDataDirs,
         env?.AGY_WORKSPACE,
@@ -12204,21 +12214,40 @@ var ANSI_C_SIMPLE = {
   "?": "?"
 };
 var isExtglobOp = (ch) => ch === "@" || ch === "?" || ch === "*" || ch === "+" || ch === "!";
-function readAnsiCBody(cmd, start) {
+var isBashWs = (s, i) => {
+  const c = s[i];
+  return c === " " || c === "	" || c === "\n" || c === "\r" && s[i + 1] === "\n";
+};
+var isHashOp = (c) => c === ";" || c === "&" || c === "|" || c === "<" || c === ">" || c === "(" || c === ")" || c === "`";
+function skipSimpleParam(s, braceIdx) {
+  if (s[braceIdx] !== "{") return -1;
+  for (let i = braceIdx + 1; i < s.length; i += 1) {
+    if (s[i] === "}") return i + 1;
+    if (/[\s"'\\`$({[]/.test(s[i])) return -1;
+  }
+  return -1;
+}
+function readAnsiCBody(cmd, start, stopMode = 0) {
   let i = start;
   let out = "";
   let nulHit = false;
+  let hadEsc = false;
   while (i < cmd.length) {
     const ch = cmd[i];
-    if (ch === "'") return { value: out, nextIdx: i + 1 };
+    if (stopMode && ch === "$" && cmd[i + 1] === "'") {
+      if (stopMode === 2 && hadEsc && cmd[i + 2] !== "\\") return { value: nulHit ? out : `${out}$`, nextIdx: i + 2, closed: true, needAlt: false };
+      return { value: null, nextIdx: i, closed: false, needAlt: hadEsc && cmd[i + 2] !== "\\" };
+    }
+    if (ch === "'") return { value: out, nextIdx: i + 1, closed: true, needAlt: false };
     if (ch !== "\\") {
       if (ch === "\0") nulHit = true;
       else if (!nulHit) out += ch;
       i += 1;
       continue;
     }
-    if (i + 1 >= cmd.length) return { value: out, nextIdx: cmd.length };
+    if (i + 1 >= cmd.length) return { value: out, nextIdx: cmd.length, closed: false, needAlt: false };
     const esc = cmd[i + 1];
+    hadEsc = true;
     if (Object.prototype.hasOwnProperty.call(ANSI_C_SIMPLE, esc)) {
       if (!nulHit) out += ANSI_C_SIMPLE[esc];
       i += 2;
@@ -12261,7 +12290,7 @@ function readAnsiCBody(cmd, start) {
     if (esc === "c") {
       if (i + 2 >= cmd.length || cmd[i + 2] === "'") {
         if (!nulHit) out += "\\c";
-        return { value: out, nextIdx: i + 2 >= cmd.length ? cmd.length : i + 3 };
+        return { value: out, nextIdx: i + 2 >= cmd.length ? cmd.length : i + 3, closed: i + 2 < cmd.length, needAlt: false };
       }
       const next = cmd[i + 2];
       if (next === "\\" && i + 3 < cmd.length && cmd[i + 3] === "'") {
@@ -12279,7 +12308,7 @@ function readAnsiCBody(cmd, start) {
     if (!nulHit) out += `\\${esc}`;
     i += 2;
   }
-  return { value: out, nextIdx: cmd.length };
+  return { value: out, nextIdx: cmd.length, closed: false, needAlt: false };
 }
 function formatDecodedAnsiC(decoded) {
   if (!decoded) return "''";
@@ -12288,105 +12317,53 @@ function formatDecodedAnsiC(decoded) {
   if (!/["\\$`]/.test(decoded)) return `"${decoded}"`;
   return `'${decoded.replace(/'/g, "'\\''")}'`;
 }
-function stripLineContinuations(cmd) {
+function decodeAnsiCPass(s, ignoreOuter, stripCont = false, stopMode = 0) {
   let out = "";
   let inS = false;
   let inD = false;
   let atWord = true;
-  let sawHd = false;
-  let sawNested = false;
-  for (let i = 0; i < cmd.length; ) {
-    const c = cmd[i];
-    if (!inS && !inD && c === "#" && atWord) {
-      const nl = cmd.indexOf("\n", i + 1);
-      if (nl < 0) {
-        out += cmd.slice(i);
-        break;
+  let prevOp = false;
+  let needAlt = false;
+  const hasNl = !ignoreOuter && s.includes("\n");
+  const skipCont = (pos) => {
+    let k = pos;
+    while (stripCont && s[k] === "\\" && (s[k + 1] === "\n" || s[k + 1] === "\r" && s[k + 2] === "\n")) k += s[k + 1] === "\r" ? 3 : 2;
+    return k;
+  };
+  const fail3 = () => ({ out: "", desynced: true, needAlt: false });
+  for (let i = 0; i < s.length; ) {
+    const c = s[i];
+    if (!ignoreOuter && !inS && !inD && c === "#") {
+      if (atWord) {
+        const nl = s.indexOf("\n", i + 1);
+        if (nl < 0) {
+          out += s.slice(i);
+          break;
+        }
+        out += s.slice(i, nl + 1);
+        i = nl + 1;
+        atWord = true;
+        prevOp = false;
+        continue;
       }
-      out += cmd.slice(i, nl + 1);
-      i = nl + 1;
-      atWord = true;
-      continue;
+      if (prevOp) return fail3();
     }
     if (!inS && c === "\\") {
-      if (cmd[i + 1] === "\n") {
+      if (stripCont && s[i + 1] === "\n") {
         i += 2;
         continue;
       }
-      if (cmd[i + 1] === "\r" && cmd[i + 2] === "\n") {
+      if (stripCont && s[i + 1] === "\r" && s[i + 2] === "\n") {
         i += 3;
         continue;
       }
-      if (i + 1 < cmd.length) {
-        out += c + cmd[i + 1];
+      if (i + 1 < s.length) {
+        out += c + s[i + 1];
         i += 2;
         atWord = false;
+        prevOp = false;
         continue;
       }
-    }
-    if (!inS && !inD && c === "$") {
-      let k = i + 1;
-      while (cmd[k] === "\\" && (cmd[k + 1] === "\n" || cmd[k + 1] === "\r" && cmd[k + 2] === "\n")) k += cmd[k + 1] === "\r" ? 3 : 2;
-      if (cmd[k] === "'") {
-        let j = k + 1;
-        while (j < cmd.length) {
-          if (cmd[j] === "\\" && j + 1 < cmd.length) j += 2;
-          else if (cmd[j] === "'") {
-            j += 1;
-            break;
-          } else j += 1;
-        }
-        out += `$'${cmd.slice(k + 1, j)}`;
-        i = j;
-        atWord = false;
-        continue;
-      }
-    }
-    if (inS) {
-      if (c === "'") inS = false;
-    } else if (inD) {
-      if (c === '"') inD = false;
-      else if (c === "`" || c === "$" && (cmd[i + 1] === "(" || cmd[i + 1] === "{")) sawNested = true;
-    } else {
-      if (c === "<" && cmd[i + 1] === "<" && cmd[i + 2] !== "<") sawHd = true;
-      if (c === "'") {
-        inS = true;
-        atWord = false;
-      } else if (c === '"') {
-        inD = true;
-        atWord = false;
-      } else atWord = /[\s;&|<>()`]/.test(c);
-    }
-    out += c;
-    i += 1;
-  }
-  return { out, desynced: inS || inD || sawNested || sawHd && cmd.includes("\n") };
-}
-function decodeAnsiCPass(s, ignoreOuter) {
-  let out = "";
-  let inS = false;
-  let inD = false;
-  let atWord = true;
-  let sawHd = false;
-  let sawNested = false;
-  for (let i = 0; i < s.length; ) {
-    const c = s[i];
-    if (!ignoreOuter && !inS && !inD && c === "#" && atWord) {
-      const nl = s.indexOf("\n", i + 1);
-      if (nl < 0) {
-        out += s.slice(i);
-        break;
-      }
-      out += s.slice(i, nl + 1);
-      i = nl + 1;
-      atWord = true;
-      continue;
-    }
-    if (!inS && c === "\\" && i + 1 < s.length) {
-      out += c + s[i + 1];
-      i += 2;
-      atWord = false;
-      continue;
     }
     if (!ignoreOuter && inS) {
       if (c === "'") inS = false;
@@ -12396,58 +12373,97 @@ function decodeAnsiCPass(s, ignoreOuter) {
     }
     if (!ignoreOuter && inD) {
       if (c === '"') inD = false;
-      else if (c === "`" || c === "$" && (s[i + 1] === "(" || s[i + 1] === "{")) sawNested = true;
+      else if (c === "`") return fail3();
+      else if (c === "$") {
+        const k = skipCont(i + 1);
+        if (s[k] === "{") {
+          const end = skipSimpleParam(s, k);
+          if (end < 0) return fail3();
+          out += `$${s.slice(k, end)}`;
+          i = end;
+          continue;
+        }
+        if (s[k] === "(") return fail3();
+        out += "$";
+        i = k;
+        continue;
+      }
       out += c;
       i += 1;
       continue;
     }
-    if (c === "$" && s[i + 1] === "'") {
-      const { value, nextIdx } = readAnsiCBody(s, i + 2);
-      out += formatDecodedAnsiC(value);
-      i = nextIdx;
+    if (c === "$") {
+      const k = skipCont(i + 1);
+      if (s[k] === "'") {
+        const r = readAnsiCBody(s, k + 1, stopMode);
+        if (!ignoreOuter && !r.closed) return fail3();
+        if (r.needAlt) needAlt = true;
+        out += r.value === null ? s.slice(i, r.nextIdx) : formatDecodedAnsiC(r.value);
+        i = r.nextIdx;
+        atWord = false;
+        prevOp = false;
+        continue;
+      }
+      if (s[k] === '"') {
+        if (!ignoreOuter) inD = true;
+        out += '"';
+        i = k + 1;
+        atWord = false;
+        prevOp = false;
+        continue;
+      }
+      if (!ignoreOuter && s[k] === "{") {
+        const end = skipSimpleParam(s, k);
+        if (end < 0) return fail3();
+        out += `$${s.slice(k, end)}`;
+        i = end;
+        atWord = false;
+        prevOp = false;
+        continue;
+      }
+      out += "$";
+      i = k;
       atWord = false;
-      continue;
-    }
-    if (c === "$" && s[i + 1] === '"') {
-      if (!ignoreOuter) inD = true;
-      out += '"';
-      i += 2;
-      atWord = false;
+      prevOp = false;
       continue;
     }
     if (!ignoreOuter) {
-      if (c === "<" && s[i + 1] === "<" && s[i + 2] !== "<") sawHd = true;
+      if (hasNl && c === "<" && s[i + 1] === "<" && s[i + 2] !== "<" || c === "`") return fail3();
       if (c === "'") {
         inS = true;
         atWord = false;
+        prevOp = false;
       } else if (c === '"') {
         inD = true;
         atWord = false;
-      } else atWord = /[\s;&|<>()`]/.test(c);
+        prevOp = false;
+      } else {
+        atWord = isBashWs(s, i);
+        prevOp = isHashOp(c);
+      }
     }
     out += c;
     i += 1;
   }
-  return { out, desynced: !ignoreOuter && (inS || inD || sawNested || sawHd && s.includes("\n")) };
+  return { out, desynced: !ignoreOuter && (inS || inD), needAlt };
 }
 function decodeBashAnsiCQuotes(cmd) {
   if (typeof cmd !== "string") return cmd;
   const hasCont = cmd.includes("\\\n") || cmd.includes("\\\r\n");
   if (!hasCont && !cmd.includes("$'") && !cmd.includes('$"')) return cmd;
-  const stripped = hasCont ? stripLineContinuations(cmd) : { out: cmd, desynced: false };
-  const base = stripped.out;
-  if (!stripped.desynced && !base.includes("$'") && !base.includes('$"')) return base;
-  const first = !stripped.desynced ? decodeAnsiCPass(base, false) : { out: base, desynced: true };
+  const first = decodeAnsiCPass(cmd, false, hasCont, 0);
   if (!first.desynced) return first.out;
-  return decodeAnsiCPass(hasCont ? cmd.replace(/\\\r?\n/g, "") : base, true).out;
+  const raw = hasCont ? cmd.replace(/\\\r?\n/g, "") : cmd;
+  const p2a = decodeAnsiCPass(raw, true, false, 1);
+  if (!p2a.needAlt) return p2a.out;
+  const p2b = decodeAnsiCPass(raw, true, false, 2).out;
+  return p2a.out === p2b ? p2a.out : `${p2a.out}
+${p2b}`;
 }
 function hasExpandableBrace(s) {
   const open = s.indexOf("{");
-  if (open < 0) return false;
-  const close = s.lastIndexOf("}");
-  if (close <= open + 1) return false;
-  const mid = s.slice(open + 1, close);
-  return mid.includes(",") || mid.includes("..");
+  const close = open >= 0 ? s.lastIndexOf("}") : -1;
+  return close > open + 1 && (s.slice(open + 1, close).includes(",") || s.slice(open + 1, close).includes(".."));
 }
 function splitRawShellWords(cmd) {
   const out = [];
@@ -12490,13 +12506,14 @@ function splitRawShellWords(cmd) {
       lastCh = c;
       continue;
     }
-    if (/\s/.test(c) || c === ";" || c === "&" || c === "`" || (c === "|" || c === "<" || c === ">" || c === "(" || c === ")") && parenDepth === 0 && braceDepth === 0) {
+    const ws = isBashWs(cmd, i);
+    if (ws || c === ";" || c === "&" || c === "`" || (c === "|" || c === "<" || c === ">" || c === "(" || c === ")") && parenDepth === 0 && braceDepth === 0) {
       if (cur) {
         out.push(cur);
         cur = "";
         lastCh = "";
       }
-      if (/\s/.test(c) || c === ";" || c === "&" || c === "`") {
+      if (ws || c === ";" || c === "&" || c === "`") {
         parenDepth = 0;
         braceDepth = 0;
       }
@@ -12620,9 +12637,7 @@ function findFirstSlashBrace(s) {
   return bestOpen >= 0 ? { open: bestOpen, close: bestClose } : null;
 }
 function expandSlashBraces(cand, budget = null) {
-  if (!cand.includes("{") || !cand.includes(",") || !cand.includes("/") && !cand.includes("\\")) {
-    return { paths: [cand], overflow: false };
-  }
+  if (!cand.includes("{") || !cand.includes(",") || !cand.includes("/") && !cand.includes("\\")) return { paths: [cand], overflow: false };
   const paths = [];
   const queue = [{ s: cand, d: 0 }];
   const maxChars = Math.min(EXPAND_CHAR_LIMIT, Math.max(4096, cand.length * 3));
@@ -12636,8 +12651,7 @@ function expandSlashBraces(cand, budget = null) {
       paths.push(s);
       continue;
     }
-    const inner = s.slice(hit.open + 1, hit.close);
-    const alts = [...new Set(splitTopLevelGroup(inner, ",", false))];
+    const alts = [...new Set(splitTopLevelGroup(s.slice(hit.open + 1, hit.close), ",", false))];
     const pre = s.slice(0, hit.open);
     const post = s.slice(hit.close + 1);
     let addedChars = 0;
@@ -12652,100 +12666,68 @@ function expandSlashBraces(cand, budget = null) {
   }
   return { paths, overflow };
 }
-function skipDQuoteExp(s, start) {
-  const stack = [{ close: s[start + 1] === "(" ? ")" : "}", param: s[start + 1] === "{", prevD: false }];
-  let inS = false;
-  let inD = false;
-  for (let i = start + 2; i < s.length; i += 1) {
-    const c = s[i];
-    if (!inS && c === "\\" && i + 1 < s.length) {
-      i += 1;
-      continue;
-    }
-    if (inS) {
-      if (c === "'") inS = false;
-      continue;
-    }
-    if (inD) {
-      if (c === '"') inD = false;
-      else if (c === "$" && (s[i + 1] === "(" || s[i + 1] === "{")) {
-        stack.push({ close: s[i + 1] === "(" ? ")" : "}", param: s[i + 1] === "{", prevD: true });
-        inD = false;
-        i += 1;
-      }
-      continue;
-    }
-    const top = stack[stack.length - 1];
-    if (!top.param && c === "#") return -1;
-    if (!top.param && c === "$" && s[i + 1] === "'") {
-      i += 2;
-      while (i < s.length && s[i] !== "'") i += s[i] === "\\" && i + 1 < s.length ? 2 : 1;
-      continue;
-    }
-    if (!top.param && c === "'") {
-      inS = true;
-      continue;
-    }
-    if (c === '"') {
-      inD = true;
-      continue;
-    }
-    if (c === "$" && (s[i + 1] === "(" || s[i + 1] === "{")) {
-      stack.push({ close: s[i + 1] === "(" ? ")" : "}", param: s[i + 1] === "{", prevD: false });
-      i += 1;
-      continue;
-    }
-    if (c === "(" && top.close === ")") {
-      stack.push({ close: ")", param: false, prevD: false });
-      continue;
-    }
-    if (c === "{" && top.close === "}") {
-      stack.push({ close: "}", param: top.param, prevD: false });
-      continue;
-    }
-    if (c === top.close) {
-      stack.pop();
-      inD = top.prevD;
-      if (stack.length === 0) return i + 1;
-    }
-  }
-  return -1;
+function hasBraceDotPrefix(pre) {
+  const bi = pre.indexOf("{");
+  return bi >= 0 && (/(?:^|[/\\=])\{/.test(pre) || pre.indexOf("/", bi + 1) >= 0 || pre.indexOf("\\", bi + 1) >= 0);
 }
-function scanMixedQuotedGlobDelims(s) {
+function hasDesyncedWordMixedGlob(w) {
+  const bdIdx = w.lastIndexOf("}.");
+  if (!/(?:^|[/\\{,(|="'])\.|\[[:=.]/.test(w) && !(bdIdx >= 0 && hasBraceDotPrefix(w.slice(0, bdIdx)))) return false;
+  const o1 = w.indexOf("{");
+  const c1 = w.lastIndexOf("}");
+  if (o1 >= 0 && c1 > o1 && /["'\\]/.test(w.slice(o1 + 1, c1))) return true;
+  const o2 = w.indexOf("[");
+  const c2 = w.lastIndexOf("]");
+  return o2 >= 0 && c2 > o2 && /["'\\]/.test(w.slice(o2 + 1, c2)) || /\\[\[\]{}()!^|-]/.test(w);
+}
+function scanMixedQuotedGlobDelims(s, resync = false) {
   let inS = false;
   let inD = false;
   let atWord = true;
+  let prevOp = false;
   let sawHd = false;
   let sawNested = false;
   let unqBr = false;
   let unqBrc = false;
-  let qStruct = false;
-  let qBrOp = false;
+  let unqExt = false;
+  let qBr = false;
+  let qBrc = false;
+  let qExt = false;
   let word = "";
   let lastCh = "";
   const markQuoted = (ch) => {
-    if (/[[\]{}()]/.test(ch)) qStruct = true;
-    else if (ch === "!" || ch === "^" || ch === "-" || ch === "|") qBrOp = true;
+    if (ch === "[" || ch === "]" || ch === "!" || ch === "^" || ch === "-" || ch === "\\") qBr = true;
+    else if (ch === "{" || ch === "}") qBrc = true;
+    else if (ch === "(" || ch === ")" || ch === "|") qExt = true;
   };
-  const hitWord = () => ((unqBr || unqBrc) && qStruct || unqBr && qBrOp) && (/(?:^|[/\\{,(|=])\.|\[[:=.]/.test(word) || word.includes("}.") && /(?:^|[/\\=])\{/.test(word.slice(0, word.lastIndexOf("}."))));
+  const hitWord = () => (unqBr && qBr || unqBrc && qBrc || unqExt && qExt) && (/(?:^|[/\\{,(|=])\.|\[[:=.]/.test(word) || (() => {
+    const idx = word.lastIndexOf("}.");
+    return idx >= 0 && hasBraceDotPrefix(word.slice(0, idx));
+  })());
   const reset = () => {
     unqBr = false;
     unqBrc = false;
-    qStruct = false;
-    qBrOp = false;
+    unqExt = false;
+    qBr = false;
+    qBrc = false;
+    qExt = false;
     word = "";
     lastCh = "";
   };
   for (let i = 0; i < s.length; i += 1) {
     const c = s[i];
-    if (!inS && !inD && c === "#" && atWord) {
-      if (hitWord()) return { hit: true, desynced: false };
-      reset();
-      atWord = true;
-      const nl = s.indexOf("\n", i + 1);
-      if (nl < 0) break;
-      i = nl;
-      continue;
+    if (!inS && !inD && c === "#") {
+      if (atWord && !sawNested) {
+        if (hitWord()) return { hit: true, desynced: false };
+        reset();
+        atWord = true;
+        prevOp = false;
+        const nl = s.indexOf("\n", i + 1);
+        if (nl < 0) break;
+        i = nl;
+        continue;
+      }
+      if (prevOp) sawNested = true;
     }
     if (!inS && c === "\\" && i + 1 < s.length) {
       const nc = s[i + 1];
@@ -12754,6 +12736,7 @@ function scanMixedQuotedGlobDelims(s) {
       lastCh = nc;
       i += 1;
       atWord = false;
+      prevOp = false;
       continue;
     }
     if (inS) {
@@ -12770,19 +12753,25 @@ function scanMixedQuotedGlobDelims(s) {
         inD = false;
         continue;
       }
-      if (c === "`") {
+      if (c === "`" || c === "$" && (s[i + 1] === "(" || s[i + 1] === "{")) {
+        const end = c === "$" ? skipSimpleParam(s, i + 1) : -1;
+        if (end >= 0) {
+          if (unqBr) qBr = true;
+          if (unqBrc) qBrc = true;
+          if (unqExt) qExt = true;
+          lastCh = "";
+          i = end - 1;
+          continue;
+        }
+        if (unqBr) qBr = true;
+        if (unqBrc) qBrc = true;
+        if (unqExt) qExt = true;
         sawNested = true;
-        break;
-      }
-      if (c === "$" && (s[i + 1] === "(" || s[i + 1] === "{")) {
-        const end = skipDQuoteExp(s, i);
-        if (end < 0) {
-          sawNested = true;
+        if (!resync) {
+          if (hitWord() || unqBrc && hasBraceDotPrefix(word) && s.includes("}.")) return { hit: true, desynced: false };
           break;
         }
-        if (unqBr || unqBrc) qStruct = true;
-        lastCh = "";
-        i = end - 1;
+        if (c === "$") i += 1;
         continue;
       }
       markQuoted(c);
@@ -12793,35 +12782,64 @@ function scanMixedQuotedGlobDelims(s) {
     if (c === "'") {
       inS = true;
       atWord = false;
+      prevOp = false;
       continue;
     }
     if (c === '"') {
       inD = true;
       atWord = false;
+      prevOp = false;
       continue;
+    }
+    if (!sawNested && c === "$" && s[i + 1] === "{") {
+      const end = skipSimpleParam(s, i + 1);
+      if (end >= 0) {
+        lastCh = "";
+        atWord = false;
+        prevOp = false;
+        i = end - 1;
+        continue;
+      }
+      sawNested = true;
     }
     if (c === "<" && s[i + 1] === "<" && s[i + 2] !== "<") sawHd = true;
-    if (/[\s;&|<>`]/.test(c) || c === "(" && !isExtglobOp(lastCh) || c === ")" && !unqBr && !unqBrc) {
+    const ws = isBashWs(s, i);
+    if (ws || c === ";" || c === "&" || c === "|" || c === "<" || c === ">" || c === "`" || c === "(" && !isExtglobOp(lastCh) || c === ")" && !unqBr && !unqBrc && !unqExt) {
+      if (c === "`") sawNested = true;
       if (hitWord()) return { hit: true, desynced: false };
       reset();
-      atWord = true;
+      atWord = ws;
+      prevOp = isHashOp(c);
       continue;
     }
-    if (c === "[" || c === "(" && isExtglobOp(lastCh)) unqBr = true;
+    if (c === "[") unqBr = true;
     else if (c === "{") unqBrc = true;
+    else if (c === "(" && isExtglobOp(lastCh)) unqExt = true;
     word += c;
     lastCh = c;
     atWord = false;
+    prevOp = c === ")";
   }
-  return { hit: hitWord(), desynced: inS || inD || sawNested || sawHd && s.includes("\n") };
+  return { hit: hitWord(), desynced: inS || inD || sawNested || sawHd && s.includes("\n"), openGlobInQuote: (unqBr || unqBrc || unqExt) && (inS || inD), word };
 }
 function hasMixedQuotedGlobDelims(cmd) {
   if (typeof cmd !== "string" || !/[[\]{}(]/.test(cmd) || !/["'\\]/.test(cmd)) return false;
-  const first = scanMixedQuotedGlobDelims(cmd);
+  const first = scanMixedQuotedGlobDelims(cmd, false);
   if (first.hit) return true;
   if (!first.desynced) return false;
   for (const seg of cmd.split(/\r?\n|[;&|]+/)) {
-    if (/[[\]{}(]/.test(seg) && /["'\\]/.test(seg) && scanMixedQuotedGlobDelims(seg).hit) return true;
+    if (!/[[\]{}(]/.test(seg) || !/["'\\]/.test(seg)) continue;
+    const segRes = scanMixedQuotedGlobDelims(seg, true);
+    if (segRes.hit) return true;
+    const segHasBraceDot = seg.includes("}.");
+    const words = seg.split(/[ \t]+/);
+    for (const w of words) {
+      if (!/[[\]{}(]/.test(w) || !/["'\\]/.test(w)) continue;
+      const r = words.length === 1 ? segRes : scanMixedQuotedGlobDelims(w, false);
+      if (r.hit) return true;
+      if (r.openGlobInQuote && (/(?:^|[/\\{,(|=])\.|\[[:=.]/.test(r.word) || segHasBraceDot && hasBraceDotPrefix(r.word))) return true;
+      if ((r.desynced || /[})`]"/.test(w)) && hasDesyncedWordMixedGlob(w)) return true;
+    }
   }
   return false;
 }
@@ -12951,10 +12969,11 @@ function parseGlobBracket(pat, start) {
       }
       if (exotic) return { fn: () => true, nextIdx: i + 1 };
       return {
-        fn: (ch) => neg ? !(exact.has(ch) || ranges.some(([lo, hi]) => ch >= lo && ch <= hi)) : exact.has(ch) || fold.has(ch) || ranges.some(([lo, hi, loL, hiL]) => ch >= lo && ch <= hi || ch >= loL && ch <= hiL),
+        fn: (ch) => neg ? !(exact.has(ch) || ranges.some(([lo, hi]) => ch >= lo && ch <= hi && !(lo >= "A" && lo <= "Z" && hi >= "a" && hi <= "z"))) : exact.has(ch) || fold.has(ch) || ranges.some(([lo, hi, loL, hiL]) => ch >= lo && ch <= hi || ch >= loL && ch <= hiL),
         nextIdx: i + 1
       };
     }
+    if (pat[i] === "\\") return { failClosed: true, nextIdx: pat.length };
     const d = pat[i + 1];
     if (pat[i] === "[" && (d === ":" || d === "=" || d === ".")) {
       const close = pat.indexOf(`${d}]`, i + 2);
@@ -12963,9 +12982,10 @@ function parseGlobBracket(pat, start) {
       i = close + 2;
       continue;
     }
-    if (i + 2 < pat.length && pat[i + 1] === "-" && pat[i + 2] !== "]") {
+    if (i + 2 < pat.length && d === "-" && pat[i + 2] !== "]") {
       const lo = pat[i];
       const hi = pat[i + 2];
+      if (hi === "\\" || hi === "[" && (pat[i + 3] === ":" || pat[i + 3] === "=" || pat[i + 3] === ".")) return { failClosed: true, nextIdx: pat.length };
       ranges.push([lo, hi, lo.toLowerCase(), hi.toLowerCase()]);
       i += 3;
       continue;
@@ -13000,9 +13020,13 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
     const ch = pat[i];
     if ((ch === "@" || ch === "?" || ch === "+" || ch === "*" || ch === "!") && pat[i + 1] === "(") {
       const close = findMatchingGroup(pat, i + 1, "(", ")", true);
+      if (close < 0 && pat.indexOf(")", i + 2) >= 0) {
+        budget.exhausted = true;
+        return fullMask;
+      }
       if (close > i + 1) {
         const body = pat.slice(i + 2, close);
-        if (body.includes("{") && hasExpandableBrace(pat.slice(i + 2)) || ch === "!" && (body.includes("!(") || /\[[:.=]/.test(body) || /[A-Z]/.test(body))) {
+        if (body.includes("{") && hasExpandableBrace(pat.slice(i + 2)) || /\[[:.=]/.test(body) || body.includes("\\") || ch === "!" && (body.includes("!(") || /[A-Z]/.test(body))) {
           budget.exhausted = true;
           return fullMask;
         }
@@ -13141,7 +13165,7 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
   return mask;
 }
 function hasExplicitDotAnchor(normBase) {
-  return normBase.startsWith(".") || /[{,(|]\./.test(normBase) || /^\[\.\]|\[:punct:\]|^\[\[[=.]/.test(normBase) || normBase.startsWith("{") && /[{,],|,[}]/.test(normBase) && normBase.includes(".") || (/^[?*!]\(/.test(normBase) || /^[@+]\(/.test(normBase) && /(\(\||\|\||\|\))/.test(normBase)) && normBase.includes(".");
+  return normBase.startsWith(".") || /[{,(|]\./.test(normBase) || /^\[\.\]|\[:punct:\]|^\[\[[=.]/.test(normBase) || normBase.startsWith("{") && /[{,],|,[}]/.test(normBase) && normBase.includes(".") || /^[?*!@+]\(/.test(normBase) && normBase.includes(".");
 }
 function matchesGlobTargets(targets, rawBase, { allowBareWildcard = false, totalBudget = null } = {}) {
   if (!rawBase) return false;
@@ -13167,20 +13191,30 @@ function collectShellWords(srcs) {
     const stripped = w.replace(/^[0-9]*[<>]+/, "").replace(/["']/g, "");
     if (!stripped) return;
     cands.add(stripped);
-    if (stripped.includes("\\")) cands.add(stripped.replace(/\\(.)/g, "$1"));
+    if (stripped.includes("\\")) {
+      cands.add(stripped.replace(/\\(.)/g, "$1"));
+      cands.add(stripped.replace(/\\+/g, ""));
+    }
     const eq = stripped.indexOf("=");
     if (eq > 0 && eq < stripped.length - 1) {
       const rhs = stripped.slice(eq + 1);
       cands.add(rhs);
-      if (rhs.includes("\\")) cands.add(rhs.replace(/\\(.)/g, "$1"));
+      if (rhs.includes("\\")) {
+        cands.add(rhs.replace(/\\(.)/g, "$1"));
+        cands.add(rhs.replace(/\\+/g, ""));
+      }
     }
   };
   for (const s of srcs) {
-    for (const tok of shellTokens(s)) addWord(tok);
+    for (const tok of shellTokens(s)) {
+      addWord(tok);
+      if (/[[\]{}(]/.test(tok) && /[\s;&|<>]/.test(tok) && /["'\\]/.test(tok) && (tok.includes(".") || /\[[:.=]/.test(tok))) for (const sub of shellTokens(tok)) addWord(sub);
+    }
     for (const rawWord of splitRawShellWords(s)) addWord(rawWord);
   }
   return cands;
 }
+var hasNestedShellMixed = (s) => (s.includes(".") || /\[[:.=]/.test(s)) && /[[\]{}(]/.test(s) && /["'\\]/.test(s) && /(?:^|[\s;&|()/])(?:(?:ba|z|da|k|a)?sh|eval)\b/.test(s) && shellTokens(s).some((t) => t.length < s.length && (t.includes(".") || /\[[:.=]/.test(t)) && hasMixedQuotedGlobDelims(t));
 function hasGitattributesShellAccess(cmd) {
   if (typeof cmd !== "string" || !cmd) return false;
   const dec = decodeBashAnsiCQuotes(cmd);
@@ -13189,10 +13223,10 @@ function hasGitattributesShellAccess(cmd) {
     if (GITATTRIBUTES_SHELL_RE.test(s)) return true;
     const norm = s.replace(/\\/g, "/");
     if (GITATTRIBUTES_SHELL_RE.test(norm)) return true;
-    const unescaped = s.replace(/\\(.)/g, "$1").replace(/["'`]/g, "");
+    const unescaped = s.replace(/[\\"'`]/g, "");
     if (GITATTRIBUTES_SHELL_RE.test(unescaped)) return true;
     const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, "$2").replace(/[[\]{}()\\*?`"'$]/g, "");
-    if (GITATTRIBUTES_SHELL_RE.test(deobf) || hasMixedQuotedGlobDelims(s)) return true;
+    if (GITATTRIBUTES_SHELL_RE.test(deobf) || hasMixedQuotedGlobDelims(s) || hasNestedShellMixed(s)) return true;
   }
   const allowBareCmd = isSafeBareDotCommand(cmd);
   const seenBases = /* @__PURE__ */ new Set();
@@ -13204,12 +13238,15 @@ function hasGitattributesShellAccess(cmd) {
     if (overflow && (cand.includes(".") || /\[[:=.]/.test(cand))) return true;
     for (const p of paths) {
       const sl = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
-      const base = sl >= 0 ? p.slice(sl + 1) : p;
-      const allowBareWildcard = allowBareCmd && sl < 0;
-      const key = `${allowBareWildcard ? "1" : "0"}\0${base}`;
-      if (seenBases.has(key)) continue;
-      seenBases.add(key);
-      if (matchesGlobTargets([GITATTR_TARGET], base, { allowBareWildcard, totalBudget })) return true;
+      const pSl = p.lastIndexOf("/");
+      const bases = pSl !== sl ? [[sl, p.slice(sl + 1)], [pSl, pSl >= 0 ? p.slice(pSl + 1) : p]] : [[sl, sl >= 0 ? p.slice(sl + 1) : p]];
+      for (const [sep3, base] of bases) {
+        const allowBareWildcard = allowBareCmd && sep3 < 0;
+        const key = `${allowBareWildcard ? "1" : "0"}\0${base}`;
+        if (seenBases.has(key)) continue;
+        seenBases.add(key);
+        if (matchesGlobTargets([GITATTR_TARGET], base, { allowBareWildcard, totalBudget })) return true;
+      }
     }
   }
   return false;
@@ -13218,7 +13255,7 @@ function hasTrustRootGlobAccess(cmd) {
   if (typeof cmd !== "string" || !cmd) return false;
   const dec = decodeBashAnsiCQuotes(cmd);
   const srcs = dec !== cmd ? [cmd, dec] : [cmd];
-  if (srcs.some((s) => hasMixedQuotedGlobDelims(s))) return true;
+  if (srcs.some((s) => hasMixedQuotedGlobDelims(s) || hasNestedShellMixed(s))) return true;
   const allowBareCmd = isSafeBareDotCommand(cmd);
   const seenSegs = /* @__PURE__ */ new Set();
   const totalBudget = { steps: 0, limit: TOTAL_GLOB_STEP_LIMIT };
@@ -13228,8 +13265,9 @@ function hasTrustRootGlobAccess(cmd) {
     if (overflow && (cand.includes(".") || /\[[:=.]/.test(cand))) return true;
     for (const p of paths) {
       const hasSlash = p.includes("/") || p.includes("\\");
-      const segs = p.split(/[/\\]+/).filter(Boolean);
-      const allowBareWildcard = allowBareCmd && !hasSlash && segs.length === 1;
+      const winSegs = p.split(/[/\\]+/).filter(Boolean);
+      const segs = p.includes("\\") ? [.../* @__PURE__ */ new Set([...winSegs, ...p.split(/\/+/).filter(Boolean)])] : winSegs;
+      const allowBareWildcard = allowBareCmd && !hasSlash && winSegs.length === 1;
       for (const seg of segs) {
         if (!/[*?[\]{}@+!]/.test(seg)) {
           if ((paths.length > 1 || p !== cand) && TRUST_ROOT_GLOB_TARGETS.includes(seg.toLowerCase())) return true;
@@ -13408,7 +13446,7 @@ function collectShellCandidateTokens(cmd) {
       if (isCommandToken) expectingCmd = false;
       items.push({ rawToken: cleaned, isOutRedirect: outRedir, isCommandToken });
     }
-    for (const rm of src.match(/[><]+\s*([^<>&|;\s]+)/g) ?? []) {
+    for (const rm of src.match(/(?<![><])[><]+(?![><])\s*(?!\s)([^<>&|;\s]+)/g) ?? []) {
       const target = unquote(rm.replace(/^[0-9]*[><]+\s*/, "").trim());
       if (target) items.push({ rawToken: target, isOutRedirect: rm.includes(">"), isCommandToken: false });
     }
@@ -13692,9 +13730,11 @@ function isTrustRootSecretAccess(cmd, overrideEscaped = null) {
   if (/(master(?:(?!master)[\w*?.-])*key|auth(?:(?!auth)[\w*?.-])*key|session(?:(?!session)[\w*?.-])*(?:secret|ledger)|tickets?(?:(?!ticket)[\w*?.-])*json)/i.test(norm)) return true;
   if (/(^|[\s=;,"'/\\$.()[\]])\.(adlc|booster|master|auth|session|adlc-secrets)[\w*?.-]*/i.test(norm)) return true;
   const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, "$2").replace(/[[\]{}()\\*?`"'$]/g, "");
-  if (/(master-?key|auth-?key|session-?secret|tickets?\.json|session-?ledger|current-?ticket)/i.test(deobf)) return true;
+  const unesc = dec.replace(/[\\"'`]/g, "");
+  const kwRe = /(master-?key|auth-?key|session-?secret|tickets?\.json|session-?ledger|current-?ticket)/i;
+  if (kwRe.test(deobf) || kwRe.test(unesc)) return true;
   const re = /(^|[\s=;,"'/\\$.()[\]])(\.adlc|\.booster|\.master-key|\.auth-key|\.adlc-secrets|\.adlc-runtime-secrets|\.session-secret|\.store\.json|session-[a-f0-9]+\.secret|\/dev\/shm\/\.adlc|\.env\.local)/i;
-  return re.test(norm) || re.test(deobf) || hasTrustRootGlobAccess(cmd);
+  return re.test(norm) || re.test(deobf) || re.test(unesc) || hasTrustRootGlobAccess(cmd);
 }
 function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd = root, env = process.env } = {}) {
   if (!cmd || typeof cmd !== "string") return false;
@@ -13815,7 +13855,7 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
       }
     }
   }
-  if (/\s+(--help|--version|-v|-h)(\s+|$)/i.test(trimmed2) || /^(adlc|npx\s+(--no-install\s+)?adlc)\s+(ticket|doctor|status|help|version|list)/i.test(trimmed2)) return false;
+  if (/\s(--help|--version|-v|-h)(\s|$)/i.test(trimmed2) || /^(adlc|npx\s+(--no-install\s+)?adlc)\s+(ticket|doctor|status|help|version|list)/i.test(trimmed2)) return false;
   if (!packageManifestMutated && !shellMutated) {
     if (/^(npm\s+(test|run\s+(test|preflight))|((adlc|npx\s+--no-install\s+adlc)\s+(hollow-test|rails-guard|preflight))|npx\s+--no-install\s+(mocha|jest|vitest))\s*$/i.test(trimmed2)) return true;
   }
@@ -14018,7 +14058,7 @@ function getOrCreateSessionSecret(root, env = process.env) {
 function isNodeTestFile(fileName, relPath) {
   if (!fileName || typeof fileName !== "string" || !/\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName)) return false;
   if (relPath.replace(/\\/g, "/").split("/").some((p) => /^(tests?|specs?|__tests?__|__specs?__)$/i.test(p))) return true;
-  return /\.(test|spec)\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName) || /^test-.*|.*[-_]test\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName) || /^test\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName);
+  return /\.(test|spec)\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName) || /^test-|[-_]test\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName) || /^test\.(m?js|cjs|ts|tsx|jsx|mts|cts)$/i.test(fileName);
 }
 function getTestFilesMap(root) {
   const map = {};
@@ -15269,7 +15309,11 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
           if (fpCands.some((p) => isTrustRootOrSecretPath(p, env))) {
             return cont("Tampering with trust-root secret or executable is strictly prohibited.");
           }
-          if (fpCands.some((p) => /(^|[/\\]|\.system_generated[/\\]logs[/\\])transcript.*\.jsonl$/i.test(p))) {
+          if (fpCands.some((p) => {
+            const nl = Math.max(p.lastIndexOf("\n"), p.lastIndexOf("\r"), p.lastIndexOf("\u2028"), p.lastIndexOf("\u2029"));
+            const t = nl < 0 ? p : p.slice(nl + 1);
+            return /\.jsonl$/i.test(t) && (nl < 0 ? /(^|[/\\])transcript/i : /[/\\]transcript/i).test(t.slice(0, -6));
+          })) {
             return cont("Tampering with session transcript files is strictly prohibited.");
           }
           if (!callTargetsOuterOnly && fps.some((p) => {
@@ -15282,7 +15326,10 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
           if (fps.length === 0) {
             pkgMut = true;
             const argsStr = JSON.stringify(args ?? {});
-            if (/(^|[=\s"';,/])(\.adlc|\.adlc-secrets|\.adlc-runtime-secrets|\.system_generated|transcript.*\.jsonl)/i.test(argsStr)) {
+            if (/(^|[=\s"';,/])(\.adlc|\.adlc-secrets|\.adlc-runtime-secrets|\.system_generated)/i.test(argsStr) || argsStr.split(/[\r\n\u2028\u2029]/).some((ln) => {
+              const m = /(^|[=\s"';,/])transcript/i.exec(ln);
+              return Boolean(m && /\.jsonl/i.test(ln.slice(m.index + m[0].length)));
+            })) {
               return cont("Trust-root store or secret was modified during session.");
             }
           }
@@ -15394,8 +15441,31 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
 }
 
 // packages/hook-engine/lib/gemini-paths.mjs
+import { existsSync as existsSync19 } from "node:fs";
 import { dirname as dirname17, isAbsolute as isAbsolute12, join as join25, resolve as resolve11 } from "node:path";
 var DELETE_OR_MOVE_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
+function deepestExistingAncestor(absPath) {
+  if (typeof absPath !== "string" || !absPath || existsSync19(absPath)) return absPath;
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(absPath)) return absPath;
+  const norm = absPath.replace(/\\/g, "/");
+  const seps = [];
+  for (let i = 0; i < norm.length; i += 1) if (norm[i] === "/") seps.push(i);
+  if (seps.length < 32) return absPath;
+  let lo = 0;
+  let hi = seps.length - 1;
+  let best = 0;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    const idx = seps[mid];
+    const pfx = idx === 0 ? absPath[0] : idx === 2 && absPath[1] === ":" ? absPath.slice(0, 3) : absPath.slice(0, idx);
+    if (existsSync19(pfx)) {
+      best = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  const bIdx = seps[best];
+  return bIdx === 0 ? absPath[0] === "\\" ? "\\" : "/" : bIdx === 2 && absPath[1] === ":" ? absPath.slice(0, 3) : absPath.slice(0, bIdx);
+}
 function isGeminiDeleteOrMoveTool(tool) {
   return DELETE_OR_MOVE_RE.test(String(tool ?? "").toLowerCase().replace(/[^a-z]/g, ""));
 }
@@ -15572,7 +15642,7 @@ var forceAsk = (r, env) => env?.ADLC_HEADLESS === "1" ? deny(r) : { decision: "f
 var isToolPayload = (p) => Boolean(p) && typeof p === "object" && !Array.isArray(p);
 var realpathOr3 = (p) => {
   try {
-    return existsSync19(p) ? realpathSync7(p) : p;
+    return existsSync20(p) ? realpathSync7(p) : p;
   } catch {
     return p;
   }
@@ -15588,8 +15658,8 @@ var nonPluginCwd = () => {
 var loadStoreReadOnly2 = (root, env) => detectTicketStore({ root, ticketStore: env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || void 0, allowRecovery: true, env }).load();
 function storeExists(root, env) {
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
-  if (ov && typeof ov === "string" && ov.trim() && existsSync19(isAbsolute13(ov.trim()) ? ov.trim() : join26(root, ov.trim()))) return true;
-  return existsSync19(join26(root, ".adlc", "tickets.json")) || existsSync19(join26(root, ".adlc", "tickets", ".store.json"));
+  if (ov && typeof ov === "string" && ov.trim() && existsSync20(isAbsolute13(ov.trim()) ? ov.trim() : join26(root, ov.trim()))) return true;
+  return existsSync20(join26(root, ".adlc", "tickets.json")) || existsSync20(join26(root, ".adlc", "tickets", ".store.json"));
 }
 var canonicalizeExisting = (p) => !p || typeof p !== "string" ? p : canonicalizePath(p);
 var extractCwdFromArgs = (args) => extractToolWorkdir(args);
@@ -15635,32 +15705,33 @@ function hasPathLikeArgs(args, d = 0) {
 }
 function findAdlcRoot(absPath, env = process.env) {
   if (!absPath || typeof absPath !== "string" || !isAbsolute13(absPath)) return null;
+  const start = deepestExistingAncestor(absPath);
   const ov = env?.ADLC_TICKET_STORE || env?.ADLC_TICKETS || null;
   const homeDir = resolveUserHome(env) || homedir5();
   const baseOpts = { storeOverride: ov, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true };
-  if (ov && isAbsolute13(ov) && existsSync19(ov)) {
-    const gitRoot = findInnermostCheckoutRoot(absPath, { ...baseOpts, storeOverride: null, requireStore: false });
+  if (ov && isAbsolute13(ov) && existsSync20(ov)) {
+    const gitRoot = findInnermostCheckoutRoot(start, { ...baseOpts, storeOverride: null, requireStore: false });
     for (const er of [env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT].filter((r) => typeof r === "string" && r.trim() && isAbsolute13(r.trim()))) {
-      if (isPathInside(absPath, er)) return preferInnermostCheckout(er, [absPath], baseOpts);
+      if (isPathInside(absPath, er)) return preferInnermostCheckout(er, [start], baseOpts);
     }
     if (gitRoot) return gitRoot;
-    let cur = absPath;
+    let cur = start;
     try {
-      if (!lstatSync19(absPath).isDirectory()) cur = dirname18(absPath);
+      if (!lstatSync19(start).isDirectory()) cur = dirname18(start);
     } catch {
-      cur = dirname18(absPath);
+      cur = dirname18(start);
     }
     const { root: fsRoot } = parse3(cur);
     const normHome = homeDir ? realpathOr3(resolve12(homeDir)) : null;
     while (true) {
       if (normHome && realpathOr3(cur) === normHome) break;
-      if (existsSync19(join26(cur, ".adlc"))) return cur;
+      if (existsSync20(join26(cur, ".adlc"))) return cur;
       if (cur === fsRoot) break;
       cur = dirname18(cur);
     }
     return null;
   }
-  return findInnermostCheckoutRoot(absPath, baseOpts);
+  return findInnermostCheckoutRoot(start, baseOpts);
 }
 function declaredOuterWorkspace(payload, targetHint = null) {
   const base = nonPluginCwd() ?? process.cwd();
@@ -15713,7 +15784,7 @@ function checkRail({ filePath, tool, toolArgs = null, root = process.cwd(), base
   const checkAnc = isGeminiDeleteOrMoveTool(tool);
   const hitRail = (r, np) => {
     const nr = r.replace(/\\/g, "/");
-    return isAbsolute13(nr) ? nr === np || globMatch2(nr, np) || checkAnc && nr.startsWith(`${np.replace(/\/+$/, "")}/`) : isRailMatch(nr, np, { checkAncestorDir: checkAnc });
+    return isAbsolute13(nr) ? nr === np || globMatch2(nr, np) || checkAnc && nr.startsWith(`${np.replace(/(?<!\/)\/+$/, "")}/`) : isRailMatch(nr, np, { checkAncestorDir: checkAnc });
   };
   for (const p of cands) {
     const np = String(p ?? "").replace(/\\/g, "/");
@@ -15780,7 +15851,7 @@ function resolveWorkspaceRoot(payload, env = process.env) {
   const outer = declaredOuterWorkspace(payload);
   const wds = extractAllToolWorkdirs(extractArgs(payload));
   const fps = isToolPayload(payload) ? extractFilePaths(payload) : [];
-  const dyn = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...[...wds, ...fps].filter((s) => typeof s === "string" && s.trim()).flatMap((s) => resolveTargetPathCandidates(s.trim(), outer ?? baseCwd).candidates), env === process.env ? nonPluginCwd() : null].filter((s) => typeof s === "string" && s.trim());
+  const dyn = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...[...wds, ...fps].filter((s) => typeof s === "string" && s.trim()).flatMap((s) => resolveTargetPathCandidates(s.trim(), outer ?? baseCwd).candidates), env === process.env ? nonPluginCwd() : null].filter((s) => typeof s === "string" && s.trim()).map((s) => deepestExistingAncestor(s));
   const upg = (c) => preferInnermostCheckout(c, dyn, { storeOverride, homeDir, pluginDir: PLUGIN_ROOT, allowFileStart: true, preserveSpelling: true }) ?? c;
   const cands = [payload?.cwd, payload?.workingDirectory, payload?.working_directory, payload?.workspaceRoot, ...WORKSPACE_KEYS.flatMap((k) => Array.isArray(payload?.[k]) ? payload[k] : [payload?.[k]]), env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE, env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT, env === process.env ? nonPluginCwd() : null, env?.PWD, env?.INIT_CWD, ...wds.filter(isAbsolute13)].filter((s) => typeof s === "string" && s.trim());
   for (const c of cands) {
@@ -16050,7 +16121,7 @@ Node Version: ${process.version}
 Root Directory: ${r}
 ADLC Ticket Store Present: ${storeExists(r, env)}
 Active Ticket: ${resolveActiveTicketId2(r, env).id ?? "NONE"}
-CI Rail Guard Workflow: ${existsSync19(join26(r, ".github/workflows/adlc-rails-guard.yml")) ? "PRESENT" : "MISSING"}`);
+CI Rail Guard Workflow: ${existsSync20(join26(r, ".github/workflows/adlc-rails-guard.yml")) ? "PRESENT" : "MISSING"}`);
 }
 
 // packages/hook-engine/lib/protocol-adapters.mjs

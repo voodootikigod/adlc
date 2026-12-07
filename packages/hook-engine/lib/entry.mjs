@@ -57,7 +57,7 @@ export function isUntrustedPathDir(dir) {
 
 function stripTrailingPathSeparators(dir) {
   if (dir.length <= 1) return dir;
-  const trimmed = dir.replace(/[\\/]+$/, '');
+  const trimmed = dir.replace(/(?<![\\/])[\\/]+$/, '');
   if (trimmed.length === 0) return dir[0];
   if (/^[A-Za-z]:$/.test(trimmed)) return `${trimmed}${dir[trimmed.length]}`;
   return trimmed;

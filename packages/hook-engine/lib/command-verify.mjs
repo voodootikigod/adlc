@@ -197,9 +197,11 @@ export function isTrustRootSecretAccess(cmd, overrideEscaped = null) {
   if (/(master(?:(?!master)[\w*?.-])*key|auth(?:(?!auth)[\w*?.-])*key|session(?:(?!session)[\w*?.-])*(?:secret|ledger)|tickets?(?:(?!ticket)[\w*?.-])*json)/i.test(norm)) return true;
   if (/(^|[\s=;,"'/\\$.()[\]])\.(adlc|booster|master|auth|session|adlc-secrets)[\w*?.-]*/i.test(norm)) return true;
   const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, '$2').replace(/[[\]{}()\\*?`"'$]/g, '');
-  if (/(master-?key|auth-?key|session-?secret|tickets?\.json|session-?ledger|current-?ticket)/i.test(deobf)) return true;
+  const unesc = dec.replace(/[\\"'`]/g, '');
+  const kwRe = /(master-?key|auth-?key|session-?secret|tickets?\.json|session-?ledger|current-?ticket)/i;
+  if (kwRe.test(deobf) || kwRe.test(unesc)) return true;
   const re = /(^|[\s=;,"'/\\$.()[\]])(\.adlc|\.booster|\.master-key|\.auth-key|\.adlc-secrets|\.adlc-runtime-secrets|\.session-secret|\.store\.json|session-[a-f0-9]+\.secret|\/dev\/shm\/\.adlc|\.env\.local)/i;
-  return re.test(norm) || re.test(deobf) || hasTrustRootGlobAccess(cmd);
+  return re.test(norm) || re.test(deobf) || re.test(unesc) || hasTrustRootGlobAccess(cmd);
 }
 
 export function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd = root, env = process.env } = {}) {
@@ -295,7 +297,7 @@ export function isVerificationCommand(cmd, { root, workdirAnchorBase = null, too
       }
     }
   }
-  if (/\s+(--help|--version|-v|-h)(\s+|$)/i.test(trimmed) || /^(adlc|npx\s+(--no-install\s+)?adlc)\s+(ticket|doctor|status|help|version|list)/i.test(trimmed)) return false;
+  if (/\s(--help|--version|-v|-h)(\s|$)/i.test(trimmed) || /^(adlc|npx\s+(--no-install\s+)?adlc)\s+(ticket|doctor|status|help|version|list)/i.test(trimmed)) return false;
   if (!packageManifestMutated && !shellMutated) {
     if (/^(npm\s+(test|run\s+(test|preflight))|((adlc|npx\s+--no-install\s+adlc)\s+(hollow-test|rails-guard|preflight))|npx\s+--no-install\s+(mocha|jest|vitest))\s*$/i.test(trimmed)) return true;
   }

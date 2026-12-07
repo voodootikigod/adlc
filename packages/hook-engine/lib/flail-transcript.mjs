@@ -28,7 +28,7 @@ export function normalizeError(line) {
     .replace(/"[^"]*"/g, '')
     .replace(/'[^']*'/g, '')
     .replace(/\b[A-Za-z]:\\[^\s]*/g, '')
-    .replace(/\b\S+\/[^\s]*/g, '')
+    .replace(/\S+/g, (tok) => { const sl = tok.lastIndexOf('/'); const w = sl > 0 ? tok.slice(0, sl).search(/\w/) : -1; return w >= 0 ? tok.slice(0, w) : tok; })
     .replace(/\/[^\s]*/g, '')
     .replace(/\d+/g, '')
     .replace(/\s+/g, ' ')
@@ -135,7 +135,7 @@ export function resolveTranscriptPath({ payload, conversationId, env = process.e
 
   if (typeof direct === 'string' && direct.trim()) {
     const trimmed = direct.trim();
-    if (!trimmed.split(/[/\\]/).includes('..') && /(^|[/\\]).*transcript.*\.jsonl$/i.test(trimmed)) {
+    if (!trimmed.split(/[/\\]/).includes('..') && (() => { const nl = Math.max(trimmed.lastIndexOf('\n'), trimmed.lastIndexOf('\r'), trimmed.lastIndexOf('\u2028'), trimmed.lastIndexOf('\u2029')); const tail = nl < 0 ? trimmed : trimmed.slice(nl + 1); if (!/\.jsonl$/i.test(tail)) return false; const sep = nl < 0 ? 0 : tail.search(/[/\\]/); return sep >= 0 && /transcript/i.test(tail.slice(sep, -6)); })()) {
       const allowedRoots = [
         ...appDataDirs, env?.AGY_WORKSPACE, env?.ANTIGRAVITY_WORKSPACE,
         env?.GEMINI_WORKSPACE, env?.PROJECT_ROOT, env?.WORKSPACE_ROOT,

@@ -2,6 +2,7 @@
 // rail checks for gemini-guard.mjs (keeps gemini-guard.mjs strictly < 400L with
 // zero import cycles).
 
+import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { canonicalizePath, isPathInside } from '@adlc/core';
 import {
@@ -15,6 +16,24 @@ import {
 export { resolveTargetPathCandidates };
 
 const DELETE_OR_MOVE_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
+
+export function deepestExistingAncestor(absPath) {
+  if (typeof absPath !== 'string' || !absPath || existsSync(absPath)) return absPath;
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(absPath)) return absPath;
+  const norm = absPath.replace(/\\/g, '/');
+  const seps = [];
+  for (let i = 0; i < norm.length; i += 1) if (norm[i] === '/') seps.push(i);
+  if (seps.length < 32) return absPath;
+  let lo = 0; let hi = seps.length - 1; let best = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const idx = seps[mid];
+    const pfx = idx === 0 ? absPath[0] : (idx === 2 && absPath[1] === ':' ? absPath.slice(0, 3) : absPath.slice(0, idx));
+    if (existsSync(pfx)) { best = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  const bIdx = seps[best];
+  return bIdx === 0 ? (absPath[0] === '\\' ? '\\' : '/') : (bIdx === 2 && absPath[1] === ':' ? absPath.slice(0, 3) : absPath.slice(0, bIdx));
+}
 
 export function isGeminiDeleteOrMoveTool(tool) {
   return DELETE_OR_MOVE_RE.test(String(tool ?? '').toLowerCase().replace(/[^a-z]/g, ''));

@@ -11339,7 +11339,7 @@ function isUntrustedPathDir(dir) {
 }
 function stripTrailingPathSeparators(dir) {
   if (dir.length <= 1) return dir;
-  const trimmed2 = dir.replace(/[\\/]+$/, "");
+  const trimmed2 = dir.replace(/(?<![\\/])[\\/]+$/, "");
   if (trimmed2.length === 0) return dir[0];
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;
@@ -11729,7 +11729,7 @@ function checkLinkedWorktreeTarget(rawPath, {
 }
 
 // packages/hook-engine/lib/shell-policy.mjs
-var DIR_DELETE_CMD_RE = /(?:^|[\s;&|()])(?:(?:command|env|sudo|busybox)\s+)*(?:[A-Za-z0-9_./-]+\/)?(?:(?:rm|rmdir|mv|unlink)\b|git\s+(?:rm|clean)\b|find\b[^\n;|&]*\s-delete\b)/;
+var DIR_DELETE_CMD_RE = /(?:^|[\s;&|()])(?:(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]+\/)?(?:(?:rm|rmdir|mv|unlink)\b|git\s+(?:rm|clean)\b)|\s-delete\b(?<=(?:^|[\s;&|()])(?:(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]+\/)?find\b(?:(?!\s-delete\b)[^\n;|&])*\s-delete)/;
 function isDirectoryDeletionCommand(command) {
   return DIR_DELETE_CMD_RE.test(String(command ?? ""));
 }
