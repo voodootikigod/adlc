@@ -447,3 +447,41 @@ test('Herdr Iteration 4 (I4-02 & I4-03 / I3-B2): runHerdr & action.mjs block uns
   assert.equal(existsSync(hijackMarker), false, 'direct runHerdr must NEVER execute ./herdr');
 });
 
+test('Herdr Iteration 10 (I9-C2-02): transformReadme preserves semantic equivalence and runs O(N) at 200KB on repeated unclosed links', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const { MONOREPO, transformReadme } = await import('../../../scripts/sync-herdr-mirror.mjs');
+  const blobBase = `https://github.com/${MONOREPO}/blob/main/`;
+
+  // Semantic equivalence checks: inline links, multi-level ../, empty ](../), mixed valid+unclosed, reference links, no ')'
+  assert.ok(transformReadme('See [doc](../docs/guide.md) and [deep](../../ADLC.md).').includes(`[doc](${blobBase}docs/guide.md) and [deep](${blobBase}ADLC.md).`));
+  assert.ok(transformReadme('Keep [empty](../) and [local](./local.md) intact.').includes('Keep [empty](../) and [local](./local.md) intact.'));
+  assert.ok(transformReadme('[ok](../a/b.md) ' + '](../'.repeat(3)).includes(`[ok](${blobBase}a/b.md) ` + '](../'.repeat(3)));
+  assert.ok(transformReadme('[ref]: ../../docs/spec.md "Title"').includes(`[ref]: ${blobBase}docs/spec.md "Title"`));
+  assert.ok(transformReadme('no parens at all ../foo').includes('no parens at all ../foo'));
+
+  // Warm up JIT once
+  transformReadme('[x](../y.md)');
+
+  const vectors = [
+    ['unclosed 200KB ](../', '](../'.repeat(40000), (out) => assert.ok(out.endsWith('](../'.repeat(40000)))],
+    ['200KB ](../ + )', `${'](../'.repeat(40000)})`, (out) => assert.ok(out.includes(blobBase))],
+    ['200KB ](../ + \\n)', `${'](../'.repeat(40000)}\n)`, (out) => assert.ok(out.includes(blobBase))],
+    ['200KB mid-close + trailing unclosed', `${'](../'.repeat(20000)})${'](../'.repeat(20000)}`, (out) => {
+      assert.ok(out.includes(blobBase));
+      assert.ok(out.endsWith('](../'.repeat(20000)));
+    }],
+  ];
+  for (const [label, payload, verify] of vectors) {
+    const cpu0 = process.cpuUsage();
+    const t0 = performance.now();
+    const out = transformReadme(payload);
+    const dt = performance.now() - t0;
+    const cpu = process.cpuUsage(cpu0);
+    const cpuMs = (cpu.user + cpu.system) / 1e3;
+    verify(out);
+    assert.ok(dt < 500, `${label} wall ${dt.toFixed(2)}ms >= 500ms`);
+    assert.ok(cpuMs < 250, `${label} cpu ${cpuMs.toFixed(2)}ms >= 250ms`);
+  }
+});
+
+

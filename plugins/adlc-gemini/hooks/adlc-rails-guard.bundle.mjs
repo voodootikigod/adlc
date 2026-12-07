@@ -11058,7 +11058,7 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync3 } = {}) 
 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-import { existsSync as existsSync20, realpathSync as realpathSync7, lstatSync as lstatSync19 } from "node:fs";
+import { existsSync as existsSync20, realpathSync as realpathSync7, lstatSync as lstatSync20 } from "node:fs";
 import { dirname as dirname18, isAbsolute as isAbsolute13, join as join26, parse as parse3, relative as relative8, resolve as resolve12 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 
@@ -12218,7 +12218,14 @@ var isBashWs = (s, i) => {
   const c = s[i];
   return c === " " || c === "	" || c === "\n" || c === "\r" && s[i + 1] === "\n";
 };
-var isHashOp = (c) => c === ";" || c === "&" || c === "|" || c === "<" || c === ">" || c === "(" || c === ")" || c === "`";
+var isDotBoundary = (ch) => ch === "/" || ch === "\\" || ch === "{" || ch === "," || ch === "(" || ch === "|" || ch === "=";
+var isVarCh = (c) => c >= "a" && c <= "z" || c >= "A" && c <= "Z" || c >= "0" && c <= "9" || c === "_";
+var isCloseExp = (c) => c === ")" || c === "}" || c === "`";
+function skipContAt(s, pos, stripCont) {
+  let k = pos;
+  while (stripCont && s[k] === "\\" && (s[k + 1] === "\n" || s[k + 1] === "\r" && s[k + 2] === "\n")) k += s[k + 1] === "\r" ? 3 : 2;
+  return k;
+}
 function skipSimpleParam(s, braceIdx) {
   if (s[braceIdx] !== "{") return -1;
   for (let i = braceIdx + 1; i < s.length; i += 1) {
@@ -12227,51 +12234,40 @@ function skipSimpleParam(s, braceIdx) {
   }
   return -1;
 }
-function readAnsiCBody(cmd, start, stopMode = 0) {
+function readAnsiCBody(cmd, start, stopMode = 0, stripCont = false) {
   let i = start;
   let out = "";
   let nulHit = false;
-  let hadEsc = false;
   while (i < cmd.length) {
     const ch = cmd[i];
-    if (stopMode && ch === "$" && cmd[i + 1] === "'") {
-      if (stopMode === 2 && hadEsc && cmd[i + 2] !== "\\") return { value: nulHit ? out : `${out}$`, nextIdx: i + 2, closed: true, needAlt: false };
-      return { value: null, nextIdx: i, closed: false, needAlt: hadEsc && cmd[i + 2] !== "\\" };
+    if (stopMode && ch === "$") {
+      const k = skipContAt(cmd, i + 1, stripCont);
+      if (cmd[k] === "'") {
+        if (stopMode === 2) return { value: nulHit ? out : `${out}${cmd.slice(i, k)}`, nextIdx: k + 1, closed: true, amb: true };
+        return { value: null, nextIdx: i, closed: false, amb: true };
+      }
     }
-    if (ch === "'") return { value: out, nextIdx: i + 1, closed: true, needAlt: false };
+    if (ch === "'") return { value: out, nextIdx: i + 1, closed: true, amb: false };
     if (ch !== "\\") {
       if (ch === "\0") nulHit = true;
       else if (!nulHit) out += ch;
       i += 1;
       continue;
     }
-    if (i + 1 >= cmd.length) return { value: out, nextIdx: cmd.length, closed: false, needAlt: false };
+    if (i + 1 >= cmd.length) return { value: out, nextIdx: cmd.length, closed: false, amb: false };
     const esc = cmd[i + 1];
-    hadEsc = true;
     if (Object.prototype.hasOwnProperty.call(ANSI_C_SIMPLE, esc)) {
       if (!nulHit) out += ANSI_C_SIMPLE[esc];
       i += 2;
       continue;
     }
-    if (esc === "x") {
-      const m = /^[0-9a-fA-F]{1,2}/.exec(cmd.slice(i + 2, i + 4));
-      if (m) {
-        const c = parseInt(m[0], 16);
-        if (c === 0) nulHit = true;
-        else if (!nulHit) out += String.fromCharCode(c);
-        i += 2 + m[0].length;
-      } else {
-        if (!nulHit) out += "\\x";
-        i += 2;
-      }
-      continue;
-    }
-    if (esc === "u" || esc === "U") {
-      const m = (esc === "u" ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(cmd.slice(i + 2, i + (esc === "u" ? 6 : 10)));
+    if (esc === "x" || esc === "u" || esc === "U") {
+      const maxLen = esc === "x" ? 2 : esc === "u" ? 4 : 8;
+      const m = /^[0-9a-fA-F]+/.exec(cmd.slice(i + 2, i + 2 + maxLen));
       if (m) {
         const cp = parseInt(m[0], 16);
         if (cp === 0) nulHit = true;
-        else if (!nulHit && cp <= 1114111) out += String.fromCodePoint(cp);
+        else if (!nulHit && (esc === "x" || cp <= 1114111)) out += esc === "x" ? String.fromCharCode(cp) : String.fromCodePoint(cp);
         i += 2 + m[0].length;
       } else {
         if (!nulHit) out += `\\${esc}`;
@@ -12290,7 +12286,7 @@ function readAnsiCBody(cmd, start, stopMode = 0) {
     if (esc === "c") {
       if (i + 2 >= cmd.length || cmd[i + 2] === "'") {
         if (!nulHit) out += "\\c";
-        return { value: out, nextIdx: i + 2 >= cmd.length ? cmd.length : i + 3, closed: i + 2 < cmd.length, needAlt: false };
+        return { value: out, nextIdx: i + 2 >= cmd.length ? cmd.length : i + 3, closed: i + 2 < cmd.length, amb: false };
       }
       const next = cmd[i + 2];
       if (next === "\\" && i + 3 < cmd.length && cmd[i + 3] === "'") {
@@ -12308,157 +12304,125 @@ function readAnsiCBody(cmd, start, stopMode = 0) {
     if (!nulHit) out += `\\${esc}`;
     i += 2;
   }
-  return { value: out, nextIdx: cmd.length, closed: false, needAlt: false };
+  return { value: out, nextIdx: cmd.length, closed: false, amb: false };
 }
 function formatDecodedAnsiC(decoded) {
   if (!decoded) return "''";
   if (!/[\s;&|<>`#$[\]{}()'"!^-]/.test(decoded) && !decoded.endsWith("\\")) return decoded;
   if (!decoded.includes("'")) return `'${decoded}'`;
-  if (!/["\\$`]/.test(decoded)) return `"${decoded}"`;
-  return `'${decoded.replace(/'/g, "'\\''")}'`;
+  return /["\\$`]/.test(decoded) ? `'${decoded.replace(/'/g, "'\\''")}'` : `"${decoded}"`;
 }
-function decodeAnsiCPass(s, ignoreOuter, stripCont = false, stopMode = 0) {
+function decodeAnsiCStrict(s) {
   let out = "";
   let inS = false;
   let inD = false;
-  let atWord = true;
-  let prevOp = false;
-  let needAlt = false;
-  const hasNl = !ignoreOuter && s.includes("\n");
-  const skipCont = (pos) => {
-    let k = pos;
-    while (stripCont && s[k] === "\\" && (s[k + 1] === "\n" || s[k + 1] === "\r" && s[k + 2] === "\n")) k += s[k + 1] === "\r" ? 3 : 2;
-    return k;
-  };
-  const fail3 = () => ({ out: "", desynced: true, needAlt: false });
   for (let i = 0; i < s.length; ) {
     const c = s[i];
-    if (!ignoreOuter && !inS && !inD && c === "#") {
-      if (atWord) {
-        const nl = s.indexOf("\n", i + 1);
-        if (nl < 0) {
-          out += s.slice(i);
-          break;
-        }
-        out += s.slice(i, nl + 1);
-        i = nl + 1;
-        atWord = true;
-        prevOp = false;
-        continue;
-      }
-      if (prevOp) return fail3();
+    if (!inS && c === "\\" && i + 1 < s.length) {
+      out += c + s[i + 1];
+      i += 2;
+      continue;
     }
-    if (!inS && c === "\\") {
-      if (stripCont && s[i + 1] === "\n") {
-        i += 2;
-        continue;
-      }
-      if (stripCont && s[i + 1] === "\r" && s[i + 2] === "\n") {
-        i += 3;
-        continue;
-      }
-      if (i + 1 < s.length) {
-        out += c + s[i + 1];
-        i += 2;
-        atWord = false;
-        prevOp = false;
-        continue;
-      }
-    }
-    if (!ignoreOuter && inS) {
+    if (inS) {
       if (c === "'") inS = false;
       out += c;
       i += 1;
       continue;
     }
-    if (!ignoreOuter && inD) {
+    if (inD) {
       if (c === '"') inD = false;
-      else if (c === "`") return fail3();
-      else if (c === "$") {
-        const k = skipCont(i + 1);
-        if (s[k] === "{") {
-          const end = skipSimpleParam(s, k);
-          if (end < 0) return fail3();
-          out += `$${s.slice(k, end)}`;
-          i = end;
-          continue;
-        }
-        if (s[k] === "(") return fail3();
-        out += "$";
-        i = k;
-        continue;
-      }
       out += c;
       i += 1;
       continue;
     }
+    if (c === "$" && s[i + 1] === "'") {
+      const r = readAnsiCBody(s, i + 2, 0, false);
+      if (!r.closed) return { out: "", desynced: true };
+      out += formatDecodedAnsiC(r.value);
+      i = r.nextIdx;
+      continue;
+    }
+    if (c === "$" && s[i + 1] === '"') {
+      inD = true;
+      out += '"';
+      i += 2;
+      continue;
+    }
+    if (c === "'") inS = true;
+    else if (c === '"') inD = true;
+    out += c;
+    i += 1;
+  }
+  return { out, desynced: inS || inD };
+}
+function decodeAnsiCMonotone(s, stripCont, mode) {
+  let out = "";
+  let sawAmb = false;
+  let skipNext = mode === 2;
+  let needReset = false;
+  for (let i = 0; i < s.length; ) {
+    const c = s[i];
+    if (stripCont && c === "\\") {
+      if (s[i + 1] === "\n") {
+        i += 2;
+        continue;
+      }
+      if (s[i + 1] === "\r" && s[i + 2] === "\n") {
+        i += 3;
+        continue;
+      }
+    }
     if (c === "$") {
-      const k = skipCont(i + 1);
+      const k = skipContAt(s, i + 1, stripCont);
       if (s[k] === "'") {
-        const r = readAnsiCBody(s, k + 1, stopMode);
-        if (!ignoreOuter && !r.closed) return fail3();
-        if (r.needAlt) needAlt = true;
-        out += r.value === null ? s.slice(i, r.nextIdx) : formatDecodedAnsiC(r.value);
+        const r = readAnsiCBody(s, k + 1, mode === 0 || skipNext ? 1 : 2, stripCont);
+        if (r.amb) sawAmb = true;
+        if (r.value === null) {
+          if (mode === 2 && skipNext) skipNext = false;
+          out += s.slice(i, r.nextIdx);
+        } else {
+          out += formatDecodedAnsiC(r.value);
+          if (mode === 2 && !r.amb) needReset = true;
+        }
         i = r.nextIdx;
-        atWord = false;
-        prevOp = false;
         continue;
       }
       if (s[k] === '"') {
-        if (!ignoreOuter) inD = true;
         out += '"';
         i = k + 1;
-        atWord = false;
-        prevOp = false;
-        continue;
-      }
-      if (!ignoreOuter && s[k] === "{") {
-        const end = skipSimpleParam(s, k);
-        if (end < 0) return fail3();
-        out += `$${s.slice(k, end)}`;
-        i = end;
-        atWord = false;
-        prevOp = false;
         continue;
       }
       out += "$";
       i = k;
-      atWord = false;
-      prevOp = false;
       continue;
     }
-    if (!ignoreOuter) {
-      if (hasNl && c === "<" && s[i + 1] === "<" && s[i + 2] !== "<" || c === "`") return fail3();
-      if (c === "'") {
-        inS = true;
-        atWord = false;
-        prevOp = false;
-      } else if (c === '"') {
-        inD = true;
-        atWord = false;
-        prevOp = false;
-      } else {
-        atWord = isBashWs(s, i);
-        prevOp = isHashOp(c);
-      }
+    if (needReset && (isBashWs(s, i) || c === ";" || c === "&" || c === "|")) {
+      skipNext = true;
+      needReset = false;
     }
     out += c;
     i += 1;
   }
-  return { out, desynced: !ignoreOuter && (inS || inD), needAlt };
+  return { out, sawAmb };
 }
 function decodeBashAnsiCQuotes(cmd) {
   if (typeof cmd !== "string") return cmd;
   const hasCont = cmd.includes("\\\n") || cmd.includes("\\\r\n");
   if (!hasCont && !cmd.includes("$'") && !cmd.includes('$"')) return cmd;
-  const first = decodeAnsiCPass(cmd, false, hasCont, 0);
-  if (!first.desynced) return first.out;
-  const raw = hasCont ? cmd.replace(/\\\r?\n/g, "") : cmd;
-  const p2a = decodeAnsiCPass(raw, true, false, 1);
-  if (!p2a.needAlt) return p2a.out;
-  const p2b = decodeAnsiCPass(raw, true, false, 2).out;
-  return p2a.out === p2b ? p2a.out : `${p2a.out}
-${p2b}`;
+  if (!hasCont && !/[#\n\r`]|<<|\$\(|\$\{|\[\[|\(\(|\$\[/.test(cmd)) {
+    const first = decodeAnsiCStrict(cmd);
+    if (!first.desynced) return first.out;
+  }
+  const p0 = decodeAnsiCMonotone(cmd, hasCont, 0);
+  if (!p0.sawAmb) return p0.out;
+  const p1 = decodeAnsiCMonotone(cmd, hasCont, 1).out;
+  const p2 = decodeAnsiCMonotone(cmd, hasCont, 2).out;
+  let res = p0.out;
+  if (p1 !== p0.out) res += `
+${p1}`;
+  if (p2 !== p0.out && p2 !== p1) res += `
+${p2}`;
+  return res;
 }
 function hasExpandableBrace(s) {
   const open = s.indexOf("{");
@@ -12471,6 +12435,17 @@ function splitRawShellWords(cmd) {
   let lastCh = "";
   let parenDepth = 0;
   let braceDepth = 0;
+  let hasOp = false;
+  const flush = () => {
+    if (!cur) return;
+    out.push(cur);
+    if (hasOp) {
+      for (const p of cur.split(/[|<>()]+/)) if (p && p !== cur) out.push(p);
+    }
+    cur = "";
+    lastCh = "";
+    hasOp = false;
+  };
   for (let i = 0; i < cmd.length; i += 1) {
     const c = cmd[i];
     if (c === "\\" && (cmd[i + 1] === "\n" || cmd[i + 1] === "\r" && cmd[i + 2] === "\n")) {
@@ -12508,21 +12483,18 @@ function splitRawShellWords(cmd) {
     }
     const ws = isBashWs(cmd, i);
     if (ws || c === ";" || c === "&" || c === "`" || (c === "|" || c === "<" || c === ">" || c === "(" || c === ")") && parenDepth === 0 && braceDepth === 0) {
-      if (cur) {
-        out.push(cur);
-        cur = "";
-        lastCh = "";
-      }
+      flush();
       if (ws || c === ";" || c === "&" || c === "`") {
         parenDepth = 0;
         braceDepth = 0;
       }
       continue;
     }
+    if ((c === "|" || c === "<" || c === ">") && (parenDepth > 0 || braceDepth > 0)) hasOp = true;
     cur += c;
     lastCh = c;
   }
-  if (cur) out.push(cur);
+  flush();
   return out;
 }
 function tokenizeCommand2(cmd) {
@@ -12546,8 +12518,7 @@ function makePosixScanner(str) {
     }
     if (cl < 0) return -1;
     if (nextRb !== -1 && nextRb < i + 2) nextRb = str.indexOf("]", i + 2);
-    if (nextRb >= 0 && nextRb < cl && !(nextRb === i + 2 && cl === i + 3)) return -1;
-    return cl + 1;
+    return nextRb >= 0 && nextRb < cl && !(nextRb === i + 2 && cl === i + 3) ? -1 : cl + 1;
   };
 }
 function findMatchingGroup(pat, start, openCh, closeCh, respectBrackets = openCh !== "{") {
@@ -12666,182 +12637,218 @@ function expandSlashBraces(cand, budget = null) {
   }
   return { paths, overflow };
 }
-function hasBraceDotPrefix(pre) {
-  const bi = pre.indexOf("{");
-  return bi >= 0 && (/(?:^|[/\\=])\{/.test(pre) || pre.indexOf("/", bi + 1) >= 0 || pre.indexOf("\\", bi + 1) >= 0);
+var mkSlot = () => ({
+  unqBr: false,
+  unqBrc: false,
+  unqExt: false,
+  qBr: false,
+  qBrc: false,
+  qExt: false,
+  extD: 0,
+  braceD: 0,
+  paramD: 0,
+  bracePfx: false,
+  hasDot: false,
+  braceDotHit: false,
+  extDotHit: false,
+  hasGlobStart: false,
+  prevSegStart: false,
+  dotAfterQ: false,
+  sawDollar: false,
+  inVar: false,
+  esc: false,
+  skipLf: false,
+  empty: true,
+  prev: ""
+});
+var hasUnqGlob = (st) => st.unqBr || st.unqBrc || st.unqExt;
+var hitSlot = (st, dg) => Boolean(st && (st.unqBr && st.qBr || st.unqBrc && st.qBrc || st.unqExt && st.qExt) && (st.hasDot || st.braceDotHit || st.extDotHit || dg && st.hasGlobStart));
+var isSlotSep = (s, i, c, st) => isBashWs(s, i) || c === ";" || c === "&" || c === "<" || c === ">" || c === "`" || c === "|" && st.extD === 0 || c === "(" && st.extD === 0 && !isExtglobOp(st.prev) || c === ")" && st.extD === 0 && !hasUnqGlob(st);
+function mergeSlot(d, s) {
+  d.unqBr ||= s.unqBr;
+  d.unqBrc ||= s.unqBrc;
+  d.unqExt ||= s.unqExt;
+  d.qBr ||= s.qBr;
+  d.qBrc ||= s.qBrc;
+  d.qExt ||= s.qExt;
+  d.extD = Math.max(d.extD, s.extD);
+  d.braceD = Math.max(d.braceD, s.braceD);
+  d.bracePfx ||= s.bracePfx;
+  d.hasDot ||= s.hasDot;
+  d.braceDotHit ||= s.braceDotHit;
+  d.extDotHit ||= s.extDotHit;
+  d.hasGlobStart ||= s.hasGlobStart;
+  d.dotAfterQ ||= s.dotAfterQ;
 }
-function hasDesyncedWordMixedGlob(w) {
-  const bdIdx = w.lastIndexOf("}.");
-  if (!/(?:^|[/\\{,(|="'])\.|\[[:=.]/.test(w) && !(bdIdx >= 0 && hasBraceDotPrefix(w.slice(0, bdIdx)))) return false;
-  const o1 = w.indexOf("{");
-  const c1 = w.lastIndexOf("}");
-  if (o1 >= 0 && c1 > o1 && /["'\\]/.test(w.slice(o1 + 1, c1))) return true;
-  const o2 = w.indexOf("[");
-  const c2 = w.lastIndexOf("]");
-  return o2 >= 0 && c2 > o2 && /["'\\]/.test(w.slice(o2 + 1, c2)) || /\\[\[\]{}()!^|-]/.test(w);
+function feedWordChar(st, ch, isQuoted, dg) {
+  const atSeg = st.empty || isDotBoundary(st.prev) || st.dotAfterQ || !isQuoted && st.inVar;
+  if (ch === "." && atSeg) st.hasDot = true;
+  if (st.prev === "[" && (ch === ":" || ch === "=" || ch === ".")) st.hasDot = true;
+  if (ch === "{" && !(st.prev === "$" && !isQuoted) && (st.empty || st.prev === "/" || st.prev === "\\" || st.prev === "=")) st.bracePfx = true;
+  if ((ch === "/" || ch === "\\") && st.braceD > 0) st.bracePfx = true;
+  if (ch === "." && st.prev === "}" && st.bracePfx) st.braceDotHit = true;
+  if (ch === "." && st.prev === ")" && st.unqExt) st.extDotHit = true;
+  if (dg) {
+    const afterGrp = st.prev === "}" && st.bracePfx || st.prev === ")" && st.unqExt;
+    if ((ch === "*" || ch === "?" || ch === "[") && (atSeg || afterGrp)) st.hasGlobStart = true;
+    if (ch === "(" && isExtglobOp(st.prev) && st.prevSegStart) st.hasGlobStart = true;
+    st.prevSegStart = isExtglobOp(ch) && (atSeg || afterGrp);
+  }
+  let closedParam = false;
+  if (isQuoted) {
+    st.inVar = false;
+    if (ch === "[" || ch === "]" || ch === "!" || ch === "^" || ch === "-" || ch === "\\") st.qBr = true;
+    else if (ch === "{" || ch === "}") st.qBrc = true;
+    else if (ch === "(" || ch === ")" || ch === "|") st.qExt = true;
+  } else {
+    if (ch === "$" && !hasUnqGlob(st)) st.inVar = true;
+    else if (!isVarCh(ch)) st.inVar = false;
+    if (ch === "{" && st.prev === "$") st.paramD += 1;
+    else if (ch === "}" && st.paramD > 0) {
+      st.paramD -= 1;
+      if (st.paramD === 0 && !hasUnqGlob(st)) closedParam = true;
+    } else if (ch === "[") st.unqBr = true;
+    else if (ch === "{") {
+      st.unqBrc = true;
+      st.braceD += 1;
+    } else if (ch === "}" && st.braceD > 0) st.braceD -= 1;
+    else if (ch === "(" && (st.extD > 0 || isExtglobOp(st.prev))) {
+      st.unqExt = true;
+      st.extD += 1;
+    } else if (ch === ")" && st.extD > 0) st.extD -= 1;
+  }
+  st.prev = ch;
+  st.empty = false;
+  st.dotAfterQ = closedParam;
+  return hitSlot(st, dg);
 }
-function scanMixedQuotedGlobDelims(s, resync = false) {
-  let inS = false;
-  let inD = false;
-  let atWord = true;
-  let prevOp = false;
-  let sawHd = false;
-  let sawNested = false;
-  let unqBr = false;
-  let unqBrc = false;
-  let unqExt = false;
-  let qBr = false;
-  let qBrc = false;
-  let qExt = false;
-  let word = "";
-  let lastCh = "";
-  const markQuoted = (ch) => {
-    if (ch === "[" || ch === "]" || ch === "!" || ch === "^" || ch === "-" || ch === "\\") qBr = true;
-    else if (ch === "{" || ch === "}") qBrc = true;
-    else if (ch === "(" || ch === ")" || ch === "|") qExt = true;
-  };
-  const hitWord = () => (unqBr && qBr || unqBrc && qBrc || unqExt && qExt) && (/(?:^|[/\\{,(|=])\.|\[[:=.]/.test(word) || (() => {
-    const idx = word.lastIndexOf("}.");
-    return idx >= 0 && hasBraceDotPrefix(word.slice(0, idx));
-  })());
-  const reset = () => {
-    unqBr = false;
-    unqBrc = false;
-    unqExt = false;
-    qBr = false;
-    qBrc = false;
-    qExt = false;
-    word = "";
-    lastCh = "";
-  };
+var markNestedInD = (st, i, lastBd, lastBg, dg) => {
+  if (st.unqBr) st.qBr = true;
+  if (st.unqBrc) st.qBrc = true;
+  if (st.unqExt) st.qExt = true;
+  return hitSlot(st, dg) || st.unqBrc && st.bracePfx && (i < lastBd || dg && i < lastBg);
+};
+function stepEscSlot(st, s, i, inD, dg) {
+  const c = s[i];
+  st.esc = false;
+  if (c === "\r" && s[i + 1] === "\n") {
+    st.skipLf = true;
+    return 2;
+  }
+  if (c === "\n") return 2;
+  if (inD && c !== '"' && c !== "\\" && c !== "$" && c !== "`" && feedWordChar(st, "\\", true, dg)) return 1;
+  return feedWordChar(st, c, true, dg) ? 1 : 0;
+}
+function scanMixed(s, dg, lastBd, lastBg, monotone) {
+  let slotU = mkSlot();
+  let slotS = null;
+  let slotD = null;
+  let amb = false;
+  const hitRes = { hit: true, desynced: false };
   for (let i = 0; i < s.length; i += 1) {
     const c = s[i];
-    if (!inS && !inD && c === "#") {
-      if (atWord && !sawNested) {
-        if (hitWord()) return { hit: true, desynced: false };
-        reset();
-        atWord = true;
-        prevOp = false;
-        const nl = s.indexOf("\n", i + 1);
-        if (nl < 0) break;
-        i = nl;
-        continue;
+    let exitingS = null;
+    let exitingD = null;
+    let enteringS = null;
+    let enteringD = null;
+    if (slotS) {
+      if (c === "'") {
+        exitingS = slotS;
+        slotS = null;
+      } else if (feedWordChar(slotS, c, true, dg)) return hitRes;
+    }
+    if (slotD) {
+      if (slotD.esc) {
+        const er = stepEscSlot(slotD, s, i, true, dg);
+        if (er === 1) return hitRes;
+        if (er === 2) amb = true;
+      } else if (slotD.skipLf && c === "\n") slotD.skipLf = false;
+      else if (c === "\\") slotD.esc = true;
+      else if (c === '"') {
+        exitingD = slotD;
+        slotD = null;
+      } else {
+        if (c === "$") slotD.sawDollar = true;
+        if (c === "`" || c === "$" && (s[i + 1] === "(" || s[i + 1] === "{")) {
+          if (markNestedInD(slotD, i, lastBd, lastBg, dg)) return hitRes;
+          if (!monotone) {
+            const end = c === "$" ? skipSimpleParam(s, i + 1) : -1;
+            if (end >= 0) {
+              slotD.prev = "";
+              slotD.empty = false;
+              i = end - 1;
+              continue;
+            }
+            amb = true;
+          }
+        }
+        if (feedWordChar(slotD, c, true, dg)) return hitRes;
       }
-      if (prevOp) sawNested = true;
     }
-    if (!inS && c === "\\" && i + 1 < s.length) {
-      const nc = s[i + 1];
-      markQuoted(nc);
-      word += nc;
-      lastCh = nc;
-      i += 1;
-      atWord = false;
-      prevOp = false;
-      continue;
+    if (slotU) {
+      if (slotU.esc) {
+        const er = stepEscSlot(slotU, s, i, false, dg);
+        if (er === 1) return hitRes;
+        if (er === 2) amb = true;
+      } else if (slotU.skipLf && c === "\n") slotU.skipLf = false;
+      else if (c === "\\") slotU.esc = true;
+      else if (c === "'") {
+        enteringS = slotU;
+        slotU = null;
+      } else if (c === '"') {
+        enteringD = slotU;
+        enteringD.sawDollar = false;
+        slotU = null;
+      } else {
+        if (!monotone) {
+          if (c === "#" || c === "<" && s[i + 1] === "<" && s[i + 2] !== "<" || c === "$" && (s[i + 1] === "'" || s[i + 1] === "(")) amb = true;
+          else if (c === "$" && s[i + 1] === "{") {
+            const end = skipSimpleParam(s, i + 1);
+            if (end >= 0) {
+              if (!hasUnqGlob(slotU)) slotU.dotAfterQ = true;
+              slotU.prev = "";
+              slotU.empty = false;
+              i = end - 1;
+              continue;
+            }
+            amb = true;
+          }
+        }
+        if (isSlotSep(s, i, c, slotU)) {
+          if (c === "`") amb = true;
+          if (hitSlot(slotU, dg)) return hitRes;
+          slotU = mkSlot();
+        } else if (feedWordChar(slotU, c, false, dg)) return hitRes;
+      }
     }
-    if (inS) {
-      if (c === "'") inS = false;
+    if (enteringS) slotS = enteringS;
+    if (enteringD) slotD = enteringD;
+    const exited = exitingS || exitingD;
+    if (exited) {
+      if ((exited.sawDollar || exited.empty || i > 0 && isCloseExp(s[i - 1])) && !hasUnqGlob(exited)) exited.dotAfterQ = true;
+      exited.sawDollar = false;
+      if (!slotU) slotU = exited;
       else {
-        markQuoted(c);
-        word += c;
-        lastCh = c;
+        mergeSlot(slotU, exited);
+        if (hitSlot(slotU, dg)) return hitRes;
       }
-      continue;
     }
-    if (inD) {
-      if (c === '"') {
-        inD = false;
-        continue;
+    if (monotone && !slotU) {
+      if (isBashWs(s, i) || c === ";" || c === "&" || c === "|" || c === "<" || c === ">" || c === "`" || c === "(" || c === ")") slotU = mkSlot();
+      else if ((c === '"' || c === "'") && (i > 0 && isCloseExp(s[i - 1]) || (c === '"' ? !enteringD && !exitingD : !enteringS && !exitingS))) {
+        slotU = mkSlot();
+        slotU.dotAfterQ = true;
       }
-      if (c === "`" || c === "$" && (s[i + 1] === "(" || s[i + 1] === "{")) {
-        const end = c === "$" ? skipSimpleParam(s, i + 1) : -1;
-        if (end >= 0) {
-          if (unqBr) qBr = true;
-          if (unqBrc) qBrc = true;
-          if (unqExt) qExt = true;
-          lastCh = "";
-          i = end - 1;
-          continue;
-        }
-        if (unqBr) qBr = true;
-        if (unqBrc) qBrc = true;
-        if (unqExt) qExt = true;
-        sawNested = true;
-        if (!resync) {
-          if (hitWord() || unqBrc && hasBraceDotPrefix(word) && s.includes("}.")) return { hit: true, desynced: false };
-          break;
-        }
-        if (c === "$") i += 1;
-        continue;
-      }
-      markQuoted(c);
-      word += c;
-      lastCh = c;
-      continue;
     }
-    if (c === "'") {
-      inS = true;
-      atWord = false;
-      prevOp = false;
-      continue;
-    }
-    if (c === '"') {
-      inD = true;
-      atWord = false;
-      prevOp = false;
-      continue;
-    }
-    if (!sawNested && c === "$" && s[i + 1] === "{") {
-      const end = skipSimpleParam(s, i + 1);
-      if (end >= 0) {
-        lastCh = "";
-        atWord = false;
-        prevOp = false;
-        i = end - 1;
-        continue;
-      }
-      sawNested = true;
-    }
-    if (c === "<" && s[i + 1] === "<" && s[i + 2] !== "<") sawHd = true;
-    const ws = isBashWs(s, i);
-    if (ws || c === ";" || c === "&" || c === "|" || c === "<" || c === ">" || c === "`" || c === "(" && !isExtglobOp(lastCh) || c === ")" && !unqBr && !unqBrc && !unqExt) {
-      if (c === "`") sawNested = true;
-      if (hitWord()) return { hit: true, desynced: false };
-      reset();
-      atWord = ws;
-      prevOp = isHashOp(c);
-      continue;
-    }
-    if (c === "[") unqBr = true;
-    else if (c === "{") unqBrc = true;
-    else if (c === "(" && isExtglobOp(lastCh)) unqExt = true;
-    word += c;
-    lastCh = c;
-    atWord = false;
-    prevOp = c === ")";
   }
-  return { hit: hitWord(), desynced: inS || inD || sawNested || sawHd && s.includes("\n"), openGlobInQuote: (unqBr || unqBrc || unqExt) && (inS || inD), word };
+  return { hit: hitSlot(slotU, dg) || monotone && (hitSlot(slotS, dg) || hitSlot(slotD, dg)), desynced: Boolean(slotS || slotD || amb) };
 }
-function hasMixedQuotedGlobDelims(cmd) {
+function hasMixedQuotedGlobDelims(cmd, dotglob = false) {
   if (typeof cmd !== "string" || !/[[\]{}(]/.test(cmd) || !/["'\\]/.test(cmd)) return false;
-  const first = scanMixedQuotedGlobDelims(cmd, false);
-  if (first.hit) return true;
-  if (!first.desynced) return false;
-  for (const seg of cmd.split(/\r?\n|[;&|]+/)) {
-    if (!/[[\]{}(]/.test(seg) || !/["'\\]/.test(seg)) continue;
-    const segRes = scanMixedQuotedGlobDelims(seg, true);
-    if (segRes.hit) return true;
-    const segHasBraceDot = seg.includes("}.");
-    const words = seg.split(/[ \t]+/);
-    for (const w of words) {
-      if (!/[[\]{}(]/.test(w) || !/["'\\]/.test(w)) continue;
-      const r = words.length === 1 ? segRes : scanMixedQuotedGlobDelims(w, false);
-      if (r.hit) return true;
-      if (r.openGlobInQuote && (/(?:^|[/\\{,(|=])\.|\[[:=.]/.test(r.word) || segHasBraceDot && hasBraceDotPrefix(r.word))) return true;
-      if ((r.desynced || /[})`]"/.test(w)) && hasDesyncedWordMixedGlob(w)) return true;
-    }
-  }
-  return false;
+  const lastBd = Math.max(cmd.lastIndexOf("}."), cmd.lastIndexOf('}".'), cmd.lastIndexOf("}'."), cmd.lastIndexOf("}\\."));
+  const lastBg = dotglob ? Math.max(cmd.lastIndexOf("}?"), cmd.lastIndexOf("}*"), cmd.lastIndexOf("}[")) : -1;
+  const first = scanMixed(cmd, dotglob, lastBd, lastBg, false);
+  return first.hit || first.desynced && scanMixed(cmd, dotglob, lastBd, lastBg, true).hit;
 }
 
 // packages/hook-engine/lib/gitattributes-glob.mjs
@@ -12864,6 +12871,8 @@ var TOTAL_GLOB_STEP_LIMIT = 32768;
 var BARE_DOT_WILDCARDS = /* @__PURE__ */ new Set([".*", ".?", ".?*", ".??*"]);
 var SAFE_QUOTED_BARE_DOT_BINS = /* @__PURE__ */ new Set(["echo", "printf", "grep", "rg", "node"]);
 var SAFE_NODE_TEST_FLAG_RE = /^--test-(?:(?:skip|name)-pattern=|(?:concurrency|timeout)=\d+$|(?:only|force-exit)$)/;
+var NESTED_SH_RE = /(?:^|[\s;&|()/`$\\])(?:(?:ba|z|da|k|a)?sh|eval|source)\b/;
+var DOTGLOB_RE = /\b(?:dotglob|GLOBIGNORE)\b/;
 var isBareDotWord = (s) => {
   if (BARE_DOT_WILDCARDS.has(s.replace(/\*+/g, "*"))) return true;
   const eq = s.indexOf("=");
@@ -12906,13 +12915,9 @@ function isSafeBareDotCommand(cmd) {
     }
     if ("#(){};&|<>~".includes(c)) return false;
     inWord = true;
-    if (c === "'") {
-      inS = true;
-      hadQuote = true;
-      continue;
-    }
-    if (c === '"') {
-      inD = true;
+    if (c === "'" || c === '"') {
+      if (c === "'") inS = true;
+      else inD = true;
       hadQuote = true;
       continue;
     }
@@ -12963,10 +12968,7 @@ function parseGlobBracket(pat, start) {
   let exotic = false;
   while (i < pat.length) {
     if (pat[i] === "]" && i > first) {
-      const inner = pat.slice(first, i);
-      if (inner.includes("{") && hasExpandableBrace(pat.slice(first))) {
-        return { failClosed: true, nextIdx: i + 1 };
-      }
+      if (pat.slice(first, i).includes("{") && hasExpandableBrace(pat.slice(first))) return { failClosed: true, nextIdx: i + 1 };
       if (exotic) return { fn: () => true, nextIdx: i + 1 };
       return {
         fn: (ch) => neg ? !(exact.has(ch) || ranges.some(([lo, hi]) => ch >= lo && ch <= hi && !(lo >= "A" && lo <= "Z" && hi >= "a" && hi <= "z"))) : exact.has(ch) || fold.has(ch) || ranges.some(([lo, hi, loL, hiL]) => ch >= lo && ch <= hi || ch >= loL && ch <= hiL),
@@ -13067,9 +13069,7 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
             if ((mask & 1 << pos) === 0) continue;
             const matched = stepUnion(1 << pos);
             if (budget.exhausted) return fullMask;
-            for (let end = pos; end <= target.length; end += 1) {
-              if ((matched & 1 << end) === 0) next2 |= 1 << end;
-            }
+            for (let end = pos; end <= target.length; end += 1) if ((matched & 1 << end) === 0) next2 |= 1 << end;
           }
           mask = next2;
         }
@@ -13105,16 +13105,12 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
           const a = rm[1].charCodeAt(0);
           const b = rm[2].charCodeAt(0);
           const rawStep = rm[3] !== void 0 ? Math.abs(parseInt(rm[3], 10)) : 1;
-          const stepMag = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1;
-          const step = a <= b ? stepMag : -stepMag;
+          const mag = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1;
+          const step = a <= b ? mag : -mag;
           const chars = /* @__PURE__ */ new Set();
-          for (let c = a; step > 0 ? c <= b : c >= b; c += step) {
-            chars.add(String.fromCharCode(c).toLowerCase());
-          }
+          for (let c = a; step > 0 ? c <= b : c >= b; c += step) chars.add(String.fromCharCode(c).toLowerCase());
           let next2 = 0;
-          for (let pos = 0; pos < target.length; pos += 1) {
-            if ((mask & 1 << pos) !== 0 && chars.has(target[pos])) next2 |= 1 << pos + 1;
-          }
+          for (let pos = 0; pos < target.length; pos += 1) if ((mask & 1 << pos) !== 0 && chars.has(target[pos])) next2 |= 1 << pos + 1;
           mask = next2;
           i = close + 1;
           continue;
@@ -13122,8 +13118,7 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
       }
     }
     if (ch === "*") {
-      const lsb = mask & -mask;
-      mask = fullMask + 1 - lsb & fullMask;
+      mask = fullMask + 1 - (mask & -mask) & fullMask;
       i += 1;
       continue;
     }
@@ -13140,9 +13135,7 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
           return fullMask;
         }
         let next2 = 0;
-        for (let pos = 0; pos < target.length; pos += 1) {
-          if ((mask & 1 << pos) !== 0 && parsed.fn(target[pos])) next2 |= 1 << pos + 1;
-        }
+        for (let pos = 0; pos < target.length; pos += 1) if ((mask & 1 << pos) !== 0 && parsed.fn(target[pos])) next2 |= 1 << pos + 1;
         if ((budget.steps += parsed.nextIdx - i - 1) > budget.limit) {
           budget.exhausted = true;
           return fullMask;
@@ -13154,9 +13147,7 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
     }
     const chL = ch.toLowerCase();
     let next = 0;
-    for (let pos = 0; pos < target.length; pos += 1) {
-      if ((mask & 1 << pos) !== 0 && target[pos] === chL) next |= 1 << pos + 1;
-    }
+    for (let pos = 0; pos < target.length; pos += 1) if ((mask & 1 << pos) !== 0 && target[pos] === chL) next |= 1 << pos + 1;
     mask = next;
     i += 1;
   }
@@ -13164,78 +13155,222 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
   memo.set(memoKey, mask);
   return mask;
 }
-function hasExplicitDotAnchor(normBase) {
-  return normBase.startsWith(".") || /[{,(|]\./.test(normBase) || /^\[\.\]|\[:punct:\]|^\[\[[=.]/.test(normBase) || normBase.startsWith("{") && /[{,],|,[}]/.test(normBase) && normBase.includes(".") || /^[?*!@+]\(/.test(normBase) && normBase.includes(".");
-}
-function matchesGlobTargets(targets, rawBase, { allowBareWildcard = false, totalBudget = null } = {}) {
+var hasExplicitDotAnchor = (normBase, dotglob = false) => normBase.startsWith(".") || /[{,(|]\./.test(normBase) || /^\[\.\]|\[:punct:\]|^\[\[[=.]/.test(normBase) || normBase.startsWith("{") && /[{,],|,[}]/.test(normBase) && normBase.includes(".") || /^[?*!@+]\(/.test(normBase) && normBase.includes(".") || dotglob && (/^[?*[]|^[?*!@+]\(/.test(normBase) || normBase.startsWith("{") && /[{,][.?*[{@+!]|,[}]|[{,],/.test(normBase));
+function matchesGlobTargets(targets, rawBase, { allowBareWildcard = false, dotglob = false, totalBudget = null } = {}) {
   if (!rawBase) return false;
   const normBase = rawBase.replace(/\*+/g, "*");
   if (!/[*?[\]{}@+!]/.test(normBase)) return targets.includes(normBase.toLowerCase());
-  if (!hasExplicitDotAnchor(normBase)) return false;
-  if (allowBareWildcard && BARE_DOT_WILDCARDS.has(normBase)) return false;
+  if (!hasExplicitDotAnchor(normBase, dotglob) || allowBareWildcard && BARE_DOT_WILDCARDS.has(normBase)) return false;
   if (normBase.length > 256) return true;
   for (const target of targets) {
-    const acceptBit = 1 << target.length;
     const rem = totalBudget ? Math.max(0, totalBudget.limit - totalBudget.steps) : GITATTR_STEP_LIMIT;
     const budget = { steps: 0, limit: Math.min(GITATTR_STEP_LIMIT, rem), exhausted: false };
     const mask = stepGlobPattern(target, normBase, 1, 0, /* @__PURE__ */ new Map(), budget);
     if (totalBudget && budget.steps > 16) totalBudget.steps += budget.steps;
-    if (budget.exhausted || (mask & acceptBit) !== 0) return true;
+    if (budget.exhausted || (mask & 1 << target.length) !== 0) return true;
   }
   return false;
 }
-function collectShellWords(srcs) {
-  const cands = /* @__PURE__ */ new Set();
-  const addWord = (w) => {
+var isMonoSep = (c) => c === " " || c === "	" || c === "\n" || c === "\r" || c === ";" || c === "&" || c === "|" || c === "(" || c === ")" || c === "<" || c === ">" || c === "`";
+function monotoneShellWords(s) {
+  const words = [];
+  const mk = () => ({ w: "", changed: false, unqGlob: false, esc: false, skipLf: false });
+  const push = (st) => {
+    if (st?.w) words.push({ w: st.w, changed: st.changed, unqGlob: st.unqGlob });
+  };
+  const mono = /[#`]|<<|\$[({']/.test(s);
+  let u = mk();
+  let sq = null;
+  let dq = null;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    let exS = null;
+    let exD = null;
+    let enS = null;
+    let enD = null;
+    if (sq) {
+      if (c === "'") {
+        exS = sq;
+        sq = null;
+      } else sq.w += c;
+    }
+    if (dq) {
+      if (dq.esc) {
+        dq.esc = false;
+        if (c === '"' || c === "\\" || c === "$" || c === "`") dq.w += c;
+        else if (c !== "\n") dq.w += `\\${c}`;
+      } else if (c === "\\") dq.esc = true;
+      else if (c === '"') {
+        exD = dq;
+        dq = null;
+      } else dq.w += c;
+    }
+    if (u) {
+      if (u.esc) {
+        u.esc = false;
+        u.changed = true;
+        if (c === "\r" && s[i + 1] === "\n") u.skipLf = true;
+        else if (c !== "\n") u.w += c;
+      } else if (u.skipLf && c === "\n") u.skipLf = false;
+      else if (c === "\\") u.esc = true;
+      else if (c === "'") {
+        enS = u;
+        enS.changed = true;
+        u = null;
+      } else if (c === '"') {
+        enD = u;
+        enD.changed = true;
+        u = null;
+      } else if (isMonoSep(c)) {
+        push(u);
+        u = mk();
+      } else {
+        if (c === "*" || c === "?" || c === "[" || c === "{") u.unqGlob = true;
+        u.w += c;
+      }
+    }
+    if (enS) sq = enS;
+    if (enD) dq = enD;
+    const ex = exS || exD;
+    if (ex) {
+      if (!u) u = ex;
+      else push(ex);
+    }
+    if (mono && !u && isMonoSep(c)) u = mk();
+  }
+  push(u);
+  push(sq);
+  push(dq);
+  return words;
+}
+function unescapeNestedAnsiC(s) {
+  let out = "";
+  let i = 0;
+  let hit = false;
+  while (i < s.length) {
+    const idx = s.indexOf("\\$'", i);
+    if (idx < 0) {
+      out += s.slice(i);
+      break;
+    }
+    out += `${s.slice(i, idx)}$'`;
+    hit = true;
+    i = idx + 3;
+    while (i < s.length) {
+      if (s[i] === "\\" && i + 1 < s.length) {
+        out += s[i + 1] === "\\" ? "\\" : s.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      out += s[i];
+      i += 1;
+      if (s[i - 1] === "'") break;
+    }
+  }
+  return hit ? out : s;
+}
+var hasNestedShellBin = (s) => NESTED_SH_RE.test(s) || NESTED_SH_RE.test(s.replace(/\\\r?\n/g, "").replace(/["'\\]/g, ""));
+var hasDotOrPosix = (s) => s.includes(".") || /\[[:.=]/.test(s);
+var isOverflowDotThreat = (cand, dotglob) => hasDotOrPosix(cand) || dotglob && /[*?[@+!]/.test(cand);
+function prepareShellSources(cmd) {
+  const dec0 = decodeBashAnsiCQuotes(cmd);
+  const srcs = [];
+  const seenSrc = /* @__PURE__ */ new Set();
+  const queue = [];
+  let charBudget = Math.min(2097152, Math.max(16384, cmd.length * 8));
+  let nestOverflow = false;
+  const enqueue = (s, depth, fromAnsiC) => {
+    if (!s || seenSrc.has(s)) return;
+    if (depth > 0 && s.length > charBudget) {
+      if (hasDotOrPosix(s) || s.includes("$'") || s.includes("\\$'") || DOTGLOB_RE.test(s)) nestOverflow = true;
+      return;
+    }
+    seenSrc.add(s);
+    if (depth > 0) charBudget -= s.length;
+    const entry = { s, depth, fromAnsiC, toks: null, mwords: null };
+    srcs.push(entry);
+    queue.push(entry);
+  };
+  const tryDecode = (t, depth) => {
+    const td = decodeBashAnsiCQuotes(t);
+    if (td !== t) enqueue(td, depth, true);
+    if (t.includes("\\$'")) {
+      const u = unescapeNestedAnsiC(t);
+      const ud = decodeBashAnsiCQuotes(u);
+      if (ud !== u) enqueue(ud, depth, true);
+    }
+  };
+  enqueue(cmd, 0, false);
+  if (dec0 !== cmd) enqueue(dec0, 0, true);
+  for (let qi = 0; qi < queue.length; qi += 1) {
+    const entry = queue[qi];
+    const { s, depth, fromAnsiC } = entry;
+    if (depth >= 3 || !hasNestedShellBin(s)) continue;
+    entry.mwords = monotoneShellWords(s);
+    const nextToks = /* @__PURE__ */ new Set();
+    if (s.includes("$(") || s.includes("${")) {
+      entry.toks = shellTokens(s);
+      for (const t of entry.toks) if (t && t.length < s.length) nextToks.add(t);
+    }
+    for (const { w, changed } of entry.mwords) if (changed && w.length < s.length) nextToks.add(w);
+    if (s.includes("\\$'") && /[#`]|<<|\$[({]/.test(s)) tryDecode(s, depth + 1);
+    for (const t of nextToks) {
+      if (/[\s;&|<>'"\\$[\]{}()*?]/.test(t)) {
+        enqueue(t, depth + 1, fromAnsiC);
+        tryDecode(t, depth + 1);
+      }
+    }
+  }
+  return { srcs, nestOverflow, dotglob: srcs.some(({ s }) => DOTGLOB_RE.test(s) || DOTGLOB_RE.test(s.replace(/["'\\]/g, ""))) };
+}
+function collectShellWords(srcs, dotglob = false) {
+  const rawCands = /* @__PURE__ */ new Set();
+  const decCands = /* @__PURE__ */ new Set();
+  const addWord = (set, w, allowBareGlob = true) => {
     if (typeof w !== "string" || !w) return;
     const stripped = w.replace(/^[0-9]*[<>]+/, "").replace(/["']/g, "");
     if (!stripped) return;
-    cands.add(stripped);
-    if (stripped.includes("\\")) {
-      cands.add(stripped.replace(/\\(.)/g, "$1"));
-      cands.add(stripped.replace(/\\+/g, ""));
-    }
-    const eq = stripped.indexOf("=");
-    if (eq > 0 && eq < stripped.length - 1) {
-      const rhs = stripped.slice(eq + 1);
-      cands.add(rhs);
-      if (rhs.includes("\\")) {
-        cands.add(rhs.replace(/\\(.)/g, "$1"));
-        cands.add(rhs.replace(/\\+/g, ""));
+    const push = (v) => {
+      if (!v || !allowBareGlob && /^[*?]+$/.test(v)) return;
+      set.add(v);
+      if (v.includes("\\")) {
+        set.add(v.replace(/\\(.)/g, "$1"));
+        set.add(v.replace(/\\+/g, ""));
       }
-    }
+    };
+    push(stripped);
+    const eq = stripped.indexOf("=");
+    if (eq > 0 && eq < stripped.length - 1) push(stripped.slice(eq + 1));
   };
-  for (const s of srcs) {
-    for (const tok of shellTokens(s)) {
-      addWord(tok);
-      if (/[[\]{}(]/.test(tok) && /[\s;&|<>]/.test(tok) && /["'\\]/.test(tok) && (tok.includes(".") || /\[[:.=]/.test(tok))) for (const sub of shellTokens(tok)) addWord(sub);
-    }
-    for (const rawWord of splitRawShellWords(s)) addWord(rawWord);
+  for (const entry of srcs) {
+    if (!dotglob && !hasDotOrPosix(entry.s)) continue;
+    const dst = entry.fromAnsiC ? decCands : rawCands;
+    if (entry.toks || entry.s.includes("$(") || entry.s.includes("${")) for (const tok of entry.toks ?? shellTokens(entry.s)) addWord(dst, tok, !dotglob);
+    for (const { w, unqGlob } of entry.mwords ?? monotoneShellWords(entry.s)) addWord(dst, w, !dotglob || unqGlob);
+    for (const rawWord of splitRawShellWords(entry.s)) addWord(dst, rawWord, !dotglob);
   }
-  return cands;
+  return { rawCands, decCands };
 }
-var hasNestedShellMixed = (s) => (s.includes(".") || /\[[:.=]/.test(s)) && /[[\]{}(]/.test(s) && /["'\\]/.test(s) && /(?:^|[\s;&|()/])(?:(?:ba|z|da|k|a)?sh|eval)\b/.test(s) && shellTokens(s).some((t) => t.length < s.length && (t.includes(".") || /\[[:.=]/.test(t)) && hasMixedQuotedGlobDelims(t));
 function hasGitattributesShellAccess(cmd) {
   if (typeof cmd !== "string" || !cmd) return false;
-  const dec = decodeBashAnsiCQuotes(cmd);
-  const srcs = dec !== cmd ? [cmd, dec] : [cmd];
-  for (const s of srcs) {
-    if (GITATTRIBUTES_SHELL_RE.test(s)) return true;
+  const { srcs, dotglob, nestOverflow } = prepareShellSources(cmd);
+  if (nestOverflow) return true;
+  for (const { s } of srcs) {
+    if (!dotglob && !hasDotOrPosix(s)) continue;
     const norm = s.replace(/\\/g, "/");
-    if (GITATTRIBUTES_SHELL_RE.test(norm)) return true;
-    const unescaped = s.replace(/[\\"'`]/g, "");
-    if (GITATTRIBUTES_SHELL_RE.test(unescaped)) return true;
+    if (GITATTRIBUTES_SHELL_RE.test(s) || GITATTRIBUTES_SHELL_RE.test(norm) || GITATTRIBUTES_SHELL_RE.test(s.replace(/[\\"'`]/g, ""))) return true;
     const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, "$2").replace(/[[\]{}()\\*?`"'$]/g, "");
-    if (GITATTRIBUTES_SHELL_RE.test(deobf) || hasMixedQuotedGlobDelims(s) || hasNestedShellMixed(s)) return true;
+    if (GITATTRIBUTES_SHELL_RE.test(deobf) || hasMixedQuotedGlobDelims(s, dotglob)) return true;
   }
   const allowBareCmd = isSafeBareDotCommand(cmd);
   const seenBases = /* @__PURE__ */ new Set();
   const totalBudget = { steps: 0, limit: TOTAL_GLOB_STEP_LIMIT };
   const expandBudget = { chars: 0 };
-  for (const cand of collectShellWords(srcs)) {
+  const { rawCands, decCands } = collectShellWords(srcs, dotglob);
+  for (const cand of [...rawCands, ...decCands]) {
     if (/(^|[/\\])\.gitattributes$/i.test(cand)) return true;
     const { paths, overflow } = expandSlashBraces(cand, expandBudget);
-    if (overflow && (cand.includes(".") || /\[[:=.]/.test(cand))) return true;
+    if (overflow && isOverflowDotThreat(cand, dotglob)) return true;
     for (const p of paths) {
       const sl = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
       const pSl = p.lastIndexOf("/");
@@ -13245,7 +13380,7 @@ function hasGitattributesShellAccess(cmd) {
         const key = `${allowBareWildcard ? "1" : "0"}\0${base}`;
         if (seenBases.has(key)) continue;
         seenBases.add(key);
-        if (matchesGlobTargets([GITATTR_TARGET], base, { allowBareWildcard, totalBudget })) return true;
+        if (matchesGlobTargets([GITATTR_TARGET], base, { allowBareWildcard, dotglob, totalBudget })) return true;
       }
     }
   }
@@ -13253,16 +13388,16 @@ function hasGitattributesShellAccess(cmd) {
 }
 function hasTrustRootGlobAccess(cmd) {
   if (typeof cmd !== "string" || !cmd) return false;
-  const dec = decodeBashAnsiCQuotes(cmd);
-  const srcs = dec !== cmd ? [cmd, dec] : [cmd];
-  if (srcs.some((s) => hasMixedQuotedGlobDelims(s) || hasNestedShellMixed(s))) return true;
+  const { srcs, dotglob, nestOverflow } = prepareShellSources(cmd);
+  if (nestOverflow || srcs.some(({ s }) => (dotglob || hasDotOrPosix(s)) && hasMixedQuotedGlobDelims(s, dotglob))) return true;
   const allowBareCmd = isSafeBareDotCommand(cmd);
   const seenSegs = /* @__PURE__ */ new Set();
   const totalBudget = { steps: 0, limit: TOTAL_GLOB_STEP_LIMIT };
   const expandBudget = { chars: 0 };
-  for (const cand of collectShellWords(srcs)) {
+  const { rawCands, decCands } = collectShellWords(srcs, dotglob);
+  const check = (cand, isAnsiC) => {
     const { paths, overflow } = expandSlashBraces(cand, expandBudget);
-    if (overflow && (cand.includes(".") || /\[[:=.]/.test(cand))) return true;
+    if (overflow && isOverflowDotThreat(cand, dotglob)) return true;
     for (const p of paths) {
       const hasSlash = p.includes("/") || p.includes("\\");
       const winSegs = p.split(/[/\\]+/).filter(Boolean);
@@ -13270,16 +13405,19 @@ function hasTrustRootGlobAccess(cmd) {
       const allowBareWildcard = allowBareCmd && !hasSlash && winSegs.length === 1;
       for (const seg of segs) {
         if (!/[*?[\]{}@+!]/.test(seg)) {
-          if ((paths.length > 1 || p !== cand) && TRUST_ROOT_GLOB_TARGETS.includes(seg.toLowerCase())) return true;
+          if ((isAnsiC || paths.length > 1 || p !== cand) && TRUST_ROOT_GLOB_TARGETS.includes(seg.toLowerCase())) return true;
           continue;
         }
         const key = `${allowBareWildcard ? "1" : "0"}\0${seg}`;
         if (seenSegs.has(key)) continue;
         seenSegs.add(key);
-        if (matchesGlobTargets(TRUST_ROOT_GLOB_TARGETS, seg, { allowBareWildcard, totalBudget })) return true;
+        if (matchesGlobTargets(TRUST_ROOT_GLOB_TARGETS, seg, { allowBareWildcard, dotglob, totalBudget })) return true;
       }
     }
-  }
+    return false;
+  };
+  for (const cand of rawCands) if (check(cand, false)) return true;
+  for (const cand of decCands) if (!rawCands.has(cand) && check(cand, true)) return true;
   return false;
 }
 
@@ -15441,30 +15579,45 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
 }
 
 // packages/hook-engine/lib/gemini-paths.mjs
-import { existsSync as existsSync19 } from "node:fs";
-import { dirname as dirname17, isAbsolute as isAbsolute12, join as join25, resolve as resolve11 } from "node:path";
+import { existsSync as existsSync19, lstatSync as lstatSync19 } from "node:fs";
+import { dirname as dirname17, isAbsolute as isAbsolute12, join as join25, resolve as resolve11, win32 } from "node:path";
 var DELETE_OR_MOVE_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
+function hasLstat(p) {
+  try {
+    lstatSync19(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function deepestExistingAncestor(absPath) {
   if (typeof absPath !== "string" || !absPath || existsSync19(absPath)) return absPath;
-  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(absPath)) return absPath;
-  const norm = absPath.replace(/\\/g, "/");
+  const hasDotDot = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(absPath);
+  const isWinDrive = /^[A-Za-z]:[\\/]/.test(absPath);
+  const needResolve = hasDotDot || !isAbsolute12(absPath) && !isWinDrive;
+  const src = needResolve ? isWinDrive && !isAbsolute12(absPath) ? win32.resolve(absPath) : resolve11(absPath) : absPath;
+  if (needResolve && (existsSync19(src) || hasLstat(src))) return src;
+  let rawSeps = 0;
+  for (let i = 0; i < absPath.length; i += 1) if (absPath[i] === "/" || absPath[i] === "\\") rawSeps += 1;
+  const norm = src.replace(/\\/g, "/");
   const seps = [];
   for (let i = 0; i < norm.length; i += 1) if (norm[i] === "/") seps.push(i);
-  if (seps.length < 32) return absPath;
+  if (rawSeps < 32 && seps.length < 32) return absPath;
+  if (seps.length === 0) return src;
   let lo = 0;
   let hi = seps.length - 1;
   let best = 0;
   while (lo <= hi) {
     const mid = lo + hi >> 1;
     const idx = seps[mid];
-    const pfx = idx === 0 ? absPath[0] : idx === 2 && absPath[1] === ":" ? absPath.slice(0, 3) : absPath.slice(0, idx);
+    const pfx = idx === 0 ? src[0] : idx === 2 && src[1] === ":" ? src.slice(0, 3) : src.slice(0, idx);
     if (existsSync19(pfx)) {
       best = mid;
       lo = mid + 1;
     } else hi = mid - 1;
   }
   const bIdx = seps[best];
-  return bIdx === 0 ? absPath[0] === "\\" ? "\\" : "/" : bIdx === 2 && absPath[1] === ":" ? absPath.slice(0, 3) : absPath.slice(0, bIdx);
+  return bIdx === 0 ? src[0] === "\\" ? "\\" : "/" : bIdx === 2 && src[1] === ":" ? src.slice(0, 3) : src.slice(0, bIdx);
 }
 function isGeminiDeleteOrMoveTool(tool) {
   return DELETE_OR_MOVE_RE.test(String(tool ?? "").toLowerCase().replace(/[^a-z]/g, ""));
@@ -15717,7 +15870,7 @@ function findAdlcRoot(absPath, env = process.env) {
     if (gitRoot) return gitRoot;
     let cur = start;
     try {
-      if (!lstatSync19(start).isDirectory()) cur = dirname18(start);
+      if (!lstatSync20(start).isDirectory()) cur = dirname18(start);
     } catch {
       cur = dirname18(start);
     }

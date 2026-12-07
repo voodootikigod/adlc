@@ -2,8 +2,8 @@
 // rail checks for gemini-guard.mjs (keeps gemini-guard.mjs strictly < 400L with
 // zero import cycles).
 
-import { existsSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, lstatSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { canonicalizePath, isPathInside } from '@adlc/core';
 import {
   checkLinkedWorktreeTarget,
@@ -17,22 +17,33 @@ export { resolveTargetPathCandidates };
 
 const DELETE_OR_MOVE_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
 
+function hasLstat(p) {
+  try { lstatSync(p); return true; } catch { return false; }
+}
+
 export function deepestExistingAncestor(absPath) {
   if (typeof absPath !== 'string' || !absPath || existsSync(absPath)) return absPath;
-  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(absPath)) return absPath;
-  const norm = absPath.replace(/\\/g, '/');
+  const hasDotDot = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(absPath);
+  const isWinDrive = /^[A-Za-z]:[\\/]/.test(absPath);
+  const needResolve = hasDotDot || (!isAbsolute(absPath) && !isWinDrive);
+  const src = needResolve ? (isWinDrive && !isAbsolute(absPath) ? win32.resolve(absPath) : resolve(absPath)) : absPath;
+  if (needResolve && (existsSync(src) || hasLstat(src))) return src;
+  let rawSeps = 0;
+  for (let i = 0; i < absPath.length; i += 1) if (absPath[i] === '/' || absPath[i] === '\\') rawSeps += 1;
+  const norm = src.replace(/\\/g, '/');
   const seps = [];
   for (let i = 0; i < norm.length; i += 1) if (norm[i] === '/') seps.push(i);
-  if (seps.length < 32) return absPath;
+  if (rawSeps < 32 && seps.length < 32) return absPath;
+  if (seps.length === 0) return src;
   let lo = 0; let hi = seps.length - 1; let best = 0;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     const idx = seps[mid];
-    const pfx = idx === 0 ? absPath[0] : (idx === 2 && absPath[1] === ':' ? absPath.slice(0, 3) : absPath.slice(0, idx));
+    const pfx = idx === 0 ? src[0] : (idx === 2 && src[1] === ':' ? src.slice(0, 3) : src.slice(0, idx));
     if (existsSync(pfx)) { best = mid; lo = mid + 1; } else hi = mid - 1;
   }
   const bIdx = seps[best];
-  return bIdx === 0 ? (absPath[0] === '\\' ? '\\' : '/') : (bIdx === 2 && absPath[1] === ':' ? absPath.slice(0, 3) : absPath.slice(0, bIdx));
+  return bIdx === 0 ? (src[0] === '\\' ? '\\' : '/') : (bIdx === 2 && src[1] === ':' ? src.slice(0, 3) : src.slice(0, bIdx));
 }
 
 export function isGeminiDeleteOrMoveTool(tool) {

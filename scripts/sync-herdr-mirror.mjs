@@ -46,18 +46,21 @@ export function mirrorBanner() {
  * links (`./x`) are left untouched. Pure.
  */
 export function transformReadme(text) {
-  const body = String(text)
-    // inline links: [text](../path)
-    .replace(
-      /\]\((?:\.\.\/)+(?!\.\.\/(?!\)))([^)]+)\)/g,
-      `](https://github.com/${MONOREPO}/blob/main/$1)`,
-    )
-    // reference-style definitions: [label]: ../path  (preserve the whitespace,
-    // and match only the URL token so an optional "title" after it is left alone)
-    .replace(
-      /\]:(\s*)(?:\.\.\/)+(\S+)/g,
-      `]:$1https://github.com/${MONOREPO}/blob/main/$2`,
-    );
+  const raw = String(text);
+  const lastClose = raw.lastIndexOf(')');
+  // inline links: [text](../path) — slice at last ')' so repeated unclosed '](../' stays O(N)
+  const inlineTransformed = lastClose < 0
+    ? raw
+    : raw.slice(0, lastClose + 1).replace(
+        /\]\((?:\.\.\/)+(?!\.\.\/(?!\)))([^)]+)\)/g,
+        `](https://github.com/${MONOREPO}/blob/main/$1)`,
+      ) + raw.slice(lastClose + 1);
+  // reference-style definitions: [label]: ../path  (preserve the whitespace,
+  // and match only the URL token so an optional "title" after it is left alone)
+  const body = inlineTransformed.replace(
+    /\]:(\s*)(?:\.\.\/)+(\S+)/g,
+    `]:$1https://github.com/${MONOREPO}/blob/main/$2`,
+  );
   return mirrorBanner() + body;
 }
 
