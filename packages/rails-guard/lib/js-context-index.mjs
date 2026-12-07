@@ -92,7 +92,7 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
   const bracketStack = [];
   const delimStack = [];
   const ternaryStack = [0];
-  const pendingArrowColon = [-1];
+  const pendingArrowColon = [null];
   const reclaimStack = [null];
 
   let lastNonWs = -1;
@@ -132,7 +132,7 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
       else bracketStack.push(i);
       delimStack.push(i);
       ternaryStack.push(0);
-      pendingArrowColon.push(-1);
+      pendingArrowColon.push(null);
       reclaimStack.push(null);
     } else if (code === 125 || code === 41 || code === 93) {
       const stack = code === 125 ? braceStack : (code === 41 ? parenStack : bracketStack);
@@ -150,14 +150,13 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
     } else if (code === 59) {
       const top = ternaryStack.length - 1;
       ternaryStack[top] = 0;
-      pendingArrowColon[top] = -1;
+      pendingArrowColon[top] = null;
       reclaimStack[top] = null;
     } else if (isTs && code === 61 && i + 1 < len && mask.charCodeAt(i + 1) === 62) {
       const top = ternaryStack.length - 1;
-      if (pendingArrowColon[top] >= 0) {
+      if (pendingArrowColon[top] && pendingArrowColon[top].length > 0) {
         if (!reclaimStack[top]) reclaimStack[top] = [];
-        reclaimStack[top].push(pendingArrowColon[top]);
-        pendingArrowColon[top] = -1;
+        reclaimStack[top].push(pendingArrowColon[top].pop());
       }
     } else if (code === 63) {
       const isNullish = (i > 0 && mask.charCodeAt(i - 1) === 63)
@@ -174,23 +173,26 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
           if (!isOptionalMod && !isJsxClose) {
             const top = ternaryStack.length - 1;
             ternaryStack[top] += 1;
-            pendingArrowColon[top] = -1;
           }
         }
       }
     } else if (code === 58) {
       const top = ternaryStack.length - 1;
-      pendingArrowColon[top] = -1;
       const isArrowCand = isTs && isArrowParamColonCandidate(mask, prevNonWs, matchBracket, i);
+      let recorded = false;
       if (ternaryStack[top] > 0) {
         ternaryStack[top] -= 1;
         isTernaryColon[i] = 1;
-        if (isArrowCand) pendingArrowColon[top] = i;
+        recorded = true;
       } else if (isTs && reclaimStack[top] && reclaimStack[top].length > 0) {
         const stolen = reclaimStack[top].pop();
         isTernaryColon[stolen] = 0;
         isTernaryColon[i] = 1;
-        if (isArrowCand) pendingArrowColon[top] = i;
+        recorded = true;
+      }
+      if (recorded && isArrowCand) {
+        if (!pendingArrowColon[top]) pendingArrowColon[top] = [];
+        pendingArrowColon[top].push(i);
       }
     }
   }

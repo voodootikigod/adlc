@@ -9,18 +9,16 @@ import {
   prevNonWsIdx,
   prevWordAt,
 } from './js-context-index.mjs';
-import { isUnicodeEscapeIdentEnd, scanDecodedIdents } from './js-ident-decode.mjs';
+import { isUnicodeEscapeIdentEnd } from './js-ident-decode.mjs';
 import { decodeSuppressionLiteral } from './js-string-decode.mjs';
 import { isGroupingParenOpen, isMemberBefore } from './js-decl-headers.mjs';
 import { isTsReturnTypeBeforeBrace, skipTypeArgsForward } from './js-ts-types.mjs';
-import { isForHeaderParen, isSimpleAssignAt, isSpreadAt } from './js-brace-classify.mjs';
+import { skipTsPostfixAssertionsForward } from './js-ts-call-wrappers.mjs';
+import { isSimpleAssignAt } from './js-brace-classify.mjs';
 import {
-  isBraceDestructuring,
   isBraceObjectLiteral,
-  isBracketDestructuring,
   isInsideNodeTestCall,
   isObjectLiteralContext,
-  isParamParen,
 } from './js-context-classify.mjs';
 import {
   OPTION_KEYS,
@@ -29,7 +27,9 @@ import {
   isTestFile,
   resolveCallTarget,
 } from './js-call-syntax.mjs';
+import { hasShadowedUndefined } from './js-undefined-shadow.mjs';
 
+export { hasShadowedUndefined };
 export {
   ALL_TARGET_IDENTS,
   G_FDESCRIBE,
@@ -51,99 +51,6 @@ export {
 // so only `false`, `null`, and unshadowed `undefined` are inert option values.
 export const INERT_OPTION_VALUES = new Set(['false', 'null', 'undefined']);
 const LABEL_KEYWORDS = new Set(['for', 'while', 'do', 'switch']);
-const UNDEFINED_SET = new Set(['undefined']);
-const UNDEFINED_BIND_WORDS = new Set(['const', 'let', 'var', 'function', 'class', 'import']);
-
-function isUndefinedBindingAt(ctx, uStart, uEnd) {
-  const { mask, len } = ctx;
-  const before = prevNonWsIdx(ctx, uStart - 1);
-  if (before >= 0 && (mask[before] === '.' || mask[before] === '#')) return false;
-  const after = nextNonWsIdx(ctx, uEnd);
-
-  // Rule S1: assignment (`undefined = ...`, `(undefined = true) =>`) or single-param arrow (`undefined =>`).
-  if (after < len && mask[after] === '=' && (after + 1 >= len || mask[after + 1] !== '=')) return true;
-  // Exclude default-value expressions (`const { k = undefined } = {}`, `function f(a = undefined) {}`).
-  if (before >= 0 && isSimpleAssignAt(mask, before)) return false;
-
-  const enc = ctx.enclosingDelim[uStart];
-  // Rule S2: declaration keyword or `import { x as undefined }` / `import * as undefined`.
-  if (before >= 0) {
-    const bw = prevWordAt(mask, before, 16);
-    if (UNDEFINED_BIND_WORDS.has(bw) && !isMemberBefore(ctx, before - bw.length + 1)) return true;
-    if (mask[before] === '*') {
-      const fnEnd = prevNonWsIdx(ctx, before - 1);
-      if (prevWordAt(mask, fnEnd, 16) === 'function' && !isMemberBefore(ctx, fnEnd - 7)) return true;
-    }
-    if (bw === 'as' && !isMemberBefore(ctx, before - 1)) {
-      const beforeAs = prevNonWsIdx(ctx, before - 2);
-      if (beforeAs >= 0 && mask[beforeAs] === '*') return true;
-      if (enc >= 0 && mask[enc] === '{') {
-        const beforeEnc = prevNonWsIdx(ctx, enc - 1);
-        const ew = prevWordAt(mask, beforeEnc, 16);
-        if (ew === 'import' && !isMemberBefore(ctx, beforeEnc - 5)) return true;
-        if (ew === 'type') {
-          const bType = prevNonWsIdx(ctx, beforeEnc - 4);
-          if (prevWordAt(mask, bType, 16) === 'import' && !isMemberBefore(ctx, bType - 5)) return true;
-        }
-      }
-    }
-  }
-
-  // Rule S3: parameter position (`(undefined) =>`, `catch (undefined)`, `(...undefined)`) or `for (undefined of/in ...)`.
-  if (enc >= 0 && mask[enc] === '(') {
-    if (before === enc && isForHeaderParen(ctx, enc)) {
-      const aw = nextWordAt(mask, after, 4);
-      if (aw === 'of' || aw === 'in') return true;
-    }
-    if (before >= 0 && (mask[before] === '(' || mask[before] === ',' || isSpreadAt(mask, before))
-      && isParamParen(ctx, enc)) {
-      return true;
-    }
-  }
-
-  // Rule S4: destructuring target inside `{ ... }` or `[ ... ]` (excluding `{ undefined: x } = o`).
-  if (enc >= 0 && mask[enc] === '{' && before >= 0 && isBraceDestructuring(ctx, enc)) {
-    if (mask[before] === ':') return true;
-    if ((before === enc || mask[before] === ',' || isSpreadAt(mask, before))
-      && !(after < len && mask[after] === ':')) {
-      return true;
-    }
-  }
-  if (enc >= 0 && mask[enc] === '[' && before >= 0
-    && (before === enc || mask[before] === ',' || isSpreadAt(mask, before))
-    && isBracketDestructuring(ctx, enc)) {
-    return true;
-  }
-  return false;
-}
-
-/** Lazy O(N) check: true iff `undefined` is locally shadowed/rebound in this file. */
-export function hasShadowedUndefined(ctx) {
-  if (ctx.shadowsUndefined !== null) return ctx.shadowsUndefined;
-  const { mask, len } = ctx;
-  let shadowed = false;
-  let pos = mask.indexOf('undefined');
-  while (pos !== -1) {
-    const end = pos + 9;
-    const okLeft = pos === 0 || !isIdentCharCode(mask, pos - 1);
-    const okRight = end >= len || !isIdentCharCode(mask, end);
-    if (okLeft && okRight && isUndefinedBindingAt(ctx, pos, end)) {
-      shadowed = true;
-      break;
-    }
-    pos = mask.indexOf('undefined', end);
-  }
-  if (!shadowed && mask.includes('\\u')) {
-    for (const hit of scanDecodedIdents(mask, UNDEFINED_SET, 16)) {
-      if (isUndefinedBindingAt(ctx, hit.start, hit.end)) {
-        shadowed = true;
-        break;
-      }
-    }
-  }
-  ctx.shadowsUndefined = shadowed;
-  return shadowed;
-}
 
 function isInertOptionValue(ctx, colonIdx) {
   const valStart = nextNonWsIdx(ctx, colonIdx + 1);
@@ -234,15 +141,17 @@ export function evaluateOptionIdent(file, ctx, key, absStart, absEnd) {
   return null;
 }
 
-function isValuePosBefore(mask, idx) {
+function isValuePosBefore(ctx, idx) {
   if (idx < 0) return false;
+  const { mask } = ctx;
   const ch = mask[idx];
   if (ch === '[' || ch === '(' || ch === ',' || ch === '?' || ch === ':') return true;
+  if (ch === '=' && isSimpleAssignAt(mask, idx)) return true;
   if (idx > 0) {
     const prev = mask[idx - 1];
     if ((ch === '&' && prev === '&') || (ch === '|' && prev === '|')) return true;
   }
-  return false;
+  return prevWordAt(mask, idx, 16) === 'await' && !isMemberBefore(ctx, idx - 4);
 }
 
 function isValuePosAfter(mask, idx, len) {
@@ -259,13 +168,13 @@ function isValuePosAfter(mask, idx, len) {
 /**
  * Memoized O(N)-total helper: returns the enclosing `[` index iff the literal
  * at `[start, end)` sits in value/operand position of a computed bracket
- * expression (`[0, 'skip']`, `[(0, 'skip')]`, `[true && 'skip']`, `[c ? 'skip' : 'x']`).
+ * expression (`[0, 'skip']`, `[k = 'skip']`, `[await 'skip']`, `['skip' as any]`).
  */
 export function findEnclosingBracketForExpr(ctx, start, end) {
   const { mask, len, matchBracket, enclosingDelim } = ctx;
   const before = prevNonWsIdx(ctx, start - 1);
-  const after = nextNonWsIdx(ctx, end);
-  if (!isValuePosBefore(mask, before) || !isValuePosAfter(mask, after, len)) return -1;
+  const after = skipTsPostfixAssertionsForward(ctx, nextNonWsIdx(ctx, end));
+  if (!isValuePosBefore(ctx, before) || !isValuePosAfter(mask, after, len)) return -1;
 
   let d = enclosingDelim[start];
   if (d < 0) return -1;
@@ -285,8 +194,8 @@ export function findEnclosingBracketForExpr(ctx, start, end) {
     const closeP = matchBracket[d];
     if (closeP < 0 || !isGroupingParenOpen(ctx, d)) break;
     const pb = prevNonWsIdx(ctx, d - 1);
-    const pa = nextNonWsIdx(ctx, closeP + 1);
-    if (!isValuePosBefore(mask, pb) || !isValuePosAfter(mask, pa, len)) break;
+    const pa = skipTsPostfixAssertionsForward(ctx, nextNonWsIdx(ctx, closeP + 1));
+    if (!isValuePosBefore(ctx, pb) || !isValuePosAfter(mask, pa, len)) break;
     chain.push(d);
     d = enclosingDelim[d];
   }

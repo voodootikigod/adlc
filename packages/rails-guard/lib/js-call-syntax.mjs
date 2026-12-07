@@ -22,7 +22,11 @@ import {
   scanTsReturnTypeEnd,
   skipTypeArgsForward,
 } from './js-ts-types.mjs';
-import { skipTsTypeExprForward } from './js-ts-call-wrappers.mjs';
+import {
+  skipTsTypeExprForward,
+  unwrapBracketExprEnd,
+} from './js-ts-call-wrappers.mjs';
+import { isSimpleAssignAt } from './js-brace-classify.mjs';
 import {
   isMethodContainerBrace,
   isMethodNamePosition,
@@ -60,11 +64,14 @@ export function isDotMemberAccess(mask, dotIdx) {
   return !(dotIdx >= 2 && mask[dotIdx - 1] === '.' && mask[dotIdx - 2] === '.');
 }
 
-function isIndirectValuePrefix(mask, idx, floor) {
+function isIndirectValuePrefix(ctx, idx, floor) {
   if (idx < floor) return true;
+  const { mask } = ctx;
   const ch = mask[idx];
   if (ch === '[' || ch === '(' || ch === ',' || ch === '?' || ch === ':') return true;
-  return idx > 0 && ((ch === '&' && mask[idx - 1] === '&') || (ch === '|' && mask[idx - 1] === '|'));
+  if (ch === '=' && isSimpleAssignAt(mask, idx)) return true;
+  if (idx > 0 && ((ch === '&' && mask[idx - 1] === '&') || (ch === '|' && mask[idx - 1] === '|'))) return true;
+  return prevWordAt(mask, idx, 16) === 'await' && !isMemberBefore(ctx, idx - 4);
 }
 
 function matchesIndirectMethodLiteral(ctx, litStart, litEnd) {
@@ -120,19 +127,12 @@ export function isBracketIndirectMethod(ctx, openBracket, closeBracket) {
 
   let curHi = hi;
   for (let branch = 0; branch < 8 && curHi >= lo; branch += 1) {
-    let effHi = curHi;
-    let effLo = lo;
-    while (effHi > effLo && mask[effHi] === ')') {
-      const openP = matchBracket[effHi];
-      if (openP < effLo || !isGroupingParenOpen(ctx, openP)) break;
-      effLo = nextNonWsIdx(ctx, openP + 1);
-      effHi = prevNonWsIdx(ctx, effHi - 1);
-    }
+    const { hi: effHi, lo: effLo } = unwrapBracketExprEnd(ctx, curHi, lo);
     const q = mask[effHi];
     if (q === '\'' || q === '"' || q === '`') {
       const litStart = prevNonWsIdx(ctx, effHi - 1);
       if (litStart >= effLo && litStart < effHi && mask[litStart] === q
-        && isIndirectValuePrefix(mask, prevNonWsIdx(ctx, litStart - 1), effLo)
+        && isIndirectValuePrefix(ctx, prevNonWsIdx(ctx, litStart - 1), effLo)
         && matchesIndirectMethodLiteral(ctx, litStart, effHi)) {
         return true;
       }

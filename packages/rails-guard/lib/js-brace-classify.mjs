@@ -25,7 +25,7 @@ const DECL_BIND_WORDS = new Set(['const', 'let', 'var']);
 const IMPORT_EXPORT_WORDS = new Set(['import', 'export']);
 const STATEMENT_BLOCK_WORDS = new Set(['else', 'try', 'catch', 'finally', 'do', 'static']);
 const EXPR_BRACE_KEYWORDS = new Set(['return', 'throw', 'yield', 'await']);
-const BRACKET_ASSIGN_WORDS = new Set(['return', 'throw', 'yield', 'else', 'do', 'case', 'of']);
+const BRACKET_ASSIGN_WORDS = new Set(['return', 'throw', 'else', 'do', 'case']);
 const CTRL_BLOCK_PAREN_WORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
 const ARROW_PREDECESSOR_WORDS = new Set(['return', 'throw', 'yield', 'await', 'case']);
 
@@ -38,6 +38,20 @@ export function isSimpleAssignAt(mask, idx) {
   if (idx === 0) return true;
   const p = mask[idx - 1];
   return p !== '=' && p !== '!' && p !== '<' && p !== '>';
+}
+
+/** True iff `idx` starts `=`, `=>`, or any compound assignment (`+=`, `??=`, `||=`, `>>>=`, ...), rejecting `==`/`===`. */
+export function isAssignOpAt(mask, idx, len) {
+  if (idx < 0 || idx >= len) return false;
+  const ch = mask[idx];
+  const next = idx + 1 < len ? mask[idx + 1] : '';
+  if (ch === '=') return next !== '=';
+  if (next === '=' && (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '%'
+    || ch === '&' || ch === '|' || ch === '^')) return true;
+  const next2 = idx + 2 < len ? mask[idx + 2] : '';
+  if (next === ch && next2 === '=' && (ch === '&' || ch === '|' || ch === '?'
+    || ch === '*' || ch === '<' || ch === '>')) return true;
+  return ch === '>' && next === '>' && next2 === '>' && idx + 3 < len && mask[idx + 3] === '=';
 }
 
 export function isForHeaderParen(ctx, openParenIdx) {

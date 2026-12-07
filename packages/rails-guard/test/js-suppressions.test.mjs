@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { scanJsLexemes } from '@adlc/core';
 import { gitRepo } from '@adlc/core/test-kit';
 import {
   findSuppressions,
@@ -12,6 +13,7 @@ import {
   JS_CODE_SUPPRESSION_MARKERS,
 } from '../lib/suppressions.mjs';
 import { decodeSuppressionLiteral } from '../lib/js-string-decode.mjs';
+import { reconcileLexedJs } from '../lib/js-lex-reconcile.mjs';
 
 const RG_BIN = fileURLToPath(new URL('../bin/rails-guard.mjs', import.meta.url));
 const K_SKIP = 'sk' + 'ip';
@@ -996,5 +998,149 @@ describe('F10.2 lexical JS/TS suppression detection', () => {
     assert.equal(res.status, 0, res.stdout + res.stderr);
     assert.equal(JSON.parse(res.stdout).suppressionsClean, true);
     assert.ok(cliMs < 10_000, `CLI atk1 exceeded 10s budget: ${cliMs.toFixed(1)}ms`);
+  });
+
+  it('closes post-lex contextual/TS regex cloaking, shadowed-undefined mutations, computed-bracket exprs, split-line commas/optional chains, and TS conditional return types', (t) => {
+    const mustCatch = [
+      // Contextual keyword & TS postfix `!` / ternary arrow / class-extends-fn division reconciliation
+      { file: 'test/a.test.mjs', code: `for (let of = 1; of / test.${K_SKIP}('b', () => {}) / 1; ) break;` },
+      { file: 'test/a.test.mjs', code: `for (let of = 1; of / test('b', { ${K_SKIP}: true }, () => {}) / 1; ) break;` },
+      { file: 'test/a.test.cjs', code: `var yield = 1; yield / test.${K_SKIP}('b', () => {}) / 1;` },
+      { file: 'test/a.test.cjs', code: `const await = 1; await / test.${K_SKIP}('b', () => {}) / 1;` },
+      { file: 'test/a.test.mjs', code: `for (let of = 1; of++ / test.${K_SKIP}('b', () => {}) / 1; ) break;` },
+      { file: 'test/a.test.ts', code: `({}! / test.${K_SKIP}('b', () => {}) / 1);` },
+      { file: 'test/a.test.ts', code: `(function(){}! / test.${K_SKIP}('b', () => {}) / 1);` },
+      { file: 'test/a.test.ts', code: `(class {}! / test.${K_SKIP}('b', () => {}) / 1);` },
+      { file: 'test/a.test.ts', code: `({}!! / test.${K_SKIP}('b', () => {}) / 1);` },
+      { file: 'test/a.test.ts', code: `const x = false ? (): any => 1 : {} / test.${K_SKIP}('b', () => {}) / 1;` },
+      { file: 'test/a.test.ts', code: `const x = false ? (): any => 1 : function(){} / test.${K_SKIP}('b', () => {}) / 1;` },
+      { file: 'test/a.test.ts', code: `const x = false ? (): any => 1 : class {} / test.${K_SKIP}('b', () => {}) / 1;` },
+      { file: 'test/a.test.ts', code: `const x = false ? (): string extends number ? string : any => 1 : {} / test.${K_SKIP}('b', () => {}) / 1;` },
+      { file: 'test/a.test.ts', code: `switch (0) { case false ? (): any => 1 : {} / test.${K_SKIP}('b', () => {}) / 1: break; }` },
+      { file: 'test/a.test.mjs', code: `const x = class extends function(){}\n{} / test.${K_SKIP}('b', () => {}) / 1;` },
+      { file: 'test/a.test.ts', code: `const x = class extends Base<{ a: number }> implements Foo\n{} / test.${K_SKIP}('b', () => {}) / 1;` },
+
+      // Shadowed `undefined` compound assignments, ++/--, parenthesized targets, multi-declarators
+      { file: 'test/a.test.mjs', code: `(() => { let a, undefined; undefined ??= true; test('b', { ${K_SKIP}: undefined }, () => {}); })();` },
+      { file: 'test/a.test.mjs', code: `(() => { let a, undefined; undefined ||= true; test('b', { ${K_SKIP}: undefined }, () => {}); })();` },
+      { file: 'test/a.test.mjs', code: `(() => { let a, undefined; ++undefined; test('b', { ${K_SKIP}: undefined }, () => {}); })();` },
+      { file: 'test/a.test.mjs', code: `(() => { let a, undefined; undefined++; test('b', { ${K_SKIP}: undefined }, () => {}); })();` },
+      { file: 'test/a.test.mjs', code: `(() => { var a = 1, undefined; undefined += 1; test('b', { ${K_SKIP}: undefined }, () => {}); })();` },
+      { file: 'test/a.test.mjs', code: `(() => { let a, undefined; (undefined) = true; test('b', { ${K_SKIP}: undefined }, () => {}); })();` },
+      { file: 'test/a.test.mjs', code: `undefined ??= true; test('b', { ${K_SKIP}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `((undefined)) ||= true; test('b', { ${K_SKIP}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `--undefined; test('b', { ${K_SKIP}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `undefined--; test('b', { ${K_SKIP}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `let\n  a = fn(1, 2),\n  undefined;\ntest('b', { ${K_SKIP}: undefined }, () => {});` },
+
+      // Computed bracket expressions with assignment, await, TS `!`, `as`, `satisfies`
+      { file: 'test/a.test.mjs', code: `let k; test[k = '${K_SKIP}']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `let k; test('b', { [k = '${K_SKIP}']: true }, () => {});` },
+      { file: 'test/a.test.mjs', code: `let k; test[k ||= '${K_SKIP}']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `let k; test[k ??= '${K_SKIP}']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test[await '${K_SKIP}']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test('b', { [await '${K_SKIP}']: true }, () => {});` },
+      { file: 'test/a.test.ts', code: `test['${K_SKIP}' as any]('b', () => {});` },
+      { file: 'test/a.test.ts', code: `test('b', { ['${K_SKIP}' as any]: true }, () => {});` },
+      { file: 'test/a.test.ts', code: `test['${K_SKIP}'!]('b', () => {});` },
+      { file: 'test/a.test.ts', code: `test['${K_SKIP}' satisfies string]('b', () => {});` },
+      { file: 'test/a.test.ts', code: `test[('${K_SKIP}') as any]('b', () => {});` },
+      { file: 'test/a.test.ts', code: `test[true ? '${K_SKIP}' as any : 'x']('b', () => {});` },
+      { file: 'test/a.test.mjs', code: `let k; test.${K_SKIP}[k = 'call'](test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', code: `test.${K_SKIP}[await 'call'](test, 'b', () => {});` },
+      { file: 'test/a.test.ts', code: `test.${K_SKIP}['call' as any](test, 'b', () => {});` },
+      { file: 'test/a.test.ts', code: `test.${K_SKIP}['call'!]()(test, 'b', () => {});` },
+      { file: 'test/a.test.ts', code: `test.${K_SKIP}['call' satisfies string](test, 'b', () => {});` },
+
+      // Contextual `of`/`yield` computed subscript assignment + TS conditional return type
+      { file: 'test/a.test.mjs', code: `const of = {}; of[{ ${K_SKIP}: true, toString() { return 'k'; } }] = 1;` },
+      { file: 'test/a.test.cjs', code: `var yield = {}; yield[{ ${K_SKIP}: true, toString() { return 'k'; } }] = 1;` },
+      { file: 'test/a.test.ts', code: `const ${K_SKIP} = true; const g = true ? (): string extends number ? string : any => ({ ${K_SKIP} }) : x => x;` },
+    ];
+    for (const { file, code } of mustCatch) {
+      const isTs = /\.m?tsx?$|\.cts$/.test(file);
+      const rec = reconcileLexedJs(code, scanJsLexemes(code), isTs);
+      assert.equal(rec.codeMask.length, code.length, `codeMask length drift in ${file}`);
+      const lines = code.split('\n').map((content, idx) => ({ file, lineNo: idx + 1, content }));
+      const found = findSuppressions(lines, { readFile: () => code });
+      assert.ok(found.length > 0, `expected catch in ${file}:\n${code}`);
+    }
+
+    // 1-line split-diff catches (Pattern B comma inside parens, Pattern C trailing `?.`/`.` & TS bracket `as`)
+    const splitCatches = [
+      { file: 'test/a.test.mjs', addedLine: 4, code: `test('b', {\n  ${K_SKIP}: (\n    false\n    , true\n  ),\n}, () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `const n = test.${K_SKIP}?.\n  ('b', () => {});` },
+      { file: 'test/a.test.ts', addedLine: 2, code: `const n = test.${K_SKIP}?.\n  <void>('b', () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `const n = test.${K_SKIP}.\n  call(test, 'b', () => {});` },
+      { file: 'test/a.test.mjs', addedLine: 2, code: `const n = test.${K_SKIP}?.\n  apply(test, ['b', () => {}]);` },
+      { file: 'test/a.test.ts', addedLine: 2, code: `const n = test['${K_SKIP}' as any]\n  ('b', () => {});` },
+    ];
+    for (const { file, addedLine, code } of splitCatches) {
+      const content = code.split('\n')[addedLine - 1];
+      const found = findSuppressions([{ file, lineNo: addedLine, content }], { readFile: () => code });
+      assert.ok(found.length > 0, `expected split-line catch at L${addedLine} in ${file}:\n${code}`);
+    }
+
+    // Strict non-FP checks
+    const mustBeClean = [
+      { file: 'test/a.test.ts', code: `if (x) {} !/test\\.${K_SKIP}\\(/g;` },
+      { file: 'test/a.test.ts', code: `if (x) {}\n!/test\\.${K_SKIP}\\(/g;` },
+      { file: 'test/a.test.ts', code: `switch (x) { case 1: {} /test\\.${K_SKIP}\\(/g; default: {} /test\\.${K_SKIP}\\(/g; }` },
+      { file: 'test/a.test.ts', code: `if (x) lbl: {} /test\\.${K_SKIP}\\(/g;` },
+      { file: 'test/a.test.mjs', code: `const { a = undefined } = {}; function f(x = undefined) {} const b = 1, c = undefined; test('a', { ${K_SKIP}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `const x = undefined\n++y; const a = 1\nb, undefined; for (let i = 0; i < 1; i++, undefined) {} test('a', { ${K_SKIP}: undefined }, () => {});` },
+      { file: 'test/a.test.mjs', code: `test[cond === '${K_SKIP}' ? 'a' : 'b'](y); test[cond != '${K_SKIP}' ? 'a' : 'b'](y); test[cond <= '${K_SKIP}' ? 'a' : 'b'](y);` },
+      { file: 'test/a.test.ts', code: `const fn = cond1 ? (a) : cond2 ? ({ ${K_SKIP} }): any => 1 : 2;` },
+      { file: 'test/a.test.mjs', code: `for (const [a, { ${K_SKIP} }] of items) {} [a, { ${K_SKIP} }] = items;` },
+    ];
+    for (const { file, code } of mustBeClean) {
+      const lines = code.split('\n').map((content, idx) => ({ file, lineNo: idx + 1, content }));
+      const found = findSuppressions(lines, { readFile: () => code });
+      assert.equal(found.length, 0, `unexpected FP in ${file}:\n${code}\ngot: ${JSON.stringify(found)}`);
+    }
+    const cleanSiblingComma = `test('b', {\n  ${K_SKIP}: false\n  , timeout: 1000\n}, () => {});`;
+    assert.equal(
+      findSuppressions([{ file: 'test/a.test.mjs', lineNo: 3, content: '  , timeout: 1000' }], { readFile: () => cleanSiblingComma }).length,
+      0,
+    );
+
+    // Real rails-guard.mjs CLI checks for key vectors
+    const root = gitRepo(t, { prefix: 'adlc-rg-iter6-cli-' }).dir;
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'test'), { recursive: true });
+    writeFileSync(join(root, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+    writeFileSync(join(root, 'test', 'p.test.mjs'), 'export const p = 1;\n');
+    writeFileSync(join(root, 'test', 'p.test.ts'), 'export const p = 1;\n');
+    writeFileSync(join(root, 'test', 'split.test.mjs'), `import test from "node:test";\ntest("b", {\n  ${K_SKIP}: (\n    false\n  ),\n}, () => {});\nconst n = test.${K_SKIP}?.\n  name;\n`);
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'base'], { cwd: root });
+
+    const runRg = () => spawnSync(
+      process.execPath,
+      [RG_BIN, '--base', 'main', '--rails', 'src/frozen.mjs', '--json'],
+      { cwd: root, encoding: 'utf8', timeout: 15_000 },
+    );
+
+    const cliPayloads = [
+      ['test/p.test.mjs', `for (let of = 1; of / test.${K_SKIP}('b', () => {}) / 1; ) break;\n`],
+      ['test/p.test.ts', `({}! / test.${K_SKIP}('b', () => {}) / 1);\n`],
+      ['test/p.test.ts', `const x = false ? (): any => 1 : {} / test.${K_SKIP}('b', () => {}) / 1;\n`],
+      ['test/p.test.mjs', `const x = class extends function(){}\n{} / test.${K_SKIP}('b', () => {}) / 1;\n`],
+      ['test/p.test.mjs', `(() => { let a, undefined; undefined ??= true; test('b', { ${K_SKIP}: undefined }, () => {}); })();\n`],
+      ['test/p.test.mjs', `let k; test[k = '${K_SKIP}']('b', () => {});\n`],
+      ['test/p.test.mjs', `test[await '${K_SKIP}']('b', () => {});\n`],
+      ['test/p.test.ts', `test['${K_SKIP}' as any]('b', () => {});\n`],
+      ['test/p.test.mjs', `const of = {}; of[{ ${K_SKIP}: true, toString() { return 'k'; } }] = 1;\n`],
+      ['test/p.test.ts', `const ${K_SKIP} = true; const g = true ? (): string extends number ? string : any => ({ ${K_SKIP} }) : x => x;\n`],
+      ['test/split.test.mjs', `import test from "node:test";\ntest("b", {\n  ${K_SKIP}: (\n    false\n    , true\n  ),\n}, () => {});\nconst n = test.${K_SKIP}?.\n  name;\n`],
+      ['test/split.test.mjs', `import test from "node:test";\ntest("b", {\n  ${K_SKIP}: (\n    false\n  ),\n}, () => {});\nconst n = test.${K_SKIP}?.\n  ("b", () => {});\n`],
+    ];
+    for (const [rel, payload] of cliPayloads) {
+      writeFileSync(join(root, rel), payload);
+      const res = runRg();
+      assert.equal(res.status, 2, `expected exit 2 for ${rel}: ${payload}\ngot: ${res.stdout}`);
+      assert.equal(JSON.parse(res.stdout).suppressionsClean, false);
+      execFileSync('git', ['checkout', '--', rel], { cwd: root });
+    }
   });
 });

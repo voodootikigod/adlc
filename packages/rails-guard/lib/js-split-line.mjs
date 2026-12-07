@@ -16,7 +16,7 @@ import {
   isPropertyColonOfBrace,
 } from './js-decl-headers.mjs';
 import { skipTypeArgsBack } from './js-ts-types.mjs';
-import { stepBackOverTsAssertion } from './js-ts-call-wrappers.mjs';
+import { stepBackOverTsAssertion, unwrapBracketExprEnd } from './js-ts-call-wrappers.mjs';
 import { isBraceObjectLiteral } from './js-context-classify.mjs';
 import {
   GLOBAL_NAMES,
@@ -88,6 +88,14 @@ function stepBackCallChain(ctx, startIdx) {
       cur = afterInd;
       continue;
     }
+    if (isDotMemberAccess(mask, cur)) {
+      let next = prevNonWsIdx(ctx, cur - 1);
+      if (next >= 0 && mask[next] === '?') next = prevNonWsIdx(ctx, next - 1);
+      if (next < cur) {
+        cur = next;
+        continue;
+      }
+    }
     if (ctx.isTs) {
       if (mask[cur] === '!') {
         cur = prevNonWsIdx(ctx, cur - 1);
@@ -133,12 +141,7 @@ function lookupBracketSpanEntry(ctx, closeBracketIdx, spansByEnd) {
   let found = null;
   let curHi = hi;
   for (let branch = 0; branch < 8 && curHi >= lo; branch += 1) {
-    let effHi = curHi;
-    while (effHi > lo && mask[effHi] === ')') {
-      const openP = matchBracket[effHi];
-      if (openP < lo || !isGroupingParenOpen(ctx, openP)) break;
-      effHi = prevNonWsIdx(ctx, effHi - 1);
-    }
+    const { hi: effHi } = unwrapBracketExprEnd(ctx, curHi, lo);
     const entry = spansByEnd.get(effHi);
     if (entry && findEnclosingBracketForExpr(ctx, entry.span.start, entry.span.end) === openBracket) {
       found = entry;
@@ -295,7 +298,8 @@ export function resolveSplitLineSuppression(file, ctx, codeLine, lineStartOffset
   const firstCh = mask[firstCode];
 
   // Pattern B: multi-line non-inert value flip inside an object literal property (or diff-run fallback).
-  if (firstCh !== '}' && firstCh !== ',') {
+  const encFirst = ctx.enclosingDelim[firstCode];
+  if (firstCh !== '}' && (firstCh !== ',' || (encFirst >= 0 && mask[encFirst] !== '{'))) {
     const loc = findEnclosingObjBraceFromExpr(ctx, firstCode);
     let colonAbs = -1;
     if (loc && isBraceObjectLiteral(ctx, loc.braceIdx)) {
@@ -321,10 +325,13 @@ export function resolveSplitLineSuppression(file, ctx, codeLine, lineStartOffset
   }
 
   // Pattern C: split-line call, tagged template, indirect chain, grouping `)`, or TS `<T>` cont.
+  const firstIdent = (isIdentCharCode(mask, firstCode) || firstCh === '\\')
+    ? nextDecodedIdentAt(mask, firstCode, 16) : null;
   const isCallCont = firstCh === '(' || firstCh === '.' || firstCh === '[' || firstCh === '`'
     || (firstCh === '?' && mask[firstCode + 1] === '.')
     || (firstCh === ')' && matchBracket[firstCode] >= 0 && isGroupingParenOpen(ctx, matchBracket[firstCode]))
-    || (ctx.isTs && firstCh === '<');
+    || (ctx.isTs && firstCh === '<')
+    || (firstIdent !== null && INDIRECT_CALL_METHODS.has(firstIdent.word));
   if (isCallCont) {
     const prevIdx = stepBackCallChain(ctx, prevNonWsIdx(ctx, lineStartOffset - 1));
     if (prevIdx >= 0 && prevIdx < lineStartOffset) {

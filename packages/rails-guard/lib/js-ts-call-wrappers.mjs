@@ -3,14 +3,16 @@
 // parenthesized call-target resolution.
 
 import {
+  hasLineTerminatorBetween,
   isIdentCharCode,
   nextNonWsIdx,
+  nextWordAt,
   prevNonWsIdx,
   prevWordAt,
   scanWordEnd,
   scanWordStart,
 } from './js-context-index.mjs';
-import { isMemberBefore } from './js-decl-headers.mjs';
+import { isGroupingParenOpen, isMemberBefore } from './js-decl-headers.mjs';
 import {
   skipTemplateTypeForward,
   skipTypeArgsBack,
@@ -38,6 +40,7 @@ export function skipTsTypeExprForward(ctx, startIdx) {
   let p = nextNonWsIdx(ctx, startIdx);
   let sawType = false;
   let expectingType = true;
+  let condDepth = 0;
   let lastWord = '';
   let steps = 0;
 
@@ -45,6 +48,9 @@ export function skipTsTypeExprForward(ctx, startIdx) {
     steps += 1;
     const ch = mask[p];
     if (ch === ')' || ch === ']' || ch === ',' || ch === ';' || ch === '}') {
+      return sawType && !expectingType ? p : -1;
+    }
+    if (ch === '!' && (p + 1 >= len || mask[p + 1] !== '=')) {
       return sawType && !expectingType ? p : -1;
     }
     if (ch === '=' && p + 1 < len && mask[p + 1] === '>') {
@@ -82,15 +88,25 @@ export function skipTsTypeExprForward(ctx, startIdx) {
       continue;
     }
     if (ch === '|' || ch === '&') {
-      if (p + 1 < len && mask[p + 1] === ch) return -1;
+      if (p + 1 < len && mask[p + 1] === ch) return sawType && !expectingType ? p : -1;
       expectingType = true;
       lastWord = '';
       p = nextNonWsIdx(ctx, p + 1);
       continue;
     }
-    if (ch === '?' || ch === ':') {
-      if (ch === '?' && p + 1 < len && mask[p + 1] === '?') return -1;
+    if (ch === '?') {
+      if (p + 1 < len && mask[p + 1] === '?') return sawType && !expectingType ? p : -1;
       if (!sawType || expectingType) return -1;
+      condDepth += 1;
+      expectingType = true;
+      lastWord = '';
+      p = nextNonWsIdx(ctx, p + 1);
+      continue;
+    }
+    if (ch === ':') {
+      if (!sawType || expectingType) return -1;
+      if (condDepth === 0) return p;
+      condDepth -= 1;
       expectingType = true;
       lastWord = '';
       p = nextNonWsIdx(ctx, p + 1);
@@ -173,48 +189,75 @@ function skipTemplateTypeBack(ctx, closeTick, floor) {
   return -1;
 }
 
+/** Step forward past TS postfix `!` and `as <Type>` / `satisfies <Type>` wrappers. */
+export function skipTsPostfixAssertionsForward(ctx, startIdx) {
+  if (!ctx.isTs) return startIdx;
+  const { mask, len } = ctx;
+  let p = startIdx;
+  for (let steps = 0; p < len && steps < 16; steps += 1) {
+    const ch = mask[p];
+    if (ch === '!' && (p + 1 >= len || mask[p + 1] !== '=')
+      && !hasLineTerminatorBetween(ctx, prevNonWsIdx(ctx, p - 1), p)) {
+      p = nextNonWsIdx(ctx, p + 1);
+      continue;
+    }
+    const kw = nextWordAt(mask, p, 16);
+    if ((kw === 'as' || kw === 'satisfies')
+      && !hasLineTerminatorBetween(ctx, prevNonWsIdx(ctx, p - 1), p)) {
+      const typeEnd = skipTsTypeExprForward(ctx, nextNonWsIdx(ctx, p + kw.length));
+      if (typeEnd > p) {
+        p = typeEnd;
+        continue;
+      }
+    }
+    break;
+  }
+  return p;
+}
+
 /**
- * Step backward over a parenthesized TS `as <Type>` or `satisfies <Type>`
- * suffix (e.g., `(test.skip as any)`), returning the token index before
- * `as`/`satisfies`, or `cur` unchanged if not inside a TS assertion.
+ * Step backward over a `(`/`[`-enclosed TS `as <Type>` or `satisfies <Type>`
+ * suffix (e.g., `(test.skip as any)`, `["call" as any]`), returning the token
+ * index before `as`/`satisfies`, or `cur` unchanged if not inside a TS assertion.
  */
-export function stepBackOverTsAssertion(ctx, cur) {
+export function stepBackOverTsAssertion(ctx, cur, floor = -2) {
   if (!ctx.isTs || cur < 0) return cur;
   const { mask, matchBracket } = ctx;
   const enc = ctx.enclosingDelim[cur];
-  if (enc < 0 || mask[enc] !== '(') return cur;
+  if (enc < 0 || (mask[enc] !== '(' && mask[enc] !== '[')) return cur;
+  const limit = floor >= 0 ? Math.max(enc, floor) : enc;
 
   let p = cur;
   let steps = 0;
-  while (p > enc && steps < 64) {
+  while (p > limit && steps < 64) {
     steps += 1;
     const ch = mask[p];
     if (ch === ';' || ch === ',' || ch === '(' || ch === '[' || ch === '{') return cur;
     if (ch === ')' || ch === ']' || ch === '}') {
       const open = matchBracket[p];
-      if (open <= enc) return cur;
+      if (open <= limit) return cur;
       p = prevNonWsIdx(ctx, open - 1);
       continue;
     }
     if (ch === '>') {
-      if (p > enc && mask[p - 1] === '=') {
+      if (p > limit && mask[p - 1] === '=') {
         p = prevNonWsIdx(ctx, p - 2);
         continue;
       }
       const openAngle = skipTypeArgsBack(ctx, p);
-      if (openAngle <= enc) return cur;
+      if (openAngle <= limit) return cur;
       p = prevNonWsIdx(ctx, openAngle - 1);
       continue;
     }
     if (ch === '\'' || ch === '"') {
       const openQ = prevNonWsIdx(ctx, p - 1);
-      if (openQ <= enc || mask[openQ] !== ch) return cur;
+      if (openQ <= limit || mask[openQ] !== ch) return cur;
       p = prevNonWsIdx(ctx, openQ - 1);
       continue;
     }
     if (ch === '`') {
-      const openT = skipTemplateTypeBack(ctx, p, enc);
-      if (openT <= enc) return cur;
+      const openT = skipTemplateTypeBack(ctx, p, limit);
+      if (openT <= limit) return cur;
       p = prevNonWsIdx(ctx, openT - 1);
       continue;
     }
@@ -238,7 +281,7 @@ export function stepBackOverTsAssertion(ctx, cur) {
       continue;
     }
     if (ch === '|' || ch === '&' || ch === '?') {
-      if (p > enc && mask[p - 1] === ch) return cur;
+      if (p > limit && mask[p - 1] === ch) return cur;
       p = prevNonWsIdx(ctx, p - 1);
       continue;
     }
@@ -249,4 +292,45 @@ export function stepBackOverTsAssertion(ctx, cur) {
     return cur;
   }
   return cur;
+}
+
+/** Step backward past TS postfix `!` and `as <Type>` / `satisfies <Type>` inside `(` or `[`. */
+export function stepBackOverTsPostfixes(ctx, cur, floor = 0) {
+  if (!ctx.isTs) return cur;
+  const { mask } = ctx;
+  let p = cur;
+  for (let steps = 0; p > floor && steps < 16; steps += 1) {
+    if (mask[p] === '!') {
+      const next = prevNonWsIdx(ctx, p - 1);
+      if (next < p && next >= floor) { p = next; continue; }
+      break;
+    }
+    const next = stepBackOverTsAssertion(ctx, p, floor);
+    if (next < p && next >= floor) { p = next; continue; }
+    break;
+  }
+  return p;
+}
+
+/** Unwrap trailing TS postfixes (`!`, `as`, `satisfies`) and grouping parens inside `[lo..hi]`. */
+export function unwrapBracketExprEnd(ctx, hi, lo) {
+  const { mask, matchBracket } = ctx;
+  let effHi = hi;
+  let effLo = lo;
+  for (let unwrap = 0; effHi > effLo && unwrap < 32; unwrap += 1) {
+    if (ctx.isTs) {
+      const afterTs = stepBackOverTsPostfixes(ctx, effHi, effLo);
+      if (afterTs < effHi) { effHi = afterTs; continue; }
+    }
+    if (mask[effHi] === ')') {
+      const openP = matchBracket[effHi];
+      if (openP >= effLo && isGroupingParenOpen(ctx, openP)) {
+        effLo = nextNonWsIdx(ctx, openP + 1);
+        effHi = prevNonWsIdx(ctx, effHi - 1);
+        continue;
+      }
+    }
+    break;
+  }
+  return { hi: effHi, lo: effLo };
 }

@@ -162,6 +162,22 @@ export function scanRegexEnd(src, start, cache) {
   return null;
 }
 
+export const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'typeof', 'void', 'delete',
+  'in', 'instanceof', 'new', 'else', 'do', 'default',
+]);
+export const CTRL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+export const BLOCK_KEYWORDS = new Set(['else', 'try', 'catch', 'finally', 'do', 'static']);
+export const ASI_STMT_END_SIGS = new Set(['num', ')', ']', '}', '\'', '"', '`', '/', '++', '--']);
+export const NON_ASI_END_KEYWORDS = new Set([
+  'case', 'throw', 'typeof', 'void', 'delete', 'in', 'instanceof',
+  'await', 'new', 'else', 'do', 'default', 'export', 'import',
+  'const', 'let', 'var', 'extends', 'of',
+]);
+export const RET_TYPE_CONT_WORDS = new Set([
+  'extends', 'is', 'asserts', 'readonly', 'keyof', 'typeof', 'new', 'abstract', 'infer', 'unique',
+]);
+
 export function hasReconcilableSpan(src, lexed) {
   const spans = lexed?.spans;
   const mask = lexed?.codeMask;
@@ -175,9 +191,105 @@ export function hasReconcilableSpan(src, lexed) {
       }
     } else if (sp.kind === 'regex') {
       let p = sp.start - 1;
-      while (p >= 0 && isWsAt(mask, p)) p -= 1;
-      if (p >= 0 && mask.charCodeAt(p) === 125) return true;
+      while (p >= 0) {
+        while (p >= 0 && isWsAt(mask, p)) p -= 1;
+        if (p < 0) break;
+        const c = mask.charCodeAt(p);
+        if (c === 33) { p -= 1; continue; }
+        if (p > 0 && ((c === 43 && mask.charCodeAt(p - 1) === 43) || (c === 45 && mask.charCodeAt(p - 1) === 45))) {
+          p -= 2;
+          continue;
+        }
+        break;
+      }
+      if (p < 0) continue;
+      if (mask.charCodeAt(p) === 125) return true;
+      if (isIdentPart(mask, p)) {
+        let wStart = p;
+        const floor = Math.max(0, p - 6);
+        while (wStart > floor && isIdentPart(mask, wStart - 1)) wStart -= 1;
+        if (wStart === 0 || !isIdentPart(mask, wStart - 1)) {
+          const w = mask.slice(wStart, p + 1);
+          if (w === 'of' || w === 'yield' || w === 'await') return true;
+        }
+      }
     }
   }
   return false;
+}
+
+export function createSpanCollector(src) {
+  const spans = [];
+  const codeParts = [];
+  let line = 1;
+  let codeStart = -1;
+  const pushSpan = (kind, start, end, codeText) => {
+    if (end <= start) return;
+    const startLine = line;
+    for (let k = start; k < end; k += 1) {
+      if (src.charCodeAt(k) === 10) line += 1;
+    }
+    spans.push({ kind, start, end, startLine, endLine: line, text: src.slice(start, end) });
+    codeParts.push(codeText);
+  };
+  const flushCode = (end) => {
+    if (codeStart !== -1 && end > codeStart) {
+      pushSpan('code', codeStart, end, src.slice(codeStart, end));
+    }
+    codeStart = -1;
+  };
+  const markCode = (idx) => { if (codeStart === -1) codeStart = idx; };
+  const finish = () => {
+    flushCode(src.length);
+    const codeMask = codeParts.join('');
+    return { spans, codeMask, codeLines: codeMask.split('\n') };
+  };
+  return { pushSpan, flushCode, markCode, finish };
+}
+
+export function scanLineCommentEnd(src, start, len) {
+  let end = start + 2;
+  while (end < len && !isLineTermCode(src.charCodeAt(end))) end += 1;
+  return end;
+}
+
+export function scanBlockComment(src, start, len) {
+  const close = src.indexOf('*/', start + 2);
+  const end = close === -1 ? len : close + 2;
+  let hasLineTerm = false;
+  for (let k = start + 2; k < end; k += 1) {
+    if (isLineTermCode(src.charCodeAt(k))) { hasLineTerm = true; break; }
+  }
+  return { end, hasLineTerm };
+}
+
+export function scanTemplatePiece(src, startIdx, openedWithBacktick, len) {
+  const innerStart = openedWithBacktick ? startIdx + 1 : startIdx;
+  const lead = openedWithBacktick ? '`' : '';
+  let j = innerStart;
+  while (j < len) {
+    const ch = src[j];
+    if (ch === '\\') { j = j + 1 >= len ? len : j + 2; continue; }
+    if (ch === '`') {
+      return {
+        kind: 'end',
+        end: j + 1,
+        codeText: lead + blankPreservingNewlines(src.slice(innerStart, j)) + '`',
+      };
+    }
+    if (ch === '$' && src[j + 1] === '{') {
+      return {
+        kind: 'interp',
+        tmplEnd: j,
+        end: j + 2,
+        codeText: j > startIdx ? lead + blankPreservingNewlines(src.slice(innerStart, j)) : '',
+      };
+    }
+    j += 1;
+  }
+  return {
+    kind: 'eof',
+    end: len,
+    codeText: lead + blankPreservingNewlines(src.slice(innerStart, len)),
+  };
 }
