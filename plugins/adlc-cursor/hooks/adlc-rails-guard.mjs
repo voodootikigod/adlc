@@ -670,18 +670,27 @@ export function decide(payload, { root, env = process.env } = {}) {
       }
 
       const rawPayloadCwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : null;
-      const resolvedRelCwd =
-        root == null && rawPayloadCwd && !isAbsolute(rawPayloadCwd) && rawRoots.length > 0
+      const resolvedPayloadCwd =
+        root == null && rawPayloadCwd
           ? normalizeRootPath(resolveKernelDir(rawPayloadCwd, rawRoots[0]))
           : null;
-      const climbedRelCwd = resolvedRelCwd
-        ? (findInnermostCheckoutRoot(resolvedRelCwd, {
-            storeOverride: sanitizeDiscoveryStoreOverride(rawStoreOverride, resolvedRelCwd, resolvedRelCwd),
+      const explicitRoots = explicitWorkspaceRoots(payload);
+      const climbedCwd = resolvedPayloadCwd
+        ? (findInnermostCheckoutRoot(resolvedPayloadCwd, {
+            storeOverride: sanitizeDiscoveryStoreOverride(rawStoreOverride, resolvedPayloadCwd, resolvedPayloadCwd),
             preserveSpelling: true,
-          }) ?? resolvedRelCwd)
+          }) ?? resolvedPayloadCwd)
         : null;
+      const climbedPayloadCwd =
+        climbedCwd &&
+        !(
+          explicitRoots.some((er) => contains(er, resolvedPayloadCwd)) &&
+          !explicitRoots.some((er) => contains(er, climbedCwd))
+        )
+          ? climbedCwd
+          : null;
       const effectiveRawRoots =
-        climbedRelCwd && !rawRoots.includes(climbedRelCwd) ? [...rawRoots, climbedRelCwd] : rawRoots;
+        climbedPayloadCwd && !rawRoots.includes(climbedPayloadCwd) ? [...rawRoots, climbedPayloadCwd] : rawRoots;
       const rootPairs = effectiveRawRoots.map((r) => {
         const climbed =
           root == null && cwdOnly
@@ -691,7 +700,7 @@ export function decide(payload, { root, env = process.env } = {}) {
               }) ?? r)
             : r;
         const chosen =
-          preferInnermostCheckout(climbed, [resolvedRelCwd ?? absoluteRoot(payload?.cwd) ?? payload?.cwd], {
+          preferInnermostCheckout(climbed, [resolvedPayloadCwd ?? absoluteRoot(payload?.cwd) ?? payload?.cwd], {
             storeOverride: storeOverrideForNestedProbe(rawStoreOverride, climbed),
             preserveSpelling: true,
           }) ?? climbed;

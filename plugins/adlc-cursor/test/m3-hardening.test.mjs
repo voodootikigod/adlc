@@ -924,6 +924,8 @@ test('Cursor Iteration 5 (I5-01 & I5-P3): compiled pretool & shell-advisory enfo
 
   for (const [label, cwdVal] of [
     ['abs dir_sym_b/..', `${repoC}/dir_sym_b/..`],
+    ['abs dir_sym_b (symlink -> repoB/src, no ..)', `${repoC}/dir_sym_b`],
+    ['abs repoB/src directly (subdir of active repoB, no ..)', join(repoB, 'src')],
     ['rel dir_sym_b/..', 'dir_sym_b/..'],
     ['rel dir_sym_b (subdir of active repoB)', 'dir_sym_b'],
   ]) {
@@ -935,15 +937,39 @@ test('Cursor Iteration 5 (I5-01 & I5-P3): compiled pretool & shell-advisory enfo
     }, { cwd: repoC });
     assert.equal(vPathless.permission, 'deny', `pathless Write with inactive repoC + ${label} must deny, got ${JSON.stringify(vPathless)}`);
   }
+  for (const benignCwd of ['work', join(repoC, 'work')]) {
+    assert.equal(
+      runBundle(PRETOOL_BUNDLE, {
+        tool_name: 'Write',
+        tool_input: {},
+        workspace_roots: [repoC],
+        cwd: benignCwd,
+      }, { cwd: repoC }).permission,
+      'allow',
+      `pathless Write in inactive repoC with benign cwd "${benignCwd}" must allow`,
+    );
+  }
+  // Explicit uninit subdir inside active repoB must NOT climb above declared workspace_roots (kills climbedPayloadCwd guard mutants)
+  const uninitInB = join(repoB, 'uninit-sub');
+  mkdirSync(uninitInB, { recursive: true });
   assert.equal(
     runBundle(PRETOOL_BUNDLE, {
       tool_name: 'Write',
       tool_input: {},
-      workspace_roots: [repoC],
-      cwd: 'work',
-    }, { cwd: repoC }).permission,
+      workspace_roots: [uninitInB],
+      cwd: uninitInB,
+    }, { cwd: uninitInB }).permission,
     'allow',
-    'pathless Write in inactive repoC with benign relative cwd "work" must allow',
+    'explicit uninitialized workspace_roots subdir inside active repoB must not climb above itself',
+  );
+  // Explicit caller-asserted { root: repoC } ignores payload.cwd (kills root == null && rawPayloadCwd logic-swap mutant)
+  assert.equal(
+    decide(
+      { tool_name: 'Write', tool_input: {}, cwd: join(repoB, 'src') },
+      { root: repoC, env: { ADLC_P4_ENFORCEMENT: '1' } },
+    ).permission,
+    'allow',
+    'caller-asserted { root } must not climb payload.cwd',
   );
   assert.equal(
     runBundle(PRETOOL_BUNDLE, {
@@ -955,6 +981,3 @@ test('Cursor Iteration 5 (I5-01 & I5-P3): compiled pretool & shell-advisory enfo
     'allow',
   );
 });
-
-
-

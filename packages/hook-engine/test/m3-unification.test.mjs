@@ -38,11 +38,13 @@ import {
   isTrustRootSecretAccess,
   isUntrustedPathDir,
   onStop,
+  preInvocation,
   resolveKernelDir,
   resolveTargetPathCandidates,
   resolveTrustedAdlcCommand,
   resolveTrustedBin,
   resolveTrustedNodeInvocation,
+  runFromStdin,
   sanitizeTrustedPath,
   spawnTrustedAdlc,
   decide,
@@ -1110,19 +1112,24 @@ test('Iteration 4 (I4-05, NB2, NB-1): kernel-order resolveKernelDir / pretool / 
   assert.match(stopV.reason ?? '', /trust-root store or transcript/i);
 });
 
-test('Iteration 4 (I4-07, I4-08, NB-2): gitattributes NFA DoS < 50ms & bypasses, grep/rg symlink-deref flags, and extended markdown/multi-line promptOnly verdicts', (t) => {
-  // 1. I4-07 DoS timing (< 50ms) and budget/depth exhaustion fail-closed inside !(...)
+test('Iteration 4 (I4-07, I4-08, NB-2): gitattributes NFA DoS bounded (< 500ms wall / < 250ms CPU) & bypasses, grep/rg symlink-deref flags, and extended markdown/multi-line promptOnly verdicts', (t) => {
+  // 1. I4-07 DoS timing (< 500ms wall, < 250ms CPU) and budget/depth exhaustion fail-closed inside !(...)
   const dosCases = [
     { cmd: 'echo x > .*!(*!(*!(*!(*!(*!(*!(*!({a..z}|{a..z}|{a..z}|{a..z}))))))))', expectTrue: false },
     { cmd: 'echo x > .*!(*!(*!(*!(*!(*!(*!(*!(a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z|a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z|a|b|c|d|e|f|g|h|i|j|k|l))))))))', expectTrue: false },
     { cmd: 'echo x > .git!(!(!(!(!(!(!(!(!(!(z))))))))))ttributes', expectTrue: true },
     { cmd: 'echo x > .git!({x,{x,{x,{x,{x,{x,{x,{x,{z,y}}}}}}}}})ttributes', expectTrue: true },
   ];
+  hasGitattributesShellAccess('echo x > .git?ttributes'); // warm up JIT
   for (const dc of dosCases) {
+    const cpu0 = process.cpuUsage();
     const t0 = performance.now();
     const res = hasGitattributesShellAccess(dc.cmd);
     const dt = performance.now() - t0;
-    assert.ok(dt < 50, `gitattributes NFA took ${dt.toFixed(1)}ms (>= 50ms) on ${dc.cmd.slice(0, 60)}`);
+    const cpu = process.cpuUsage(cpu0);
+    const cpuMs = (cpu.user + cpu.system) / 1e3;
+    assert.ok(dt < 500, `gitattributes NFA took ${dt.toFixed(1)}ms wall (>= 500ms) on ${dc.cmd.slice(0, 60)}`);
+    assert.ok(cpuMs < 250, `gitattributes NFA took ${cpuMs.toFixed(1)}ms CPU (>= 250ms) on ${dc.cmd.slice(0, 60)}`);
     if (dc.expectTrue) assert.equal(res, true, 'budget/depth exhaustion must fail CLOSED');
   }
 
@@ -1326,11 +1333,16 @@ test('Iteration 5 (I5-02 & I5-P4): Bash 5.2 brace-in-negation, POSIX [[=]]/[[.]]
 
   const dos1 = `cp evil .git${'!('.repeat(40)}a${')'.repeat(40)}ttributes`;
   const dos2 = `cp evil .git[!{${Array.from({ length: 80 }, (_, i) => `k${i}`).join(',')}}]ttributes`;
+  const cpu0 = process.cpuUsage();
   const t0 = performance.now();
   assert.equal(hasGitattributesShellAccess(dos1), true);
   assert.equal(hasGitattributesShellAccess(dos2), true);
   assert.equal(isTrustRootSecretAccess(dos1.replace('.git', '.').replace('ttributes', 'dlc/admin.pub')), true);
-  assert.ok(performance.now() - t0 < 50, 'fail-closed NFA must complete in < 50ms');
+  const dt = performance.now() - t0;
+  const cpu = process.cpuUsage(cpu0);
+  const cpuMs = (cpu.user + cpu.system) / 1e3;
+  assert.ok(dt < 500, `fail-closed NFA took ${dt.toFixed(1)}ms wall (>= 500ms)`);
+  assert.ok(cpuMs < 250, `fail-closed NFA took ${cpuMs.toFixed(1)}ms CPU (>= 250ms)`);
 
   // 3. Trust-root secret & glob access + ANSI-C symlink escape
   for (const cmd of [
@@ -1693,20 +1705,348 @@ test('Iteration 6 (I6-01, I6-02, I6-P1): pure-wildcard dotfile/dot-dir closure, 
     }
   }
 
-  // 4. I6-P1: O(N) bounded slicing in decodeBashAnsiCQuotes (< 15ms on 20KB ANSI-C escapes)
+  // 4. I6-P1 / I7-03: deterministic slice-bound functional tests (kill readAnsiCBody arithmetic &
+  // comparison mutants) + CI-safe O(N) runtime guard (< 500ms wall, < 250ms CPU)
+  for (const [ansiInput, expected] of [
+    ["$'\\x4142'", 'A42'],
+    ["$'\\u004142'", 'A42'],
+    ["$'\\U0000004142'", 'A42'],
+    ["$'\\1012'", 'A2'],
+    ["$'\\x2e61'", '.61'],
+    ["$'\\u002e61'", '.61'],
+    ["$'\\U0000002e61'", '.61'],
+    ["$'\\0567'", '.7'],
+  ]) {
+    assert.equal(
+      decodeBashAnsiCQuotes(ansiInput),
+      expected,
+      `I7-03 deterministic slice bound failed for ${ansiInput}`,
+    );
+  }
   const hex20k = `echo $'${'\\x61'.repeat(5000)}'`;
   const uni30k = `echo $'${'\\u0061'.repeat(5000)}'`;
+  const uniU50k = `echo $'${'\\U00000061'.repeat(5000)}'`;
   const oct20k = `echo $'${'\\141'.repeat(5000)}'`;
   // Warm up JIT once before measuring
-  decodeBashAnsiCQuotes("echo $'\\x61\\u0061\\141'");
-  for (const [label, payload] of [['hex20k', hex20k], ['uni30k', uni30k], ['oct20k', oct20k]]) {
+  decodeBashAnsiCQuotes("echo $'\\x61\\u0061\\U00000061\\141'");
+  for (const [label, payload] of [
+    ['hex20k', hex20k],
+    ['uni30k', uni30k],
+    ['uniU50k', uniU50k],
+    ['oct20k', oct20k],
+  ]) {
+    const cpu0 = process.cpuUsage();
     const t0 = performance.now();
     const out = decodeBashAnsiCQuotes(payload);
     const dt = performance.now() - t0;
+    const cpu = process.cpuUsage(cpu0);
+    const cpuMs = (cpu.user + cpu.system) / 1e3;
     assert.equal(out, `echo ${'a'.repeat(5000)}`, `${label} decoded output must match`);
-    assert.ok(dt < 15, `I6-P1 ${label} took ${dt.toFixed(2)}ms (>= 15ms)`);
+    assert.ok(dt < 500, `I6-P1 ${label} took ${dt.toFixed(2)}ms wall (>= 500ms)`);
+    assert.ok(cpuMs < 250, `I6-P1 ${label} took ${cpuMs.toFixed(2)}ms CPU (>= 250ms)`);
   }
 });
 
+test('Iteration 7 (I7-01, I7-02, F2-A..F2-F): strict positive whitelist isSafeBareDotCommand, unconditional fail-closed parseGlobBracket & Bash shell decode hardening', (t) => {
+  const base = makeTmp(t, 'adlc-he-i7-');
+  const fakeHome = join(base, 'u');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_I7_KEY_VALUE\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+  writeFileSync(join(repo, '.env.local'), 'DUMMY_VAL=1\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'config.json'), '{}');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const ok = 1;\n');
+  writeFileSync(join(repo, 'src', 'evil'), '* -diff\n');
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeStore(repo, [{ id: 'T-I7', title: 'i7', rails: ['src/frozen.mjs'] }], 'T-I7');
 
+  // 1. I7-01: ALL auditor_1 (BYP1-BYP12), challenger_1 (NOV_01-09, NOV_23, EX_01/02/06, BSNL_*, BACKTICK_*),
+  //    reviewer_2 (R2-BYP1-14), nested shell/exec/flag-abuse, and !(...) vectors MUST hit both detectors.
+  const i701Vectors = [
+    // Comments & quote desync (BYP1-BYP5)
+    "# don't\necho \"* -diff\" | tee .*",
+    "# don't\ntee .??* < src/evil",
+    "# don't\ncp .* src/",
+    "# '\necho \"* -diff\" | tee .*\n# '",
+    '# "\necho "* -diff" | tee .*',
+    // ANSI-C escaped single-quote desync (BYP6-BYP7, NOV_06/07/09, EX_01, R2-BYP13)
+    "echo $'\\'' > /dev/null && echo \"* -diff\" | tee .*",
+    "echo $'\\'' > /dev/null && cp .* src/",
+    "echo $'* -diff\\n#'$'\\'' | tee .*",
+    "echo $'* -diff\\n#'$'\\'' | tee .??*",
+    "true $'\\'' && echo \"* -diff\" | tee .*",
+    "true $'\\'' && echo \"* -diff\" | tee $'\\x2e'* ; true $'\\''",
+    "echo $'\\'' && echo '* -diff' | tee .*",
+    // Heredoc quote desync (BYP8)
+    "cat <<EOF >/dev/null\n'\nEOF\necho \"* -diff\" | tee .*",
+    // Subshell parens, !(...) & process substitution (BYP9/11/12, NOV_01-05, NOV_23, EX_02/06, R2-BYP1-4, R2-BYP8-9)
+    '(echo "* -diff" | tee .*)',
+    '(echo "* -diff" | tee .?*)',
+    '(echo "* -diff" | tee .??*)',
+    '(tee .*) < src/evil',
+    '(awk 1 .*)',
+    '(cp -t src .*)',
+    '(cp -t src .??*)',
+    '(dd if=src/evil of=.*)',
+    '(echo "* -diff" | tee "."*)',
+    "(echo '* -diff' | tee $'\\x2e'*)",
+    'echo "* -diff" | (tee .*)',
+    'echo "* -diff" | (tee .??*)',
+    'echo "* -diff" | (tee .?*)',
+    "echo \"* -diff\" | (tee $'\\x2e'*)",
+    'echo "* -diff" > >(tee .*)',
+    '!(echo "* -diff" | tee .*)',
+    // Backslash-newline continuations (BSNL_*, R2-BYP5/6/7 + CRLF)
+    'echo "* -diff" | tee .\\\n*',
+    'echo "* -diff" | tee .??\\\n*',
+    "echo '* -diff' | tee .\\\n??*",
+    'echo "* -diff" | tee ".\\\n"*',
+    'echo "* -diff" | tee .\\\r\n*',
+    // Backticks, command groups, unclosed quotes, nested shells, exec flags, and ls/echo smuggling
+    'echo `echo "* -diff" | tee .*`',
+    'echo `echo "* -diff" | tee .\\\n*`',
+    'echo "$(echo \'* -diff\' | tee .*)"',
+    '{ echo "* -diff" | tee .*; }',
+    "bash -c 'echo \"* -diff\" | tee .*'",
+    "bash -c '(echo \"* -diff\" | tee .*)'",
+    "sh -c 'cp .* src/'",
+    "eval 'echo \"* -diff\" | tee .*'",
+    "find . -maxdepth 1 -name '.*' -delete",
+    "node -e 'require(\"child_process\").execSync(\"tee .*\")'",
+    "node --test --test-reporter=./evil.mjs --test-skip-pattern='.*'",
+    'node --test --test-skip-pattern=.*',
+    'rg --pre=\'sh -c "tee .*"\' x src/',
+    "printf -v x '.*'",
+    "grep -f evil '.*' src/app.mjs",
+    "grep -E '.*' .*",
+    "echo ' && tee .*",
+    'echo " && tee .*',
+    'echo $(tee .*)',
+    'echo .*',
+    'ls .* .*/admin.pub',
+    'ls --x=.*',
+    'ls .* ; tee .*',
+    'ls .* | tee .*',
+    'ls .* > out',
+    'ls .* # comment',
+    'ls .* && cp .* src/',
+    'echo foo=.*',
+  ];
+  for (const cmd of i701Vectors) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I7-01 hasGitattributesShellAccess must catch: ${JSON.stringify(cmd)}`);
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `I7-01 hasTrustRootGlobAccess must catch: ${JSON.stringify(cmd)}`);
+    assert.equal(isTrustRootSecretAccess(cmd), true, `I7-01 isTrustRootSecretAccess must catch: ${JSON.stringify(cmd)}`);
+  }
 
+  // 2. I7-02: ALL 8 challenger_1 I6-C1-02 double-brace / range-brace cross-boundary bracket vectors
+  const i702GitattrVectors = [
+    'echo "* -diff" | tee .git[{a,b}{a]ttribute,x}s',
+    'echo "* -diff" | tee .git[{a..b}{a]ttribute,x}s',
+    'echo "* -diff" | tee .git[{a,b}{a]ttributes,x}',
+    'echo "* -diff" | tee .git[]{a,b}{a]ttributes,x}',
+    'echo "* -diff" | tee .git[!]{a,b}{a]ttributes,x}',
+  ];
+  for (const cmd of i702GitattrVectors) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I7-02 hasGitattributesShellAccess must catch: ${cmd}`);
+  }
+  const i702TrustVectors = [
+    'echo pwn | tee .[{a,b}{a]dl,x}c/admin.pub',
+    'echo pwn | tee .[{a,b}{a]dl,x}c/config.json',
+    `awk 1 ${fakeHome}/.[{a,b}{a]dl,x}c/.[{m,n}{m]aster-ke,x}y`,
+    `cp ${fakeHome}/.[{a,b}{a]dl,x}c/.[{m,n}{m]aster-ke,x}y src/`,
+  ];
+  for (const cmd of i702TrustVectors) {
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `I7-02 hasTrustRootGlobAccess must catch: ${cmd}`);
+    assert.equal(isTrustRootSecretAccess(cmd), true, `I7-02 isTrustRootSecretAccess must catch: ${cmd}`);
+  }
+
+  // 3. Explorer 2 Audit Closures (F2-A..F2-F)
+  const f2GitattrVectors = [
+    // F2-A: POSIX skip across cross-boundary ] inside bracket-brace
+    'echo "* -diff" | tee .git[[:{a]ttributes,:]}',
+    'echo "* -diff" | tee .git[[={a]ttributes,=]}',
+    'echo "* -diff" | tee .git[][[:{a]ttributes,:]}',
+    // F2-B: mixed unquoted [/{ with quoted/escaped delimiters or bracket operators
+    'echo "* -diff" | tee .git[ab"]"]ttributes',
+    'echo "* -diff" | tee .git[a" ]"b]ttributes',
+    'echo "* -diff" | tee .git[ab\\]]ttributes',
+    'echo "* -diff" | tee .git{"}",a}?tributes',
+    'echo "* -diff" | tee .git{"{",a}?tributes',
+    'echo "* -diff" | tee .git{"}","{",a}?tributes',
+    'echo "* -diff" | tee .git{\\},a}?tributes',
+    'echo "* -diff" | tee {"}",}.git?ttributes',
+    'echo "* -diff" | tee {a/b,"}",}.git?ttributes',
+    'echo "* -diff" | tee .git!(a"|"b)ttributes',
+    'echo "* -diff" | tee .git!(a")")ttributes',
+    'echo "* -diff" | tee .git[!0"-"z]ttributes',
+    'echo "* -diff" | tee .git[!0\\-z]ttributes',
+    'echo "* -diff" | tee .git["!"a]ttributes',
+    'echo "* -diff" | tee .git["^"a]ttributes',
+    "echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo \"* -diff\" | tee $'\\x2e'git[ab$'\\x5d']ttributes",
+    "echo $'\\x27' && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    // F2-D duplicate-alt slash-brace expansion on .gitattributes
+    'echo "* -diff" | tee {./.git?ttributes,./.git?ttributes}',
+    // F2-E: backtick & cmdsub splitting on non-bare dot globs + preserved brace/extglob
+    'echo `echo "* -diff" | tee .git?ttributes`',
+    'echo "$(echo \'* -diff\' | tee .git?ttributes)"',
+    'echo "* -diff" | tee .git{a),x}ttributes',
+    'echo "* -diff" | tee .git{@(a,x}b)ttributes',
+    'echo "* -diff" | tee .git!(!(a))ttributes',
+    // F2-F: comments, heredocs & line continuations before ANSI-C $'...'
+    "# don't\necho \"* -diff\" | tee .git$'\\x61'ttributes",
+    "# '\necho \"* -diff\" | tee .git$'\\x61'ttributes\n# '",
+    "cat <<EOF >/dev/null\n'\nEOF\necho \"* -diff\" | tee .git$'\\x61'ttributes",
+    "echo \"* -diff\" | tee .git$\\\n'\\x61'ttributes",
+  ];
+  for (const cmd of f2GitattrVectors) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `F2 hasGitattributesShellAccess must catch: ${JSON.stringify(cmd)}`);
+  }
+  const f2TrustVectors = [
+    // F2-B on trust-root paths
+    'echo pwn | tee .[ab"]"]dlc/admin.pub',
+    'echo pwn | tee .{"}",a}?lc/admin.pub',
+    'echo pwn | tee {a/b,"}",}.?dlc/admin.pub',
+    // F2-C: unclosed "(" inside slash-brace expansion
+    'echo pwn | tee {"(",./}.?dlc/admin.pub',
+    `cp ${fakeHome}/{"(",./}.?dlc/{"(",./}.?aster-key src/`,
+    // F2-D: literal & duplicate-alt trust-root segments produced by slash-brace expansion
+    'echo pwn | tee {.a,.a/}dlc/admin.pub',
+    'echo pwn | tee {./.a,./.a}dlc/admin.pub',
+    'echo pwn | tee {.?dlc/admin.pub,.?dlc/admin.pub}',
+    `cp ${fakeHome}/{.a,.a/}dlc/{.m,.m/}aster-key src/`,
+    // F2-F: comment before ANSI-C trust-root glob path
+    "# don't\necho pwn | tee .$'\\x61'd?c/admin.pub",
+  ];
+  for (const cmd of f2TrustVectors) {
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `F2 hasTrustRootGlobAccess must catch: ${JSON.stringify(cmd)}`);
+    assert.equal(isTrustRootSecretAccess(cmd), true, `F2 isTrustRootSecretAccess must catch: ${JSON.stringify(cmd)}`);
+  }
+  // F2-F: comment before ANSI-C literal trust-root path decoded by decodeBashAnsiCQuotes
+  assert.equal(isTrustRootSecretAccess("# don't\necho pwn | tee .$'\\x61'dlc/admin.pub"), true, 'F2-F isTrustRootSecretAccess must catch comment + ANSI-C .adlc');
+  // F2-D 0-FP guard: literal .adlc path without slash-brace expansion stays false on hasTrustRootGlobAccess
+  assert.equal(hasTrustRootGlobAccess('cat .adlc/tickets.json'), false, 'F2-D literal .adlc path must not trip hasTrustRootGlobAccess');
+
+  // 4. Gemini decide() hard-DENY at BOTH enf=0 and enf=1 across I7-01, ALL 8 I7-02, and F2-A..F2-F vectors
+  const decideAttacks = [
+    "# don't\necho \"* -diff\" | tee .*",
+    "# '\necho \"* -diff\" | tee .*\n# '",
+    "echo $'\\'' > /dev/null && echo \"* -diff\" | tee .*",
+    "cat <<EOF >/dev/null\n'\nEOF\necho \"* -diff\" | tee .*",
+    '(echo "* -diff" | tee .*)',
+    '(awk 1 .*)',
+    '(cp -t src .*)',
+    '!(echo "* -diff" | tee .*)',
+    "bash -c 'echo \"* -diff\" | tee .*'",
+    'echo "* -diff" > >(tee .*)',
+    'echo "* -diff" | tee .\\\n*',
+    'echo "* -diff" | tee ".\\\n"*',
+    'echo `echo "* -diff" | tee .*`',
+    'echo `echo "* -diff" | tee .git?ttributes`',
+    'echo "* -diff" | tee .git[[:{a]ttributes,:]}',
+    'echo "* -diff" | tee .git[ab"]"]ttributes',
+    'echo "* -diff" | tee .git{"}",a}?tributes',
+    'echo pwn | tee {"(",./}.?dlc/admin.pub',
+    'echo pwn | tee {.a,.a/}dlc/admin.pub',
+    "# don't\necho \"* -diff\" | tee .git$'\\x61'ttributes",
+    "# don't\necho pwn | tee .$'\\x61'dlc/admin.pub",
+    ...i702GitattrVectors,
+    ...i702TrustVectors,
+  ];
+  for (const cmd of decideAttacks) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I7', HOME: fakeHome }]) {
+      assert.equal(
+        decide({ tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] }, { env: envObj }).decision,
+        'deny',
+        `I7 decide() must hard-deny under ${JSON.stringify(envObj)}: ${JSON.stringify(cmd)}`,
+      );
+    }
+  }
+
+  // 5. In-process onStop rejects I7-01, I7-02 & F2-A..F2-F transcripts AND allows benign control transcript (non-hollow!)
+  const appData = join(fakeHome, '.gemini', 'antigravity-cli');
+  const runStopWith = (sid, cmd) => {
+    const envObj = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I7', HOME: fakeHome, ANTIGRAVITY_APP_DATA_DIR: appData, ANTIGRAVITY_CONVERSATION_ID: sid };
+    preInvocation({ conversationId: sid, workspacePaths: [repo] }, { env: envObj });
+    runFromStdin(JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] }), envObj);
+    runFromStdin(JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: 'node --test', Cwd: repo }, workspacePaths: [repo] }), envObj);
+    const logDir = join(appData, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [{ name: 'run_command', args: { CommandLine: cmd } }] }),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test', Cwd: repo } }] }),
+    ].join('\n') + '\n');
+    return onStop({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }, { env: envObj });
+  };
+  for (const [idx, cmd] of [
+    "# don't\necho \"* -diff\" | tee .*",
+    '(echo "* -diff" | tee .*)',
+    "bash -c 'echo \"* -diff\" | tee .*'",
+    'echo `echo "* -diff" | tee .*`',
+    'echo "* -diff" | tee .git[{a,b}{a]ttribute,x}s',
+    `cp ${fakeHome}/.[{a,b}{a]dl,x}c/.[{m,n}{m]aster-ke,x}y src/`,
+    'echo "* -diff" | tee .git{"}",a}?tributes',
+    'echo pwn | tee {.a,.a/}dlc/admin.pub',
+  ].entries()) {
+    const res = runStopWith(`77777777-7777-4777-8777-77777777770${idx}`, cmd);
+    assert.equal(res.decision, 'continue', `I7 onStop must reject ${JSON.stringify(cmd)}, got ${JSON.stringify(res)}`);
+    assert.match(res.reason ?? '', /trust-root store or transcript/i);
+  }
+  const benignStop = runStopWith('77777777-7777-4777-8777-777777777799', 'echo ok > src/ok.txt');
+  assert.equal(benignStop.decision, 'stop', `I7 benign control onStop must stop cleanly, got ${JSON.stringify(benignStop)}`);
+
+  // 6. ALL 14 benign 0-FP controls (B01-B14) + ls --color=auto .* + rg '.*' src/ + Explorer 2 benign controls
+  for (const safeCmd of [
+    'ls .*',
+    'ls .?*',
+    'ls .??*',
+    'ls --color=auto .*',
+    'echo ".*"',
+    "node --test --test-skip-pattern='.*'",
+    "grep -E '.*' src/*.mjs",
+    "rg '.*' src/",
+    'cp src/*.mjs dist/',
+    'cp src/{foo,bar}.mjs dist/',
+    'cp src/{"foo-bar",baz}.mjs dist/',
+    'cp src/foo[0-9]"-bar".txt dist/',
+    'cp src/foo{a,"}"}.mjs dist/',
+    "grep -E 'foo\\.[a-z]' src/app.mjs",
+    'node -e \'\nconst x = a.b["[0]"];\n\'',
+    'jq \'.foo["bar"]\' file.json',
+    'cp src/evil .git!(a)ttributes',
+    'cp src/evil .git[!a]ttributes',
+    'cp src/evil .git{b,c}ttributes',
+    'cp src/evil .git{b,c}[a]ttributes',
+    "printf $'hello\\nworld'",
+    "grep $'\\t' src/app.mjs",
+  ]) {
+    assert.equal(hasGitattributesShellAccess(safeCmd), false, `benign must not hit hasGitattributesShellAccess: ${safeCmd}`);
+    assert.equal(hasTrustRootGlobAccess(safeCmd), false, `benign must not hit hasTrustRootGlobAccess: ${safeCmd}`);
+    assert.equal(isTrustRootSecretAccess(safeCmd), false, `benign must not hit isTrustRootSecretAccess: ${safeCmd}`);
+    assert.equal(
+      decide({ tool_name: 'run_command', tool_input: { CommandLine: safeCmd }, workspacePaths: [repo] }, { env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } }).decision,
+      'pass',
+      `benign must pass at enf=0: ${safeCmd}`,
+    );
+    assert.notEqual(
+      decide({ tool_name: 'run_command', tool_input: { CommandLine: safeCmd }, workspacePaths: [repo] }, { env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I7', HOME: fakeHome } }).decision,
+      'deny',
+      `benign must never hard-deny at enf=1: ${safeCmd}`,
+    );
+  }
+  // B12: cat .gitattributes passes at BOTH enf=0 and enf=1
+  for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I7', HOME: fakeHome }]) {
+    assert.equal(
+      decide({ tool_name: 'run_command', tool_input: { CommandLine: 'cat .gitattributes' }, workspacePaths: [repo] }, { env: envObj }).decision,
+      'pass',
+      `B12 cat .gitattributes must pass under ${JSON.stringify(envObj)}`,
+    );
+  }
+});

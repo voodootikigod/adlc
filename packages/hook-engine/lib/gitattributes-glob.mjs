@@ -3,13 +3,8 @@
 
 import { shellTokens } from '@adlc/core';
 import {
-  decodeBashAnsiCQuotes,
-  expandSlashBraces,
-  findMatchingGroup,
-  hasExpandableBrace,
-  lastTopLevelSlash,
-  splitRawShellWords,
-  splitTopLevelGroup,
+  decodeBashAnsiCQuotes, expandSlashBraces, findMatchingGroup, hasExpandableBrace,
+  hasMixedQuotedGlobDelims, lastTopLevelSlash, splitRawShellWords, splitTopLevelGroup,
 } from './bash-shell-decode.mjs';
 
 export const GITATTRIBUTES_PATH_RE = /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i;
@@ -23,32 +18,45 @@ const TRUST_ROOT_GLOB_TARGETS = [
 ];
 const GITATTR_STEP_LIMIT = 4096;
 const BARE_DOT_WILDCARDS = new Set(['.*', '.?', '.?*', '.??*']);
-const isSimpleBareDotListOrEcho = (cmd) =>
-  /^\s*(?:ls|echo|printf)\s/.test(cmd) && !/[\r\n;&|<>$`(){}\\~]/.test(cmd);
+const SAFE_QUOTED_BARE_DOT_BINS = new Set(['echo', 'printf', 'grep', 'rg', 'node']);
+const SAFE_NODE_TEST_FLAG_RE = /^--test-(?:skip-pattern|name-pattern|only|concurrency|timeout|force-exit)(?:=|$)/;
 
-function hasUnquotedBareDotWord(cmd) {
-  let inS = false; let inD = false; let text = ''; let unqGlob = false;
-  const check = () => {
-    if (!text || !unqGlob) return false;
-    const stripped = text.replace(/^[0-9]*[<>]+/, '');
-    const norm = stripped.replace(/\*+/g, '*');
-    if (BARE_DOT_WILDCARDS.has(norm)) return true;
-    const eq = stripped.indexOf('=');
-    return eq > 0 && BARE_DOT_WILDCARDS.has(stripped.slice(eq + 1).replace(/\*+/g, '*'));
-  };
+const isBareDotWord = (s) => {
+  if (BARE_DOT_WILDCARDS.has(s.replace(/\*+/g, '*'))) return true;
+  const eq = s.indexOf('=');
+  return eq > 0 && BARE_DOT_WILDCARDS.has(s.slice(eq + 1).replace(/\*+/g, '*'));
+};
+
+function isSafeBareDotCommand(cmd) {
+  if (typeof cmd !== 'string' || !cmd || /[\x00-\x08\x0a-\x1f\x7f]/.test(cmd)) return false;
+  const words = [];
+  let inS = false; let inD = false; let inWord = false;
+  let text = ''; let hadQuote = false; let unqGlob = false;
+  const flush = () => { if (inWord) { words.push({ text, hadQuote, unqGlob }); inWord = false; text = ''; hadQuote = false; unqGlob = false; } };
   for (let i = 0; i < cmd.length; i += 1) {
     const c = cmd[i];
-    if (!inS && !inD && c === '$' && cmd[i + 1] === "'") { inS = true; i += 1; continue; }
-    if (!inS && c === '\\' && i + 1 < cmd.length) { text += cmd[i + 1]; i += 1; continue; }
     if (inS) { if (c === "'") inS = false; else text += c; continue; }
+    if (c === '\\' || c === '`' || c === '$' || c === '!') return false;
     if (inD) { if (c === '"') inD = false; else text += c; continue; }
-    if (c === "'") { inS = true; continue; }
-    if (c === '"') { inD = true; continue; }
-    if (/\s|[;&|<>]/.test(c)) { if (check()) return true; text = ''; unqGlob = false; continue; }
+    if (c === ' ' || c === '\t') { flush(); continue; }
+    if ('#(){};&|<>~'.includes(c)) return false;
+    inWord = true;
+    if (c === "'") { inS = true; hadQuote = true; continue; }
+    if (c === '"') { inD = true; hadQuote = true; continue; }
     if (c === '*' || c === '?') unqGlob = true;
     text += c;
   }
-  return check();
+  if (inS || inD) return false;
+  flush();
+  if (words.length < 2 || words[0].hadQuote) return false;
+  const [w0, ...args] = words;
+  if (w0.text === 'ls') return args.every((w) => !w.text.includes('/') && (!w.text.includes('=') || (w.text.startsWith('--') && !/[*?]/.test(w.text.slice(w.text.indexOf('=') + 1)))));
+  if (!SAFE_QUOTED_BARE_DOT_BINS.has(w0.text) || args.some((w) => w.unqGlob && isBareDotWord(w.text))) return false;
+  if (w0.text === 'printf') return !args.some((w) => /^-[^-=]*v/.test(w.text));
+  if (w0.text === 'grep') return !args.some((w) => /^--(?:file|devices|dereference-recursive|exclude-from)(?:=|$)|^-[^-=]*[fDR]/.test(w.text));
+  if (w0.text === 'rg') return !args.some((w) => /^--(?:pr|ho|se|fo|ig|file(?:s-from)?(?:=|$))|^-[^-=]*[fzL]/.test(w.text));
+  if (w0.text === 'node') return !args[0].hadQuote && args[0].text === '--test' && args.slice(1).every((w) => !w.text.startsWith('-') || SAFE_NODE_TEST_FLAG_RE.test(w.text));
+  return true;
 }
 
 function parseGlobBracket(pat, start) {
@@ -63,9 +71,7 @@ function parseGlobBracket(pat, start) {
     if (pat[i] === ']' && i > first) {
       const inner = pat.slice(first, i);
       if (inner.includes('{') && hasExpandableBrace(pat.slice(first))) {
-        return hasExpandableBrace(inner)
-          ? { fn: () => true, nextIdx: i + 1 }
-          : { failClosed: true, nextIdx: i + 1 };
+        return { failClosed: true, nextIdx: i + 1 };
       }
       if (exotic) return { fn: () => true, nextIdx: i + 1 };
       return {
@@ -98,7 +104,7 @@ function parseGlobBracket(pat, start) {
     foldPreds.push((ch) => ch === litL);
     i += 1;
   }
-  return null;
+  return hasExpandableBrace(pat.slice(start)) ? { failClosed: true, nextIdx: pat.length } : null;
 }
 
 function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
@@ -322,10 +328,10 @@ export function hasGitattributesShellAccess(cmd) {
     const unescaped = s.replace(/\\(.)/g, '$1').replace(/["'`]/g, '');
     if (GITATTRIBUTES_SHELL_RE.test(unescaped)) return true;
     const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, '$2').replace(/[[\]{}()\\*?`"'$]/g, '');
-    if (GITATTRIBUTES_SHELL_RE.test(deobf)) return true;
+    if (GITATTRIBUTES_SHELL_RE.test(deobf) || hasMixedQuotedGlobDelims(s)) return true;
   }
 
-  const allowBareCmd = isSimpleBareDotListOrEcho(cmd) || (!hasUnquotedBareDotWord(cmd) && (dec === cmd || !hasUnquotedBareDotWord(dec)));
+  const allowBareCmd = isSafeBareDotCommand(cmd);
   const seenBases = new Set();
   for (const cand of collectShellWords(srcs)) {
     if (/(^|[/\\])\.gitattributes$/i.test(cand)) return true;
@@ -352,7 +358,8 @@ export function hasTrustRootGlobAccess(cmd) {
   if (typeof cmd !== 'string' || !cmd) return false;
   const dec = decodeBashAnsiCQuotes(cmd);
   const srcs = dec !== cmd ? [cmd, dec] : [cmd];
-  const allowBareCmd = isSimpleBareDotListOrEcho(cmd) || (!hasUnquotedBareDotWord(cmd) && (dec === cmd || !hasUnquotedBareDotWord(dec)));
+  if (srcs.some((s) => hasMixedQuotedGlobDelims(s))) return true;
+  const allowBareCmd = isSafeBareDotCommand(cmd);
   const seenSegs = new Set();
   for (const cand of collectShellWords(srcs)) {
     const { paths, overflow } = expandSlashBraces(cand);
@@ -362,7 +369,10 @@ export function hasTrustRootGlobAccess(cmd) {
       const segs = p.split(/[/\\]+/).filter(Boolean);
       const allowBareWildcard = allowBareCmd && !hasSlash && segs.length === 1;
       for (const seg of segs) {
-        if (!/[*?[\]{}@+!]/.test(seg)) continue;
+        if (!/[*?[\]{}@+!]/.test(seg)) {
+          if ((paths.length > 1 || p !== cand) && TRUST_ROOT_GLOB_TARGETS.includes(seg.toLowerCase())) return true;
+          continue;
+        }
         const key = `${allowBareWildcard ? '1' : '0'}\0${seg}`;
         if (seenSegs.has(key)) continue;
         seenSegs.add(key);
@@ -372,4 +382,3 @@ export function hasTrustRootGlobAccess(cmd) {
   }
   return false;
 }
-

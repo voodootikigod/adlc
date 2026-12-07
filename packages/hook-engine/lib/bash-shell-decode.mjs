@@ -99,55 +99,72 @@ function readAnsiCBody(cmd, start) {
   return { value: out, nextIdx: cmd.length };
 }
 
+const isCommentStart = (s, i) => s[i] === '#' && (i === 0 || /[\s;&|<>()`]/.test(s[i - 1]));
+
 function formatDecodedAnsiC(decoded) {
-  if (!/\s/.test(decoded)) return decoded;
+  if (!/[\s[\]{}()'"!^-]/.test(decoded)) return decoded;
   if (!decoded.includes("'")) return `'${decoded}'`;
   if (!/["\\$`]/.test(decoded)) return `"${decoded}"`;
-  return decoded;
+  return decoded.replace(/([[\]{}()'"!^-])/g, '\\$1');
+}
+
+function stripLineContinuations(cmd) {
+  let out = ''; let inS = false; let inD = false;
+  for (let i = 0; i < cmd.length; ) {
+    const c = cmd[i];
+    if (!inS && !inD && isCommentStart(cmd, i)) {
+      const nl = cmd.indexOf('\n', i + 1);
+      if (nl < 0) { out += cmd.slice(i); break; }
+      out += cmd.slice(i, nl + 1); i = nl + 1; continue;
+    }
+    if (!inS && c === '\\') {
+      if (cmd[i + 1] === '\n') { i += 2; continue; }
+      if (cmd[i + 1] === '\r' && cmd[i + 2] === '\n') { i += 3; continue; }
+      if (i + 1 < cmd.length) { out += c + cmd[i + 1]; i += 2; continue; }
+    }
+    if (!inS && !inD && c === '$' && cmd[i + 1] === "'") {
+      let j = i + 2;
+      while (j < cmd.length) { if (cmd[j] === '\\' && j + 1 < cmd.length) j += 2; else if (cmd[j] === "'") { j += 1; break; } else j += 1; }
+      out += cmd.slice(i, j); i = j; continue;
+    }
+    if (inS) { if (c === "'") inS = false; } else if (inD) { if (c === '"') inD = false; } else if (c === "'") inS = true; else if (c === '"') inD = true;
+    out += c; i += 1;
+  }
+  return out;
+}
+
+function decodeAnsiCPass(s, ignoreOuter) {
+  let out = ''; let inS = false; let inD = false; let sawHeredoc = false;
+  for (let i = 0; i < s.length; ) {
+    const c = s[i];
+    if (!ignoreOuter && !inS && !inD && isCommentStart(s, i)) {
+      const nl = s.indexOf('\n', i + 1);
+      if (nl < 0) { out += s.slice(i); break; }
+      out += s.slice(i, nl + 1); i = nl + 1; continue;
+    }
+    if (!inS && c === '\\' && i + 1 < s.length) { out += c + s[i + 1]; i += 2; continue; }
+    if (!ignoreOuter && inS) { if (c === "'") inS = false; out += c; i += 1; continue; }
+    if (!ignoreOuter && inD) { if (c === '"') inD = false; out += c; i += 1; continue; }
+    if (c === '$' && s[i + 1] === "'") { const { value, nextIdx } = readAnsiCBody(s, i + 2); out += formatDecodedAnsiC(value); i = nextIdx; continue; }
+    if (c === '$' && s[i + 1] === '"') { if (!ignoreOuter) inD = true; out += '"'; i += 2; continue; }
+    if (!ignoreOuter) {
+      if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') sawHeredoc = true;
+      if (c === "'") inS = true; else if (c === '"') inD = true;
+    }
+    out += c; i += 1;
+  }
+  return { out, desynced: !ignoreOuter && (inS || inD || (sawHeredoc && s.includes('\n'))) };
 }
 
 export function decodeBashAnsiCQuotes(cmd) {
-  if (typeof cmd !== 'string' || (!cmd.includes("$'") && !cmd.includes('$"')) ) return cmd;
-  let out = '';
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < cmd.length; ) {
-    const c = cmd[i];
-    if (!inSingle && c === '\\' && i + 1 < cmd.length) {
-      out += c + cmd[i + 1];
-      i += 2;
-      continue;
-    }
-    if (inSingle) {
-      if (c === "'") inSingle = false;
-      out += c;
-      i += 1;
-      continue;
-    }
-    if (inDouble) {
-      if (c === '"') inDouble = false;
-      out += c;
-      i += 1;
-      continue;
-    }
-    if (c === '$' && cmd[i + 1] === "'") {
-      const { value, nextIdx } = readAnsiCBody(cmd, i + 2);
-      out += formatDecodedAnsiC(value);
-      i = nextIdx;
-      continue;
-    }
-    if (c === '$' && cmd[i + 1] === '"') {
-      inDouble = true;
-      out += '"';
-      i += 2;
-      continue;
-    }
-    if (c === "'") inSingle = true;
-    else if (c === '"') inDouble = true;
-    out += c;
-    i += 1;
-  }
-  return out;
+  if (typeof cmd !== 'string') return cmd;
+  const hasCont = cmd.includes('\\\n') || cmd.includes('\\\r\n');
+  if (!hasCont && !cmd.includes("$'") && !cmd.includes('$"')) return cmd;
+  const base = hasCont ? stripLineContinuations(cmd) : cmd;
+  if (!base.includes("$'") && !base.includes('$"') && !(hasCont && cmd.includes('<<'))) return base;
+  const first = decodeAnsiCPass(base, false);
+  if (!first.desynced) return first.out;
+  return decodeAnsiCPass(hasCont ? cmd.replace(/\\\r?\n/g, '') : base, true).out;
 }
 
 export function hasExpandableBrace(s) {
@@ -161,14 +178,18 @@ export function hasExpandableBrace(s) {
 
 export function splitRawShellWords(cmd) {
   const out = [];
-  let cur = '';
-  let parenDepth = 0;
+  let cur = ''; let parenDepth = 0; let braceDepth = 0;
   for (let i = 0; i < cmd.length; i += 1) {
     const c = cmd[i];
-    if (c === '(') { parenDepth += 1; cur += c; continue; }
-    if (c === ')') { parenDepth = Math.max(0, parenDepth - 1); cur += c; continue; }
-    if (/\s/.test(c) || c === ';' || c === '&' || ((c === '|' || c === '<' || c === '>') && parenDepth === 0)) {
+    if (c === '\\' && (cmd[i + 1] === '\n' || (cmd[i + 1] === '\r' && cmd[i + 2] === '\n'))) { i += cmd[i + 1] === '\r' ? 2 : 1; continue; }
+    if (c === '{') { braceDepth += 1; cur += c; continue; }
+    if (c === '}' && braceDepth > 0) { braceDepth -= 1; cur += c; continue; }
+    if (c === '(' && (parenDepth > 0 || (cur.length > 0 && /[@?*+!]$/.test(cur)))) { parenDepth += 1; cur += c; continue; }
+    if (c === '(' && braceDepth > 0) { cur += c; continue; }
+    if (c === ')' && (braceDepth > 0 || parenDepth > 0)) { if (parenDepth > 0) parenDepth -= 1; cur += c; continue; }
+    if (/\s/.test(c) || c === ';' || c === '&' || c === '`' || ((c === '|' || c === '<' || c === '>' || c === '(' || c === ')') && parenDepth === 0 && braceDepth === 0)) {
       if (cur) { out.push(cur); cur = ''; }
+      if (/\s/.test(c) || c === ';' || c === '&' || c === '`') { parenDepth = 0; braceDepth = 0; }
       continue;
     }
     cur += c;
@@ -224,8 +245,8 @@ export function splitTopLevelGroup(str, sep, respectBrackets = sep !== ',') {
     if (respectBrackets && c === '[') { inBracket = true; continue; }
     if (c === '{') braceD += 1;
     else if (c === '}') braceD = Math.max(0, braceD - 1);
-    else if (c === '(') parenD += 1;
-    else if (c === ')') parenD = Math.max(0, parenD - 1);
+    else if (respectBrackets && c === '(') parenD += 1;
+    else if (respectBrackets && c === ')') parenD = Math.max(0, parenD - 1);
     else if (c === sep && braceD === 0 && parenD === 0) {
       parts.push(str.slice(start, i));
       start = i + 1;
@@ -262,8 +283,9 @@ export function expandSlashBraces(cand) {
       if (close <= open) continue;
       const inner = s.slice(open + 1, close);
       if (!inner.includes('/') && !inner.includes('\\')) continue;
-      const alts = [...new Set(splitTopLevelGroup(inner, ',', false))];
-      if (alts.length <= 1) continue;
+      const rawAlts = splitTopLevelGroup(inner, ',', false);
+      if (rawAlts.length <= 1) continue;
+      const alts = [...new Set(rawAlts)];
       if (d >= 4 || paths.length + queue.length + alts.length > 64) {
         overflow = true;
         break;
@@ -278,4 +300,49 @@ export function expandSlashBraces(cand) {
     if (!expanded) paths.push(s);
   }
   return { paths, overflow };
+}
+
+function scanMixedQuotedGlobDelims(s) {
+  let inS = false; let inD = false; let sawHeredoc = false;
+  let unqBr = false; let unqBrc = false; let qStruct = false; let qBrOp = false; let word = '';
+  const markQuoted = (ch) => { if (/[[\]{}()]/.test(ch)) qStruct = true; else if (ch === '!' || ch === '^' || ch === '-' || ch === '|') qBrOp = true; };
+  const hitWord = () => (
+    (((unqBr || unqBrc) && qStruct) || (unqBr && qBrOp)) &&
+    (/(?:^|[/\\{,(|=])\.|(?:^|[/\\=])\{[^\r\n]*\}\./.test(word) || /\[[:=.]/.test(word))
+  );
+  const reset = () => { unqBr = false; unqBrc = false; qStruct = false; qBrOp = false; word = ''; };
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (!inS && !inD && isCommentStart(s, i)) {
+      if (hitWord()) return { hit: true, desynced: false };
+      reset();
+      const nl = s.indexOf('\n', i + 1);
+      if (nl < 0) break;
+      i = nl; continue;
+    }
+    if (!inS && c === '\\' && i + 1 < s.length) { markQuoted(s[i + 1]); word += s[i + 1]; i += 1; continue; }
+    if (inS) { if (c === "'") inS = false; else { markQuoted(c); word += c; } continue; }
+    if (inD) { if (c === '"') inD = false; else { markQuoted(c); word += c; } continue; }
+    if (c === "'") { inS = true; continue; }
+    if (c === '"') { inD = true; continue; }
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') sawHeredoc = true;
+    if (/[\s;&|<>`]/.test(c) || (c === '(' && !(word.length > 0 && /[@?*+!]$/.test(word))) || (c === ')' && !unqBr && !unqBrc)) {
+      if (hitWord()) return { hit: true, desynced: false };
+      reset(); continue;
+    }
+    if (c === '[' || (c === '(' && word.length > 0 && /[@?*+!]$/.test(word))) unqBr = true; else if (c === '{') unqBrc = true;
+    word += c;
+  }
+  return { hit: hitWord(), desynced: inS || inD || (sawHeredoc && s.includes('\n')) };
+}
+
+export function hasMixedQuotedGlobDelims(cmd) {
+  if (typeof cmd !== 'string' || !/[[\]{}(]/.test(cmd) || !/["'\\]/.test(cmd)) return false;
+  const first = scanMixedQuotedGlobDelims(cmd);
+  if (first.hit) return true;
+  if (!first.desynced) return false;
+  for (const line of cmd.split(/\r?\n/)) {
+    if (/[[\]{}(]/.test(line) && /["'\\]/.test(line) && scanMixedQuotedGlobDelims(line).hit) return true;
+  }
+  return false;
 }
