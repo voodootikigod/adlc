@@ -4,7 +4,7 @@
 import { shellTokens } from '@adlc/core';
 import {
   decodeBashAnsiCQuotes, expandSlashBraces, findMatchingGroup, hasExpandableBrace,
-  hasMixedQuotedGlobDelims, lastTopLevelSlash, splitRawShellWords, splitTopLevelGroup,
+  hasMixedQuotedGlobDelims, splitRawShellWords, splitTopLevelGroup,
 } from './bash-shell-decode.mjs';
 
 export const GITATTRIBUTES_PATH_RE = /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i;
@@ -17,9 +17,10 @@ const TRUST_ROOT_GLOB_TARGETS = [
   '.store.json', '.env.local',
 ];
 const GITATTR_STEP_LIMIT = 4096;
+const TOTAL_GLOB_STEP_LIMIT = 32768;
 const BARE_DOT_WILDCARDS = new Set(['.*', '.?', '.?*', '.??*']);
 const SAFE_QUOTED_BARE_DOT_BINS = new Set(['echo', 'printf', 'grep', 'rg', 'node']);
-const SAFE_NODE_TEST_FLAG_RE = /^--test-(?:skip-pattern|name-pattern|only|concurrency|timeout|force-exit)(?:=|$)/;
+const SAFE_NODE_TEST_FLAG_RE = /^--test-(?:(?:skip|name)-pattern=|(?:concurrency|timeout)=\d+$|(?:only|force-exit)$)/;
 
 const isBareDotWord = (s) => {
   if (BARE_DOT_WILDCARDS.has(s.replace(/\*+/g, '*'))) return true;
@@ -53,9 +54,20 @@ function isSafeBareDotCommand(cmd) {
   if (w0.text === 'ls') return args.every((w) => !w.text.includes('/') && (!w.text.includes('=') || (w.text.startsWith('--') && !/[*?]/.test(w.text.slice(w.text.indexOf('=') + 1)))));
   if (!SAFE_QUOTED_BARE_DOT_BINS.has(w0.text) || args.some((w) => w.unqGlob && isBareDotWord(w.text))) return false;
   if (w0.text === 'printf') return !args.some((w) => /^-[^-=]*v/.test(w.text));
-  if (w0.text === 'grep') return !args.some((w) => /^--(?:file|devices|dereference-recursive|exclude-from)(?:=|$)|^-[^-=]*[fDR]/.test(w.text));
-  if (w0.text === 'rg') return !args.some((w) => /^--(?:pr|ho|se|fo|ig|file(?:s-from)?(?:=|$))|^-[^-=]*[fzL]/.test(w.text));
-  if (w0.text === 'node') return !args[0].hadQuote && args[0].text === '--test' && args.slice(1).every((w) => !w.text.startsWith('-') || SAFE_NODE_TEST_FLAG_RE.test(w.text));
+  if (w0.text === 'grep') return !args.some((w) => /^--(?:file(?:=|$)|dev|der|di|rec|exclude-f)|^-[^-=]*[fDRrd]/.test(w.text));
+  if (w0.text === 'rg') return !args.some((w) => /^--(?:pre(?:$|[=-])|ho|se|fo|iglob|ignore-file|hi|un|no-ignore|glob|type-add|file(?:s-from)?(?:=|$))|^-[^-=]*[fzL.ug]/.test(w.text));
+  if (w0.text === 'node') {
+    if (args[0].hadQuote || args[0].text !== '--test') return false;
+    let exp = 0;
+    for (let i = 1; i < args.length; i += 1) {
+      const t = args[i].text;
+      if (exp) { if (exp === 2 && !/^\d+$/.test(t)) return false; exp = 0; continue; }
+      if (!t.startsWith('-')) { if (isBareDotWord(t)) return false; continue; }
+      exp = (t === '--test-skip-pattern' || t === '--test-name-pattern') ? 1 : (t === '--test-concurrency' || t === '--test-timeout') ? 2 : 0;
+      if (!exp && !SAFE_NODE_TEST_FLAG_RE.test(t)) return false;
+    }
+    return exp === 0;
+  }
   return true;
 }
 
@@ -63,10 +75,8 @@ function parseGlobBracket(pat, start) {
   let i = start + 1;
   let neg = false;
   if (i < pat.length && (pat[i] === '!' || pat[i] === '^')) { neg = true; i += 1; }
-  const exactPreds = [];
-  const foldPreds = [];
-  const first = i;
-  let exotic = false;
+  const exact = new Set(); const fold = new Set(); const ranges = [];
+  const first = i; let exotic = false;
   while (i < pat.length) {
     if (pat[i] === ']' && i > first) {
       const inner = pat.slice(first, i);
@@ -76,35 +86,26 @@ function parseGlobBracket(pat, start) {
       if (exotic) return { fn: () => true, nextIdx: i + 1 };
       return {
         fn: (ch) => neg
-          ? !exactPreds.some((p) => p(ch))
-          : (exactPreds.some((p) => p(ch)) || foldPreds.some((p) => p(ch))),
+          ? !(exact.has(ch) || ranges.some(([lo, hi]) => ch >= lo && ch <= hi))
+          : (exact.has(ch) || fold.has(ch) || ranges.some(([lo, hi, loL, hiL]) => (ch >= lo && ch <= hi) || (ch >= loL && ch <= hiL))),
         nextIdx: i + 1,
       };
     }
     const d = pat[i + 1];
     if (pat[i] === '[' && (d === ':' || d === '=' || d === '.')) {
       const close = pat.indexOf(`${d}]`, i + 2);
-      if (close > i + 2) {
-        exotic = true;
-        i = close + 2;
-        continue;
-      }
+      if (close <= i + 2 || pat.slice(i + 2, close).includes(']')) return { failClosed: true, nextIdx: pat.length };
+      exotic = true; i = close + 2; continue;
     }
     if (i + 2 < pat.length && pat[i + 1] === '-' && pat[i + 2] !== ']') {
       const lo = pat[i]; const hi = pat[i + 2];
-      const loL = lo.toLowerCase(); const hiL = hi.toLowerCase();
-      exactPreds.push((ch) => ch >= lo && ch <= hi);
-      foldPreds.push((ch) => ch >= loL && ch <= hiL);
-      i += 3;
-      continue;
+      ranges.push([lo, hi, lo.toLowerCase(), hi.toLowerCase()]);
+      i += 3; continue;
     }
-    const lit = pat[i];
-    const litL = lit.toLowerCase();
-    exactPreds.push((ch) => ch === lit);
-    foldPreds.push((ch) => ch === litL);
+    exact.add(pat[i]); fold.add(pat[i].toLowerCase());
     i += 1;
   }
-  return hasExpandableBrace(pat.slice(start)) ? { failClosed: true, nextIdx: pat.length } : null;
+  return (exotic || hasExpandableBrace(pat.slice(start))) ? { failClosed: true, nextIdx: pat.length } : null;
 }
 
 function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
@@ -247,6 +248,7 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
         for (let pos = 0; pos < target.length; pos += 1) {
           if ((mask & (1 << pos)) !== 0 && parsed.fn(target[pos])) next |= (1 << (pos + 1));
         }
+        if ((budget.steps += parsed.nextIdx - i - 1) > budget.limit) { budget.exhausted = true; return fullMask; }
         mask = next;
         i = parsed.nextIdx;
         continue;
@@ -275,7 +277,7 @@ function hasExplicitDotAnchor(normBase) {
   );
 }
 
-function matchesGlobTargets(targets, rawBase, { allowBareWildcard = false } = {}) {
+function matchesGlobTargets(targets, rawBase, { allowBareWildcard = false, totalBudget = null } = {}) {
   if (!rawBase) return false;
   const normBase = rawBase.replace(/\*+/g, '*');
   if (!/[*?[\]{}@+!]/.test(normBase)) return targets.includes(normBase.toLowerCase());
@@ -284,8 +286,10 @@ function matchesGlobTargets(targets, rawBase, { allowBareWildcard = false } = {}
   if (normBase.length > 256) return true;
   for (const target of targets) {
     const acceptBit = 1 << target.length;
-    const budget = { steps: 0, limit: GITATTR_STEP_LIMIT, exhausted: false };
+    const rem = totalBudget ? Math.max(0, totalBudget.limit - totalBudget.steps) : GITATTR_STEP_LIMIT;
+    const budget = { steps: 0, limit: Math.min(GITATTR_STEP_LIMIT, rem), exhausted: false };
     const mask = stepGlobPattern(target, normBase, 1, 0, new Map(), budget);
+    if (totalBudget && budget.steps > 16) totalBudget.steps += budget.steps;
     if (budget.exhausted || (mask & acceptBit) !== 0) return true;
   }
   return false;
@@ -333,18 +337,19 @@ export function hasGitattributesShellAccess(cmd) {
 
   const allowBareCmd = isSafeBareDotCommand(cmd);
   const seenBases = new Set();
+  const totalBudget = { steps: 0, limit: TOTAL_GLOB_STEP_LIMIT }; const expandBudget = { chars: 0 };
   for (const cand of collectShellWords(srcs)) {
     if (/(^|[/\\])\.gitattributes$/i.test(cand)) return true;
-    const { paths, overflow } = expandSlashBraces(cand);
+    const { paths, overflow } = expandSlashBraces(cand, expandBudget);
     if (overflow && (cand.includes('.') || /\[[:=.]/.test(cand))) return true;
     for (const p of paths) {
-      const sl = lastTopLevelSlash(p);
+      const sl = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
       const base = sl >= 0 ? p.slice(sl + 1) : p;
       const allowBareWildcard = allowBareCmd && sl < 0;
       const key = `${allowBareWildcard ? '1' : '0'}\0${base}`;
       if (seenBases.has(key)) continue;
       seenBases.add(key);
-      if (matchesGlobTargets([GITATTR_TARGET], base, { allowBareWildcard })) return true;
+      if (matchesGlobTargets([GITATTR_TARGET], base, { allowBareWildcard, totalBudget })) return true;
     }
   }
   return false;
@@ -361,8 +366,9 @@ export function hasTrustRootGlobAccess(cmd) {
   if (srcs.some((s) => hasMixedQuotedGlobDelims(s))) return true;
   const allowBareCmd = isSafeBareDotCommand(cmd);
   const seenSegs = new Set();
+  const totalBudget = { steps: 0, limit: TOTAL_GLOB_STEP_LIMIT }; const expandBudget = { chars: 0 };
   for (const cand of collectShellWords(srcs)) {
-    const { paths, overflow } = expandSlashBraces(cand);
+    const { paths, overflow } = expandSlashBraces(cand, expandBudget);
     if (overflow && (cand.includes('.') || /\[[:=.]/.test(cand))) return true;
     for (const p of paths) {
       const hasSlash = p.includes('/') || p.includes('\\');
@@ -376,7 +382,7 @@ export function hasTrustRootGlobAccess(cmd) {
         const key = `${allowBareWildcard ? '1' : '0'}\0${seg}`;
         if (seenSegs.has(key)) continue;
         seenSegs.add(key);
-        if (matchesGlobTargets(TRUST_ROOT_GLOB_TARGETS, seg, { allowBareWildcard })) return true;
+        if (matchesGlobTargets(TRUST_ROOT_GLOB_TARGETS, seg, { allowBareWildcard, totalBudget })) return true;
       }
     }
   }

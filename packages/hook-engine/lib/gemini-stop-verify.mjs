@@ -275,7 +275,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
             (!ro && (isTrustRootSecretAccess(cmd, overrideEscaped) || hasGitattributesShellAccess(cmd))) ||
             hasShellTrustRootSecretAccess(cmd, { root, cwd: actualCwd, env }) ||
             hasShellSymlinkOrSecretEscape(cmd, { root, cwd: actualCwd, env }) ||
-            (!ro && /(^|[\s=;,"'/$.()[\]])transcript.*\.jsonl/i.test(normCmd))
+            (!ro && normCmd.split(/[\r\n\u2028\u2029]/).some((ln) => { const m = /(^|[\s=;,"'/$.()[\]])transcript/i.exec(ln); return Boolean(m && /\.jsonl/i.test(ln.slice(m.index + m[0].length))); }))
           ) {
             return cont('Shell modification of trust-root store or transcript is strictly prohibited.');
           }

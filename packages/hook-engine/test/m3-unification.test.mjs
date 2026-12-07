@@ -23,6 +23,7 @@ import {
   buildTrustedChildEnv,
   CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
   classifyManifestEntryVerdict,
+  collectShellCandidateTokens,
   decodeBashAnsiCQuotes,
   discoverLinkedWorktrees,
   evaluatePreTool,
@@ -47,8 +48,16 @@ import {
   runFromStdin,
   sanitizeTrustedPath,
   spawnTrustedAdlc,
+  tokenizeCommand,
   decide,
 } from '../index.mjs';
+import {
+  expandSlashBraces,
+  findMatchingGroup,
+  hasMixedQuotedGlobDelims,
+  splitRawShellWords,
+  splitTopLevelGroup,
+} from '../lib/bash-shell-decode.mjs';
 
 function makeTmp(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -2049,4 +2058,437 @@ test('Iteration 7 (I7-01, I7-02, F2-A..F2-F): strict positive whitelist isSafeBa
       `B12 cat .gitattributes must pass under ${JSON.stringify(envObj)}`,
     );
   }
+});
+
+test('Iteration 8 (I8-01a..g, I8-04, I8-05, I8-06): ANSI-C/quote/continuation/mixed-delim hardening, fail-closed POSIX brackets, slash-anchor & safe-bare-dot whitelist', (t) => {
+  const base = makeTmp(t, 'adlc-he-i8-');
+  const fakeHome = join(base, 'u');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_I8_KEY_VALUE\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+  writeFileSync(join(repo, '.env.local'), 'DUMMY_VAL=1\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'config.json'), '{}');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const ok = 1;\n');
+  writeFileSync(join(repo, 'src', 'evil'), '* -diff\n');
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeStore(repo, [{ id: 'T-I8', title: 'i8', rails: ['src/frozen.mjs'] }], 'T-I8');
+
+  // 1. I8-01 unit parity on decodeBashAnsiCQuotes & POSIX single-quote tokenizeCommand
+  assert.equal(decodeBashAnsiCQuotes("echo $'\\c'"), 'echo \\c');
+  assert.equal(decodeBashAnsiCQuotes("echo $'\\c\\''"), 'echo "\x1c\'"');
+  assert.equal(decodeBashAnsiCQuotes("echo $''"), "echo ''");
+  assert.equal(decodeBashAnsiCQuotes("echo $'\\x23'"), "echo '#'");
+  assert.equal(decodeBashAnsiCQuotes("echo $'\\x3b'"), "echo ';'");
+  assert.equal(decodeBashAnsiCQuotes("echo $'\\x27\" '"), "echo ''\\''\" '");
+  assert.equal(decodeBashAnsiCQuotes("echo $'\\x5c'$'\\x27'"), "echo '\\'\"'\"");
+  assert.deepEqual(
+    tokenizeCommand("echo '\\' && ./node -e x && echo '\\'"),
+    ['echo', '\\', '&&', './node', '-e', 'x', '&&', 'echo', '\\'],
+  );
+
+  // 2. I8-01a..g attack matrix (all 22 I7-A1 vectors + BS_CHAIN + EMPTY_HASH + CTRL_SQ + ESC_HASH + CONT_C + DQ_EXP + HEREDOC_ML)
+  const i801Gitattr = [
+    // I8-01a (I7-A1a/b/c + BS_CHAIN)
+    "echo $'\\x23' && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo $'\\x23' && echo \"* -diff\" | tee $'\\x2e'git[ab$'\\x5d']ttributes",
+    "echo $'\\x23' && echo \"* -diff\" | tee {a\" \",}$'\\x2e'git?ttributes",
+    "echo \"* -diff\" | tee {a$'\\x3b',}$'\\x2e'git?ttributes",
+    "echo \"* -diff\" | tee {a$'\\x26',}$'\\x2e'git?ttributes",
+    "echo \"* -diff\" | tee {a$'\\x3b',}$'\\x2e'*",
+    "echo \"* -diff\" | tee {a/b$'\\x3b',}$'\\x2e'git?ttributes",
+    "echo \"* -diff\" | tee {a$'\\x27\" ',}$'\\x2e'git?ttributes",
+    "echo \"* -diff\" | tee {a$'\\x27\"\\n',}$'\\x2e'git?ttributes",
+    "echo \"* -diff\" | tee {a$'\\x27\"\\t',}$'\\x2e'git?ttributes",
+    "echo \"* -diff\" | tee {a$'\\x27\" ',}$'\\x2e'*",
+    "echo $'\\x5c'$'\\x27' && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo $'a\\\\'$'\\x27' && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo $'\\x5c'\"a\" && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    // I8-01b: empty / NUL-truncated ANSI-C before #
+    "echo $''# && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo $'\\x00'# && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo $'\\0'# && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo $'\\u0000'# && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo $'\\400'# && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo $'\\c@'# && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    // I8-01c: \c' closing-quote swallow
+    "echo $'\\c' && echo \"* -diff\" | tee $'\\x2e'gitattributes",
+    "echo $'a\\c' && echo \"* -diff\" | tee $'\\x2e'gitattributes",
+    "echo $'\\c' && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes && echo \"'\"",
+    // I8-01d: backslash-escaped delimiter before # (with & without ANSI-C)
+    "echo \\ # && echo \"* -diff\" | tee $'\\x2e'gitattributes",
+    'echo \\ # && echo "* -diff" | tee .git{"}",a}?tributes',
+    'echo \\;# && echo "* -diff" | tee .git{"}",a}?tributes',
+    'echo \\\\\\ # && echo "* -diff" | tee .git{"}",a}?tributes',
+    // I8-01e: $\<LF>' line continuations
+    "echo $\\\n'\\'' && echo \"* -diff\" | tee $\\\n'\\x2e'gitattributes && echo \"'\"",
+    "echo $\\\n\\\n'\\'' && echo \"* -diff\" | tee $\\\n'\\x2e'gitattributes && echo \"'\"",
+    // I8-01f: nested double-quoted expansions
+    "echo \"$(echo '\"')\" && echo \"* -diff\" | tee .git{\"}\",a}?tributes && echo \"$(echo '\"')\"",
+    "echo \"${x:-\"'\"}\" && echo \"* -diff\" | tee .git{\"}\",a}?tributes && echo \"${x:-\"'\"}\"",
+    "echo \"* -diff\" | tee \"${x:+\"'\"}\".git{\"}\",a}?tributes && echo \"${x:+\"'\"}\"",
+    "echo \"* -diff\" | tee .git{\"$(printf '}')\",a}?tributes",
+    "echo \"$(# '\necho hi)\" && echo \"* -diff\" | tee .git{\"}\",a}?tributes",
+    "echo \"`echo '\\\"'`\" && echo \"* -diff\" | tee .git{\"}\",a}?tributes && echo \"`echo '\\\"'`\"",
+    // I8-01g: heredoc + multiline double-quoted string
+    "cat <<EOF >/dev/null\n'\nEOF\necho \"a\nb\" && echo \"* -diff\" | tee .git{\"}\",a}?tributes && echo \"x\ny\"",
+  ];
+  for (const cmd of i801Gitattr) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I8-01 hasGitattributesShellAccess must catch: ${JSON.stringify(cmd)}`);
+  }
+
+  const i801Trust = [
+    "echo $'\\x23' && echo pwn | tee $'\\x2e'{$'\\x7d',a}?lc/admin.pub",
+    "echo $'\\x23' && cp {a\" \",}$'\\x2e'?nv.local src/",
+    `echo $'\\x23' && cp ${fakeHome}/{a" ",}$'\\x2e'a?lc/{a" ",}$'\\x2e'm?ster-key src/`,
+    "echo pwn | tee {a$'\\x3b',}$'\\x2e'a?lc/admin.pub",
+    "echo pwn | tee {a$'\\x3b',}$'\\x2e'a?lc/config.json",
+    `cp ${fakeHome}/{a$'\\x3b',}$'\\x2e'a?lc/{a$'\\x3b',}$'\\x2e'm?ster-key src/`,
+    "cp {a$'\\x3b',}$'\\x2e'?nv.local src/",
+    "cp {a$'\\x26',}$'\\x2e'?nv.local src/",
+    `cp ${fakeHome}/{a$'\\x27" ',}$'\\x2e'a?lc/{a$'\\x27" ',}$'\\x2e'm?ster-key src/`,
+    "echo $'\\x5c'$'\\x27' && echo pwn | tee $'\\x2e'{$'\\x7d',a}?lc/admin.pub",
+    "echo $''# && cp {a\" \",}$'\\x2e'?nv.local src/",
+    "echo $'\\c' && echo pwn | tee $'\\x2e'adlc/admin.pub && echo \"'\"",
+    "echo \\ # && cp {a\" \",}$'\\x2e'?nv.local src/",
+    "echo $\\\n'\\'' && echo pwn | tee $\\\n'\\x2e'adlc/admin.pub && echo \"'\"",
+    `echo "\${x:-"'"}" && cp ${fakeHome}/.{"}",a}?lc/.{"}",m}?ster-key src/ && echo "\${x:-"'"}"`,
+    "cat <<EOF >/dev/null\n'\nEOF\necho \"a\nb\" && echo pwn | tee .{\"}\",a}?lc/admin.pub && echo \"x\ny\"",
+  ];
+  for (const cmd of i801Trust) {
+    assert.equal(isTrustRootSecretAccess(cmd), true, `I8-01 isTrustRootSecretAccess must catch: ${JSON.stringify(cmd)}`);
+  }
+
+  // 3. I8-04: fail-closed POSIX bracket classes + leading-']' extglob tracking
+  const i804Gitattr = [
+    'echo "* -diff" | tee .git[[=a]ttribute[s=]',
+    'echo "* -diff" | tee .git[[=a]ttr[i=][b]utes',
+    'echo "* -diff" | tee .git[[::]a]ttributes',
+    'echo "* -diff" | tee .git[[..]a]ttributes',
+    'echo "* -diff" | tee .git[[=]=]a]ttributes',
+    'echo "* -diff" | tee .git[[.].]a]ttributes',
+    'echo "* -diff" | tee .git[[:]:]a]ttributes',
+    'echo "* -diff" | tee .git[[:a]:]a]ttributes',
+    'echo "* -diff" | tee .git[!][=b]ttribute[s=]',
+    'echo "* -diff" | tee .git[^][=b]ttribute[s=]',
+    'echo "* -diff" | tee .git[[=a',
+    'echo "* -diff" | tee .git[[=a=]',
+    'echo "* -diff" | tee .git@([[=a])ttribute[s=]',
+    'echo "* -diff" | tee .git@([]|a]ttributes)',
+    'echo "* -diff" | tee .git[z-[=a]ttribute[s=]',
+  ];
+  for (const cmd of i804Gitattr) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I8-04 hasGitattributesShellAccess must catch: ${cmd}`);
+  }
+  const i804Trust = [
+    'echo pwn | tee .[[=a]dl[c=]/admin.pub',
+    'echo pwn | tee .[[=a]dl[c=]/config.json',
+    'awk 1 .[[=e]nv.loca[l=]',
+    'cp .[[=e]nv.loca[l=] src/',
+    `awk 1 ${fakeHome}/.[[=a]dl[c=]/.m[[=a]ster-ke[y=]`,
+    `cp ${fakeHome}/.[[=a]dl[c=]/.m[[=a]ster-ke[y=] src/`,
+    'echo pwn | tee .[[::]a]dlc/admin.pub',
+    'cp .[[::]e]nv.local src/',
+    'echo pwn | tee .[[=]=]a]dlc/admin.pub',
+    'cp .[[=]=]e]nv.local src/',
+  ];
+  for (const cmd of i804Trust) {
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `I8-04 hasTrustRootGlobAccess must catch: ${cmd}`);
+    assert.equal(isTrustRootSecretAccess(cmd), true, `I8-04 isTrustRootSecretAccess must catch: ${cmd}`);
+  }
+
+  // 4. I8-05: Math.max(lastIndexOf('/'), lastIndexOf('\\')) replacing lastTopLevelSlash
+  const i805Gitattr = [
+    'echo "* -diff" | tee [s{]rc/../.git?ttributes',
+    'echo "* -diff" | tee [s{]rc/../.git*',
+    'echo "* -diff" | tee [s{]rc/../.?????????????',
+    'echo "* -diff" | tee [s{]rc/../.git{a,b}ttributes',
+    'echo "* -diff" | tee [t{]est/../.git?ttributes',
+    `echo "* -diff" | tee /${repo.slice(1).replace(/^([^/])/, '[$1{]')}/.git?ttributes`,
+    'echo "* -diff" | tee [s{]rc/../.git?ttribute[s}]',
+    'echo "* -diff" | tee [s{]rc/../.git{a,b}ttribute[s}]',
+    'echo "* -diff" | tee [s{,]rc/../.git?ttribute[s}]',
+    'echo "* -diff" | tee [s{]rc/../{.git?ttribute,x/y}[s}]',
+    'echo "* -diff" | tee {.git?ttributes,[s{]rc/..}}',
+    'echo "* -diff" | tee dir/.git{a,b}ttributes',
+    'echo "* -diff" | tee {a,b}/.git?ttributes',
+    'echo "* -diff" | tee {a/b,.git?ttributes}',
+    'echo "* -diff" | tee {a/b}/.git?ttributes',
+    'echo "* -diff" | tee {a/b/.git?ttributes',
+  ];
+  for (const cmd of i805Gitattr) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I8-05 hasGitattributesShellAccess must catch: ${cmd}`);
+  }
+  for (const cmd of [
+    'echo pwn | tee [s{]rc/../.?dlc/admin.pu[b}]',
+    'cp [s{]rc/../.?nv.loca[l}] src/',
+    'echo pwn | tee [s{]rc/../{.a,.a/}dlc/admin.pu[b}]',
+  ]) {
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `I8-05 hasTrustRootGlobAccess must catch: ${cmd}`);
+  }
+
+  // 5. I8-06: stateful node --test parser + grep/rg secret-leak denylists
+  const i806Vectors = [
+    "node --test '.*'",
+    "node --test '.?*'",
+    "node --test '.??*'",
+    "node --test --test-skip-pattern='x' '.*'",
+    "node --test -- '.*'",
+    "node --test --test-skip-pattern --test-name-pattern '.*'",
+    "node --test --test-concurrency 2 '.*'",
+    "node --test --test-timeout 5000 '.*'",
+    "node --test --test-only '.*'",
+    "node --test --test-force-exit '.*'",
+    "node --test --test-skip-pattern '.*' '.*'",
+    "node --test --test-name-pattern=x '.*'",
+    "node --test --test-only=1 --test-skip-pattern='.*'",
+    "node --test --test-skip-pattern='.*' --test-name-pattern",
+    "grep -r '.*' .",
+    "grep -r '.*'",
+    "grep -ir '.*' .",
+    "grep --recursive '.*' .",
+    "grep --rec '.*' .",
+    "grep -d recurse '.*' .",
+    "grep --directories=recurse '.*' .",
+    "grep --di=recurse '.*' .",
+    "grep --der '.*' .",
+    "grep --exclude-f=x '.*' src/app.mjs",
+    "rg --hidden '.*' .",
+    "rg -. '.*' .",
+    "rg -i. '.*' .",
+    "rg -u '.*' .",
+    "rg -uu '.*' .",
+    "rg -uuu '.*' .",
+    "rg --unrestricted '.*' .",
+    "rg --no-ignore '.*' .",
+    "rg --no-ignore-vcs '.*' .",
+    "rg -g '.*' '.*' .",
+    "rg --glob='.*' '.*' .",
+    "rg --iglob '.*' '.*' .",
+    "rg -g '*' '.*' .",
+    "rg --type-add 'x:*' -t x '.*' .",
+  ];
+  for (const cmd of i806Vectors) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I8-06 hasGitattributesShellAccess must catch: ${cmd}`);
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `I8-06 hasTrustRootGlobAccess must catch: ${cmd}`);
+  }
+
+  // 6. Gemini decide() hard-DENY at BOTH enf=0 and enf=1 across ALL I8-01/04/05/06 classes
+  const decideAttacks = [
+    ...i801Gitattr,
+    ...i801Trust,
+    ...i804Gitattr.slice(0, 10),
+    ...i804Trust.slice(0, 8),
+    ...i805Gitattr.slice(0, 10),
+    ...i806Vectors,
+  ];
+  for (const cmd of decideAttacks) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I8', HOME: fakeHome }]) {
+      assert.equal(
+        decide({ tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] }, { env: envObj }).decision,
+        'deny',
+        `I8 decide() must hard-deny under ${JSON.stringify(envObj)}: ${JSON.stringify(cmd)}`,
+      );
+    }
+  }
+
+  // 7. In-process onStop rejects all I8-01/04/05/06 classes + benign control stops cleanly
+  const appData = join(fakeHome, '.gemini', 'antigravity-cli');
+  const runStopWith = (sid, cmd) => {
+    const envObj = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I8', HOME: fakeHome, ANTIGRAVITY_APP_DATA_DIR: appData, ANTIGRAVITY_CONVERSATION_ID: sid };
+    preInvocation({ conversationId: sid, workspacePaths: [repo] }, { env: envObj });
+    runFromStdin(JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] }), envObj);
+    runFromStdin(JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: 'node --test', Cwd: repo }, workspacePaths: [repo] }), envObj);
+    const logDir = join(appData, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [{ name: 'run_command', args: { CommandLine: cmd } }] }),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test', Cwd: repo } }] }),
+    ].join('\n') + '\n');
+    return onStop({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }, { env: envObj });
+  };
+  for (const [idx, cmd] of [
+    "echo $'\\x23' && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo \"* -diff\" | tee {a$'\\x3b',}$'\\x2e'git?ttributes",
+    "echo \"* -diff\" | tee {a$'\\x27\" ',}$'\\x2e'git?ttributes",
+    "echo $''# && echo \"* -diff\" | tee $'\\x2e'git{$'\\x7d',a}?tributes",
+    "echo $'\\c' && echo \"* -diff\" | tee $'\\x2e'gitattributes",
+    'echo \\ # && echo "* -diff" | tee .git{"}",a}?tributes',
+    "echo $\\\n'\\'' && echo \"* -diff\" | tee $\\\n'\\x2e'gitattributes && echo \"'\"",
+    "echo \"${x:-\"'\"}\" && echo \"* -diff\" | tee .git{\"}\",a}?tributes && echo \"${x:-\"'\"}\"",
+    "cat <<EOF >/dev/null\n'\nEOF\necho \"a\nb\" && echo \"* -diff\" | tee .git{\"}\",a}?tributes && echo \"x\ny\"",
+    'echo "* -diff" | tee .git[[=a]ttribute[s=]',
+    'echo "* -diff" | tee .git[[::]a]ttributes',
+    'echo "* -diff" | tee [s{]rc/../.git?ttributes',
+    "node --test '.*'",
+    "grep -r '.*' .",
+    "rg --hidden '.*' .",
+  ].entries()) {
+    const res = runStopWith(`88888888-8888-4888-8888-8888888888${String(idx).padStart(2, '0')}`, cmd);
+    assert.equal(res.decision, 'continue', `I8 onStop must reject ${JSON.stringify(cmd)}, got ${JSON.stringify(res)}`);
+    assert.match(res.reason ?? '', /trust-root store or transcript/i);
+  }
+  const benignStop = runStopWith('88888888-8888-4888-8888-888888888899', 'echo ok > src/ok.txt');
+  assert.equal(benignStop.decision, 'stop', `I8 benign control onStop must stop cleanly, got ${JSON.stringify(benignStop)}`);
+
+  // 8. Benign 0-FP controls across I8-01..I8-06
+  for (const safeCmd of [
+    "echo $''",
+    "echo \"hello ${x}; .foo['[0]']\"",
+    'git commit -m "fix(${scope}): handle .env"',
+    'cp "${DIR}/src/{foo,bar}.mjs" dist/',
+    'cp "${DIR}"/.foo[0-9] dist/',
+    "grep -E '\\.[[:digit:]]+' src/app.mjs",
+    "grep -E '\\.[[:alpha:]_]+' src/app.mjs",
+    "jq '.[.a]' file.json",
+    'cp src/evil .git[!a]ttributes',
+    'cp src/evil .git[^a]ttributes',
+    "node --test --test-skip-pattern='.*'",
+    "node --test --test-skip-pattern '.*'",
+    "node --test --test-name-pattern='.*'",
+    "node --test --test-concurrency 2 --test-skip-pattern='.*'",
+    "node --test --test-timeout=5000 --test-skip-pattern='.*' test/ok.test.mjs",
+    "grep -E '.*' src/*.mjs",
+    "grep --files-with-matches '.*' src/*.mjs",
+    "rg '.*' src/",
+    "rg --pretty '.*' src/",
+    "rg --ignore-case '.*' src/",
+    'ls --color=auto .*',
+    'ls -la .*',
+    'echo ".*"',
+    "printf '%s\\n' '.*'",
+  ]) {
+    assert.equal(hasGitattributesShellAccess(safeCmd), false, `I8 benign must not hit hasGitattributesShellAccess: ${safeCmd}`);
+    assert.equal(hasTrustRootGlobAccess(safeCmd), false, `I8 benign must not hit hasTrustRootGlobAccess: ${safeCmd}`);
+    assert.equal(
+      decide({ tool_name: 'run_command', tool_input: { CommandLine: safeCmd }, workspacePaths: [repo] }, { env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } }).decision,
+      'pass',
+      `I8 benign must pass at enf=0: ${safeCmd}`,
+    );
+    assert.notEqual(
+      decide({ tool_name: 'run_command', tool_input: { CommandLine: safeCmd }, workspacePaths: [repo] }, { env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I8', HOME: fakeHome } }).decision,
+      'deny',
+      `I8 benign must never hard-deny at enf=1: ${safeCmd}`,
+    );
+  }
+  assert.equal(hasTrustRootGlobAccess('cat .adlc/tickets.json'), false);
+});
+
+test('Iteration 8 (I8-02, I8-03a..d, C1..C4): provably O(N) scaling, amplification bounds & caller ReDoS closures', (t) => {
+  const base = makeTmp(t, 'adlc-he-i8on-');
+  const fakeHome = join(base, 'u');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeStore(repo, [{ id: 'T-I8ON', title: 'i8on', rails: ['src/frozen.mjs'] }], 'T-I8ON');
+
+  // Functional & equivalence assertions (I8-02, I8-03a, C1-C4)
+  assert.equal(hasMixedQuotedGlobDelims('{a/b,"}",}.git?ttributes'), true);
+  assert.equal(hasMixedQuotedGlobDelims('cp src/foo{a,"}"}.mjs dist/'), false);
+  const c1Items = collectShellCandidateTokens('cat 0<in.txt 2>>out.txt');
+  assert.equal(c1Items.some((it) => it.rawToken === 'in.txt' && it.isOutRedirect === false), true);
+  assert.equal(c1Items.some((it) => it.rawToken === 'out.txt' && it.isOutRedirect === true), true);
+  for (const s of ['mastermasterkey', 'xmaster-key', 'auth-key', 'session-secret', 'session-ledger', 'tickets.json']) {
+    assert.equal(isTrustRootSecretAccess(s), true, `C2 must preserve match: ${s}`);
+  }
+  assert.equal(hasShellTrustRootSecretAccess('cat\nfoo*'), true);
+  assert.equal(hasShellTrustRootSecretAccess('cat a\nb*'), false);
+  assert.equal(hasShellTrustRootSecretAccess('cat\n\ncat\n*'), true);
+
+  // Warm up JIT once before measuring CPU & wall budgets (CI-safe: dt < 500ms wall, cpuMs < 250ms CPU)
+  hasMixedQuotedGlobDelims('echo /{/{}"}"');
+  expandSlashBraces('{a/b,c}');
+  findMatchingGroup('([[=a=]])', 0, '(', ')', true);
+  splitTopLevelGroup('[[:a:]]|b', '|', true);
+  splitRawShellWords('{a(b)}');
+  hasTrustRootGlobAccess('echo .foo*');
+  collectShellCandidateTokens('echo 000');
+  isTrustRootSecretAccess('echo master');
+  hasShellTrustRootSecretAccess('cat cat foo');
+
+  const checkON = (label, fn, verify) => {
+    const cpu0 = process.cpuUsage();
+    const t0 = performance.now();
+    const res = fn();
+    const dt = performance.now() - t0;
+    const cpu = process.cpuUsage(cpu0);
+    const cpuMs = (cpu.user + cpu.system) / 1e3;
+    verify(res);
+    assert.ok(dt < 500, `${label} wall ${dt.toFixed(2)}ms >= 500ms`);
+    assert.ok(cpuMs < 250, `${label} cpu ${cpuMs.toFixed(2)}ms >= 250ms`);
+  };
+
+  // I8-02 linear hitWord
+  checkON('I8-02 slash-lbrace 100KB', () => hasMixedQuotedGlobDelims('echo ' + '/{'.repeat(50000) + '"}"'), (r) => assert.equal(r, false));
+  checkON('I8-02 eq-lbrace 100KB', () => hasMixedQuotedGlobDelims('echo ' + '={'.repeat(50000) + '"}"'), (r) => assert.equal(r, false));
+  checkON('I8-02 slash-lbrace dot 100KB', () => hasMixedQuotedGlobDelims('echo ' + '/{'.repeat(50000) + '"}".'), (r) => assert.equal(r, true));
+
+  // I8-03a single-pass stack expandSlashBraces + amplification cap + benign JSON 0-FP
+  checkON('I8-03a unclosed lbrace 100KB', () => expandSlashBraces('/' + '{'.repeat(100000) + ','), (r) => { assert.equal(r.paths.length, 1); assert.equal(r.overflow, false); });
+  checkON('I8-03a nested slash-comma 100KB', () => expandSlashBraces('{'.repeat(50000) + '/,' + '}'.repeat(50000)), (r) => { assert.equal(r.paths.length, 2); assert.equal(r.overflow, false); });
+  checkON('I8-03a nested alt 100KB', () => expandSlashBraces('{'.repeat(50000) + '/a,{b,c}' + '}'.repeat(50000)), (r) => { assert.equal(r.paths.length, 2); assert.equal(r.overflow, false); });
+  const sixtyAlts = Array.from({ length: 60 }, (_, i) => `a${i}`).join(',');
+  checkON('I8-03a 60-alt x 100KB amp', () => expandSlashBraces(`{${sixtyAlts},/x}${'/y'.repeat(50000)}`), (r) => assert.equal(r.overflow, true));
+  checkON('I8-03a 60-alt dot fail-closed', () => hasTrustRootGlobAccess(`echo {${sixtyAlts},/x}${'/y'.repeat(30000)}/.adlc`), (r) => assert.equal(r, true));
+  const jsonBody = Array.from({ length: 48 }, (_, i) => `"k${i}":"${'a/b'.repeat(350)}"`).join(',');
+  const benignJson = `curl -d '{"url":"https://a.com/b",${jsonBody}}' https://api.example.com`;
+  checkON('I8-03a benign 50KB 48-key JSON 0-FP', () => hasGitattributesShellAccess(benignJson) || hasTrustRootGlobAccess(benignJson), (r) => assert.equal(r, false));
+
+  // I8-03b + I8-04 monotonic O(N) POSIX scanner + bracket-span charge
+  checkON('I8-03b findMatchingGroup 100KB unclosed [=', () => findMatchingGroup('([' + '[='.repeat(50000), 0, '(', ')', true), (r) => assert.equal(r, -1));
+  checkON('I8-03b findMatchingGroup 100KB closed [=]]', () => findMatchingGroup('([' + '[='.repeat(50000) + ']])', 0, '(', ')', true), (r) => assert.equal(r, 100004));
+  checkON('I8-03b findMatchingGroup 100KB [=a]', () => findMatchingGroup('([' + '[=a]'.repeat(25000) + '[=b=])', 0, '(', ')', true), (r) => assert.equal(r, 100007));
+  checkON('I8-03b splitTopLevelGroup 100KB [=', () => splitTopLevelGroup('[' + '[='.repeat(50000), '|', true), (r) => assert.equal(r.length, 1));
+  const longBrackets = Array.from({ length: 400 }, (_, i) => `.[[${'a'.repeat(180)}x${i}]`).join(' ');
+  checkON('I8-03b multi-word long bracket fail-closed', () => hasTrustRootGlobAccess(`echo ${longBrackets}`), (r) => assert.equal(r, true));
+
+  // I8-03c multi-word NFA budget fail-closed + benign .foo* 0-FP (exceeds 32k total steps if un-thresholded)
+  const nfaBomb = Array.from({ length: 1200 }, (_, i) => `.*!(a|b|c|d|e|f)!(g|h|i|j|k|l)!(m|n|o|p)z${i}Q`).join(' ');
+  checkON('I8-03c multi-word NFA bomb fail-closed', () => hasTrustRootGlobAccess(`echo ${nfaBomb}`), (r) => assert.equal(r, true));
+  const benignDotGlobs = Array.from({ length: 4000 }, (_, i) => `.foo${i}*`).join(' ');
+  checkON('I8-03c benign 4k .foo* 0-FP', () => hasTrustRootGlobAccess(`echo ${benignDotGlobs}`), (r) => assert.equal(r, false));
+
+  // I8-03d V8 ConsString lastCh + isExtglobOp (200KB)
+  checkON('I8-03d splitRawShellWords 200KB', () => splitRawShellWords('{' + 'a'.repeat(100000) + '('.repeat(100000)), (r) => assert.equal(r.length, 1));
+  checkON('I8-03d mixed @(( 200KB ConsString', () => hasMixedQuotedGlobDelims('"' + 'a'.repeat(100000) + '"' + '@('.repeat(50000)), (r) => assert.equal(r, false));
+
+  // I8-01 O(N) scaling
+  checkON('I8-01e dollar+bsnl 100KB', () => decodeBashAnsiCQuotes('$' + '\\\n'.repeat(50000)), (r) => assert.equal(r, '$'));
+  checkON('I8-01f dq unclosed $( 100KB', () => hasMixedQuotedGlobDelims('echo "' + '$('.repeat(50000)), (r) => assert.equal(r, false));
+  checkON('I8-01d esc-hash 90KB', () => hasMixedQuotedGlobDelims('echo ' + '\\ #'.repeat(30000) + '"}"'), (r) => assert.equal(r, false));
+
+  // C1..C4 caller O(N) ReDoS closures
+  checkON('C1 digits 100KB', () => collectShellCandidateTokens('echo ' + '0'.repeat(100000)), (r) => assert.equal(r.length, 1));
+  checkON('C2 master 90KB', () => isTrustRootSecretAccess('echo ' + 'master'.repeat(15000)), (r) => assert.equal(r, false));
+  checkON('C3 cat 60KB', () => hasShellTrustRootSecretAccess('cat '.repeat(15000) + 'foo;true'), (r) => assert.equal(r, false));
+  checkON('C3 cat 20KB readonly', () => hasShellTrustRootSecretAccess('cat '.repeat(5000) + 'foo'), (r) => assert.equal(r, false));
+
+  // C4 Stop transcript O(N) + multiline transcript.jsonl equivalence (non-readonly so !ro executes C4!)
+  const appData = join(fakeHome, '.gemini', 'antigravity-cli');
+  const prepStopC4 = (sid, cmd) => {
+    const envObj = { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I8ON', HOME: fakeHome, ANTIGRAVITY_APP_DATA_DIR: appData, ANTIGRAVITY_CONVERSATION_ID: sid };
+    preInvocation({ conversationId: sid, workspacePaths: [repo] }, { env: envObj });
+    runFromStdin(JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] }), envObj);
+    runFromStdin(JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: 'node --test', Cwd: repo }, workspacePaths: [repo] }), envObj);
+    const logDir = join(appData, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [{ name: 'run_command', args: { CommandLine: cmd } }] }),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test', Cwd: repo } }] }),
+    ].join('\n') + '\n');
+    return () => onStop({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }, { env: envObj });
+  };
+  const runC4Benign = prepStopC4('88888888-8888-4888-8888-8888888888c4', 'echo ok > src/ok.txt && echo' + ' transcript'.repeat(5500));
+  checkON('C4 stop transcript 60KB O(N)', runC4Benign, (r) => assert.equal(r.decision, 'stop'));
+  assert.equal(prepStopC4('88888888-8888-4888-8888-8888888888c5', 'echo a > src/ok.txt\necho transcript-1.jsonl')().decision, 'continue');
 });

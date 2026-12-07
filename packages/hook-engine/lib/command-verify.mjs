@@ -194,7 +194,7 @@ export function isTrustRootSecretAccess(cmd, overrideEscaped = null) {
   const dec = decodeBashAnsiCQuotes(cmd);
   const norm = dec.replace(/\\/g, '/');
   if (overrideEscaped && (overrideEscaped.test(cmd) || overrideEscaped.test(dec) || overrideEscaped.test(norm))) return true;
-  if (/(master[\w*?.-]*key|auth[\w*?.-]*key|session[\w*?.-]*secret|tickets?[\w*?.-]*json|session[\w*?.-]*ledger)/i.test(norm)) return true;
+  if (/(master(?:(?!master)[\w*?.-])*key|auth(?:(?!auth)[\w*?.-])*key|session(?:(?!session)[\w*?.-])*(?:secret|ledger)|tickets?(?:(?!ticket)[\w*?.-])*json)/i.test(norm)) return true;
   if (/(^|[\s=;,"'/\\$.()[\]])\.(adlc|booster|master|auth|session|adlc-secrets)[\w*?.-]*/i.test(norm)) return true;
   const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, '$2').replace(/[[\]{}()\\*?`"'$]/g, '');
   if (/(master-?key|auth-?key|session-?secret|tickets?\.json|session-?ledger|current-?ticket)/i.test(deobf)) return true;
@@ -204,7 +204,7 @@ export function isTrustRootSecretAccess(cmd, overrideEscaped = null) {
 
 export function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd = root, env = process.env } = {}) {
   if (!cmd || typeof cmd !== 'string') return false;
-  if (/\b(cat|head|tail|less|more|od|xxd|strings|source|\.)\s+.*[*?[\]{}]/i.test(cmd)) return true;
+  if ((() => { const re = /\b(?:cat|head|tail|less|more|od|xxd|strings|source|\.)\s+/gi; const nlRe = /[\r\n\u2028\u2029]/g; let m; let end = -1; while ((m = re.exec(cmd)) !== null) { const p = m.index + m[0].length; if (p < end) continue; nlRe.lastIndex = p; const nm = nlRe.exec(cmd); end = nm ? nm.index : cmd.length; if (/[*?[\]{}]/.test(cmd.slice(p, end))) return true; } return false; })()) return true;
   const effCwd = cwd ?? root; const ro = isReadonlyCommand(cmd, { root, cwd: effCwd, env });
   const norm = decodeBashAnsiCQuotes(cmd).replace(/\\/g, '/');
   if (!ro && /(^|[\s=;,"'/$.()[\]])(node_modules\/\.bin\/(node|mocha|jest|vitest|npm|npx|adlc)(\.exe|\.cmd|\.ps1)?|\.mocharc(\.(js|cjs|mjs|json|yaml|yml))?|jest\.config\.(js|cjs|mjs|ts|json)|vitest\.config\.(js|cjs|mjs|ts))(?=$|[\s=;,"'/$.()[\]])/i.test(norm)) {
@@ -264,8 +264,7 @@ export function isReadonlyCommand(cmd, { root = process.cwd(), cwd = root, env =
     } catch { try { if (lstatSync(res).isSymbolicLink()) return false; } catch {} }
     return true;
   };
-  for (let i = 1; i < tokens.length; i++) {
-    const t = tokens[i];
+  for (const t of new Set(tokens.slice(1))) {
     if (isUnauthorizedWorkspaceEscape(t, { root }) || isTrustRootSecretAccess(t) || (!t.startsWith('-') && !checkPathArg(t))) return false;
   }
   return extractFlagPathArgs(bin, tokens).every(checkPathArg);
