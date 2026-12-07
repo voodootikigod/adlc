@@ -43,21 +43,35 @@ function isInVarDeclList(ctx, commaIdx, enc) {
     if (ech === '(' && !isForHeaderParen(ctx, enc)) return false;
     if (ech === '{' && isBraceObjectLiteral(ctx, enc)) return false;
   }
+  const cache = ctx.varDeclCommaCache;
+  if (cache.has(commaIdx)) return cache.get(commaIdx);
+  const commas = [commaIdx];
+  let result = false;
   let p = prevNonWsIdx(ctx, commaIdx - 1);
   let prevTok = commaIdx;
-  for (let steps = 0; p > enc && steps < 128; steps += 1) {
+  while (p > enc) {
     const ch = mask[p];
-    if (ch === ';' || ch === '{' || ch === '(' || ch === '[') return false;
+    if (ch === ',') {
+      if (cache.has(p)) { result = cache.get(p); break; }
+      commas.push(p);
+      prevTok = p;
+      p = prevNonWsIdx(ctx, p - 1);
+      continue;
+    }
+    if (ch === ';' || ch === '{' || ch === '(' || ch === '[') break;
     const prevCh = mask[prevTok];
     const nextIsValStart = isIdentCharCode(mask, prevTok)
       || prevCh === '(' || prevCh === '[' || prevCh === '\'' || prevCh === '"' || prevCh === '`';
     if (isIdentCharCode(mask, p)) {
       const ws = scanWordStart(ctx, p);
       const w = p - ws + 1 <= 16 ? mask.slice(ws, p + 1) : '';
-      if ((w === 'const' || w === 'let' || w === 'var') && !isMemberBefore(ctx, ws)) return true;
-      if (w !== '' && VAR_DECL_STOP_WORDS.has(w) && !isMemberBefore(ctx, ws)) return false;
+      if ((w === 'const' || w === 'let' || w === 'var') && !isMemberBefore(ctx, ws)) {
+        result = true;
+        break;
+      }
+      if (w !== '' && VAR_DECL_STOP_WORDS.has(w) && !isMemberBefore(ctx, ws)) break;
       if (nextIsValStart && hasLineTerminatorBetween(ctx, p, prevTok) && !VAR_DECL_PREFIX_WORDS.has(w)) {
-        return false;
+        break;
       }
       prevTok = ws;
       p = prevNonWsIdx(ctx, ws - 1);
@@ -65,11 +79,11 @@ function isInVarDeclList(ctx, commaIdx, enc) {
     }
     if (nextIsValStart && (ch === '}' || ((ch === ')' || ch === ']' || ch === '\'' || ch === '"' || ch === '`')
       && hasLineTerminatorBetween(ctx, p, prevTok)))) {
-      return false;
+      break;
     }
     if (ch === ')' || ch === ']' || ch === '}') {
       const open = matchBracket[p];
-      if (open <= enc) return false;
+      if (open <= enc) break;
       prevTok = open;
       p = prevNonWsIdx(ctx, open - 1);
       continue;
@@ -84,7 +98,8 @@ function isInVarDeclList(ctx, commaIdx, enc) {
     prevTok = p;
     p = prevNonWsIdx(ctx, p - 1);
   }
-  return false;
+  for (let i = 0; i < commas.length; i += 1) cache.set(commas[i], result);
+  return result;
 }
 
 function isUndefinedBindingAt(ctx, uStart, uEnd) {

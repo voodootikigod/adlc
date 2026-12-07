@@ -9,7 +9,6 @@ import {
   prevNonWsIdx,
   prevWordAt,
 } from './js-context-index.mjs';
-import { isUnicodeEscapeIdentEnd } from './js-ident-decode.mjs';
 import { decodeSuppressionLiteral } from './js-string-decode.mjs';
 import { isGroupingParenOpen, isMemberBefore } from './js-decl-headers.mjs';
 import { isTsReturnTypeBeforeBrace, skipTypeArgsForward } from './js-ts-types.mjs';
@@ -191,12 +190,12 @@ export function findEnclosingBracketForExpr(ctx, start, end) {
     if (ch !== '(') break;
     const cached = cache[d];
     if (cached !== -2) { res = cached; break; }
+    chain.push(d);
     const closeP = matchBracket[d];
     if (closeP < 0 || !isGroupingParenOpen(ctx, d)) break;
     const pb = prevNonWsIdx(ctx, d - 1);
     const pa = skipTsPostfixAssertionsForward(ctx, nextNonWsIdx(ctx, closeP + 1));
     if (!isValuePosBefore(ctx, pb) || !isValuePosAfter(mask, pa, len)) break;
-    chain.push(d);
     d = enclosingDelim[d];
   }
   for (let i = 0; i < chain.length; i += 1) cache[chain[i]] = res;
@@ -232,7 +231,7 @@ export function evaluateLiteralSuppression(file, ctx, span, decoded) {
         const ch = mask[beforeBracket];
         const isReceiver = isIdentCharCode(mask, beforeBracket)
           || ch === '.' || ch === ')' || ch === ']'
-          || isUnicodeEscapeIdentEnd(mask, beforeBracket);
+          || Boolean(ctx.unicodeEscapeEnds?.has(beforeBracket));
         if (isReceiver && !(target.unwrappedParens === 0 && !target.isIndirect && !target.isOptionalCall
           && !target.isTaggedTemplate && !target.hasTsAssertion
           && isComputedMethodDefinition(ctx, openBracket, target.parenIdx))) {

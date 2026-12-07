@@ -260,6 +260,7 @@ export function resolveCallTarget(ctx, fromIdx) {
   }
 
   let cur = result;
+  if (cur === null && pos < len) cache.set(pos, null);
   if (steps.length === 0) { cache.set(fromIdx, cur); return cur; }
   for (let i = steps.length - 1; i >= 0; i -= 1) {
     const s = steps[i];

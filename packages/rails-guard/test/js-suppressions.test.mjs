@@ -1143,4 +1143,91 @@ describe('F10.2 lexical JS/TS suppression detection', () => {
       execFileSync('git', ['checkout', '--', rel], { cwd: root });
     }
   });
+
+  it('C2-I6-B1 & NB-C2-I6-1/2: memoizes failing grouping parens, TS template/postfix chains, and long declarator lists in O(N) on 160KB-200KB inputs (unit + CLI)', (t) => {
+    const bench = (label, file, src, expectFound, budgetMs = 2_000) => {
+      const lines = src.split('\n').map((content, idx) => ({ file, lineNo: idx + 1, content }));
+      const t0 = performance.now();
+      const found = findSuppressions(lines, { readFile: () => src });
+      const ms = performance.now() - t0;
+      if (expectFound === 0) assert.equal(found.length, 0, `${label}: expected 0 hits`);
+      else assert.equal(found.length, expectFound, `${label}: expected ${expectFound} hits, got ${found.length}`);
+      assert.ok(ms < budgetMs, `${label} (${src.length}B) exceeded ${budgetMs}ms budget: ${ms.toFixed(1)}ms`);
+    };
+
+    // 1. C2-I6-B1 reproducer A: 200KB half-skip-half-tmpl (clean + real suppression + multi-line)
+    const skips200 = Array(10_240).fill(`'${K_SKIP}'`).join(' || ');
+    const tmpl200 = '${a}'.repeat(25_600);
+    const halfSkipClean = `const x = (${skips200}) as \`${tmpl200}\` + 1;\n`;
+    const halfSkipHit = `test[(${skips200}) as \`${tmpl200}\`]('b', () => {});\n`;
+    assert.ok(halfSkipClean.length >= 200_000);
+    bench('C2-I6-B1 half-skip-half-tmpl 200KB clean', 'test/a.test.ts', halfSkipClean, 0);
+    bench('C2-I6-B1 half-skip-half-tmpl 200KB suppression', 'test/a.test.ts', halfSkipHit, 1);
+    const multiSkips = Array(10_000).fill(`  '${K_SKIP}'`).join(' ||\n');
+    bench('C2-I6-B1 multiline half-skip-tmpl 200KB clean', 'test/a.test.ts', `const x = (\n${multiSkips}\n) as \`${'${a}'.repeat(20_000)}\` + 1;\n`, 0);
+
+    // 2. C2-I6-B1 reproducer B: 162KB 15-union-chain (clean + real suppression)
+    const skips162 = Array(16_000).fill(`'${K_SKIP}'`).join(' || ');
+    const union60 = Array(60).fill('A').join('|');
+    const chain15 = Array(15).fill(`as ${union60}`).join(' ');
+    const unionClean = `const x = (${skips162}) ${chain15} + 1;\n`;
+    assert.ok(unionClean.length >= 160_000);
+    bench('C2-I6-B1 15-union-chain 162KB clean', 'test/a.test.ts', unionClean, 0);
+    bench('C2-I6-B1 15-union-chain 162KB suppression', 'test/a.test.ts', `test[(${skips162}) ${chain15}]('b', () => {});\n`, 1);
+
+    // 3. Sweep bonus: 122KB multi-line \u{000...61} computed bracket receiver
+    const longUniRecv = `\\u{${'0'.repeat(100_000)}61}[\n${Array(2_000).fill(`'${K_SKIP}'`).join('\n || ')}\n]('b', () => {});\n`;
+    bench('unicode-escape-recv-multiline 122KB', 'test/a.test.mjs', longUniRecv, 2_000);
+
+    // 4. NB-C2-I6-1: >64 declarators (70 & 25,000) shadowed `undefined` + 150KB non-decl clean
+    const decls70 = Array.from({ length: 70 }, (_, i) => `a${i}`).join(', ');
+    bench('NB-C2-I6-1 70-declarator shadow', 'test/a.test.mjs', `(() => { let ${decls70}, undefined; test('b', { ${K_SKIP}: undefined }, () => {}); })();\n`, 1);
+    const decls25k = Array.from({ length: 25_000 }, (_, i) => `a${i}`).join(', ');
+    bench('NB-C2-I6-1 25k-declarator 200KB shadow', 'test/a.test.mjs', `(() => { let ${decls25k}, undefined; test('b', { ${K_SKIP}: undefined }, () => {}); })();\n`, 1);
+    const nonDecl12k = `const x = 1;\n${Array.from({ length: 12_000 }, (_, i) => `b${i}, undefined`).join(', ')};\ntest('b', { ${K_SKIP}: undefined }, () => {});\n`;
+    bench('NB-C2-I6-1 12k-non-decl 160KB clean', 'test/a.test.mjs', nonDecl12k, 0);
+    bench('NB-C2-I6-1 for-let 70-decl shadow', 'test/a.test.mjs', `for (let ${decls70}, undefined; false; ) {}\ntest('b', { ${K_SKIP}: undefined }, () => {});\n`, 1);
+    bench('NB-C2-I6-1 for-expr 70-comma clean', 'test/a.test.mjs', `for (${decls70}, undefined; false; ) {}\ntest('b', { ${K_SKIP}: undefined }, () => {});\n`, 0);
+
+    // 5. NB-C2-I6-2: >16 TS postfix assertions (17 & 200KB `as any` / `!`)
+    bench('NB-C2-I6-2 17x as-any', 'test/a.test.ts', `test['${K_SKIP}'${' as any'.repeat(17)}]('b', () => {});\n`, 1);
+    bench('NB-C2-I6-2 28k as-any 200KB', 'test/a.test.ts', `test['${K_SKIP}'${' as any'.repeat(28_000)}]('b', () => {});\n`, 1);
+    bench('NB-C2-I6-2 200k bang 200KB', 'test/a.test.ts', `test.${K_SKIP}['call'${'!'.repeat(200_000)}](test, 'b', () => {});\n`, 1);
+    bench('NB-C2-I6-2 28k indirect as-any 200KB', 'test/a.test.ts', `test.${K_SKIP}['call'${' as any'.repeat(28_000)}](test, 'b', () => {});\n`, 1);
+
+    // 6. Real rails-guard.mjs CLI on 200KB half-skip-half-tmpl (clean exit 0 + suppression exit 2)
+    const root = gitRepo(t, { prefix: 'adlc-rg-c2i6b1-cli-' }).dir;
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'test'), { recursive: true });
+    writeFileSync(join(root, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+    writeFileSync(join(root, 'test', 'ts-perf.test.ts'), 'export const base = 1;\n');
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'base'], { cwd: root });
+
+    writeFileSync(join(root, 'test', 'ts-perf.test.ts'), halfSkipClean);
+    let t0 = performance.now();
+    const cleanCli = spawnSync(
+      process.execPath,
+      [RG_BIN, '--base', 'main', '--rails', 'src/frozen.mjs', '--json'],
+      { cwd: root, encoding: 'utf8', timeout: 15_000 },
+    );
+    let cliMs = performance.now() - t0;
+    assert.equal(cleanCli.status, 0, cleanCli.stdout + cleanCli.stderr);
+    assert.equal(cleanCli.signal, null);
+    assert.equal(JSON.parse(cleanCli.stdout).suppressionsClean, true);
+    assert.ok(cliMs < 10_000, `CLI 200KB clean exceeded 10s: ${cliMs.toFixed(1)}ms`);
+
+    writeFileSync(join(root, 'test', 'ts-perf.test.ts'), halfSkipHit);
+    t0 = performance.now();
+    const dirtyCli = spawnSync(
+      process.execPath,
+      [RG_BIN, '--base', 'main', '--rails', 'src/frozen.mjs', '--json'],
+      { cwd: root, encoding: 'utf8', timeout: 15_000 },
+    );
+    cliMs = performance.now() - t0;
+    assert.equal(dirtyCli.status, 2, dirtyCli.stdout + dirtyCli.stderr);
+    assert.equal(dirtyCli.signal, null);
+    assert.equal(JSON.parse(dirtyCli.stdout).suppressionsClean, false);
+    assert.ok(cliMs < 10_000, `CLI 200KB suppression exceeded 10s: ${cliMs.toFixed(1)}ms`);
+  });
 });

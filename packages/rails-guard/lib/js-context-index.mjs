@@ -97,6 +97,7 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
 
   let lastNonWs = -1;
   let lineTerms = 0;
+  let unicodeEscapeEnds = null;
 
   for (let i = 0; i < len; i += 1) {
     const code = mask.charCodeAt(i);
@@ -105,6 +106,8 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
       let k = i + 3;
       while (k < len && isHexCharCode(mask.charCodeAt(k))) k += 1;
       if (k > i + 3 && k < len && mask.charCodeAt(k) === 125) {
+        if (!unicodeEscapeEnds) unicodeEscapeEnds = new Set();
+        unicodeEscapeEnds.add(k);
         const enc = delimStack.length > 0 ? delimStack[delimStack.length - 1] : -1;
         for (let m = i; m <= k; m += 1) {
           lastNonWs = m;
@@ -224,6 +227,7 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
     lineTermCount,
     isTernaryColon,
     templateInterpOpen,
+    unicodeEscapeEnds,
     declBodyCache: new Int8Array(len),
     destructuringCache: new Int8Array(len),
     exprBraceCache: new Int8Array(len),
@@ -243,6 +247,12 @@ export function buildJsMaskIndex(codeMask, rawSource = null, opts = null) {
     propColonMatchCache: new Map(),
     bracketSpanCache: new Map(),
     tsTypeArgCloseCache: new Map(),
+    tsTypeArgOpenCache: new Map(),
+    tsTemplateTypeEndCache: new Map(),
+    tsTypeExprEndCache: new Map(),
+    tsPostfixEndCache: new Map(),
+    tsPostfixBackCache: new Map(),
+    varDeclCommaCache: new Map(),
     shadowsUndefined: null,
   };
 }

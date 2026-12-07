@@ -195,9 +195,9 @@ function findEnclosingObjBraceFromExpr(ctx, startIdx) {
   while (d >= 0) {
     const cached = cache[d];
     if (cached !== -2) { res = cached; break; }
+    chain.push(d);
     const parent = enclosingDelim[d];
     if (parent < 0) { res = -1; break; }
-    chain.push(d);
     if (mask[parent] === '{') { res = d; break; }
     if (mask[parent] !== '(' && mask[parent] !== '[') { res = -1; break; }
     d = parent;

@@ -22,9 +22,7 @@ const TYPE_CONTINUATION_WORDS = new Set([
   'extends', 'is', 'asserts', 'readonly', 'keyof', 'typeof', 'new', 'abstract', 'infer', 'unique',
 ]);
 
-/** Walk backward from closing `>` of TS type arguments `<...>` to matching `<`. */
-export function skipTypeArgsBack(ctx, closeAngleIdx) {
-  if (!ctx.isTs || closeAngleIdx < 0 || ctx.mask[closeAngleIdx] !== '>') return -1;
+function scanTypeArgsBack(ctx, closeAngleIdx) {
   const { mask, matchBracket } = ctx;
   let depth = 1;
   let p = prevNonWsIdx(ctx, closeAngleIdx - 1);
@@ -75,21 +73,35 @@ export function skipTypeArgsBack(ctx, closeAngleIdx) {
   return -1;
 }
 
+/** Memoized backward walker from closing `>` of TS type arguments `<...>` to matching `<`. */
+export function skipTypeArgsBack(ctx, closeAngleIdx) {
+  if (!ctx.isTs || closeAngleIdx < 0 || ctx.mask[closeAngleIdx] !== '>') return -1;
+  const cache = ctx.tsTypeArgOpenCache;
+  if (cache.has(closeAngleIdx)) return cache.get(closeAngleIdx);
+  const res = scanTypeArgsBack(ctx, closeAngleIdx);
+  cache.set(closeAngleIdx, res);
+  return res;
+}
+
 export function skipTemplateTypeForward(ctx, openTick) {
+  const cache = ctx.tsTemplateTypeEndCache;
+  if (cache.has(openTick)) return cache.get(openTick);
   const { mask, len, matchBracket } = ctx;
   let p = nextNonWsIdx(ctx, openTick + 1);
+  let res = -1;
   while (p < len) {
     const ch = mask[p];
-    if (ch === '`') return p;
+    if (ch === '`') { res = p; break; }
     if (ch === '$' && p + 1 < len && mask[p + 1] === '{') {
       const closeBrace = matchBracket[p + 1];
-      if (closeBrace < 0) return -1;
+      if (closeBrace < 0) break;
       p = nextNonWsIdx(ctx, closeBrace + 1);
       continue;
     }
-    return -1;
+    break;
   }
-  return -1;
+  cache.set(openTick, res);
+  return res;
 }
 
 /**

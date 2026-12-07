@@ -249,9 +249,9 @@ function stepBackPureGroupingParens(ctx, startIdx) {
   while (cur >= 0 && mask[cur] === ')') {
     const cached = cache[cur];
     if (cached !== -2) { cur = cached; break; }
+    visited.push(cur);
     const open = matchBracket[cur];
     if (open < 0 || !isGroupingParenOpen(ctx, open)) break;
-    visited.push(cur);
     cur = prevNonWsIdx(ctx, cur - 1);
   }
   for (let i = 0; i < visited.length; i += 1) cache[visited[i]] = cur;

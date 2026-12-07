@@ -29,15 +29,9 @@ const TYPE_EXPR_CONT_WORDS = new Set([
   'extends', 'is', 'asserts', 'readonly', 'keyof', 'typeof', 'new', 'abstract', 'infer', 'unique',
 ]);
 
-/**
- * Scan forward from the first token after TS `as` or `satisfies`.
- * Returns the index of the terminating delimiter (`)`, `]`, `,`, `;`, `}`) or
- * chained `as`/`satisfies`, or `-1` if the slice is not a valid type expression.
- */
-export function skipTsTypeExprForward(ctx, startIdx) {
-  if (!ctx.isTs || startIdx < 0 || startIdx >= ctx.len) return -1;
+function scanTsTypeExprForward(ctx, startIdx) {
   const { mask, len, matchBracket } = ctx;
-  let p = nextNonWsIdx(ctx, startIdx);
+  let p = startIdx;
   let sawType = false;
   let expectingType = true;
   let condDepth = 0;
@@ -170,6 +164,18 @@ export function skipTsTypeExprForward(ctx, startIdx) {
   return -1;
 }
 
+/** Memoized forward scanner for the TS type expression after `as` or `satisfies`. */
+export function skipTsTypeExprForward(ctx, startIdx) {
+  if (!ctx.isTs || startIdx < 0 || startIdx >= ctx.len) return -1;
+  const p0 = nextNonWsIdx(ctx, startIdx);
+  if (p0 >= ctx.len) return -1;
+  const cache = ctx.tsTypeExprEndCache;
+  if (cache.has(p0)) return cache.get(p0);
+  const res = scanTsTypeExprForward(ctx, p0);
+  cache.set(p0, res);
+  return res;
+}
+
 function skipTemplateTypeBack(ctx, closeTick, floor) {
   const { mask, matchBracket } = ctx;
   let p = prevNonWsIdx(ctx, closeTick - 1);
@@ -189,12 +195,17 @@ function skipTemplateTypeBack(ctx, closeTick, floor) {
   return -1;
 }
 
-/** Step forward past TS postfix `!` and `as <Type>` / `satisfies <Type>` wrappers. */
+/** Path-compressed O(N)-total forward stepper past TS postfix `!`, `as`, and `satisfies`. */
 export function skipTsPostfixAssertionsForward(ctx, startIdx) {
-  if (!ctx.isTs) return startIdx;
+  if (!ctx.isTs || startIdx < 0 || startIdx >= ctx.len) return startIdx;
+  const cache = ctx.tsPostfixEndCache;
+  if (cache.has(startIdx)) return cache.get(startIdx);
   const { mask, len } = ctx;
+  const visited = [];
   let p = startIdx;
-  for (let steps = 0; p < len && steps < 16; steps += 1) {
+  while (p < len) {
+    if (cache.has(p)) { p = cache.get(p); break; }
+    visited.push(p);
     const ch = mask[p];
     if (ch === '!' && (p + 1 >= len || mask[p + 1] !== '=')
       && !hasLineTerminatorBetween(ctx, prevNonWsIdx(ctx, p - 1), p)) {
@@ -212,6 +223,7 @@ export function skipTsPostfixAssertionsForward(ctx, startIdx) {
     }
     break;
   }
+  for (let i = 0; i < visited.length; i += 1) cache.set(visited[i], p);
   return p;
 }
 
@@ -294,12 +306,23 @@ export function stepBackOverTsAssertion(ctx, cur, floor = -2) {
   return cur;
 }
 
-/** Step backward past TS postfix `!` and `as <Type>` / `satisfies <Type>` inside `(` or `[`. */
+/** Path-compressed O(N)-total backward stepper past TS postfix `!`, `as`, and `satisfies`. */
 export function stepBackOverTsPostfixes(ctx, cur, floor = 0) {
-  if (!ctx.isTs) return cur;
+  if (!ctx.isTs || cur <= floor) return cur;
   const { mask } = ctx;
+  const enc = ctx.enclosingDelim[cur];
+  const canCache = enc >= 0 && (mask[enc] === '(' || mask[enc] === '[')
+    && floor <= nextNonWsIdx(ctx, enc + 1);
+  const cache = canCache ? ctx.tsPostfixBackCache : null;
+  if (cache && cache.has(cur)) return cache.get(cur);
+  const visited = [];
+  const lim = canCache ? enc : floor;
   let p = cur;
-  for (let steps = 0; p > floor && steps < 16; steps += 1) {
+  let steps = 0;
+  while (p > lim && (canCache || steps < 16)) {
+    steps += 1;
+    if (cache && cache.has(p)) { p = cache.get(p); break; }
+    if (cache) visited.push(p);
     if (mask[p] === '!') {
       const next = prevNonWsIdx(ctx, p - 1);
       if (next < p && next >= floor) { p = next; continue; }
@@ -308,6 +331,9 @@ export function stepBackOverTsPostfixes(ctx, cur, floor = 0) {
     const next = stepBackOverTsAssertion(ctx, p, floor);
     if (next < p && next >= floor) { p = next; continue; }
     break;
+  }
+  if (cache) {
+    for (let i = 0; i < visited.length; i += 1) cache.set(visited[i], p);
   }
   return p;
 }
