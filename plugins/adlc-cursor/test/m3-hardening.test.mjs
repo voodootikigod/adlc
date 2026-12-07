@@ -912,6 +912,49 @@ test('Cursor Iteration 5 (I5-01 & I5-P3): compiled pretool & shell-advisory enfo
   assert.equal(advInact.permission, 'allow');
   assert.match(advInact.agent_message ?? '', /ADVISORY/);
   assert.match(advInact.agent_message ?? '', /protected\/\*\*/);
+
+  // I6-P2: pathless Write with standalone inactive repoC (no linked worktrees) + relative escaping cwd
+  // denies identically to absolute escaping cwd, while benign relative cwd "work" allows.
+  const repoC = join(base, 'repoC');
+  mkdirSync(join(repoC, '.adlc'), { recursive: true });
+  mkdirSync(join(repoC, 'work'), { recursive: true });
+  initGitRepo(repoC);
+  writeFileSync(join(repoC, '.adlc', 'tickets.json'), JSON.stringify({ tickets: [] }));
+  symlinkSync(join(repoB, 'src'), join(repoC, 'dir_sym_b'));
+
+  for (const [label, cwdVal] of [
+    ['abs dir_sym_b/..', `${repoC}/dir_sym_b/..`],
+    ['rel dir_sym_b/..', 'dir_sym_b/..'],
+    ['rel dir_sym_b (subdir of active repoB)', 'dir_sym_b'],
+  ]) {
+    const vPathless = runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'Write',
+      tool_input: {},
+      workspace_roots: [repoC],
+      cwd: cwdVal,
+    }, { cwd: repoC });
+    assert.equal(vPathless.permission, 'deny', `pathless Write with inactive repoC + ${label} must deny, got ${JSON.stringify(vPathless)}`);
+  }
+  assert.equal(
+    runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'Write',
+      tool_input: {},
+      workspace_roots: [repoC],
+      cwd: 'work',
+    }, { cwd: repoC }).permission,
+    'allow',
+    'pathless Write in inactive repoC with benign relative cwd "work" must allow',
+  );
+  assert.equal(
+    runBundle(PRETOOL_BUNDLE, {
+      tool_name: 'todo_write',
+      tool_input: { todos: [{ id: '1', content: 'ok' }] },
+      workspace_roots: [repoC],
+      cwd: 'work',
+    }, { cwd: repoC }).permission,
+    'allow',
+  );
 });
+
 
 

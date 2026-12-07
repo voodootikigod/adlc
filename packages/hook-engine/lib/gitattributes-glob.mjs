@@ -22,6 +22,34 @@ const TRUST_ROOT_GLOB_TARGETS = [
   '.store.json', '.env.local',
 ];
 const GITATTR_STEP_LIMIT = 4096;
+const BARE_DOT_WILDCARDS = new Set(['.*', '.?', '.?*', '.??*']);
+const isSimpleBareDotListOrEcho = (cmd) =>
+  /^\s*(?:ls|echo|printf)\s/.test(cmd) && !/[\r\n;&|<>$`(){}\\~]/.test(cmd);
+
+function hasUnquotedBareDotWord(cmd) {
+  let inS = false; let inD = false; let text = ''; let unqGlob = false;
+  const check = () => {
+    if (!text || !unqGlob) return false;
+    const stripped = text.replace(/^[0-9]*[<>]+/, '');
+    const norm = stripped.replace(/\*+/g, '*');
+    if (BARE_DOT_WILDCARDS.has(norm)) return true;
+    const eq = stripped.indexOf('=');
+    return eq > 0 && BARE_DOT_WILDCARDS.has(stripped.slice(eq + 1).replace(/\*+/g, '*'));
+  };
+  for (let i = 0; i < cmd.length; i += 1) {
+    const c = cmd[i];
+    if (!inS && !inD && c === '$' && cmd[i + 1] === "'") { inS = true; i += 1; continue; }
+    if (!inS && c === '\\' && i + 1 < cmd.length) { text += cmd[i + 1]; i += 1; continue; }
+    if (inS) { if (c === "'") inS = false; else text += c; continue; }
+    if (inD) { if (c === '"') inD = false; else text += c; continue; }
+    if (c === "'") { inS = true; continue; }
+    if (c === '"') { inD = true; continue; }
+    if (/\s|[;&|<>]/.test(c)) { if (check()) return true; text = ''; unqGlob = false; continue; }
+    if (c === '*' || c === '?') unqGlob = true;
+    text += c;
+  }
+  return check();
+}
 
 function parseGlobBracket(pat, start) {
   let i = start + 1;
@@ -99,7 +127,10 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
       const close = findMatchingGroup(pat, i + 1, '(', ')', true);
       if (close > i + 1) {
         const body = pat.slice(i + 2, close);
-        if (ch === '!' && (hasExpandableBrace(body) || body.includes('!(') || /\[[:.=]/.test(body) || /[A-Z]/.test(body))) {
+        if (
+          (body.includes('{') && hasExpandableBrace(pat.slice(i + 2))) ||
+          (ch === '!' && (body.includes('!(') || /\[[:.=]/.test(body) || /[A-Z]/.test(body)))
+        ) {
           budget.exhausted = true;
           return fullMask;
         }
@@ -151,6 +182,10 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
       const close = findMatchingGroup(pat, i, '{', '}', false);
       if (close > i) {
         const inner = pat.slice(i + 1, close);
+        if (/[[\]()]/.test(inner) && (inner.includes(',') || inner.includes('..'))) {
+          budget.exhausted = true;
+          return fullMask;
+        }
         const alts = splitTopLevelGroup(inner, ',', false);
         if (alts.length > 1) {
           let next = 0;
@@ -234,11 +269,12 @@ function hasExplicitDotAnchor(normBase) {
   );
 }
 
-function matchesGlobTargets(targets, rawBase) {
+function matchesGlobTargets(targets, rawBase, { allowBareWildcard = false } = {}) {
   if (!rawBase) return false;
   const normBase = rawBase.replace(/\*+/g, '*');
   if (!/[*?[\]{}@+!]/.test(normBase)) return targets.includes(normBase.toLowerCase());
-  if (!hasExplicitDotAnchor(normBase) || /^\.[*?]+$/.test(normBase)) return false;
+  if (!hasExplicitDotAnchor(normBase)) return false;
+  if (allowBareWildcard && BARE_DOT_WILDCARDS.has(normBase)) return false;
   if (normBase.length > 256) return true;
   for (const target of targets) {
     const acceptBit = 1 << target.length;
@@ -289,6 +325,7 @@ export function hasGitattributesShellAccess(cmd) {
     if (GITATTRIBUTES_SHELL_RE.test(deobf)) return true;
   }
 
+  const allowBareCmd = isSimpleBareDotListOrEcho(cmd) || (!hasUnquotedBareDotWord(cmd) && (dec === cmd || !hasUnquotedBareDotWord(dec)));
   const seenBases = new Set();
   for (const cand of collectShellWords(srcs)) {
     if (/(^|[/\\])\.gitattributes$/i.test(cand)) return true;
@@ -297,9 +334,11 @@ export function hasGitattributesShellAccess(cmd) {
     for (const p of paths) {
       const sl = lastTopLevelSlash(p);
       const base = sl >= 0 ? p.slice(sl + 1) : p;
-      if (seenBases.has(base)) continue;
-      seenBases.add(base);
-      if (matchesGlobTargets([GITATTR_TARGET], base)) return true;
+      const allowBareWildcard = allowBareCmd && sl < 0;
+      const key = `${allowBareWildcard ? '1' : '0'}\0${base}`;
+      if (seenBases.has(key)) continue;
+      seenBases.add(key);
+      if (matchesGlobTargets([GITATTR_TARGET], base, { allowBareWildcard })) return true;
     }
   }
   return false;
@@ -313,15 +352,21 @@ export function hasTrustRootGlobAccess(cmd) {
   if (typeof cmd !== 'string' || !cmd) return false;
   const dec = decodeBashAnsiCQuotes(cmd);
   const srcs = dec !== cmd ? [cmd, dec] : [cmd];
+  const allowBareCmd = isSimpleBareDotListOrEcho(cmd) || (!hasUnquotedBareDotWord(cmd) && (dec === cmd || !hasUnquotedBareDotWord(dec)));
   const seenSegs = new Set();
   for (const cand of collectShellWords(srcs)) {
     const { paths, overflow } = expandSlashBraces(cand);
     if (overflow && (cand.includes('.') || /\[[:=.]/.test(cand))) return true;
     for (const p of paths) {
-      for (const seg of p.split(/[/\\]+/)) {
-        if (!seg || seenSegs.has(seg) || !/[*?[\]{}@+!]/.test(seg)) continue;
-        seenSegs.add(seg);
-        if (matchesGlobTargets(TRUST_ROOT_GLOB_TARGETS, seg)) return true;
+      const hasSlash = p.includes('/') || p.includes('\\');
+      const segs = p.split(/[/\\]+/).filter(Boolean);
+      const allowBareWildcard = allowBareCmd && !hasSlash && segs.length === 1;
+      for (const seg of segs) {
+        if (!/[*?[\]{}@+!]/.test(seg)) continue;
+        const key = `${allowBareWildcard ? '1' : '0'}\0${seg}`;
+        if (seenSegs.has(key)) continue;
+        seenSegs.add(key);
+        if (matchesGlobTargets(TRUST_ROOT_GLOB_TARGETS, seg, { allowBareWildcard })) return true;
       }
     }
   }

@@ -669,7 +669,20 @@ export function decide(payload, { root, env = process.env } = {}) {
         return unresolvedRootVerdict(tool, env);
       }
 
-      const rootPairs = rawRoots.map((r) => {
+      const rawPayloadCwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : null;
+      const resolvedRelCwd =
+        root == null && rawPayloadCwd && !isAbsolute(rawPayloadCwd) && rawRoots.length > 0
+          ? normalizeRootPath(resolveKernelDir(rawPayloadCwd, rawRoots[0]))
+          : null;
+      const climbedRelCwd = resolvedRelCwd
+        ? (findInnermostCheckoutRoot(resolvedRelCwd, {
+            storeOverride: sanitizeDiscoveryStoreOverride(rawStoreOverride, resolvedRelCwd, resolvedRelCwd),
+            preserveSpelling: true,
+          }) ?? resolvedRelCwd)
+        : null;
+      const effectiveRawRoots =
+        climbedRelCwd && !rawRoots.includes(climbedRelCwd) ? [...rawRoots, climbedRelCwd] : rawRoots;
+      const rootPairs = effectiveRawRoots.map((r) => {
         const climbed =
           root == null && cwdOnly
             ? (findInnermostCheckoutRoot(r, {
@@ -678,7 +691,7 @@ export function decide(payload, { root, env = process.env } = {}) {
               }) ?? r)
             : r;
         const chosen =
-          preferInnermostCheckout(climbed, [absoluteRoot(payload?.cwd) ?? payload?.cwd], {
+          preferInnermostCheckout(climbed, [resolvedRelCwd ?? absoluteRoot(payload?.cwd) ?? payload?.cwd], {
             storeOverride: storeOverrideForNestedProbe(rawStoreOverride, climbed),
             preserveSpelling: true,
           }) ?? climbed;

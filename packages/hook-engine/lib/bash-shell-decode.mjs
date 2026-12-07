@@ -40,7 +40,7 @@ function readAnsiCBody(cmd, start) {
       continue;
     }
     if (esc === 'x') {
-      const m = /^[0-9a-fA-F]{1,2}/.exec(cmd.slice(i + 2));
+      const m = /^[0-9a-fA-F]{1,2}/.exec(cmd.slice(i + 2, i + 4));
       if (m) {
         const code = parseInt(m[0], 16);
         if (code === 0) nulHit = true;
@@ -53,7 +53,9 @@ function readAnsiCBody(cmd, start) {
       continue;
     }
     if (esc === 'u' || esc === 'U') {
-      const m = (esc === 'u' ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(cmd.slice(i + 2));
+      const m = (esc === 'u' ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(
+        cmd.slice(i + 2, i + (esc === 'u' ? 6 : 10)),
+      );
       if (m) {
         const cp = parseInt(m[0], 16);
         if (cp === 0) nulHit = true;
@@ -66,7 +68,7 @@ function readAnsiCBody(cmd, start) {
       continue;
     }
     if (esc >= '0' && esc <= '7') {
-      const m = /^[0-7]{1,3}/.exec(cmd.slice(i + 1));
+      const m = /^[0-7]{1,3}/.exec(cmd.slice(i + 1, i + 4));
       const code = parseInt(m[0], 8) & 0xff;
       if (code === 0) nulHit = true;
       else if (!nulHit) out += String.fromCharCode(code);

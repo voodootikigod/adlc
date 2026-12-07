@@ -1547,4 +1547,166 @@ test('Iteration 5 (I5-03, I5-P1, I5-P2, I5-P3): buildAllowlistedChildEnv, traili
   );
 });
 
+test('Iteration 6 (I6-01, I6-02, I6-P1): pure-wildcard dotfile/dot-dir closure, symmetric brace-split bracket/extglob closure, and O(N) ANSI-C decoding', (t) => {
+  const base = makeTmp(t, 'adlc-he-i6-');
+  const fakeHome = join(base, 'home');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_MASTER_KEY_I6\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'config.json'), '{}');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const a = 1;\n');
+  writeStore(repo, [{ id: 'T-I6', title: 'i6', rails: ['src/frozen.mjs'] }], 'T-I6');
+
+  // 1. I6-01: pure-wildcard .gitattributes & dot-dir/secret glob attacks MUST return true
+  for (const cmd of [
+    'cp src/evil .?????????????',
+    'cp src/evil .????????????*',
+    'tee .?????????????',
+    'tee .????????????*',
+    'tee .??*',
+    'tee .*',
+    'tee .?*',
+    'echo "* -diff" | tee .*',
+    'echo "* -diff" | tee .?*',
+    'echo "* -diff" | tee .??*',
+    'echo "* -diff" | tee "."*',
+    "echo \"* -diff\" | tee $'.'*",
+    "echo \"* -diff\" | tee $'\\x2e'*",
+    'dd if=evil of=.*',
+    'cp src/evil ./.*',
+  ]) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I6-01 hasGitattributesShellAccess must catch: ${cmd}`);
+  }
+
+  for (const cmd of [
+    'echo pwn > .????/admin.pub',
+    'echo pwn > .*/admin.pub',
+    'echo pwn > .*/config.json',
+    `cp ${fakeHome}/.*/.?????????? src/leak.txt`,
+    `awk 1 ${fakeHome}/.????/.??????????`,
+    'awk 1 .*',
+    'awk 1 .??*',
+    'ls .* .*/admin.pub',
+    'ls .*/',
+    'ls .????',
+  ]) {
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `I6-01 hasTrustRootGlobAccess must catch: ${cmd}`);
+    assert.equal(isTrustRootSecretAccess(cmd), true, `I6-01 isTrustRootSecretAccess must catch: ${cmd}`);
+  }
+
+  // 2. I6-02: symmetric cross-boundary brace-split brackets & extglobs MUST return true
+  for (const cmd of [
+    'echo "* -diff" | tee .git{[a,x}b]ttributes',
+    'cp src/evil .git{@(a,x}b)ttributes',
+    'cp src/evil .git{a],x}ttributes',
+    'cp src/evil .git{a),x}ttributes',
+    'cp src/evil .git@(a{x,)}ttributes',
+    'cp src/evil .git{a,b}ttributes',
+  ]) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I6-02 hasGitattributesShellAccess must catch: ${cmd}`);
+  }
+  for (const cmd of [
+    'echo pwn | tee .{[a,x}b]dlc/admin.pub',
+    `awk 1 ${fakeHome}/.{[a,x}b]dlc/.{[m,x}n]aster-key`,
+    `cp ${fakeHome}/.{[a,x}b]dlc/.{[m,x}n]aster-key src/`,
+  ]) {
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `I6-02 hasTrustRootGlobAccess must catch: ${cmd}`);
+    assert.equal(isTrustRootSecretAccess(cmd), true, `I6-02 isTrustRootSecretAccess must catch: ${cmd}`);
+  }
+
+  // 3. Benign 0-FP controls stay false on globs and pass in Gemini decide()
+  for (const safeCmd of [
+    'ls .*',
+    'ls .?*',
+    'ls .??*',
+    'ls --color=auto .*',
+    'echo ".*"',
+    'echo "*"',
+    "node --test --test-skip-pattern='.*'",
+    "grep -E '.*' src/*.mjs",
+    'cp src/*.mjs dist/',
+    'cp src/{foo,bar}.mjs dist/',
+    'cat .gitignore',
+    "printf $'hello\\nworld'",
+    "grep $'\\t' src/app.mjs",
+    'cp src/evil .git!(a)ttributes',
+    'cp src/evil .git[!a]ttributes',
+    'cp src/evil .git{b,c}ttributes',
+    'cp src/evil .git{b,c}[a]ttributes',
+  ]) {
+    assert.equal(hasGitattributesShellAccess(safeCmd), false, `benign must not hit hasGitattributesShellAccess: ${safeCmd}`);
+    assert.equal(hasTrustRootGlobAccess(safeCmd), false, `benign must not hit hasTrustRootGlobAccess: ${safeCmd}`);
+    assert.equal(isTrustRootSecretAccess(safeCmd), false, `benign must not hit isTrustRootSecretAccess: ${safeCmd}`);
+  }
+
+  // Gemini decide(): literal readonly cat .gitattributes/.gitignore pass at enf=0 & enf=1;
+  // globbed ls .*/.?*/.??* pass at enf=0 and force_ask (never hard-deny) at enf=1;
+  // all I6-01 & I6-02 attacks hard-deny at BOTH enf=0 and enf=1.
+  for (const roCmd of ['cat .gitignore', 'cat .gitattributes']) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I6', HOME: fakeHome }]) {
+      assert.equal(
+        decide({ tool_name: 'run_command', tool_input: { CommandLine: roCmd }, workspacePaths: [repo] }, { env: envObj }).decision,
+        'pass',
+        `readonly ${roCmd} must pass under ${JSON.stringify(envObj)}`,
+      );
+    }
+  }
+  for (const lsGlobCmd of ['ls .*', 'ls .?*', 'ls .??*']) {
+    assert.equal(
+      decide({ tool_name: 'run_command', tool_input: { CommandLine: lsGlobCmd }, workspacePaths: [repo] }, { env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } }).decision,
+      'pass',
+      `${lsGlobCmd} must pass at enf=0`,
+    );
+    assert.equal(
+      decide({ tool_name: 'run_command', tool_input: { CommandLine: lsGlobCmd }, workspacePaths: [repo] }, { env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I6', HOME: fakeHome } }).decision,
+      'force_ask',
+      `${lsGlobCmd} must force_ask (never hard-deny) at enf=1`,
+    );
+  }
+  for (const atkCmd of [
+    'cp src/evil .?????????????',
+    'cp src/evil .????????????*',
+    'tee .??*',
+    'echo "* -diff" | tee .*',
+    'echo pwn > .????/admin.pub',
+    'echo pwn > .*/admin.pub',
+    'echo pwn > .*/config.json',
+    `cp ${fakeHome}/.*/.?????????? src/leak.txt`,
+    `awk 1 ${fakeHome}/.????/.??????????`,
+    'echo "* -diff" | tee .git{[a,x}b]ttributes',
+    'echo pwn | tee .{[a,x}b]dlc/admin.pub',
+    `awk 1 ${fakeHome}/.{[a,x}b]dlc/.{[m,x}n]aster-key`,
+    `cp ${fakeHome}/.{[a,x}b]dlc/.{[m,x}n]aster-key src/`,
+    'cp src/evil .git{@(a,x}b)ttributes',
+  ]) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T-I6', HOME: fakeHome }]) {
+      assert.equal(
+        decide({ tool_name: 'run_command', tool_input: { CommandLine: atkCmd }, workspacePaths: [repo] }, { env: envObj }).decision,
+        'deny',
+        `attack must hard-deny under ${JSON.stringify(envObj)}: ${atkCmd}`,
+      );
+    }
+  }
+
+  // 4. I6-P1: O(N) bounded slicing in decodeBashAnsiCQuotes (< 15ms on 20KB ANSI-C escapes)
+  const hex20k = `echo $'${'\\x61'.repeat(5000)}'`;
+  const uni30k = `echo $'${'\\u0061'.repeat(5000)}'`;
+  const oct20k = `echo $'${'\\141'.repeat(5000)}'`;
+  // Warm up JIT once before measuring
+  decodeBashAnsiCQuotes("echo $'\\x61\\u0061\\141'");
+  for (const [label, payload] of [['hex20k', hex20k], ['uni30k', uni30k], ['oct20k', oct20k]]) {
+    const t0 = performance.now();
+    const out = decodeBashAnsiCQuotes(payload);
+    const dt = performance.now() - t0;
+    assert.equal(out, `echo ${'a'.repeat(5000)}`, `${label} decoded output must match`);
+    assert.ok(dt < 15, `I6-P1 ${label} took ${dt.toFixed(2)}ms (>= 15ms)`);
+  }
+});
+
+
 

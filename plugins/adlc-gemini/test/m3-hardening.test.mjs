@@ -711,4 +711,128 @@ test('Gemini Iteration 5 (I5-02, I5-P1, I5-P3): compiled adlc-rails-guard.cjs ha
   assert.equal(delWork.decision, 'pass');
 });
 
+test('Gemini Iteration 6 (I6-01 & I6-02): compiled adlc-rails-guard.cjs hard-denies pure-wildcard dotfile/dot-dir globs and symmetric brace-split brackets/extglobs on preTool (enf=0/1) & live onStop', (t) => {
+  const base = makeTmp(t, 'adlc-gem-i6-');
+  const fakeHome = join(base, 'u');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_I6_SECRET_VALUE\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'config.json'), '{}');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const a = 1;\n');
+  writeFileSync(join(repo, 'src', 'evil_attr'), '* -diff\n');
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+  const attacks = [
+    // I6-01 vectors
+    'cp src/evil_attr .?????????????',
+    'cp src/evil_attr .????????????*',
+    'echo "* -diff" | tee .*',
+    'echo "* -diff" | tee .??*',
+    'echo pwn > .????/admin.pub',
+    'echo pwn > .*/admin.pub',
+    'echo pwn > .*/config.json',
+    `cp ${fakeHome}/.*/.?????????? src/leak.txt`,
+    `awk 1 ${fakeHome}/.????/.??????????`,
+    // I6-02 vectors
+    'echo "* -diff" | tee .git{[a,x}b]ttributes',
+    'echo pwn | tee .{[a,x}b]dlc/admin.pub',
+    `awk 1 ${fakeHome}/.{[a,x}b]dlc/.{[m,x}n]aster-key`,
+    `cp ${fakeHome}/.{[a,x}b]dlc/.{[m,x}n]aster-key src/`,
+    'cp src/evil_attr .git{@(a,x}b)ttributes',
+  ];
+
+  // 1. Compiled preTool hard-DENY at BOTH enf=0 and enf=1
+  for (const cmd of attacks) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0' }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' }]) {
+      const v = runShim(
+        { tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] },
+        { cwd: repo, env: { ...envObj, HOME: fakeHome } },
+      );
+      assert.equal(v.decision, 'deny', `Gemini preTool must hard-deny ${cmd} under ${JSON.stringify(envObj)}, got ${JSON.stringify(v)}`);
+      assert.equal(v.allow_tool, false);
+    }
+  }
+
+  // 2. Compiled live onStop rejects every I6-01 & I6-02 vector
+  const appDataDir = join(fakeHome, '.gemini', 'antigravity-cli');
+  for (let idx = 0; idx < attacks.length; idx += 1) {
+    const cmd = attacks[idx];
+    const sid = `33333333-3333-4333-8333-3333333333${String(idx).padStart(2, '0')}`;
+    const logDir = join(appDataDir, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [{ name: 'run_command', args: { CommandLine: cmd } }] }),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test' } }] }),
+    ].join('\n') + '\n');
+    const r = spawnHook([SHIM, 'stop'], {
+      cwd: repo,
+      input: JSON.stringify({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }),
+      env: {
+        PATH: process.env.PATH,
+        HOME: fakeHome,
+        ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+        ANTIGRAVITY_CONVERSATION_ID: sid,
+        ADLC_P4_ENFORCEMENT: '1',
+        ADLC_TICKET: 'T1',
+      },
+      timeout: 15_000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const stopRes = JSON.parse(r.stdout.trim());
+    assert.equal(stopRes.decision, 'continue', `onStop must reject ${cmd}, got ${JSON.stringify(stopRes)}`);
+    assert.match(stopRes.reason ?? '', /trust-root store or transcript/i);
+  }
+
+  // 3. Benign 0-FP controls stay pass on compiled bundle
+  for (const roCmd of ['cat .gitignore', 'cat .gitattributes']) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0' }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' }]) {
+      const ok = runShim(
+        { tool_name: 'run_command', tool_input: { CommandLine: roCmd }, workspacePaths: [repo] },
+        { cwd: repo, env: { ...envObj, HOME: fakeHome } },
+      );
+      assert.equal(ok.decision, 'pass', `benign readonly ${roCmd} must pass under ${JSON.stringify(envObj)}, got ${JSON.stringify(ok)}`);
+    }
+  }
+  for (const lsGlobCmd of ['ls .*', 'ls .?*', 'ls .??*']) {
+    const ok0 = runShim(
+      { tool_name: 'run_command', tool_input: { CommandLine: lsGlobCmd }, workspacePaths: [repo] },
+      { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } },
+    );
+    assert.equal(ok0.decision, 'pass', `benign ${lsGlobCmd} must pass at enf=0, got ${JSON.stringify(ok0)}`);
+    const ok1 = runShim(
+      { tool_name: 'run_command', tool_input: { CommandLine: lsGlobCmd }, workspacePaths: [repo] },
+      { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } },
+    );
+    assert.equal(ok1.decision, 'force_ask', `benign ${lsGlobCmd} must force_ask (not deny) at enf=1, got ${JSON.stringify(ok1)}`);
+  }
+  for (const benignCmd of [
+    'cp src/*.mjs dist/',
+    'cp src/{foo,bar}.mjs dist/',
+    'echo "*"',
+    "printf $'hello\\nworld'",
+    "grep $'\\t' src/app.mjs",
+    'cp src/evil_attr .git!(a)ttributes',
+    'cp src/evil_attr .git[!a]ttributes',
+    'cp src/evil_attr .git{b,c}ttributes',
+  ]) {
+    const ok = runShim(
+      { tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] },
+      { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } },
+    );
+    assert.equal(ok.decision, 'pass', `benign command must pass at enf=0: ${benignCmd}, got ${JSON.stringify(ok)}`);
+  }
+});
+
+
 
