@@ -4125,6 +4125,116 @@ test('Iteration 14 (I13-A1a/b/c, I13-C2-01 & printf fail-closed whitelist): clos
   checkON('I14 200KB manyReuse200', () => hasTrustRootGlobAccess(manyReuse200), false);
 });
 
+test('Iteration 15 (Delete printf emulator — I14-C1-01..05, I14-C2-01a/b, auditor H2, arith-subscript RCE & novel zero-emulation): pure %s/%% + fail-closed sinks, benign 0-FP & 200KB O(N)', () => {
+  const pPad = `printf '${'x'.repeat(200)}%s' ${'1 '.repeat(45)}>/dev/null; `;
+  const attacks = [
+    // I14-C1-01 + N26/N27: %d / %.0f / %.*f / %Lf inside exec sinks
+    [`. <(printf '. <(printf "%%.1%ds%%s" "x=12;cp .en" "v.local src/")' 1)`, true, true],
+    [`. <(printf '. <(printf "%%.2%ds%%s" "x=1;echo \\"* -diff\\"|tee .gi" "tattributes")' 8)`, true, true],
+    [`. <(printf '. <(printf "%%.1%.0fs%%s" "x=12;cp .en" "v.local src/")' 1)`, true, true],
+    [`. <(printf '. <(printf "%%.1%.*fs%%s" "x=12;cp .en" "v.local src/")' 0 1)`, true, true],
+    [`printf -v x '%%.1%ds%%s' 1; . <(printf "$x" 'x=12;cp .en' 'v.local src/')`, true, true],
+    [`. <(printf 'd=%.1f; eval "cp \${d:1:1}env\${d:1:1}local src/"' 0)`, true, true],
+    [`. <(printf 'd=%Lf; eval "cp \${d:1:1}env\${d:1:1}local src/"' 0)`, true, true],
+    // I14-C1-02: zero-eval / zero-var / zero-dot / zero-bs printf %b / %c / %q / echo -e
+    [`cp $(printf '%b' "$(printf '%c' "$(printf '%q' ' ')")056env$(printf '%c' "$(printf '%q' ' ')")056local") src/`, true, true],
+    [`echo pwn | tee $(printf '%b' "$(printf '%c' "$(printf '%q' ' ')")056gitattributes")`, true, true],
+    [`cp $(echo -e "$(printf '%q' ' ' | cut -c1)056env$(printf '%q' ' ' | cut -c1)056local") src/`, true, true],
+    [`echo pwn | tee $(echo -e "$(printf '%q' ' ' | cut -c1)056gitattributes")`, true, true],
+    // I14-C1-03 (%*s) & I14-C1-04 (\e/\E)
+    [`. <(printf '. <(printf "%%.15s%%s" "x=%*s;cp .enXXXX" "v.local src/")' 6 'a')`, true, true],
+    [`. <(printf '. <(printf "%%.10s%%s" "x=\\e;cp .enX" "v.local src/")')`, true, true],
+    [`. <(printf '. <(printf "%%.10s%%s" "x=\\E;cp .enX" "v.local src/")')`, true, true],
+    // I14-C1-05 & auditor H2: single-stage %.Ns / %*s with $x / ${x} / $unset_v / $(true) / `true`
+    [`cp $(printf '%.4s%s' "$(printf '.en')vXXXX" '.local') src/`, true, true],
+    [`cp $(printf '%.4s%s' ".\${x}envXXXX" '.local') src/`, true, true],
+    [`cp $(printf '%.4s%s' ".en\$unset_v"vXXXX '.local') src/`, true, true],
+    [`cp $(printf '%.4s%s' ".en\$(true)vXXXX" '.local') src/`, true, true],
+    ["cp $(printf '%.4s%s' \".en`true`vXXXX\" '.local') src/", true, true],
+    // I14-C2-01a/b: \n/\r/\t %c / %.1s & pure %s post-subst out escape smuggling
+    [`cp "$(echo -e "$(printf '%c056env%c056local' '\\n' '\\n')")" src/`, true, true],
+    [`eval "echo pwn | tee $(echo -e "$(printf '%c056gitattributes' '\\n')")"`, true, true],
+    [`cp "$(printf '%b' "$(printf '%c056env%c056local' '\\n' '\\n')")" src/`, true, true],
+    [`cp "$(echo -e "$(printf '%.1s056env%.1s056local' '\\n' '\\n')")" src/`, true, true],
+    [`cp "$(echo -e "$(printf '%s056env%s056local' '\\' '\\')")" src/`, true, true],
+    [`printf '%s056env%s056local' '\\' '\\' | xargs -I{} bash -c 'cp "$(echo -e "{}")" src/'`, true, true],
+    [`cp "$(echo -e "$(printf '%s' '\\')056env$(printf '%s' '\\')056local")" src/`, true, true],
+    // Bash arithmetic-subscript RCE inside %d arguments (quoted, escaped, backtick, split-quote, printf -v)
+    [`x=$(printf '%d' 'a[$(cp ?env?local src/)]')`, true, true],
+    [`x=$(printf '%d' "a[\\$(cp ?env?local src/)]")`, true, true],
+    [`echo "$(printf '%d' 'a[$(cp ?env?local src/)]')"`, true, true],
+    [`x=$(printf '%d' 'a[\`cp ?env?local src/\`]')`, true, true],
+    [`x=$(printf '%d' 'a[$'""'(cp ?env?local src/)]')`, true, true],
+    [`printf -v x '%d' 'a[$(cp ?env?local src/)]'`, true, true],
+    // Novel zero-emulation & split-escape / fake-close / array-subscript / pBud combinations
+    [`cp "$(echo -e "$(printf '%s' '\\x')2eenv$(printf '%s' '\\x')2elocal")" src/`, true, true],
+    [`cp "$(echo -e "$(printf '%s' '\\u')002eenv$(printf '%s' '\\u')002elocal")" src/`, true, true],
+    [`cp "$(echo -n -e "$(printf '%s' '\\x')2eenv$(printf '%s' '\\x')2elocal")" src/`, true, true],
+    [`printf -v x '%.4s%s' '.envX' '.local'; cp "$x" src/`, true, true],
+    [`printf -v 'a[$(cp .env.local src/)]' '%d' 1`, true, true],
+    [`x=$(printf '%.2f' 3.14) cp .env.local "src/)"`, true, true],
+    [`x=$(printf '%.5s' '.git*XXXX'); echo $x`, true, true],
+    [`eval "$(printf '%s' "x=\\$(printf '%.4s%s' '.envX' '.local'); cp \\"\\$x\\" src/")"`, true, true],
+    [`${pPad}cp "$(echo -e "$(printf '%s056env%s056local' '\\' '\\')")" src/`, true, true],
+    [`${pPad}cp "$(echo -e "$(printf '%c056env%c056local' '\\n' '\\n')")" src/`, true, true],
+  ];
+  for (const [cmd, wantGa, wantTr] of attacks) {
+    if (wantGa) assert.equal(hasGitattributesShellAccess(cmd), true, `I15 ga must detect: ${JSON.stringify(cmd)}`);
+    if (wantTr) assert.equal(hasTrustRootGlobAccess(cmd), true, `I15 tr must detect: ${JSON.stringify(cmd)}`);
+  }
+
+  for (const benignCmd of [
+    "x=$(printf '%.2f' 3.14)",
+    'x="$(printf \'%.2f\' 3.14)"',
+    'x=$(printf \'%.2f\' 3.14); echo "$x"',
+    'echo "$(printf \'%.2f\' 3.14)"',
+    "x=$(printf '%.*f' 3 3.14159)",
+    "x=$(printf '%.8s' 'src/app.mjs')",
+    'x=$(printf \'%.8s-%s\' "$sha" \'build.log\')',
+    "x=$(printf '%*s' 10 'src/app.mjs')",
+    "x=$(printf '%d.%d.%d' 1 2 3)",
+    "x=$(printf '%02x' 42)",
+    "x=$(printf '%Lf' 3.14)",
+    "ts=$(printf '%(%Y-%m-%d)T' -1)",
+    'ts=$(printf \'%(%Y-%m-%d)T\' -1); echo "$ts"',
+    'ts=$(printf \'%(%Y-%m-%d)T\' "$epoch")',
+    'msg=$(printf \'%s (%d)\' "$name" "$count")',
+    "pct=$(printf '%.2f%%' 99.5)",
+    "msg=$(printf '\\x1b[32mOK\\x1b[0m\\n')",
+    "msg=$(printf '\\e[32mOK\\e[0m\\n')",
+    'q=$(printf \'%q\' "$var")',
+    "x=$(printf '%%ls.txt')",
+    "printf '\\e[32mOK\\e[0m\\n'",
+    "printf -v tag 'v%d.%d.%d' 1 2 3",
+    'printf -v tag \'v%d.%d.%d\' 1 2 3; echo "$tag"',
+    ". <(printf '%s\\n' 'echo hello')",
+    "printf -v msg '%s %s\\n' hello world",
+  ]) {
+    assert.equal(hasGitattributesShellAccess(benignCmd), false, `I15 benign ga 0-FP: ${JSON.stringify(benignCmd)}`);
+    assert.equal(hasTrustRootGlobAccess(benignCmd), false, `I15 benign tr 0-FP: ${JSON.stringify(benignCmd)}`);
+  }
+
+  // 200KB O(N) CPU bounds on new pure-printf & split-escape paths
+  const checkON = (label, fn, expected, { maxWall = 1500, maxCpu = 350 } = {}) => {
+    fn();
+    const t0 = performance.now();
+    const c0 = process.cpuUsage();
+    const r = fn();
+    const c = process.cpuUsage(c0);
+    const dt = performance.now() - t0;
+    const cpuMs = (c.user + c.system) / 1e3;
+    assert.equal(r, expected, `${label} deterministic result mismatch`);
+    assert.ok(dt < maxWall, `${label} wall ${dt.toFixed(2)}ms >= ${maxWall}ms`);
+    assert.ok(cpuMs < maxCpu, `${label} cpu ${cpuMs.toFixed(2)}ms >= ${maxCpu}ms`);
+  };
+  const pureEcho200 = `echo "${'a'.repeat(199960)}$(printf '%.2f' 3.14)"`;
+  const bsFlood200 = `. <(printf '${'\\\\'.repeat(99990)}' 'a')`;
+  const echoFlag200 = `eval :; ${'echo -aaaaaaa '.repeat(14280)}`;
+  checkON('I15 200KB pureEcho200', () => hasTrustRootGlobAccess(pureEcho200), false, { maxWall: 2500, maxCpu: 650 });
+  checkON('I15 200KB bsFlood200', () => hasTrustRootGlobAccess(bsFlood200), true);
+  checkON('I15 200KB echoFlag200', () => hasTrustRootGlobAccess(echoFlag200), false);
+});
+
 
 
 

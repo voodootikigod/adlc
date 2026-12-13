@@ -13733,9 +13733,91 @@ var matchGlobBin = (bn) => {
   return "";
 };
 var decodePrintEsc = (t, cutC = false) => (cutC && t.includes("\\c") ? t.replace(/(\\\\)|\\c[\s\S]*$/g, (_, b) => b || "") : t).replace(/\\(\\|[nrt]|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|(0[0-7]{0,3}|[1-7][0-7]{0,2}))/g, (_, a, x, u, U, o) => a === "\\" ? "\\" : a === "n" ? "\n" : a === "r" ? "\r" : a === "t" ? "	" : ((cp) => cp > 0 && cp <= 1114111 ? String.fromCodePoint(cp) : "")(parseInt(x || u || U || o, o ? 8 : 16)));
-function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = null, pBud = null, hasXpg = false) {
+var BAD_FMT_ESC = /\\(?![nrt]|x1[bB])/;
+var OUT_ESC_RE = /\\(?:[0-7c]|x(?!1[bB])(?:[0-9a-fA-F]|$)|[uU](?:[0-9a-fA-F]|$)|$)/;
+var PURE_PR_CMD = /^(?:(?:command|builtin)[ \t]+)?(?:\/(?:[\w.+-]+\/){1,8})?printf(?=[ \t])/;
+var PURE_ECHO_TAIL = /^(?:;|&&)[ \t]*echo[ \t]+(?:-n[ \t]+)?(?:"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")$/;
+var isPureBenignPrintf = (s, hasXpg = false) => {
+  const t = s.trim();
+  let i = 0;
+  let mode = 0;
+  let dq = false;
+  let isE = false;
+  const am = /^(?:(?:local|export|readonly)[ \t]+)?[A-Za-z_]\w*=("?)\$\([ \t]*/.exec(t);
+  const pm1 = am && PURE_PR_CMD.exec(t.slice(am[0].length));
+  if (pm1) {
+    mode = 1;
+    dq = am[1] === '"';
+    i = am[0].length + pm1[0].length;
+  } else {
+    const em = !hasXpg && /^echo[ \t]+(?:-n[ \t]+)?(")[^"`$\\;\r\n|&<>]*\$\([ \t]*/.exec(t);
+    const pm2 = em && PURE_PR_CMD.exec(t.slice(em[0].length));
+    if (pm2) {
+      mode = 1;
+      dq = true;
+      isE = true;
+      i = em[0].length + pm2[0].length;
+    } else {
+      const vm = PURE_PR_CMD.exec(t);
+      const vn = vm && /^[ \t]+-v[ \t]*[A-Za-z_]\w*(?=[ \t])/.exec(t.slice(vm[0].length));
+      if (!vn) return false;
+      mode = 2;
+      i = vm[0].length + vn[0].length;
+    }
+  }
+  if (t.includes("`") || t.indexOf("$(", i) >= 0) return false;
+  let q = 0;
+  let sawD = false;
+  for (; i < t.length; i += 1) {
+    const c = t[i];
+    if (c === "$") sawD = true;
+    else if (c === "(" && sawD) return false;
+    if (q === 1) {
+      if (c === "'") q = 0;
+      continue;
+    }
+    if (c === "\\") {
+      if (i + 1 >= t.length || t[i + 1] === "\n" || t[i + 1] === "\r") return false;
+      if (t[i + 1] === "$") sawD = true;
+      else if (t[i + 1] === "(" && sawD) return false;
+      i += 1;
+      continue;
+    }
+    if (c === "$" && (t[i + 1] === "'" || t[i + 1] === '"')) return false;
+    if (q === 2) {
+      if (c === '"') q = 0;
+      continue;
+    }
+    if (c === "'") {
+      q = 1;
+      continue;
+    }
+    if (c === '"') {
+      q = 2;
+      continue;
+    }
+    if (c === "\n" || c === "\r" || c === "|" || c === "<" || c === ">" || c === "#" || c === "(") return false;
+    if (mode === 1) {
+      if (c === ";" || c === "&") return false;
+      if (c === ")") {
+        if (isE) return /^[^"`$\\;\r\n|&<>]*"$/.test(t.slice(i + 1));
+        i += 1;
+        if (dq) {
+          if (t[i] !== '"') return false;
+          i += 1;
+        }
+        const tail = t.slice(i).trim();
+        return !tail || !hasXpg && PURE_ECHO_TAIL.test(tail);
+      }
+    } else if (c === ";" || c === "&") return !hasXpg && PURE_ECHO_TAIL.test(t.slice(i));
+    else if (c === ")") return false;
+  }
+  return mode === 2 && q === 0;
+};
+function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = null, pBud = null, hasXpg = false, purePr = false) {
   const words = [];
-  const sOvf = joins ? hasDotOrPosix(s) || DOTGLOB_RE.test(s) || /\\[^nrt\r\n]|[*?[\]{}!]|%[-+ #0'\d.*hljztL]*[aAeEfFgG]/.test(s) : false;
+  const fc = Boolean(pBud && !purePr);
+  const sOvf = joins ? hasXpg || hasDotOrPosix(s) || DOTGLOB_RE.test(s) || /\\[^nrt\r\n]|[*?[\]{}!]|%(?![%s])|(?:^|[\s;&|()/`$\\])echo[ \t]+(?:-n[ \t]+)?-[^-=\se]*e/.test(s) : false;
   const mk = () => ({ w: "", changed: false, unqGlob: false, cont: false, esc: false, skipLf: false, ev: null, evCh: false, evK: "", evSkip: false });
   const emitEv = (st) => {
     if (!joins || !st?.ev) return;
@@ -13745,74 +13827,28 @@ function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = nu
       if (st.evK === "echo" && j.includes("\\") && (hasXpg || st.ev.some((a) => /^-[^-]*e/.test(a)))) (synthJoins ?? joins).push(decodePrintEsc(j, true));
     }
     if (st.evK === "printf" && st.ev.length) {
-      const fmt = st.ev[0];
-      if (pBud && (/\\(?:[0-7]{0,3}|[xuU])%/.test(fmt) || sOvf && (/\\(?![nrtEe]|x1[bB])/.test(fmt.replace(/\\\\/g, "")) || /\\\\(?:[0-7]|(?:x(?!1[bB])|[uU])[0-9a-fA-F])/.test(fmt)))) pBud.ovf = true;
-      else {
-        const ps = fmt.split(/(%(?:%|\.(?:[1-9]\d{0,5}s|\d{1,3}f|\*f)|\*?s|d|L?f))/);
-        let bad = false;
-        for (let k = 0; k < ps.length; k += 2) {
-          if (ps[k].includes("%")) {
-            bad = true;
+      const f = st.ev[0];
+      const ps = f.split(/(%%|%s)/);
+      if (f.includes("\\") && BAD_FMT_ESC.test(f.replace(/\\\\/g, "")) || ps.some((x, k) => !(k & 1) && x.includes("%"))) {
+        if (fc) pBud.ovf = true;
+      } else {
+        for (let k = 0; k < ps.length; k += 2) if (ps[k].includes("\\")) ps[k] = decodePrintEsc(ps[k]);
+        let ai = 1;
+        let o = "";
+        for (let p = 0; ; p += 1) {
+          const q = ai;
+          if (p && pBud && (pBud.rem -= f.length + 1) < 0) {
+            if (fc && sOvf) pBud.ovf = true;
+            else o += st.ev.slice(ai).join("");
             break;
           }
-          if (ps[k].includes("\\")) ps[k] = decodePrintEsc(ps[k]);
+          o += ps[0];
+          for (let k = 1; k < ps.length; k += 2) o += (ps[k] === "%%" ? "%" : st.ev[ai++] ?? "") + ps[k + 1];
+          if (ai === q || ai >= st.ev.length) break;
         }
-        if (bad) {
-          if (pBud && sOvf) pBud.ovf = true;
-        } else {
-          const sp = [];
-          for (let k = 1; k < ps.length; k += 2) {
-            const m = ps[k];
-            sp.push({ p: m === "%%", pr: m.startsWith("%.") && m.endsWith("s") ? Number(m.slice(2, -1)) : -1, sw: m === "%*s", n: m === "%.*f" ? 2 : m.endsWith("f") || m === "%d" ? 1 : 0 });
-          }
-          let ai = 1;
-          let out = "";
-          let pass2 = 0;
-          do {
-            const prev = ai;
-            if (pass2 > 0 && pBud) {
-              pBud.rem -= fmt.length + 1;
-              if (pBud.rem < 0) {
-                if (sOvf) pBud.ovf = true;
-                else out += st.ev.slice(ai).join("");
-                break;
-              }
-            }
-            pass2 += 1;
-            out += ps[0];
-            for (let k = 0; k < sp.length; k += 1) {
-              const d = sp[k];
-              if (d.p) out += "%";
-              else if (d.n) {
-                ai += d.n;
-                out += "0";
-              } else {
-                let w = 0;
-                if (d.sw) {
-                  const wa = String(st.ev[ai++] ?? "");
-                  if (!/^[1-9]\d{0,5}$/.test(wa)) {
-                    if (pBud && sOvf) {
-                      pBud.ovf = true;
-                      ai = -1;
-                      break;
-                    }
-                  } else w = Number(wa);
-                }
-                const v = st.ev[ai++] ?? "";
-                if ((d.pr > 0 || d.sw) && /[^\x00-\x7f]/.test(v)) {
-                  if (pBud && sOvf) {
-                    pBud.ovf = true;
-                    ai = -1;
-                    break;
-                  }
-                }
-                out += d.pr > 0 ? v.slice(0, d.pr) : w > v.length ? ` ${v}` : v;
-              }
-              out += ps[k * 2 + 2];
-            }
-            if (ai < 0 || ai === prev) break;
-          } while (ai < st.ev.length);
-          if (ai >= 0) (synthJoins ?? joins).push(out);
+        if (!pBud?.ovf) {
+          if (fc && OUT_ESC_RE.test(o)) pBud.ovf = true;
+          else (synthJoins ?? joins).push(o);
         }
       }
     }
@@ -13977,6 +14013,7 @@ function prepareShellSources(cmd) {
   let nestOverflow = false;
   const pBud = { rem: Math.min(131072, Math.max(8192, cmd.length)), ovf: false };
   let xpg = matchShellRe(/\bxpg_echo\b/, cmd, /xpg_echo\b/);
+  const purePr = isPureBenignPrintf(cmd, xpg);
   const enqueue = (s, depth, fromAnsiC) => {
     if (!s || seenSrc.has(s)) return false;
     if (depth > 0 && s.length > charBudget) {
@@ -14016,14 +14053,14 @@ function prepareShellSources(cmd) {
     xpg ||= matchShellRe(/\bxpg_echo\b/, s, /xpg_echo\b/);
     const joins = [];
     const synthJoins = [];
-    entry.mwords = monotoneShellWords(s, joins, false, synthJoins, pBud, xpg);
+    entry.mwords = monotoneShellWords(s, joins, false, synthJoins, pBud, xpg, purePr);
     if (pBud.ovf) {
       nestOverflow = true;
       break;
     }
     const nextToks = /* @__PURE__ */ new Set();
     if (s.includes("\\\n") || s.includes("\\\r\n")) {
-      for (const { w, changed } of monotoneShellWords(s, joins, true, synthJoins, pBud, xpg)) if (changed && w.length < s.length) nextToks.add(w);
+      for (const { w, changed } of monotoneShellWords(s, joins, true, synthJoins, pBud, xpg, purePr)) if (changed && w.length < s.length) nextToks.add(w);
       if (pBud.ovf) {
         nestOverflow = true;
         break;
