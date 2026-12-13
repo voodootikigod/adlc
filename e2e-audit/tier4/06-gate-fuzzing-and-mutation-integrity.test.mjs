@@ -149,7 +149,14 @@ describe('Tier 4 — Scenario 6: Gate-Fuzzing & Mutation Integrity Workflow', ()
     const failures = [];
 
     // 1. F07 lexical scanning: zero mutants in trailing // comment, multiline template prose, or regex literal
-    const line2Mutants = mutants.filter((m) => m.line === 2);
+    const origLine2 = parserSrc.split('\n')[1];
+    const origComment2 = origLine2.slice(origLine2.indexOf('//'));
+    const line2Mutants = mutants.filter((m) => {
+      if (m.line !== 2) return false;
+      const mutatedLine = mutateMod.applyMutant(parserSrc, m).split('\n')[1];
+      const mutCommentStart = mutatedLine.indexOf('//');
+      return mutCommentStart === -1 || mutatedLine.slice(mutCommentStart) !== origComment2;
+    });
     if (line2Mutants.length > 0) {
       failures.push(`F07 generateMutants mutated trailing // comment on line 2 (${line2Mutants.length} bogus mutants)`);
     }
@@ -157,7 +164,11 @@ describe('Tier 4 — Scenario 6: Gate-Fuzzing & Mutation Integrity Workflow', ()
     if (line4Mutants.length > 0) {
       failures.push(`F07 generateMutants mutated multiline template literal prose on line 4 (${line4Mutants.length} bogus mutants)`);
     }
-    const line6Mutants = mutants.filter((m) => m.line === 6);
+    // Exclude pre-existing #1013 binding-level `value-substitute` (`const re = undefined;`),
+    // which mutates the `const` declaration rather than the regex literal interior (per 9de5b53a).
+    const line6Mutants = mutants.filter(
+      (m) => m.line === 6 && !(m.operator === 'value-substitute' && m.mutated === '  const re = undefined;'),
+    );
     if (line6Mutants.length > 0) {
       failures.push(`F07 generateMutants mutated regex literal on line 6 (${line6Mutants.length} bogus mutants)`);
     }

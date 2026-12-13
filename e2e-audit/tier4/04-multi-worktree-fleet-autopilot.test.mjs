@@ -92,6 +92,12 @@ describe('Tier 4 — Scenario 4: Multi-Worktree Fleet, Owner-Token Locks & Autop
       `${JSON.stringify({
         immutableDefaults: ['.gitattributes', '.adlc/admin.pub', 'packages/rails-guard/lib/**'],
         repoTrustRoots: ['.github/workflows/cross-model-gate.yml', 'scripts/custom-canonical-root.mjs'],
+        inSessionTrustRoots: ['.adlc/admin.pub', '.adlc/manifest.jsonl', '.adlc/manifest.d/**', '.gitattributes'],
+        crossModelFiles: ['.gitattributes', '.adlc/admin.pub', '.adlc/config.json'],
+        crossModelPrefixes: ['packages/prosecute/', 'packages/gate-manifest/'],
+        ciControlPrefixes: ['.github/workflows/'],
+        policyPrefixes: ['docs/review-lenses/', 'skills/'],
+        producerPrefixes: ['packages/rails-guard/lib/'],
       }, null, 2)}\n`,
     );
     repo.writeFile(

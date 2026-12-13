@@ -107,7 +107,7 @@ describe('Tier 4 — Scenario 9: Manifest Compaction & Ed25519 Cutover Ceremony'
       failures.push(`F09 migrate cutover entry missing gate:"manifest-cutover" or sigAlg:"ed25519" (got ${JSON.stringify(cutoverEntry)})`);
     }
 
-    // Step 3 — Append 2 post-cutover Ed25519 segments (on main and feat/seg2)
+    // Step 3 — Append 3 post-cutover Ed25519 segments (on main, feat/seg2, and active open-lineage feat/seg3)
     if (migRes.status === 0 && migJson?.written === true) {
       const rec1 = runTargetBin(
         'packages/gate-manifest/bin/gate-manifest.mjs',
@@ -127,12 +127,22 @@ describe('Tier 4 — Scenario 9: Manifest Compaction & Ed25519 Cutover Ceremony'
       if (rec2.status !== 0 || JSON.parse(rec2.stdout).sigAlg !== 'ed25519') {
         failures.push(`gate-manifest record seg2 failed (status=${rec2.status}, out=${rec2.stdout.trim()})`);
       }
+
+      repo.git(['checkout', '-b', 'feat/seg3']);
+      const rec3 = runTargetBin(
+        'packages/gate-manifest/bin/gate-manifest.mjs',
+        ['record', 'p4', '--ticket', 'T2', '--data', '{"ok":true}', '--json'],
+        { cwd: repo.dir, env: { ADLC_MANIFEST_KEY: ed.privateKeyEnv } },
+      );
+      if (rec3.status !== 0 || JSON.parse(rec3.stdout).sigAlg !== 'ed25519') {
+        failures.push(`gate-manifest record seg3 failed (status=${rec3.status}, out=${rec3.stdout.trim()})`);
+      }
       repo.commit('post-cutover Ed25519 segments');
 
       const segDir = join(adlcDir, 'manifest.d');
       const segFiles = readdirSync(segDir).filter((f) => f.endsWith('.jsonl')).sort();
-      if (segFiles.length < 2) {
-        failures.push(`expected >=2 .jsonl segments after two records, got ${segFiles.length}`);
+      if (segFiles.length < 3) {
+        failures.push(`expected >=3 .jsonl segments after three records, got ${segFiles.length}`);
       }
 
       // Zero-secret verification
@@ -197,6 +207,11 @@ describe('Tier 4 — Scenario 9: Manifest Compaction & Ed25519 Cutover Ceremony'
       const segDir = join(adlcDir, 'manifest.d');
       const beforeFiles = readdirSync(segDir).filter((f) => f.endsWith('.jsonl')).sort();
       const beforeSnap = Object.fromEntries(beforeFiles.map((f) => [f, readFileSync(join(segDir, f), 'utf8')]));
+      const lineageFile = join(segDir, '.lineage');
+      const activeLineageSeg = existsSync(lineageFile) ? JSON.parse(readFileSync(lineageFile, 'utf8')).segment : null;
+      if (!activeLineageSeg || !/^feat-seg3-.*\.jsonl$/.test(activeLineageSeg)) {
+        failures.push(`F08 expected active .lineage segment matching feat-seg3-*.jsonl, got ${JSON.stringify(activeLineageSeg)}`);
+      }
 
       // Dry-run (omitted write/dryRun default AND explicit write:false, dryRun:true)
       await compactManifestSegments(adlcDir, { key: ed.privateKeyEnv });
@@ -207,13 +222,16 @@ describe('Tier 4 — Scenario 9: Manifest Compaction & Ed25519 Cutover Ceremony'
         failures.push('F08 compactManifestSegments dry-run mutated segment files on disk');
       }
 
-      // Apply compaction
+      // Apply compaction (compacts closed main + feat/seg2 segments while preserving active open-lineage feat/seg3)
       await compactManifestSegments(adlcDir, { key: ed.privateKeyEnv, write: true, dryRun: false });
       const afterApplyFiles = readdirSync(segDir).filter((f) => f.endsWith('.jsonl')).sort();
       const reducedOrReplaced = afterApplyFiles.length < beforeFiles.length
         || beforeFiles.some((f) => !existsSync(join(segDir, f)));
-      if (!reducedOrReplaced) {
-        failures.push(`F08 compactManifestSegments(write:true) did not reduce/replace segments (before=${beforeFiles.length}, after=${afterApplyFiles.length})`);
+      if (!reducedOrReplaced || afterApplyFiles.length !== beforeFiles.length - 1) {
+        failures.push(`F08 compactManifestSegments(write:true) did not reduce segments 3->2 (before=${beforeFiles.length}, after=${afterApplyFiles.length})`);
+      }
+      if (activeLineageSeg && !existsSync(join(segDir, activeLineageSeg))) {
+        failures.push(`F08 compactManifestSegments pruned active open-lineage segment ${activeLineageSeg}`);
       }
 
       // Find Ed25519 compaction/checkpoint entry across root + segments
