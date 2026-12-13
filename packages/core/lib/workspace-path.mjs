@@ -60,10 +60,10 @@ function pushReversed(stack, segs) {
  * dangling symlinks, symlink loops (`ELOOP`), non-directories (`ENOTDIR`),
  * `EACCES`, and `ENAMETOOLONG` all fail for every deeper prefix.
  */
-function binarySearchRun(basePath, baseStat, run) {
+function binarySearchRun(basePath, baseStat, run, statFn = lstatSafe) {
   const prefix = basePath.endsWith(sep) ? basePath : `${basePath}${sep}`;
   const full = prefix + run.join(sep);
-  const fullStat = lstatSafe(full);
+  const fullStat = statFn(full);
   if (fullStat !== null) return { depth: run.length, path: full, stat: fullStat };
   const offsets = new Array(run.length);
   let pos = prefix.length;
@@ -75,7 +75,7 @@ function binarySearchRun(basePath, baseStat, run) {
   let lo = 0, hi = run.length - 2, best = -1, bestStat = baseStat;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    const st = lstatSafe(full.slice(0, offsets[mid]));
+    const st = statFn(full.slice(0, offsets[mid]));
     if (st !== null) { best = mid; bestStat = st; lo = mid + 1; } else hi = mid - 1;
   }
   if (best < 0) return { depth: 0, path: basePath, stat: bestStat };
@@ -240,7 +240,7 @@ export function resolveKernelPath(targetPath) {
       missingDepth = runLen;
       continue;
     }
-    const hit = binarySearchRun(basePath, baseStat, run);
+    const hit = binarySearchRun(basePath, baseStat, run, statOf);
     for (let i = 0; i < hit.depth; i += 1) curParts.push(run[i]);
     lastStat = hit.stat;
     if (hit.depth > 0 && hit.stat?.isSymbolicLink() && realpathOrNull(hit.path) === null) {

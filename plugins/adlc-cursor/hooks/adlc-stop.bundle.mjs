@@ -5978,10 +5978,10 @@ function joinTail(base, segs, start = 0) {
 function pushReversed(stack, segs) {
   for (let i = segs.length - 1; i >= 0; i -= 1) stack.push(segs[i]);
 }
-function binarySearchRun(basePath, baseStat, run2) {
+function binarySearchRun(basePath, baseStat, run2, statFn = lstatSafe) {
   const prefix = basePath.endsWith(sep3) ? basePath : `${basePath}${sep3}`;
   const full = prefix + run2.join(sep3);
-  const fullStat = lstatSafe(full);
+  const fullStat = statFn(full);
   if (fullStat !== null) return { depth: run2.length, path: full, stat: fullStat };
   const offsets = new Array(run2.length);
   let pos = prefix.length;
@@ -5993,7 +5993,7 @@ function binarySearchRun(basePath, baseStat, run2) {
   let lo = 0, hi = run2.length - 2, best = -1, bestStat = baseStat;
   while (lo <= hi) {
     const mid = lo + hi >> 1;
-    const st = lstatSafe(full.slice(0, offsets[mid]));
+    const st = statFn(full.slice(0, offsets[mid]));
     if (st !== null) {
       best = mid;
       bestStat = st;
@@ -6168,7 +6168,7 @@ function resolveKernelPath(targetPath) {
       missingDepth = runLen;
       continue;
     }
-    const hit = binarySearchRun(basePath, baseStat, run2);
+    const hit = binarySearchRun(basePath, baseStat, run2, statOf);
     for (let i = 0; i < hit.depth; i += 1) curParts.push(run2[i]);
     lastStat = hit.stat;
     if (hit.depth > 0 && hit.stat?.isSymbolicLink() && realpathOrNull(hit.path) === null) {
@@ -6397,9 +6397,15 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
   }
   const canonOwner = (dir) => findInnermostCheckoutRoot(dir, { ...options, allowFileStart: false, preserveSpelling: false });
   if (outermost !== null) {
-    if (preserveSpelling && outermostLink.rawDir !== outermostLink.dir) {
-      const real = canonOwner(outermostLink.dir);
-      if (real !== null && real !== outermostLink.dir) return real;
+    if (preserveSpelling) {
+      if (outermostLink.rawDir !== outermostLink.dir) {
+        const real = canonOwner(outermostLink.dir);
+        if (real !== null && real !== outermostLink.dir) return real;
+      }
+      if (!res.looped && res.deepestRaw !== res.deepestReal) {
+        const real = canonOwner(res.deepestReal);
+        if (real !== null && real !== outermostLink.dir && inspectGitCheckout(real) !== null && !(inspectGitCheckout(outermostLink.dir) !== null && isCanonInside(real, outermostLink.dir))) return real;
+      }
     }
     return outermost;
   }
@@ -6408,7 +6414,7 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
       const real = canonOwner(checkoutRootLink.dir);
       if (real !== null && real !== checkoutRootLink.dir) return real;
     }
-    if (!res.looped && res.deepestRaw !== res.deepestReal && (checkoutRoot === null || requireStore)) {
+    if (!res.looped && res.deepestRaw !== res.deepestReal) {
       const real = canonOwner(res.deepestReal);
       if (real !== null && (!externalStoreActive || real !== res.deepestReal) && (checkoutRoot === null || real !== checkoutRootLink.dir)) {
         return real;
@@ -6445,12 +6451,21 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
   const outerLex = resolve7(trimmedOuter);
   const outerCanon = canonicalizePath(trimmedOuter);
   const rawOuterInfo = inspectGitCheckout(outerCanon);
-  const outerResolved = findInnermostCheckoutRoot(trimmedOuter, { ...options, allowFileStart: false });
-  const outerResolvedCanon = outerResolved ? canonicalizePath(outerResolved) : null;
-  const climbsOuter = outerResolved !== null && outerResolvedCanon !== outerCanon && isCanonInside(outerCanon, outerResolvedCanon) && (rawOuterInfo !== null || !isCanonInside(outerLex, resolve7(outerResolved)));
+  const rawOuterStore = hasTicketStoreAt(outerCanon, typeof options.storeOverride === "string" ? options.storeOverride.trim() : null);
+  let outerResolved = findInnermostCheckoutRoot(trimmedOuter, { ...options, allowFileStart: false });
+  let outerResolvedCanon = outerResolved ? canonicalizePath(outerResolved) : null;
+  if (outerCanon !== outerLex) {
+    const canonResolved = findInnermostCheckoutRoot(outerCanon, { ...options, allowFileStart: false, preserveSpelling: false });
+    if (canonResolved !== null && (outerResolvedCanon === null || outerResolvedCanon !== canonResolved)) {
+      outerResolved = canonResolved;
+      outerResolvedCanon = canonicalizePath(canonResolved);
+    }
+  }
+  const outerResolvedInfo = outerResolvedCanon ? inspectGitCheckout(outerResolvedCanon) : null;
+  const climbsOuter = outerResolved !== null && outerResolvedCanon !== outerCanon && isCanonInside(outerCanon, outerResolvedCanon) && (rawOuterInfo !== null || rawOuterStore && outerResolvedInfo !== null || !isCanonInside(outerLex, resolve7(outerResolved)));
   const effectiveOuter = climbsOuter ? outerResolved : trimmedOuter;
   const effectiveOuterCanon = climbsOuter ? outerResolvedCanon : outerCanon;
-  const outerInfo = climbsOuter ? inspectGitCheckout(effectiveOuterCanon) : rawOuterInfo;
+  const outerInfo = climbsOuter ? outerResolvedInfo : rawOuterInfo;
   for (const cand of dynamicCandidates) {
     if (typeof cand !== "string" || !cand.trim()) continue;
     if (!isPathInside(cand, effectiveOuter)) continue;
