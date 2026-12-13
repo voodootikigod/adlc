@@ -603,13 +603,17 @@ describe('Tier 1 — F01–F08: Core Trust, Crypto, Shell, Locks, Mutate & Compa
     const mutants = mutate.generateMutants(sample, { maxMutants: 100 });
     const line4 = mutants.filter((m) => m.line === 4);
     const line7 = mutants.filter((m) => m.line === 7);
-    const line9 = mutants.filter((m) => m.line === 9);
-    const line10 = mutants.filter((m) => m.line === 10);
+    // Exclude pre-existing #1013 binding-level `value-substitute` (`const re/str = undefined;`),
+    // which mutates the `const` declaration rather than the regex/string literal interior.
+    const line9 = mutants.filter((m) => m.line === 9 && m.operator !== 'value-substitute');
+    const line10 = mutants.filter((m) => m.line === 10 && m.operator !== 'value-substitute');
+    const origLine2 = sample.split('\n')[1];
+    const origComment = origLine2.slice(origLine2.indexOf('//'));
     const line2TrailingComment = mutants.filter((m) => {
       if (m.line !== 2) return false;
-      const commentStart = sample.split('\n')[1].indexOf('//');
       const mutatedLine = mutate.applyMutant(sample, m).split('\n')[1];
-      return mutatedLine.slice(commentStart) !== sample.split('\n')[1].slice(commentStart);
+      const mutCommentStart = mutatedLine.indexOf('//');
+      return mutCommentStart === -1 || mutatedLine.slice(mutCommentStart) !== origComment;
     });
     const liveLine2 = mutants.filter((m) => m.line === 2 && !line2TrailingComment.includes(m));
 
