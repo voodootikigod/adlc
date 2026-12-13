@@ -9,3 +9,9 @@ export function appendManifestEntry(payload, dir = ADLC_DIR, opts = {}) {
 
 export { specApprovalIntegrityErrors, validateSpecApprovalRecord } from './lib/spec-approval.mjs';
 export { harvestTranscriptUsage, recordSessionUsage } from './lib/session-usage.mjs';
+export {
+  compactManifestSegments,
+  planManifestCompaction,
+  buildEd25519EpochCheckpointData,
+  writeEd25519EpochCheckpoint,
+} from '@adlc/tickets';

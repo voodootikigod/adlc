@@ -20,6 +20,7 @@ const OPTIONS = {
   ticket: { type: 'string' },
   pr: { type: 'string' },
   'mock-response': { type: 'string' },
+  'prompt-only': { type: 'boolean', default: false },
   json: { type: 'boolean', default: false },
   help: { type: 'boolean', default: false },
 };
@@ -69,6 +70,39 @@ function apiUrl(value) {
  * @param {Record<string, string|undefined>} env
  */
 export function validateConfig(options, env) {
+  if (options['prompt-only'] === true) {
+    if (options.mode !== undefined && !MODES.includes(options.mode)) {
+      throw new ConfigError(`unknown --mode ${JSON.stringify(options.mode)}: only "off" and "shadow" exist`);
+    }
+    if (options.provider !== undefined && !PROVIDERS.includes(options.provider)) {
+      throw new ConfigError(`unknown --provider ${JSON.stringify(options.provider)}: expected ${PROVIDERS.join(' or ')}`);
+    }
+    if (options.model !== undefined && !MODEL_PATTERN.test(options.model)) {
+      throw new ConfigError(`--model ${JSON.stringify(options.model)} must match ${MODEL_PATTERN}`);
+    }
+    const pack = options.pack ?? 'change-risk-v1';
+    if (!PACK_ID_PATTERN.test(pack)) {
+      throw new ConfigError(`--pack ${JSON.stringify(pack)} must match ${PACK_ID_PATTERN}`);
+    }
+    const ticket = options.ticket ?? null;
+    if (ticket !== null && !TICKET_ID_PATTERN.test(ticket)) {
+      throw new ConfigError(`--ticket ${JSON.stringify(ticket)} is not a ticket ID`);
+    }
+    const pr = prNumber(options.pr);
+    return {
+      mode: options.mode ?? 'shadow',
+      promptOnly: true,
+      explicitRevision: options.revision !== undefined,
+      provider: options.provider ?? null,
+      model: options.model ?? null,
+      pack,
+      revision: options.revision ?? 'HEAD',
+      ticket,
+      pr,
+      mockResponse: null,
+      apiUrl: null,
+    };
+  }
   const mode = options.mode ?? 'off';
   if (!MODES.includes(mode)) {
     throw new ConfigError(`unknown --mode ${JSON.stringify(mode)}: only "off" and "shadow" exist (enforce mode is not part of this version)`);

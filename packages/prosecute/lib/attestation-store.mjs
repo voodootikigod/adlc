@@ -16,8 +16,33 @@
 
 import { existsSync, readFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { isEd25519PrivateKey, SIG_ALG_ED25519, verifyEntrySig } from '@adlc/gate-manifest/lib/sign.mjs';
+import {
+  canonicalEntryBytes,
+  isEd25519PrivateKey,
+  SIG_ALG_ED25519,
+  verifyEntrySig,
+} from '@adlc/gate-manifest/lib/sign.mjs';
 import { changeSetDigest } from '@adlc/core';
+
+function isLegacyHmacEntry(entry) {
+  return Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+    && entry.sigAlg === undefined
+    && typeof entry.sig === 'string' && entry.sig.length > 0;
+}
+
+function isLegacyHmacRevocation(entry) {
+  return isLegacyHmacEntry(entry) && entry.data?.verdict === 'needs-attention';
+}
+
+function legacyEntriesMatch(prEntry, obsEntry) {
+  if (!isLegacyHmacEntry(prEntry) || !isLegacyHmacEntry(obsEntry)) return false;
+  if (prEntry.sig !== obsEntry.sig || prEntry.sigVersion !== obsEntry.sigVersion) return false;
+  try {
+    return canonicalEntryBytes(prEntry) === canonicalEntryBytes(obsEntry);
+  } catch {
+    return false;
+  }
+}
 
 // Round-5 cross-model review (codex): a present-but-invalid signature on a STORE
 // entry must FAIL CLOSED, not be silently treated as absent. It means either a
@@ -40,22 +65,29 @@ function readStoreEntries(storePath, { key = null, publicKey = null } = {}) {
   const hasEd25519Verifier = (typeof publicKey === 'string' && publicKey.length > 0) || isEd25519PrivateKey(key);
   if (hasHmacKey || hasEd25519Verifier) {
     for (const entry of entries) {
-      if (entry?.sigAlg === SIG_ALG_ED25519) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error(`attestation store at ${storePath} contains a non-object entry — refusing to silently treat it as absent.`);
+      }
+      if (entry.sigAlg === SIG_ALG_ED25519) {
         if (!verifyEntrySig(key, entry, { publicKey })) {
           throw new Error(
-            `attestation store at ${storePath} contains an Ed25519 entry (seq=${entry?.seq ?? '?'}) whose signature does not verify under the trusted public key (or no Ed25519 public key was provided) — refusing to silently treat it as absent.`
+            `attestation store at ${storePath} contains an Ed25519 entry (seq=${entry.seq ?? '?'}) whose signature does not verify under the trusted public key (or no Ed25519 public key was provided) — refusing to silently treat it as absent.`
           );
         }
-      } else if (entry?.sigAlg !== undefined) {
+      } else if (entry.sigAlg !== undefined) {
         throw new Error(
-          `attestation store at ${storePath} contains an entry (seq=${entry?.seq ?? '?'}) with unsupported sigAlg "${entry.sigAlg}" — refusing to silently treat it as absent.`
+          `attestation store at ${storePath} contains an entry (seq=${entry.seq ?? '?'}) with unsupported sigAlg "${entry.sigAlg}" — refusing to silently treat it as absent.`
         );
       } else if (hasHmacKey) {
         if (!verifyEntrySig(key, entry, { publicKey })) {
           throw new Error(
-            `attestation store at ${storePath} contains an entry (seq=${entry?.seq ?? '?'}) whose signature does not verify under the given key — this is either an ADLC_MANIFEST_KEY rotation (every historical store entry needs migrating onto the new key) or tampering. Refusing to silently treat it as absent: migrate or rebootstrap the store rather than ignoring this.`
+            `attestation store at ${storePath} contains an entry (seq=${entry.seq ?? '?'}) whose signature does not verify under the given key — this is either an ADLC_MANIFEST_KEY rotation (every historical store entry needs migrating onto the new key) or tampering. Refusing to silently treat it as absent: migrate or rebootstrap the store rather than ignoring this.`
           );
         }
+      } else if (typeof entry.sig !== 'string' || entry.sig.length === 0) {
+        throw new Error(
+          `attestation store at ${storePath} contains an unsigned entry (seq=${entry.seq ?? '?'}) — refusing to silently treat it as absent.`
+        );
       }
     }
   }
@@ -94,14 +126,38 @@ export function readObservedAttestations(storePath, { key = null, publicKey = nu
  *
  * @returns {{ ok: true } | { ok: false, missing: string[] }}
  */
-export function assertNoTruncation({ prEntries, observedEntries, revision, key = null, publicKey = null, ticket }) {
+export function assertNoTruncation({
+  prEntries,
+  observedEntries,
+  carryLinkEntries = observedEntries,
+  revision,
+  key = null,
+  publicKey = null,
+  ticket,
+}) {
   const matchesTicket = (entry) => ticket === undefined || entry?.ticket === ticket;
+  const hasHmacKey = typeof key === 'string' && key.length > 0 && !isEd25519PrivateKey(key);
+  const hasEd25519Verifier = (typeof publicKey === 'string' && publicKey.length > 0) || isEd25519PrivateKey(key);
+  const pureEd25519Mode = !hasHmacKey && hasEd25519Verifier;
+
   const scopedPrEntries = prEntries.filter((entry) => matchesTicket(entry) && verifiedSig(key, entry, publicKey));
-  const scopedObserved = observedEntries.filter((entry) => matchesTicket(entry) && verifiedSig(key, entry, publicKey));
+  const scopedObserved = observedEntries.filter((entry) => (
+    matchesTicket(entry) && (verifiedSig(key, entry, publicKey) || (pureEd25519Mode && isLegacyHmacRevocation(entry)))
+  ));
+  const linkCandidates = Array.isArray(carryLinkEntries) ? carryLinkEntries : [];
+  const verifiedCarryLinks = linkCandidates.filter(
+    (entry) => matchesTicket(entry) && verifiedSig(key, entry, publicKey) && typeof entry?.data?.carriedFrom === 'string',
+  );
+  const legacyCarryLinks = pureEd25519Mode
+    ? [...prEntries, ...observedEntries, ...linkCandidates].filter(
+      (entry) => matchesTicket(entry) && isLegacyHmacEntry(entry) && typeof entry?.data?.carriedFrom === 'string',
+    )
+    : [];
+
   const relevantRevisions = new Set([revision]);
   // Walk carriedFrom iteratively (fixpoint) so every ancestor revision of `revision`
   // is covered, whether the link lives in the PR manifest or the observed store.
-  const linkSources = [...scopedPrEntries, ...scopedObserved];
+  const linkSources = [...scopedPrEntries, ...scopedObserved, ...verifiedCarryLinks, ...legacyCarryLinks];
   let grew = true;
   while (grew) {
     grew = false;
@@ -121,7 +177,15 @@ export function assertNoTruncation({ prEntries, observedEntries, revision, key =
       changeSetDigest(entry?.data?.revision) === digest;
   });
   const prSigs = new Set(scopedPrEntries.map((entry) => entry.sig));
-  const missing = observedRelevant.map((entry) => entry.sig).filter((sig) => !prSigs.has(sig));
+  const missing = [];
+  for (const obs of observedRelevant) {
+    if (verifiedSig(key, obs, publicKey)) {
+      if (!prSigs.has(obs.sig)) missing.push(obs.sig);
+    } else if (pureEd25519Mode && isLegacyHmacRevocation(obs)) {
+      const retainedUntampered = prEntries.some((prEntry) => matchesTicket(prEntry) && legacyEntriesMatch(prEntry, obs));
+      if (!retainedUntampered) missing.push(obs.sig);
+    }
+  }
   return missing.length > 0 ? { ok: false, missing } : { ok: true };
 }
 

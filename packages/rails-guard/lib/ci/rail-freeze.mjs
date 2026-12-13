@@ -26,6 +26,7 @@ import {
   baseForestBytes,
   baseManifestBytes,
   committedEvidenceAtHead,
+  manifestRawLines,
   validateMigrationEvidence,
   validateNewSegments,
   validateReservedFiles,
@@ -33,10 +34,12 @@ import {
   validateSegmentedMigrationEvidence,
   rootTextEndsInCutover,
 } from './manifest.mjs';
+import { assertEntriesEd25519Signed, readBaseAdminPublicKey } from './manifest-ed25519.mjs';
 import { assertArraySuperset, assertExistingSignersUnchanged, rejectNewSigners, stable } from './json-contract.mjs';
 import { resolveImmutableTrustRoots } from './trust-roots.mjs';
 
 const RAILS_GUARD_TIMEOUT_MS = 120_000;
+const RAILS_GUARD_MAX_BUFFER = 64 * 1024 * 1024;
 
 // Paths a verified legacy-to-directory migration is allowed to touch. Anything else in
 // the same diff means the migration is carrying a payload, and the ceremony is void.
@@ -72,7 +75,7 @@ export function migrationDiffAllowsPath(path) {
  * @returns {{messages: string[], status: number}}
  * @throws {import('./errors.mjs').GateFail|import('./errors.mjs').GateDeny}
  */
-export function runRailFreezeGate({ cwd, base, env, additionalTrustRoots = [], stdio = 'inherit' }) {
+export function runRailFreezeGate({ cwd, base, env, additionalTrustRoots = [], stdio = 'inherit', json = false }) {
   const git = createGit(cwd);
   const messages = [];
   const trustedBase = resolveTrustedBase(git, base);
@@ -179,12 +182,31 @@ export function runRailFreezeGate({ cwd, base, env, additionalTrustRoots = [], s
     '--base', trustedBase,
     ...unique.flatMap((rail) => ['--rails', rail]),
     ...sanctionedAdds.flatMap((path) => ['--sanctioned-add', path]),
+    ...(json ? ['--json'] : []),
   ];
   const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'rails-guard.mjs');
-  const result = spawnSync(process.execPath, [bin, ...argv], { cwd, stdio, timeout: RAILS_GUARD_TIMEOUT_MS });
+  const spawnOpts = json
+    ? { cwd, stdio: 'pipe', encoding: 'utf8', timeout: RAILS_GUARD_TIMEOUT_MS, maxBuffer: RAILS_GUARD_MAX_BUFFER }
+    : { cwd, stdio, timeout: RAILS_GUARD_TIMEOUT_MS, maxBuffer: RAILS_GUARD_MAX_BUFFER };
+  const result = spawnSync(process.execPath, [bin, ...argv], spawnOpts);
   if (result.error) fail(`could not run rails-guard: ${result.error.message}`);
   if (result.signal) fail(`rails-guard timed out or was killed by ${result.signal}`);
-  return { messages, status: typeof result.status === 'number' ? result.status : 1 };
+  const status = typeof result.status === 'number' ? result.status : 1;
+  if (json) {
+    let railsGuard = null;
+    const rawStdout = typeof result.stdout === 'string' ? result.stdout.trim() : '';
+    const rawStderr = typeof result.stderr === 'string' ? result.stderr.trim() : '';
+    if (rawStdout) {
+      try {
+        railsGuard = JSON.parse(rawStdout);
+      } catch {
+        railsGuard = { rawStdout, rawStderr: typeof result.stderr === 'string' ? result.stderr : '' };
+      }
+    }
+    const error = status !== 0 && !rawStdout && rawStderr ? rawStderr : undefined;
+    return { messages, status, railsGuard, ...(error ? { error } : {}) };
+  }
+  return { messages, status };
 }
 
 /**
@@ -464,8 +486,31 @@ export function verifyManifest({ git, trustedBase, base, migration }) {
   // discipline either.
   if (headRootCutover) forestAuth = 'keyed';
 
+  // Lazily resolve trustedBase:.adlc/admin.pub ONLY when this PR actually adds
+  // or extends a segment or appends to root so non-manifest trust-root PRs with
+  // placeholder admin.pub fixtures fall through to enforceTrustRoots (exit 2).
+  const hasNewSegment = [...snapshot.segments.keys()].some((name) => !baseSegments.segments.has(name));
+  const hasExtendedSegment = [...baseSegments.segments.entries()].some(
+    ([name, baseBytes]) => (snapshot.segments.get(name)?.length ?? 0) > baseBytes.length,
+  );
+  const hasRootAppend = baseHasManifest
+    ? (snapshot.root.bytes?.length ?? 0) > (baseRootBytes?.length ?? 0)
+    : snapshot.root.text.trim().length > 0;
+  let publicKey = null;
+  if (hasNewSegment || hasExtendedSegment || hasRootAppend) {
+    const baseAdminPub = readBaseAdminPublicKey(git, trustedBase);
+    if (baseAdminPub.status === 'error') {
+      fail(`base .adlc/admin.pub: ${baseAdminPub.reason} — failing closed.`);
+    }
+    publicKey = baseAdminPub.publicKey;
+  }
+
   // §9.2 — committed segments are append-only, per file; deletion/rename denies.
-  validateSegmentAppendOnly(baseSegments.segments, snapshot.segments, { forestAuth });
+  validateSegmentAppendOnly(baseSegments.segments, snapshot.segments, {
+    forestAuth,
+    publicKey,
+    headRootBytes: snapshot.root.bytes ?? null,
+  });
 
   // §9.3 — segments new in this PR: grammar, internal chain, anchor
   // resolution within the HEAD forest, cycle check. anchor:null is judged
@@ -478,7 +523,9 @@ export function verifyManifest({ git, trustedBase, base, migration }) {
     // line to anchor to — an empty tracked root must not deny it.
     baseRootPresent: baseRootText.trim().length > 0,
     headRootText: snapshot.root.present ? snapshot.root.text : null,
+    headRootBytes: snapshot.root.bytes ?? null,
     forestAuth,
+    publicKey,
   });
 
   // Once the BASE is segmented, evidence — including the ticket-store
@@ -506,6 +553,8 @@ export function verifyManifest({ git, trustedBase, base, migration }) {
       headBytes: snapshot.root.bytes ?? null,
       migration: baseSegmented ? { verified: false } : migration,
       baseMarkerPresent: baseSegments.marker !== null,
+      publicKey,
+      headSegments: snapshot.segments,
     });
     return;
   }
@@ -526,6 +575,9 @@ export function verifyManifest({ git, trustedBase, base, migration }) {
     // One snapshot for presence AND validation (#314 round 4) — and the SAME
     // snapshot the forest checks above used, keeping the whole verdict pinned
     // to one rev.
+    if (publicKey !== null && snapshot.root.text.trim()) {
+      assertEntriesEd25519Signed(manifestRawLines(snapshot.root.text), '.adlc/manifest.jsonl', publicKey);
+    }
     validateMigrationEvidence('', snapshot.root.text, migration.storeHash, migration.archiveHash);
     return;
   }

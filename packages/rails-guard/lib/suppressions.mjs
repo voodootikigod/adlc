@@ -2,12 +2,22 @@
 // A "suppression marker" is a test/lint escape hatch that weakens coverage.
 // Markers are allowed only when the ticket body explicitly declares them.
 
+import {
+  JS_CODE_SUPPRESSION_MARKERS,
+  buildJsScanContext,
+  findJsCodeSuppression,
+  findMdxExtraSuppression,
+  isJsFile,
+} from './js-suppressions.mjs';
+
+export { JS_CODE_SUPPRESSION_MARKERS };
+
 /** All suppression patterns to detect. */
 export const SUPPRESSION_MARKERS = [
   'pytest.mark.' + 'skip',
   '@unittest.' + 'skip',
-  '.skip(',
-  '.only(',
+  '.' + 'skip(',
+  '.' + 'only(',
   'xfail',
   '@ts-ignore',
   '@ts-expect-error',
@@ -222,10 +232,34 @@ export function stripInlineCode(line) {
  *        which FAILS CLOSED: an `.mdx` fenced marker the caller could not classify
  *        is scanned (a false positive), never silently skipped.
  */
-export function findSuppressions(addedLines, { isFenced = () => false } = {}) {
+const JS_LEXED_EXISTING_MARKERS = new Set(['.' + 'skip(', '.' + 'only(', '.' + 'to' + 'do(']);
+
+export function findSuppressions(addedLines, { isFenced = () => false, readFile = null } = {}) {
+  const jsContexts = buildJsScanContext(addedLines, readFile);
   const found = [];
   for (const { file, lineNo, content } of addedLines) {
     if (isDocFile(file)) continue;
+
+    if (isJsFile(file)) {
+      let matched = null;
+      for (const marker of SUPPRESSION_MARKERS) {
+        if (JS_LEXED_EXISTING_MARKERS.has(marker)) continue;
+        if (content.includes(marker)) {
+          matched = marker;
+          break;
+        }
+      }
+      if (matched === null) {
+        const lineCtx = jsContexts.get(file)?.get(lineNo);
+        if (lineCtx) {
+          matched = findJsCodeSuppression({ file, ...lineCtx });
+        }
+      }
+      if (matched !== null) {
+        found.push({ file, lineNo, marker: matched, content });
+      }
+      continue;
+    }
 
     let scanText = content;
     if (isMdxFile(file)) {
@@ -233,11 +267,18 @@ export function findSuppressions(addedLines, { isFenced = () => false } = {}) {
       scanText = stripInlineCode(content); // strip inline-code spans — inert prose
     }
 
+    let matched = null;
     for (const marker of SUPPRESSION_MARKERS) {
       if (scanText.includes(marker)) {
-        found.push({ file, lineNo, marker, content });
-        break; // one violation per line is enough
+        matched = marker;
+        break;
       }
+    }
+    if (matched === null && isMdxFile(file)) {
+      matched = findMdxExtraSuppression(scanText);
+    }
+    if (matched !== null) {
+      found.push({ file, lineNo, marker: matched, content });
     }
   }
   return found;

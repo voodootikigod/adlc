@@ -4,6 +4,7 @@ import { appendManifestEntry } from '@adlc/gate-manifest';
 // below is a chronology claim, and only this chain can carry one. See
 // own-chain.mjs.
 import { readOwnManifestChain } from '@adlc/gate-manifest/lib/own-chain.mjs';
+import { normalizeManifestDirAndCwd } from '@adlc/gate-manifest/lib/lineage.mjs';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import {
@@ -66,6 +67,7 @@ export function recordAcceptancePacket({
   revision,
   cwd = process.cwd(),
 } = {}) {
+  const { dir: normalizedDir, cwd: normalizedCwd } = normalizeManifestDirAndCwd(dir, { cwd });
   const errors = [];
   if (!ticket) errors.push('ticket is required for P6 acceptance evidence');
   if (!packet) errors.push('packet is required for P6 acceptance evidence');
@@ -75,9 +77,9 @@ export function recordAcceptancePacket({
   const artifactPaths = [];
   const artifactHashes = [];
   for (const artifact of [before, after].filter(Boolean)) {
-    const error = validateInWorktreeEvidencePath(cwd, 'artifact', artifact);
+    const error = validateInWorktreeEvidencePath(normalizedCwd, 'artifact', artifact);
     if (error) errors.push(error);
-    const artifactPath = resolve(cwd, artifact);
+    const artifactPath = resolve(normalizedCwd, artifact);
     try {
       const content = readRegularNoFollow(artifactPath, 'artifact', artifact);
       if (typeof content === 'string') errors.push(content);
@@ -88,10 +90,10 @@ export function recordAcceptancePacket({
     artifactPaths.push(artifactPath);
   }
   if (packet) {
-    const pathError = validateInWorktreeEvidencePath(cwd, 'packet', packet);
+    const pathError = validateInWorktreeEvidencePath(normalizedCwd, 'packet', packet);
     if (pathError) errors.push(pathError);
     try {
-      packetPath = resolve(cwd, packet);
+      packetPath = resolve(normalizedCwd, packet);
       const content = readRegularNoFollow(packetPath, 'packet', packet);
       if (typeof content === 'string') {
         errors.push(content);
@@ -117,12 +119,7 @@ export function recordAcceptancePacket({
     }
   }
 
-  const { entries, identityError } = readOwnManifestChain(dir, { cwd });
-  // Refused explicitly, not left to the empty-entries fallback: without this,
-  // "we cannot tell which evidence is ours" would surface as the ordinary
-  // "P5 evidence is missing", which reads as a fixable gap rather than a
-  // checkout that cannot be identified. Unlike assertPhase this function has no
-  // `skipped` channel, so `identityError` is the only place it can be said.
+  const { entries, identityError } = readOwnManifestChain(normalizedDir, { cwd: normalizedCwd });
   if (identityError) errors.push(identityError);
   const p5Revision = latestP5Revision(entries, ticket);
   const assertedP5Entry = latestP5Entry(entries, ticket, revision ?? p5Revision);
@@ -131,23 +128,23 @@ export function recordAcceptancePacket({
       ? `P5 evidence is missing: no p5-complete for ticket ${ticket} at ${revision}`
       : `P5 evidence is missing: no p5-complete for ticket ${ticket}`);
   }
-  const transcriptPaths = p5TranscriptPaths(assertedP5Entry, cwd);
-  const reviewPacketPaths = p5ReviewPacketPaths(assertedP5Entry, cwd);
+  const transcriptPaths = p5TranscriptPaths(assertedP5Entry, normalizedCwd);
+  const reviewPacketPaths = p5ReviewPacketPaths(assertedP5Entry, normalizedCwd);
   const p5TicketHash = assertedP5Entry?.ticketHash ?? null;
-  const currentBinding = assertedP5Entry ? ticketDefinitionBinding(cwd, ticket, dir) : null;
+  const currentBinding = assertedP5Entry ? ticketDefinitionBinding(normalizedCwd, ticket, normalizedDir) : null;
   const currentTicketHash = currentBinding?.ticketHash ?? null;
   const ticketStaleError = assertedP5Entry
     ? staleTicketDefinitionError(p5TicketHash, currentTicketHash)
     : null;
-  errors.push(...transcriptIntegrityErrors(assertedP5Entry));
-  errors.push(...reviewPacketIntegrityErrors(assertedP5Entry));
-  errors.push(...historicalTranscriptIntegrityErrors(entries, assertedP5Entry, ticket, cwd));
+  errors.push(...transcriptIntegrityErrors(assertedP5Entry, normalizedCwd));
+  errors.push(...reviewPacketIntegrityErrors(assertedP5Entry, assertedP5Entry?.revision, normalizedCwd));
+  errors.push(...historicalTranscriptIntegrityErrors(entries, assertedP5Entry, ticket, normalizedCwd));
   const ignorePaths = packetPath
-    ? [...manifestArtifactPaths(cwd, dir), ...transcriptPaths, ...reviewPacketPaths, ...artifactPaths, packetPath]
-    : [...manifestArtifactPaths(cwd, dir), ...transcriptPaths, ...reviewPacketPaths, ...artifactPaths];
+    ? [...manifestArtifactPaths(normalizedCwd, normalizedDir), ...transcriptPaths, ...reviewPacketPaths, ...artifactPaths, packetPath]
+    : [...manifestArtifactPaths(normalizedCwd, normalizedDir), ...transcriptPaths, ...reviewPacketPaths, ...artifactPaths];
   const recordedP5Revision = assertedP5Entry?.revision ?? p5Revision;
   const liveWorktreeRevision = resolveLiveP5WorktreeRevision({
-    cwd,
+    cwd: normalizedCwd,
     explicitRevision: revision,
     recordedP5Revision,
     ignorePaths,
@@ -178,7 +175,7 @@ export function recordAcceptancePacket({
     ticketHash: currentBinding.ticketHash,
     storeHash: currentBinding.storeHash,
     bindingScope: 'ticket',
-  }, dir, { cwd, key });
+  }, normalizedDir, { cwd: normalizedCwd, key });
 
   return {
     ok: true,

@@ -27,7 +27,7 @@ import {
 } from './lineage.mjs';
 import { segmentPath, discoverSegments, readRawLines, ulidOf } from './forest.mjs';
 import { verifyChain } from './verify.mjs';
-import { verifyEntrySig } from './sign.mjs';
+import { ADMIN_PUB_FILENAME, readAdminPublicKey, verifyEntrySig } from './sign.mjs';
 
 // The ONE place a segment's entries are parsed. Returns null when the file
 // is empty, unreadable, or its first/last entry is not a JSON OBJECT —
@@ -69,20 +69,21 @@ function readSegment(dir, name) {
  * forgot the env var launder an unsigned segment into the token-trusted
  * fast path.
  */
-function authenticate({ lines, first }, key, allowChainOnly) {
-  const chain = verifyChain(lines, { key, requireSignatures: false, anchorOnFirst: true });
+function authenticate({ lines, first }, key, publicKey, allowChainOnly) {
+  const hasVerifier = key !== null || publicKey !== null;
+  const chain = verifyChain(lines, { key, publicKey, requireSignatures: false, anchorOnFirst: true });
   if (!chain.valid) return false;
-  if (key === null) return allowChainOnly;
-  return first.sigVersion === 2 && verifyEntrySig(key, first);
+  if (!hasVerifier) return allowChainOnly;
+  return first.sigVersion === 2 && verifyEntrySig(key, first, { publicKey });
 }
 
-function describeCandidate(name, parsed, key, allowChainOnly) {
+function describeCandidate(name, parsed, key, publicKey, allowChainOnly) {
   return {
     name,
     entries: parsed.lines.length,
     firstTs: parsed.first.ts ?? null,
     lastTs: parsed.last.ts ?? null,
-    authenticated: authenticate(parsed, key, allowChainOnly),
+    authenticated: authenticate(parsed, key, publicKey, allowChainOnly),
   };
 }
 
@@ -95,7 +96,7 @@ function describeCandidate(name, parsed, key, allowChainOnly) {
  *
  * @returns {{ decision: 'list'|'adopted'|'refuse-not-segmented'|'refuse-detached-head'|'refuse-keyed-forest'|'refuse-undetermined-auth'|'refuse-nonconforming-store'|'refuse-unreadable-segment'|'refuse-unknown-segment'|'refuse-wrong-branch'|'refuse-unauthenticated', reason?: string, branch?: string, candidates?: object[], segment?: string, token?: object }}
  */
-export function planAdopt(dir = ADLC_DIR, { cwd = process.cwd(), key = null, segment = null } = {}) {
+export function planAdopt(dir = ADLC_DIR, { cwd = process.cwd(), key = null, publicKey = undefined, segment = null } = {}) {
   if (!isSegmentedRepo(dir)) {
     return { decision: 'refuse-not-segmented', reason: 'this repository is not in forest mode — there is no lineage to adopt' };
   }
@@ -103,12 +104,26 @@ export function planAdopt(dir = ADLC_DIR, { cwd = process.cwd(), key = null, seg
   if (branch === null) {
     return { decision: 'refuse-detached-head', reason: 'detached HEAD has no branch identity to bind a lineage token to — check out the branch first' };
   }
+  let effectivePublicKey = publicKey;
+  if (effectivePublicKey === undefined) {
+    const adminPub = readAdminPublicKey(dir);
+    if (adminPub.status === 'error') {
+      return {
+        decision: 'refuse-nonconforming-store',
+        reason: `${ADMIN_PUB_FILENAME}: ${adminPub.reason}`,
+        branch,
+      };
+    }
+    effectivePublicKey = adminPub.publicKey;
+  }
+  const hasVerifier = key !== null || effectivePublicKey !== null;
+
   // A keyed-mode forest refuses keyless adoption, mirroring the resolvers'
-  // persisted-auth enforcement: without the key nothing here can be
+  // persisted-auth enforcement: without the key or admin.pub nothing here can be
   // authenticated, and an unauthenticated token is precisely the bypass
   // this command must not become.
   const declaredAuth = readBoundedJsonNoFollow(markerPath(dir))?.auth ?? null;
-  if (declaredAuth === 'keyed' && key === null) {
+  if (declaredAuth === 'keyed' && !hasVerifier) {
     return { decision: 'refuse-keyed-forest', reason: 'this forest was activated in keyed mode, but no signing key is available to authenticate the segment being adopted; configure the manifest key', branch };
   }
   // Only an EXPLICIT keyless declaration licenses chain-only acceptance. A
@@ -117,7 +132,7 @@ export function planAdopt(dir = ADLC_DIR, { cwd = process.cwd(), key = null, seg
   // var than a deliberate configuration — accepting there would launder an
   // unsigned segment into the token-trusted fast path.
   const allowChainOnly = declaredAuth === 'keyless';
-  if (!allowChainOnly && key === null) {
+  if (!allowChainOnly && !hasVerifier) {
     return { decision: 'refuse-undetermined-auth', reason: 'this forest does not declare an authentication mode (no activation marker), so an unsigned segment cannot be told apart from a legitimately keyless one — supply the manifest key to adopt here', branch };
   }
 
@@ -151,20 +166,20 @@ export function planAdopt(dir = ADLC_DIR, { cwd = process.cwd(), key = null, seg
   const mine = valid.filter((name) => parsedByName.get(name)?.first?.branch === branch);
 
   if (segment === null) {
-    return { decision: 'list', branch, candidates: mine.map((name) => describeCandidate(name, parsedByName.get(name), key, allowChainOnly)) };
+    return { decision: 'list', branch, candidates: mine.map((name) => describeCandidate(name, parsedByName.get(name), key, effectivePublicKey, allowChainOnly)) };
   }
 
   // Named adoption. `valid` membership is the grammar/traversal check: a name
   // that discoverSegments did not classify as a real segment of THIS store
   // is never openable, so path escapes and malformed names refuse here.
   if (!valid.includes(segment) || !existsSync(segmentPath(dir, segment))) {
-    return { decision: 'refuse-unknown-segment', reason: `no segment named ${segment} exists in this store`, branch, candidates: mine.map((name) => describeCandidate(name, parsedByName.get(name), key, allowChainOnly)) };
+    return { decision: 'refuse-unknown-segment', reason: `no segment named ${segment} exists in this store`, branch, candidates: mine.map((name) => describeCandidate(name, parsedByName.get(name), key, effectivePublicKey, allowChainOnly)) };
   }
   if (!mine.includes(segment)) {
     const declared = parsedByName.get(segment)?.first?.branch ?? null;
     return { decision: 'refuse-wrong-branch', reason: `segment ${segment} declares branch ${JSON.stringify(declared)}, not ${JSON.stringify(branch)} — adopting it would bind this checkout to a different lineage`, branch };
   }
-  if (!authenticate(parsedByName.get(segment), key, allowChainOnly)) {
+  if (!authenticate(parsedByName.get(segment), key, effectivePublicKey, allowChainOnly)) {
     return { decision: 'refuse-unauthenticated', reason: `segment ${segment} cannot be authenticated with the available key (broken chain, or its branch-bearing first entry lacks a verified v2 signature) — a token makes downstream readers trust it without re-verifying, so adopt refuses`, branch };
   }
   const ulid = ulidOf(segment);
@@ -183,8 +198,8 @@ export function planAdopt(dir = ADLC_DIR, { cwd = process.cwd(), key = null, seg
  *
  * @returns {ReturnType<typeof planAdopt> & { written: boolean }}
  */
-export function adopt(dir = ADLC_DIR, { cwd = process.cwd(), key = null, segment = null, write = false } = {}) {
-  const plan = planAdopt(dir, { cwd, key, segment });
+export function adopt(dir = ADLC_DIR, { cwd = process.cwd(), key = null, publicKey = undefined, segment = null, write = false } = {}) {
+  const plan = planAdopt(dir, { cwd, key, publicKey, segment });
   if (plan.decision !== 'adopted' || !write) return { ...plan, written: false };
 
   writeLineageToken(dir, plan.token);

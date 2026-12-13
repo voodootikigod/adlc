@@ -759,24 +759,30 @@ describe('truncation anti-rollback anchor (#355, #354 F1 follow-up)', () => {
     assert.equal(hasCrossModelApproveForRevision({ dir, revision: 'rev-1', authorProvider: 'anthropic', observedEntries: [] }), true);
   });
 
-  it('round-2 codex finding: an observed revocation for a DIFFERENT authorProvider at the same revision does NOT falsely block (author-scoped, not revision-only)', (t) => {
-    // Two unrelated PRs can coincidentally produce the SAME tree (revision is a pure
-    // content hash). PR 1 (author anthropic) was revoked and mirrored; PR 2 (author
-    // openai) has its own genuine approve for its own author context and must not be
-    // rejected as a fake "truncation" of a revocation that was never about it.
-    const prOneDir = tmp(t, 'adlc-cross-model-');
+  it('cross-author observed approve does NOT block PR 2, while cross-author observed needs-attention revocation DOES fail closed', (t) => {
+    const prApproveOnlyDir = tmp(t, 'adlc-cross-model-');
+    const prRevokedDir = tmp(t, 'adlc-cross-model-');
     const prTwoDir = tmp(t, 'adlc-cross-model-');
-    recordCrossModelReview({ ticket: 'T1', revision: 'rev-shared', provider: 'openai', authorProvider: 'anthropic', verdict: 'approve', dir: prOneDir });
-    recordCrossModelReview({ ticket: 'T1', revision: 'rev-shared', provider: 'openai', authorProvider: 'anthropic', verdict: 'needs-attention', dir: prOneDir });
-    const { entries: observedFromPrOne } = readEntries('manifest', prOneDir);
+
+    recordCrossModelReview({ ticket: 'T1', revision: 'rev-shared', provider: 'openai', authorProvider: 'anthropic', verdict: 'approve', dir: prApproveOnlyDir });
+    const { entries: observedApproveOnly } = readEntries('manifest', prApproveOnlyDir);
+
+    recordCrossModelReview({ ticket: 'T1', revision: 'rev-shared', provider: 'openai', authorProvider: 'anthropic', verdict: 'approve', dir: prRevokedDir });
+    recordCrossModelReview({ ticket: 'T1', revision: 'rev-shared', provider: 'openai', authorProvider: 'anthropic', verdict: 'needs-attention', dir: prRevokedDir });
+    const { entries: observedWithRevocation } = readEntries('manifest', prRevokedDir);
 
     // PR 2: a genuinely distinct author context, its own valid approve, same revision.
     recordCrossModelReview({ ticket: 'T2', revision: 'rev-shared', provider: 'gemini', authorProvider: 'openai', verdict: 'approve', dir: prTwoDir });
 
     assert.equal(
-      hasCrossModelApproveForRevision({ dir: prTwoDir, revision: 'rev-shared', authorProvider: 'openai', observedEntries: observedFromPrOne }),
+      hasCrossModelApproveForRevision({ dir: prTwoDir, revision: 'rev-shared', authorProvider: 'openai', observedEntries: observedApproveOnly }),
       true,
-      'an observed entry recorded for a different author must not block this author\'s own review',
+      'an observed approve recorded for a different author must not block this author\'s own review',
+    );
+    assert.equal(
+      hasCrossModelApproveForRevision({ dir: prTwoDir, revision: 'rev-shared', authorProvider: 'openai', observedEntries: observedWithRevocation }),
+      false,
+      'an observed needs-attention revocation for the revision must fail closed regardless of authorProvider',
     );
   });
 });

@@ -5,12 +5,18 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { detectSandbox } from '@adlc/core';
+import { tmp } from '@adlc/core/test-kit';
 import { verifyRepro } from '../lib/verify-repro.mjs';
 import { normalizeProvider, recordCrossModelReview } from '../lib/cross-model.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../bin/adlc-prosecute.mjs', import.meta.url));
+const HAS_SANDBOX = detectSandbox() !== null;
+const EXEC_OPTS = HAS_SANDBOX ? {} : { unsafeNoSandbox: true };
+const CLI_SANDBOX_ARGS = HAS_SANDBOX ? [] : ['--unsafe-no-sandbox'];
 
-test('verifyRepro: rejects empty, non-string, unclosed-quote, or timed-out command as operational error (exit 1)', () => {
+test('verifyRepro: rejects empty, non-string, unclosed-quote, or timed-out command as operational error (exit 1)', (t) => {
+  const emptyRoot = tmp(t, 'verify-repro-empty-');
   for (const bad of ['   ', null, 'node -e "unclosed']) {
     const res = verifyRepro({ cmd: bad });
     assert.equal(res.operationalError, true);
@@ -19,7 +25,7 @@ test('verifyRepro: rejects empty, non-string, unclosed-quote, or timed-out comma
     assert.equal(res.stdout, '');
     assert.match(res.stderr, /^error:/);
   }
-  const timedOut = verifyRepro({ cmd: 'node -e "setTimeout(() => {}, 5000)"', timeoutMs: 50 });
+  const timedOut = verifyRepro({ cmd: 'node -e "setTimeout(() => {}, 5000)"', timeoutMs: 50, root: emptyRoot, ...EXEC_OPTS });
   assert.equal(timedOut.operationalError, true);
   assert.equal(timedOut.exitCode, 1);
   assert.match(timedOut.error, /timed out/);
@@ -32,7 +38,7 @@ test('verifyRepro: rejects shell wrapper binaries (sh, bash, zsh, eval) as opera
   writeFileSync(evalBin, '#!/bin/sh\nexit 0\n');
   chmodSync(evalBin, 0o755);
 
-  for (const sh of ['sh', 'bash', '/bin/bash', 'zsh', 'eval', evalBin]) {
+  for (const sh of ['sh', 'bash', '/bin/bash', 'zsh', 'dash', 'ksh', 'fish', 'env', 'cmd.exe', 'powershell', 'pwsh', 'eval', evalBin]) {
     const res = verifyRepro({ cmd: `${sh} -c "exit 0"` });
     assert.equal(res.operationalError, true, `expected operational error for ${sh}`);
     assert.equal(res.exitCode, 1);
@@ -62,25 +68,27 @@ test('verifyRepro: rejects non-existent binary or missing command as operational
   assert.equal(leadingDash.exitCode, 1);
 });
 
-test('verifyRepro: distinguishes repro (exit 0) and refutation (exit 2) without expectFail', () => {
-  const passRes = verifyRepro({ cmd: 'node -e "process.exit(0)"' });
+test('verifyRepro: distinguishes repro (exit 0) and refutation (exit 2) without expectFail', (t) => {
+  const emptyRoot = tmp(t, 'verify-repro-empty-');
+  const passRes = verifyRepro({ cmd: 'node -e "process.exit(0)"', root: emptyRoot, ...EXEC_OPTS });
   assert.equal(passRes.operationalError, false);
   assert.equal(passRes.reproduced, true);
   assert.equal(passRes.exitCode, 0);
 
-  const failRes = verifyRepro({ cmd: 'node -e "process.exit(2)"' });
+  const failRes = verifyRepro({ cmd: 'node -e "process.exit(2)"', root: emptyRoot, ...EXEC_OPTS });
   assert.equal(failRes.operationalError, false);
   assert.equal(failRes.reproduced, false);
   assert.equal(failRes.exitCode, 2);
 });
 
-test('verifyRepro: with --expect-fail, non-zero exit means reproduced (exit 0) and 0 means refuted (exit 2)', () => {
-  const failRes = verifyRepro({ cmd: 'node -e "process.exit(1)"', expectFail: true });
+test('verifyRepro: with --expect-fail, non-zero exit means reproduced (exit 0) and 0 means refuted (exit 2)', (t) => {
+  const emptyRoot = tmp(t, 'verify-repro-empty-');
+  const failRes = verifyRepro({ cmd: 'node -e "process.exit(1)"', expectFail: true, root: emptyRoot, ...EXEC_OPTS });
   assert.equal(failRes.operationalError, false);
   assert.equal(failRes.reproduced, true);
   assert.equal(failRes.exitCode, 0);
 
-  const passRes = verifyRepro({ cmd: 'node -e "process.exit(0)"', expectFail: true });
+  const passRes = verifyRepro({ cmd: 'node -e "process.exit(0)"', expectFail: true, root: emptyRoot, ...EXEC_OPTS });
   assert.equal(passRes.operationalError, false);
   assert.equal(passRes.reproduced, false);
   assert.equal(passRes.exitCode, 2);
@@ -109,6 +117,7 @@ test('verifyRepro: scrubs ADLC_MANIFEST_KEY and sensitive candidate env in temp 
   const res = verifyRepro({
     cmd: `node --input-type=module -e "${script.replace(/\n/g, ' ')}"`,
     root: fixtureDir,
+    ...EXEC_OPTS,
   });
   assert.equal(res.operationalError, false, res.stderr);
   assert.equal(res.reproduced, true);
@@ -131,9 +140,10 @@ test('verifyRepro: scrubs ADLC_MANIFEST_KEY and sensitive candidate env in temp 
   const mutRes = verifyRepro({
     cmd: 'node --input-type=module -e "import { writeFileSync } from \'node:fs\'; writeFileSync(\'node_modules/@demo/pkg/index.mjs\', \'MUTATED\'); writeFileSync(\'node_modules/.bin/demo-cli\', \'MUTATED_BIN\'); try { writeFileSync(\'node_modules/ext-pkg/ext.mjs\', \'MUTATED_EXT\'); } catch {}"',
     root: fixtureDir,
+    ...EXEC_OPTS,
   });
   assert.equal(mutRes.exitCode, 0, mutRes.stderr);
-  if (process.platform === 'linux') assert.equal(mutRes.sandbox, 'bwrap');
+  if (process.platform === 'linux' && HAS_SANDBOX) assert.equal(mutRes.sandbox, 'bwrap');
   assert.equal(readFileSync(join(fixtureDir, 'packages', 'pkg', 'index.mjs'), 'utf8'), 'export const safe = 1;\n');
   assert.equal(readFileSync(join(fixtureDir, 'packages', 'pkg', 'bin', 'cli.mjs'), 'utf8'), '#!/usr/bin/env node\nexport const binSafe = 1;\n');
   assert.equal(readFileSync(join(externalPkgDir, 'ext.mjs'), 'utf8'), 'export const extSafe = 1;\n');
@@ -172,37 +182,55 @@ test('verifyRepro: scrubs ADLC_MANIFEST_KEY and sensitive candidate env in temp 
   assert.match(badLauncherRes.error, /No trusted root-owned sandbox/);
 });
 
-test('verifyRepro: treats signal termination as non-zero failure in both modes', () => {
-  const sigDefault = verifyRepro({ cmd: 'node -e "process.kill(process.pid, \'SIGKILL\')"' });
-  assert.equal(sigDefault.operationalError, false);
-  assert.notEqual(sigDefault.status, 0);
-  assert.equal(sigDefault.reproduced, false);
-  assert.equal(sigDefault.exitCode, 2);
+test('verifyRepro: fails closed as operational error on signals, 126, 127, and >128 in both modes', (t) => {
+  const emptyRoot = tmp(t, 'verify-repro-empty-');
+  for (const expectFail of [false, true]) {
+    const sigRes = verifyRepro({
+      cmd: 'node -e "process.kill(process.pid, \'SIGKILL\')"',
+      expectFail,
+      root: emptyRoot,
+      ...EXEC_OPTS,
+    });
+    assert.equal(sigRes.operationalError, true);
+    assert.equal(sigRes.reproduced, false);
+    assert.equal(sigRes.exitCode, 1);
 
-  const sigExpectFail = verifyRepro({ cmd: 'node -e "process.kill(process.pid, \'SIGKILL\')"', expectFail: true });
-  assert.equal(sigExpectFail.operationalError, false);
-  assert.notEqual(sigExpectFail.status, 0);
-  assert.equal(sigExpectFail.reproduced, true);
-  assert.equal(sigExpectFail.exitCode, 0);
+    for (const code of [126, 127, 137]) {
+      const abnormal = verifyRepro({
+        cmd: `node -e "process.exit(${code})"`,
+        expectFail,
+        root: emptyRoot,
+        ...EXEC_OPTS,
+      });
+      assert.equal(abnormal.operationalError, true, `exit ${code} must be operationalError (expectFail=${expectFail})`);
+      assert.equal(abnormal.reproduced, false);
+      assert.equal(abnormal.exitCode, 1);
+    }
+  }
 
   const sigUnsandboxed = verifyRepro({
     cmd: 'node -e "process.kill(process.pid, \'SIGKILL\')"',
+    expectFail: true,
+    root: emptyRoot,
     sandboxType: null,
     unsafeNoSandbox: true,
   });
+  assert.equal(sigUnsandboxed.operationalError, true);
   assert.equal(sigUnsandboxed.status, null);
   assert.equal(sigUnsandboxed.reproduced, false);
-  assert.equal(sigUnsandboxed.exitCode, 2);
+  assert.equal(sigUnsandboxed.exitCode, 1);
 });
 
-test('adlc-prosecute verify-repro CLI dispatch and JSON output', () => {
+test('adlc-prosecute verify-repro CLI dispatch and JSON output', (t) => {
+  const emptyCwd = tmp(t, 'verify-repro-cli-cwd-');
   const defaultRes = spawnSync(process.execPath, [
     CLI_PATH,
     'verify-repro',
     '--cmd',
     'node -e "process.exit(0)"',
+    ...CLI_SANDBOX_ARGS,
     '--json',
-  ], { encoding: 'utf8' });
+  ], { encoding: 'utf8', cwd: emptyCwd });
   assert.equal(defaultRes.status, 0);
   assert.equal(JSON.parse(defaultRes.stdout).reproduced, true);
 
@@ -212,8 +240,9 @@ test('adlc-prosecute verify-repro CLI dispatch and JSON output', () => {
     '--cmd',
     'node -e "process.exit(1)"',
     '--expect-fail',
+    ...CLI_SANDBOX_ARGS,
     '--json',
-  ], { encoding: 'utf8' });
+  ], { encoding: 'utf8', cwd: emptyCwd });
 
   assert.equal(res.status, 0);
   const parsed = JSON.parse(res.stdout);
@@ -228,7 +257,7 @@ test('adlc-prosecute verify-repro CLI dispatch and JSON output', () => {
     const cliNoSb = spawnSync(
       process.execPath,
       [CLI_PATH, 'verify-repro', '--cmd', 'node -e "process.exit(0)"', '--json'],
-      { encoding: 'utf8', env: { ...process.env, PATH: nodeOnlyBin } },
+      { encoding: 'utf8', cwd: emptyCwd, env: { ...process.env, PATH: nodeOnlyBin } },
     );
     assert.equal(cliNoSb.status, 1);
     assert.equal(JSON.parse(cliNoSb.stdout).operationalError, true);
@@ -236,7 +265,7 @@ test('adlc-prosecute verify-repro CLI dispatch and JSON output', () => {
     const cliExplicitUnsafe = spawnSync(
       process.execPath,
       [CLI_PATH, 'verify-repro', '--cmd', 'node -e "process.exit(0)"', '--unsafe-no-sandbox', '--json'],
-      { encoding: 'utf8', env: { ...process.env, PATH: nodeOnlyBin } },
+      { encoding: 'utf8', cwd: emptyCwd, env: { ...process.env, PATH: nodeOnlyBin } },
     );
     assert.equal(cliExplicitUnsafe.status, 0);
     assert.equal(JSON.parse(cliExplicitUnsafe.stdout).reproduced, true);

@@ -1,7 +1,7 @@
 // run-review.mjs — Execute the --review-cmd per file and parse findings.
 
 import { spawnSync } from 'node:child_process';
-import { tokenizeCommand } from '@adlc/core';
+import { scrubHookSecrets, tokenizeCommand } from '@adlc/core';
 
 export { tokenizeCommand };
 
@@ -24,39 +24,58 @@ export function substituteToken(tokens, placeholder, value) {
   return tokens.map((tok) => tok.split(placeholder).join(safeValue));
 }
 
-// A finding line is either:
-//   - matches /\S+:\d+/ anywhere outside http(s):// URLs (e.g. "src/foo.js:42: something wrong")
-//   - starts with '- '                                   (bullet item)
-const URL_TOKEN_RE = /https?:\/\/\S+/gi;
-const FINDING_LINE_RE = /\S+:\d+/;
+// Strip all URI schemes (http://, https://, ws://, postgres://, file://, etc.)
+// before scanning for file:line references.
+const URL_TOKEN_RE = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+const LEADING_URI_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+// File-like path containing '.', '/', or '\', 1-indexed line, optional :col.
+const LEADING_FILE_LOC_RE = /^((?:[A-Za-z]:[\\/])?[^\s:]*[./\\][^\s:]*):([1-9]\d*)(?::\d+)?(?=$|[:\s])/;
+const INLINE_FILE_LOC_RE = /(?:^|[\s([{"'])((?:[A-Za-z]:[\\/])?[^\s:()[\]{}"']*[./\\][^\s:()[\]{}"']*):([1-9]\d*)(?::\d+)?(?=$|[:\s)\]},"'])/g;
+const IPV4_RE = /^\d+(?:\.\d+)+$/;
+
+function findInlineFileLocation(trimmed) {
+  const scrubbed = trimmed.replace(URL_TOKEN_RE, '');
+  INLINE_FILE_LOC_RE.lastIndex = 0;
+  let match;
+  while ((match = INLINE_FILE_LOC_RE.exec(scrubbed)) !== null) {
+    const filePart = match[1];
+    if (IPV4_RE.test(filePart)) continue;
+    return `${filePart}:${match[2]}`;
+  }
+  return null;
+}
 
 /**
  * Determine if a stdout line from the review command is a finding.
  * @param {string} line
  */
 export function isFindingLine(line) {
+  if (typeof line !== 'string') return false;
   const trimmed = line.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('- ')) return true;
-  return FINDING_LINE_RE.test(trimmed.replace(URL_TOKEN_RE, ''));
+  if (!LEADING_URI_RE.test(trimmed)) {
+    const leading = trimmed.match(LEADING_FILE_LOC_RE);
+    if (leading && !IPV4_RE.test(leading[1])) return true;
+  }
+  return findInlineFileLocation(trimmed) !== null;
 }
 
 /**
  * Parse a finding line to extract an optional location.
- * Returns { location: 'file:line' | null, desc: string }
+ * Returns { location: 'file:line' | null, parsedLine: number | null, desc: string }
  *
- * If line is "path/to/file.js:42: message", extract location.
- * If line starts with "- ", use as-is description.
+ * If line is "path/to/file.js:42: message" or "path/to/file.js:42:10: message",
+ * extract file:line and parsedLine = 42. Inline references keep parsedLine: null.
  *
  * @param {string} line
- * @param {string} file  - the file being reviewed (used as context)
+ * @param {string} _file  - the file being reviewed (used as context)
  */
 export function parseFindingLine(line, _file) {
-  const trimmed = line.trim();
-  // Try to extract file:lineNo from start of line (excluding URL schemes)
-  if (!/^https?:\/\//i.test(trimmed)) {
-    const locMatch = trimmed.match(/^(\S+):(\d+)(?::.*)?$/);
-    if (locMatch) {
+  const trimmed = String(line ?? '').trim();
+  if (!LEADING_URI_RE.test(trimmed)) {
+    const locMatch = trimmed.match(LEADING_FILE_LOC_RE);
+    if (locMatch && !IPV4_RE.test(locMatch[1])) {
       return {
         location: `${locMatch[1]}:${locMatch[2]}`,
         parsedLine: parseInt(locMatch[2], 10),
@@ -64,11 +83,10 @@ export function parseFindingLine(line, _file) {
       };
     }
   }
-  // Inline reference (not at start, excluding URL schemes)
-  const inlineMatch = trimmed.replace(URL_TOKEN_RE, '').match(/\S+:\d+/);
-  if (inlineMatch) {
+  const inlineLoc = findInlineFileLocation(trimmed);
+  if (inlineLoc) {
     return {
-      location: inlineMatch[0],
+      location: inlineLoc,
       parsedLine: null,
       desc: trimmed,
     };
@@ -104,6 +122,7 @@ export function runReviewCmd(reviewCmd, file, cwd, { timeoutMs = DEFAULT_REVIEW_
   const result = spawnSync(tokens[0], tokens.slice(1), {
     shell: false,
     encoding: 'utf8',
+    env: scrubHookSecrets(process.env),
     maxBuffer: 16 * 1024 * 1024,
     timeout: timeoutMs,
     killSignal: 'SIGKILL',
@@ -150,9 +169,10 @@ export function reviewRunError(result, timeoutMs, findingsExitCode = DEFAULT_FIN
  * @returns {Array<{ts, tool, file, line, category, severity, desc}>}
  */
 export function parseFindingsFromOutput(stdout, file) {
+  if (typeof stdout !== 'string' || !stdout) return [];
   const findings = [];
   const ts = new Date().toISOString();
-  for (const rawLine of stdout.split('\n')) {
+  for (const rawLine of stdout.split(/\r?\n/)) {
     if (!isFindingLine(rawLine)) continue;
     const { parsedLine, desc } = parseFindingLine(rawLine, file);
     findings.push({

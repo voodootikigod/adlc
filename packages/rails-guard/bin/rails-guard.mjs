@@ -39,6 +39,7 @@ const { values } = parseArgs({
   },
 });
 
+function main() {
 if (values.help) {
   console.log(`rails-guard [--base <ref>] [--ticket <id>] [--tickets <path>] [--rails <glob>...] [--record] [--json]
 
@@ -73,7 +74,7 @@ Exit codes:
   1  Operational error (not a git repo, bad input, no rails resolvable)
   2  Gate fails (violations found)
 `);
-  process.exit(0);
+  return 0;
 }
 
 // --- git check ---
@@ -148,6 +149,21 @@ function isFenced(file, lineNo) {
     fenceCache.set(file, fenced);
   }
   return fenced.has(lineNo);
+}
+
+const fileSourceCache = new Map();
+function readFile(file) {
+  if (fileSourceCache.has(file)) return fileSourceCache.get(file);
+  let src = null;
+  try {
+    if (lstatSync(file).isFile()) {
+      src = readFileSync(file, 'utf8');
+    }
+  } catch {
+    src = null;
+  }
+  fileSourceCache.set(file, src);
+  return src;
 }
 
 // --- manifest revision accessor for the #228 version-only exemption ---
@@ -247,7 +263,7 @@ function resolveContents(file) {
 // --- run checks ---
 const { railGlobs, railSources, railGlobError, violations, railsDiffEmpty, suppressionsClean, sanctionedAdditions } =
   runChecks({
-    changedFiles: files, diffText: diff, cliRails, ticket, tickets, isFenced, resolveContents,
+    changedFiles: files, diffText: diff, cliRails, ticket, tickets, isFenced, readFile, resolveContents,
     sanctionedAdditions: new Set(values['sanctioned-add'] ?? []),
   });
 
@@ -313,4 +329,7 @@ if (values.record && violations.length === 0) {
 }
 
 // --- exit ---
-process.exit(violations.length > 0 ? 2 : 0);
+return violations.length > 0 ? 2 : 0;
+}
+
+process.exitCode = main();
