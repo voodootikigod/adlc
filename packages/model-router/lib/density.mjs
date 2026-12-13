@@ -59,7 +59,7 @@ function usablePatterns(field) {
   return [...seen];
 }
 
-function walkRepoFiles(root) {
+export function walkRepoFiles(root) {
   const files = [];
   if (typeof root !== 'string' || !root) return files;
   function walk(dir, relDir) {
@@ -82,6 +82,23 @@ function walkRepoFiles(root) {
   }
   walk(root, '');
   return files;
+}
+
+/**
+ * Create a reusable density context that lazily walks `root` at most once and
+ * shares `assertionCache` across all tickets evaluated in a batch.
+ */
+export function createDensityContext(root, { walk = walkRepoFiles } = {}) {
+  let repoFiles = null;
+  const assertionCache = new Map();
+  return {
+    root,
+    assertionCache,
+    getRepoFiles() {
+      if (repoFiles === null) repoFiles = walk(root);
+      return repoFiles;
+    },
+  };
 }
 
 function fileHasRealAssertion(fullPath, relFile) {
@@ -125,7 +142,7 @@ export function railDensity(ticket) {
 /**
  * Compute assertion-weighted behavioral rail density against on-disk files in root.
  */
-export function behavioralRailDensity(ticket, { root } = {}) {
+export function behavioralRailDensity(ticket, opts = {}) {
   const rails = usablePatterns(ticket.rails);
   if (rails.length === 0) return 0;
 
@@ -137,18 +154,28 @@ export function behavioralRailDensity(ticket, { root } = {}) {
   const effectiveRails = codeScope.length > 0 ? rails.filter((p) => !DOC_RAIL_PATTERN.test(p)) : rails;
   if (effectiveRails.length === 0) return 0;
 
-  const repoFiles = walkRepoFiles(root);
-  const assertionCache = new Map();
+  const { root, repoFiles, assertionCache, densityContext } = opts;
+  const effectiveRoot = densityContext?.root ?? root;
+  const files = Array.isArray(repoFiles)
+    ? repoFiles
+    : densityContext
+      ? densityContext.getRepoFiles()
+      : walkRepoFiles(effectiveRoot);
+  const cache = assertionCache instanceof Map
+    ? assertionCache
+    : densityContext?.assertionCache instanceof Map
+      ? densityContext.assertionCache
+      : new Map();
 
   let creditedRails = 0;
   for (const r of effectiveRails) {
     let credited = false;
-    for (const relFile of repoFiles) {
+    for (const relFile of files) {
       if (!globMatch(r, relFile)) continue;
-      let hasAssertion = assertionCache.get(relFile);
+      let hasAssertion = cache.get(relFile);
       if (hasAssertion === undefined) {
-        hasAssertion = fileHasRealAssertion(join(root, relFile), relFile);
-        assertionCache.set(relFile, hasAssertion);
+        hasAssertion = fileHasRealAssertion(join(effectiveRoot, relFile), relFile);
+        cache.set(relFile, hasAssertion);
       }
       if (hasAssertion) {
         credited = true;

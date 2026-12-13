@@ -12,11 +12,25 @@
 function buildSuccessors(tickets) {
   const succ = new Map(tickets.map((t) => [t.id, new Set()]));
   for (const t of tickets) {
+    const targets = succ.get(t.id);
+    if (!targets) continue;
     for (const e of t.edges ?? []) {
-      if (succ.has(t.id)) succ.get(t.id).add(e.to);
+      if (e && typeof e.to === 'string' && succ.has(e.to)) {
+        targets.add(e.to);
+      }
     }
   }
   return succ;
+}
+
+function buildIndegrees(succ) {
+  const indegree = new Map([...succ.keys()].map((id) => [id, 0]));
+  for (const targets of succ.values()) {
+    for (const to of targets) {
+      indegree.set(to, indegree.get(to) + 1);
+    }
+  }
+  return indegree;
 }
 
 /**
@@ -26,13 +40,10 @@ function buildSuccessors(tickets) {
  */
 export function computeReachability(tickets) {
   const succ = buildSuccessors(tickets);
-  const ids = tickets.map((t) => t.id);
+  const ids = [...succ.keys()];
 
-  // Topological order (Kahn) to process in reverse for memoisation
-  const indegree = new Map(ids.map((id) => [id, 0]));
-  for (const t of tickets) {
-    for (const e of t.edges ?? []) indegree.set(e.to, (indegree.get(e.to) ?? 0) + 1);
-  }
+  // Topological order (Kahn) derived strictly from deduplicated, known-node successors.
+  const indegree = buildIndegrees(succ);
   const queue = ids.filter((id) => indegree.get(id) === 0);
   const topoOrder = [];
   const inQueue = new Set(queue);
@@ -90,16 +101,11 @@ export function parallelEligiblePairs(tickets) {
  * Returns an array of arrays of ticket ids.
  */
 export function topoWaves(tickets) {
-  const indegree = new Map(tickets.map((t) => [t.id, 0]));
-  const succ = new Map(tickets.map((t) => [t.id, []]));
-  for (const t of tickets) {
-    for (const e of t.edges ?? []) {
-      succ.get(t.id).push(e.to);
-      indegree.set(e.to, (indegree.get(e.to) ?? 0) + 1);
-    }
-  }
+  const succ = buildSuccessors(tickets);
+  const ids = [...succ.keys()];
+  const indegree = buildIndegrees(succ);
   const waves = [];
-  let ready = tickets.filter((t) => indegree.get(t.id) === 0).map((t) => t.id);
+  let ready = ids.filter((id) => indegree.get(id) === 0);
   const assigned = new Set();
   while (ready.length) {
     waves.push([...ready]);

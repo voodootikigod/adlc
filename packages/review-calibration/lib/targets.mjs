@@ -219,9 +219,12 @@ export function readFileSafe(absolutePath) {
  * @returns {Array<{ file: string, absolutePath: string, line: number, operator: string, original: string, mutated: string }>}
  */
 export function selectPlants(codeFiles, cwd, maxPlants, generateMutants) {
-  // Gather all candidates per operator across all files.
-  /** @type {Map<string, Array<{ file, absolutePath, line, operator, original, mutated }>>} */
+  if (!Number.isFinite(maxPlants) || maxPlants <= 0) return [];
+
+  // Gather candidates grouped by (operator, file) while preserving file order.
+  /** @type {Map<string, Map<string, Array<{ file, absolutePath, line, operator, original, mutated }>>>} */
   const byOperator = new Map();
+  const fileOrder = new Map();
 
   for (const file of codeFiles) {
     if (escapesRepoOrSymlink(cwd, file)) continue;
@@ -238,36 +241,62 @@ export function selectPlants(codeFiles, cwd, maxPlants, generateMutants) {
         defect: describeDefect(m.operator, m.original, m.mutated),
         original: m.original, mutated: m.mutated,
       };
-      if (!byOperator.has(m.operator)) byOperator.set(m.operator, []);
-      byOperator.get(m.operator).push(entry);
+      if (!fileOrder.has(file)) fileOrder.set(file, fileOrder.size);
+      if (!byOperator.has(m.operator)) byOperator.set(m.operator, new Map());
+      const byFile = byOperator.get(m.operator);
+      if (!byFile.has(file)) byFile.set(file, []);
+      byFile.get(file).push(entry);
     }
   }
 
   if (byOperator.size === 0) return [];
 
-  // Round-robin across operators until we have maxPlants.
+  // Round-robin across operators, selecting the least-used (pairIdx, fileCount, fileOrder)
+  // file within each operator so large files never starve smaller files.
   const operatorNames = [...byOperator.keys()];
-  const indices = new Map(operatorNames.map((op) => [op, 0]));
+  const pairIndices = new Map(
+    operatorNames.map((op) => [op, new Map([...byOperator.get(op).keys()].map((f) => [f, 0]))]),
+  );
+  const fileCounts = new Map([...fileOrder.keys()].map((f) => [f, 0]));
   const selected = [];
   let opIdx = 0;
 
   while (selected.length < maxPlants) {
     let advanced = false;
-    // Try each operator in round-robin order until we complete a full cycle
-    // without finding any new candidate (all exhausted).
     for (let attempt = 0; attempt < operatorNames.length; attempt++) {
       const op = operatorNames[(opIdx + attempt) % operatorNames.length];
-      const pool = byOperator.get(op);
-      const idx = indices.get(op);
-      if (idx < pool.length) {
-        selected.push(pool[idx]);
-        indices.set(op, idx + 1);
+      const byFile = byOperator.get(op);
+      const opIndices = pairIndices.get(op);
+      let bestFile = null;
+      let bestPairIdx = Infinity;
+      let bestFileCount = Infinity;
+      let bestOrder = Infinity;
+      for (const [file, pool] of byFile) {
+        const idx = opIndices.get(file);
+        if (idx >= pool.length) continue;
+        const fCount = fileCounts.get(file) ?? 0;
+        const fOrder = fileOrder.get(file) ?? Infinity;
+        if (
+          idx < bestPairIdx ||
+          (idx === bestPairIdx && fCount < bestFileCount) ||
+          (idx === bestPairIdx && fCount === bestFileCount && fOrder < bestOrder)
+        ) {
+          bestFile = file;
+          bestPairIdx = idx;
+          bestFileCount = fCount;
+          bestOrder = fOrder;
+        }
+      }
+      if (bestFile !== null) {
+        selected.push(byFile.get(bestFile)[bestPairIdx]);
+        opIndices.set(bestFile, bestPairIdx + 1);
+        fileCounts.set(bestFile, bestFileCount + 1);
         opIdx = (opIdx + attempt + 1) % operatorNames.length;
         advanced = true;
         break;
       }
     }
-    if (!advanced) break; // All operator pools exhausted.
+    if (!advanced) break; // All (operator, file) pools exhausted.
   }
 
   return selected;

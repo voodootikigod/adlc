@@ -6,10 +6,12 @@
  * the cache only when there is no cache, say — passes every suite.
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, renameSync, statSync, readdirSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { writeFileAtomic } from '@adlc/core';
+import { writeFileAtomic, scrubHookSecrets } from '@adlc/core';
+import { STALE_LOCK_MS, pidAlive, acquireApplyLock, withDirLock } from './apply-lock.mjs';
+
+export { STALE_LOCK_MS, pidAlive, acquireApplyLock, withDirLock };
 
 import { parseProfile } from './profile.mjs';
 
@@ -225,9 +227,7 @@ export function baseProfileFromGit(profilePath, { run = defaultGitRun } = {}) {
  * cheap one, since every spawn in this module goes through here.
  */
 function childEnv() {
-  const env = { ...process.env };
-  delete env.ADLC_MANIFEST_KEY;
-  return env;
+  return scrubHookSecrets(process.env);
 }
 
 /**
@@ -316,215 +316,8 @@ export function saveLedger(path, ledger, io = {}) {
   }
 }
 
-/** How long an owner-less lock may sit before it is presumed abandoned. */
-export const STALE_LOCK_MS = 60 * 60 * 1000;
-
-/** Identity and mtime of the lock directory, or null when it cannot be read. */
-function lockStat(path, { stat = statSync } = {}) {
-  try {
-    const st = stat(path);
-    return { ino: st.ino, mtimeMs: st.mtimeMs };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * True when the directory at `claimed` is the lock that was judged stale.
- *
- * A lock with an owner is identified by its owner file, byte for byte — a fresh
- * holder writes a new pid and start time. An owner-less lock has nothing to
- * compare but the directory itself, so its inode and mtime must both match.
- */
-function sameLock(claimed, judged, { read, io }) {
-  let raw = null;
-  try { raw = read(`${claimed}/owner.json`); } catch { /* absent */ }
-  if (raw !== judged.ownerRaw) return false;
-  if (judged.ownerRaw !== null) return true;
-  const now = lockStat(claimed, io);
-  return Boolean(now && judged.stat && now.ino === judged.stat.ino && now.mtimeMs === judged.stat.mtimeMs);
-}
-
-/**
- * Whether `pid` is a running process.
- *
- * Signal 0 checks without delivering anything. EPERM means the process EXISTS
- * but belongs to another user — alive. Reading it as dead would recover a live
- * lock and put two writers in one transaction.
- */
-export function pidAlive(pid, kill = process.kill.bind(process)) {
-  try {
-    kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
-/** Age of the lock directory, or null when it cannot be determined. */
-function lockAgeMs(path, { stat = statSync, now = Date.now } = {}) {
-  try {
-    return now() - stat(path).mtimeMs;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Take an exclusive lock for the apply transaction, or throw.
- *
- * `mkdir` is atomic, so exactly one process wins. Without it two runs starting
- * together both read a ledger with no entry for a revision, both obtain an
- * approval for it, and both comment and close the same issue — the one-shot rule
- * holding within a process and not across them.
- */
-export function acquireApplyLock(path, io = {}) {
-  const {
-    mkdir = mkdirSync,
-    rmdir = rmSync,
-    write = writeFileSync,
-    read = (p) => readFileSync(p, 'utf8'),
-    alive = pidAlive,
-    rename = renameSync,
-    readdir = readdirSync,
-    pid = process.pid,
-  } = io;
-
-  const ownerFile = `${path}/owner.json`;
-
-  // What this run wrote, so its release can prove the lock at `path` is still
-  // its own before removing it.
-  let mine = null;
-  const take = () => {
-    mkdir(path);
-    // Owner metadata, so a lock left by a killed process can be told from one a
-    // live process is holding. Without it a crash mid-run leaves a lock nobody
-    // can safely clear: removing it might race a writer that is still going.
-    const ownerRaw = `${JSON.stringify({ pid, startedAt: new Date().toISOString() })}\n`;
-    let written = null;
-    try { write(ownerFile, ownerRaw); written = ownerRaw; } catch { /* the lock still holds without it */ }
-    mine = { ownerRaw: written, stat: lockStat(path, io) };
-  };
-
-  try {
-    take();
-  } catch (err) {
-    let ownerRaw = null;
-    try { ownerRaw = read(ownerFile); } catch { /* an unreadable owner is an unknown owner */ }
-    let owner = null;
-    try { owner = ownerRaw === null ? null : JSON.parse(ownerRaw); } catch { /* an unparseable owner is an unknown owner */ }
-    // What was judged stale, so the claim below can prove it took THAT lock.
-    const judged = { ownerRaw, stat: lockStat(path, io) };
-
-    // An owner-less lock is normally treated as live — but a process killed
-    // between `mkdir` and writing the metadata leaves one permanently, with
-    // nothing to prove it is dead. After the TTL it is stale: a real run that
-    // has held the lock this long has bigger problems than a second one.
-    const ageMs = owner ? 0 : lockAgeMs(path, io);
-    const expired = !owner && ageMs !== null && ageMs > STALE_LOCK_MS;
-
-    // Otherwise an unknown owner stays LIVE. Guessing "dead" on a lock we cannot
-    // read would let two writers run, which is the thing the lock exists to
-    // prevent — the opposite failure to a stuck lock, and the worse one.
-    if ((!owner && !expired) || (owner && alive(owner.pid))) {
-      throw Object.assign(
-        new Error(
-          `backlog-groom: another apply run holds the lock at ${path}${owner ? ` (pid ${owner.pid}, since ${owner.startedAt})` : ''} — refusing to run two write transactions against one ledger`
-        ),
-        { isOpError: true }
-      );
-    }
-
-    // The holder is gone — but CLEARING then retaking is not safe. Two recoverers
-    // interleave: A removes and recreates, B removes A's NEW lock and recreates
-    // it, and both proceed to mutate GitHub. Instead each recoverer tries to
-    // RENAME the stale directory to a name only it knows. rename is atomic, so
-    // exactly one succeeds and the losers get ENOENT and refuse.
-    const claimed = `${path}.stale-${pid}-${Date.now()}`;
-    // Re-read immediately before the claim: a recoverer that already replaced
-    // the judged lock has left a live one here, and moving it is the thing to
-    // avoid. This narrows the window; the post-claim check below closes it.
-    if (!sameLock(path, judged, { read, io })) {
-      throw Object.assign(
-        new Error(`backlog-groom: another run recovered the stale lock at ${path} first — the lock now there is live, and was left in place`),
-        { isOpError: true }
-      );
-    }
-    try {
-      rename(path, claimed);
-    } catch (claimErr) {
-      throw Object.assign(
-        new Error(`backlog-groom: another run recovered the stale lock at ${path} first (${claimErr.code ?? claimErr.message})`),
-        { isOpError: true }
-      );
-    }
-    // The rename moves whatever is at the path NOW, which is only the lock judged
-    // stale if nobody recovered it in between. A recoverer that lost that race has
-    // just moved the WINNER's live lock, and clearing it would put two runs in one
-    // transaction. So prove the claim before clearing it, and hand a lock that is
-    // not the judged one straight back.
-    if (!sameLock(claimed, judged, { read, io })) {
-      handBack(claimed, path, rename);
-      throw Object.assign(
-        new Error(`backlog-groom: another run recovered the stale lock at ${path} first — the lock now there is live, and was left in place`),
-        { isOpError: true }
-      );
-    }
-    try { rmdir(claimed, { recursive: true, force: true }); } catch { /* the claim is what mattered */ }
-
-    try {
-      take();
-    } catch (retakeErr) {
-      throw Object.assign(
-        new Error(`backlog-groom: could not recover the stale lock at ${path} (${retakeErr.code ?? retakeErr.message}) — another run took it first`),
-        { isOpError: true }
-      );
-    }
-  }
-
-  // Release only while the lock is still this run's — whether at `path` or
-  // momentarily at `${path}.stale-*` while a losing recoverer is handing it
-  // back (#1039). A lock replaced by another run's is that run's to release.
-  const held = mine;
-  const clearIfHeld = (dirPath) => {
-    if (sameLock(dirPath, held, { read, io })) rmdir(dirPath, { recursive: true, force: true });
-  };
-  return () => {
-    try {
-      clearIfHeld(path);
-      const parent = dirname(path);
-      const prefix = `${basename(path)}.stale-`;
-      for (const name of readdir(parent)) {
-        if (name.startsWith(prefix)) clearIfHeld(join(parent, name));
-      }
-      clearIfHeld(path);
-    } catch { /* releasing a lock must never mask the run's own error */ }
-  };
-}
-
-/**
- * Return a live lock moved by a lost claim to where its holder expects it.
- *
- * If the holder released and removed its lock while it sat at `claimed`,
- * `rename` sees ENOENT and there is nothing left to return. If another run
- * took `path` in between, the moved lock cannot go back, and its holder is now
- * running without a lock at `path`. That is refused loudly and names where the
- * moved lock sits, because it needs an operator.
- */
-function handBack(claimed, path, rename) {
-  try {
-    rename(claimed, path);
-  } catch (err) {
-    if (err?.code === 'ENOENT') return;
-    throw Object.assign(
-      new Error(
-        `backlog-groom: a live apply lock was moved to ${claimed} while recovering ${path}, and could not be returned (${err.code ?? err.message}) — ` +
-        'another run has since taken the lock, so two apply runs may be active; let both finish, then remove the moved directory'
-      ),
-      { isOpError: true }
-    );
-  }
-}
+// Exclusive apply locking (`STALE_LOCK_MS`, `pidAlive`, `acquireApplyLock`, `withDirLock`)
+// lives in ./apply-lock.mjs and is re-exported above.
 
 /**
  * The autonomy floor as it exists at the MERGE BASE with the default branch.

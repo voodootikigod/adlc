@@ -164,8 +164,8 @@ describe('resolveEffectiveProvider', () => {
     assert.equal(resolveEffectiveProvider(agyProvider, 'frontier'), 'anthropic');
   });
 
-  it('resolves agy + cheap tier to gemini (Gemini model)', () => {
-    assert.equal(resolveEffectiveProvider(agyProvider, 'cheap'), 'gemini');
+  it('resolves agy + cheap tier to google (Gemini model)', () => {
+    assert.equal(resolveEffectiveProvider(agyProvider, 'cheap'), 'google');
   });
 
   it('leaves non-agy providers untouched (name already equals its family)', () => {

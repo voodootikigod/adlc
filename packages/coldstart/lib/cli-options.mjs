@@ -49,7 +49,10 @@ export function resolveTicketArg(positionalId, flagId) {
  * @returns {{ok: true, maxAgeMs: number} | {ok: false, error: string}}
  */
 export function parseMaxAgeDays(raw) {
-  const days = Number(raw);
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return { ok: false, error: `--max-age must be a non-negative number of days, got: ${raw}` };
+  }
+  const days = Number(raw.trim());
   if (!Number.isFinite(days) || days < 0) {
     return { ok: false, error: `--max-age must be a non-negative number of days, got: ${raw}` };
   }

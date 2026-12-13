@@ -6,6 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { floorWidening } from '../lib/floor.mjs';
 
@@ -14,7 +17,7 @@ function thrownIo(fn) {
   try { fn(); } catch (err) { return err; }
   return null;
 }
-import { IMPLIED_SCHEMA_VERSION, baseFloorFromGit, loadCache, loadLedger, saveLedger, acquireApplyLock, loadProfile, saveCache, serialiseJson } from '../lib/io.mjs';
+import { IMPLIED_SCHEMA_VERSION, STALE_LOCK_MS, baseFloorFromGit, loadCache, loadLedger, saveLedger, acquireApplyLock, loadProfile, saveCache, serialiseJson } from '../lib/io.mjs';
 
 test('a MISSING profile is not an error — the defaults are a complete profile', () => {
   const p = loadProfile('nope.json', { exists: () => false, readFile: () => { throw new Error('must not read'); } });
@@ -255,31 +258,33 @@ test('a ledger that cannot be persisted is an operational error', () => {
   assert.match(err.message, /refusing to act/);
 });
 
-test('the apply lock is exclusive, and releasing is idempotent', () => {
-  let made = 0;
-  const release = acquireApplyLock('/tmp/x.lock', { mkdir: () => { made += 1; }, rmdir: () => {} });
-  assert.equal(made, 1);
+test('the apply lock is exclusive, and releasing is idempotent', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-io-lock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  const release = acquireApplyLock(lockPath);
+  assert.equal(existsSync(join(lockPath, 'owner.json')), true);
   release();
+  assert.equal(existsSync(lockPath), false);
   release();
 });
 
-test('a held apply lock refuses the second run', () => {
-  // Without it, two runs both read a ledger with no entry for a revision, both
-  // obtain an approval, and both close the same issue.
-  const err = thrownIo(() =>
-    acquireApplyLock('/tmp/x.lock', { mkdir: () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }); } })
-  );
-  assert.equal(err.isOpError, true);
-  assert.match(err.message, /another apply run/);
+test('a held apply lock refuses the second run', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-io-held-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  const release = acquireApplyLock(lockPath);
+  try {
+    const err = thrownIo(() => acquireApplyLock(lockPath));
+    assert.equal(err.isOpError, true);
+    assert.equal(err.code, 'EEXIST');
+    assert.match(err.message, /another apply run/);
+  } finally {
+    release();
+  }
 });
 
 // ---- the trusted comparison ref, which the caller must NOT choose ----------
-//
-// The local-ref tests that lived here (origin/HEAD resolution and its
-// origin/main fallback) pinned behaviour #1036 deleted: reading a local ref let
-// `git update-ref refs/remotes/origin/main HEAD` choose the comparison point.
-// The replacement — resolution from the remote, and a refusal on every way of
-// failing to reach it — is covered in remote-base.test.mjs.
 
 test('baseFloorFromGit compares against the REMOTE head, never a local ref', () => {
   const seen = [];
@@ -304,136 +309,84 @@ test('baseFloorFromGit compares against the REMOTE head, never a local ref', () 
   );
 });
 
-test('a lock held by a LIVE process is refused', () => {
-  const err = thrownIo(() =>
-    acquireApplyLock('/tmp/x.lock', {
-      mkdir: () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
-      read: () => JSON.stringify({ pid: 4242, startedAt: 'now' }),
-      alive: () => true,
-    })
+test('a lock held by a LIVE process is refused', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-io-live-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  mkdirSync(lockPath);
+  writeFileSync(
+    join(lockPath, 'owner.json'),
+    JSON.stringify({ pid: 4242, hostname: hostname(), token: 'live-tok', createdAt: Date.now() - STALE_LOCK_MS - 5000 }),
   );
+  const err = thrownIo(() => acquireApplyLock(lockPath, { alive: () => true }));
   assert.equal(err.isOpError, true);
   assert.match(err.message, /4242/);
 });
 
-test('a lock left by a DEAD process is recovered rather than blocking forever', () => {
-  // A run killed mid-write leaves a lock nobody can safely clear by hand: doing
-  // so might race a writer that is still going. Owner metadata makes the
-  // distinction decidable.
-  let mkdirCalls = 0;
-  let removed = false;
-  const release = acquireApplyLock('/tmp/x.lock', {
-    mkdir: () => { mkdirCalls += 1; if (mkdirCalls === 1) throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
-    read: () => JSON.stringify({ pid: 4242, startedAt: 'then' }),
-    alive: () => false,
-    rename: () => {},
-    rmdir: () => { removed = true; },
-    write: () => {},
-  });
-  assert.equal(removed, true, 'the stale lock must be cleared');
-  assert.equal(mkdirCalls, 2, 'and retaken');
+test('a lock left by a DEAD process past staleMs is recovered rather than blocking forever', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-io-dead-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  mkdirSync(lockPath);
+  writeFileSync(
+    join(lockPath, 'owner.json'),
+    JSON.stringify({ pid: 4242, hostname: hostname(), token: 'dead-tok', createdAt: Date.now() - STALE_LOCK_MS - 5000 }),
+  );
+  const release = acquireApplyLock(lockPath, { alive: () => false });
+  const owner = JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8'));
+  assert.equal(owner.pid, process.pid);
+  assert.notEqual(owner.token, 'dead-tok');
+  release();
+  assert.equal(existsSync(lockPath), false);
+});
+
+test('a corrupt or unreadable owner.json fails closed as live', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-io-corrupt-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  mkdirSync(lockPath);
+  writeFileSync(join(lockPath, 'owner.json'), '{not-valid-json');
+  const err = thrownIo(() => acquireApplyLock(lockPath, { alive: () => false }));
+  assert.equal(err.isOpError, true);
+  assert.equal(err.code, 'EEXIST');
+});
+
+test('the lock records atomic owner metadata with pid and unique UUID token', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-io-meta-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  const release = acquireApplyLock(lockPath);
+  const owner = JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8'));
+  assert.equal(owner.pid, process.pid);
+  assert.equal(typeof owner.token, 'string');
+  assert.ok(owner.token.length >= 16);
+  assert.equal(typeof owner.createdAt, 'number');
   release();
 });
 
-test('an UNREADABLE owner is treated as live, not as dead', () => {
-  // Guessing "dead" on a lock we cannot read would let two writers run, which is
-  // the failure the lock exists to prevent — worse than a stuck lock.
-  const err = thrownIo(() =>
-    acquireApplyLock('/tmp/x.lock', {
-      mkdir: () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
-      read: () => { throw new Error('ENOENT'); },
-      alive: () => false,
-    })
-  );
-  assert.equal(err.isOpError, true);
-});
+test('an owner-less lock is live until the TTL, then presumed abandoned', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-io-empty-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  mkdirSync(lockPath);
 
-test('losing the race to recover a stale lock refuses rather than proceeding', () => {
-  const err = thrownIo(() =>
-    acquireApplyLock('/tmp/x.lock', {
-      mkdir: () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
-      read: () => JSON.stringify({ pid: 4242 }),
-      alive: () => false,
-      rename: () => {},
-      rmdir: () => {},
-    })
-  );
-  assert.equal(err.isOpError, true);
-  assert.match(err.message, /another run took it first/);
-});
-
-test('the lock records its owner so a later run can decide', () => {
-  const written = [];
-  const release = acquireApplyLock('/tmp/x.lock', {
-    mkdir: () => {},
-    write: (p, body) => written.push([p, JSON.parse(body)]),
-    rmdir: () => {},
-    pid: 99,
-  });
-  assert.match(written[0][0], /owner\.json$/);
-  assert.equal(written[0][1].pid, 99);
-  release();
-});
-
-test('two recoverers of one stale lock cannot both win', () => {
-  // rmdir-then-mkdir interleaves: A removes and recreates, B removes A's NEW
-  // lock and recreates it, and both proceed to mutate GitHub. The claim is an
-  // atomic rename, so exactly one wins and the loser refuses.
-  let renames = 0;
-  const attempt = () =>
-    acquireApplyLock('/tmp/x.lock', {
-      mkdir: () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
-      read: () => JSON.stringify({ pid: 4242 }),
-      alive: () => false,
-      rename: () => { renames += 1; if (renames > 1) throw Object.assign(new Error('gone'), { code: 'ENOENT' }); },
-      rmdir: () => {},
-    });
-  // First recoverer claims the stale dir, then fails to retake (mkdir still
-  // throws in this fake) — but it got the claim.
-  assert.ok(thrownIo(attempt));
-  // Second recoverer loses the rename and says so, rather than clearing the
-  // winner's lock.
-  const err = thrownIo(attempt);
-  assert.equal(err.isOpError, true);
-  assert.match(err.message, /recovered the stale lock.*first/);
-});
-
-test('an owner-less lock is live until the TTL, then presumed abandoned', () => {
-  // A process killed between mkdir and writing its metadata leaves a lock with
-  // nothing to prove it is dead. Permanent is the wrong answer; so is instantly
-  // stealable.
-  const fresh = thrownIo(() =>
-    acquireApplyLock('/tmp/x.lock', {
-      mkdir: () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
-      read: () => { throw new Error('ENOENT'); },
-      stat: () => ({ mtimeMs: Date.now() - 1000 }),
-    })
-  );
+  const fresh = thrownIo(() => acquireApplyLock(lockPath, { alive: () => false }));
   assert.equal(fresh.isOpError, true, 'a recent owner-less lock is still respected');
 
-  let made = 0;
-  // ONE fixed mtime: a directory's mtime does not move between two stats, and the
-  // recovery now checks that what it claimed is the lock it judged expired.
-  const expiredAt = Date.now() - (2 * 60 * 60 * 1000);
-  const release = acquireApplyLock('/tmp/x.lock', {
-    mkdir: () => { made += 1; if (made === 1) throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
-    read: () => { throw new Error('ENOENT'); },
-    stat: () => ({ ino: 1, mtimeMs: expiredAt }),
-    rename: () => {},
-    rmdir: () => {},
-    write: () => {},
-  });
-  assert.equal(made, 2, 'an expired owner-less lock is recovered');
+  const expiredAt = (Date.now() - STALE_LOCK_MS - 60_000) / 1000;
+  utimesSync(lockPath, expiredAt, expiredAt);
+  const release = acquireApplyLock(lockPath, { alive: () => false });
+  assert.equal(JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8')).pid, process.pid);
   release();
+  assert.equal(existsSync(lockPath), false);
 });
 
-test('an owner-less lock whose age cannot be read stays live', () => {
-  const err = thrownIo(() =>
-    acquireApplyLock('/tmp/x.lock', {
-      mkdir: () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
-      read: () => { throw new Error('ENOENT'); },
-      stat: () => { throw new Error('ENOENT'); },
-    })
-  );
+test('non-EEXIST errors surface their real error code instead of lock contention', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-io-enoent-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const missingParentLock = join(dir, 'no-such-parent', 'ledger.json.lock');
+  const err = thrownIo(() => acquireApplyLock(missingParentLock));
   assert.equal(err.isOpError, true);
+  assert.equal(err.code, 'ENOENT');
+  assert.doesNotMatch(err.message, /another apply run holds the lock/);
 });

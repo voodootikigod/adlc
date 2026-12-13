@@ -6,8 +6,9 @@
 // fixture arrays, no real gate-manifest I/O); gate.mjs wires it to the real
 // ledger and to ticketHash().
 
+import { ADLC_DIR } from '@adlc/core';
 import { ticketHash as computeTicketHash } from '@adlc/tickets';
-import { verifyEntrySig } from '@adlc/gate-manifest/lib/sign.mjs';
+import { verifyEntrySig, readAdminPublicKey, ADMIN_PUB_FILENAME } from '@adlc/gate-manifest/lib/sign.mjs';
 import { normalizeGaps } from './normalize-gaps.mjs';
 import { TICKET_TEXT_MAX_CHARS, ticketToText } from './prompt.mjs';
 
@@ -28,22 +29,48 @@ function nonNegativeInteger(value, name) {
 }
 
 /**
- * Keep only the manifest entries whose signature verifies under `key`
- * (issue #595). This is the ONE filter between the ledger and
- * findCachedVerdict: the ledger is committed repo content, so an entry
- * anyone can write must not be able to serve a verdict. No key means the
- * cache is UNAVAILABLE — `[]` — never "trusted by default".
+ * Read `<dir>/admin.pub` fail-closed for Ed25519 cache signature verification.
+ * Returns `null` when absent, the canonical SPKI PEM when valid, and throws
+ * when symlinked, non-regular, oversized, or corrupt.
+ *
+ * @param {string} [dir]
+ * @returns {string|null}
+ */
+export function resolveCachePublicKey(dir = ADLC_DIR) {
+  const adminPub = readAdminPublicKey(dir);
+  if (adminPub.status === 'error') {
+    throw new Error(`coldstart: invalid ${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
+  }
+  return adminPub.publicKey;
+}
+
+/**
+ * Keep only the manifest entries whose signature verifies under `key` (HMAC or
+ * Ed25519 private key) and/or `publicKey` (Ed25519 admin public key). Never
+ * implicitly reads `process.cwd()/.adlc/admin.pub` when both `publicKey` and
+ * `dir` are omitted.
  *
  * Always returns a new array and never mutates `entries`.
  *
  * @param {object[]} entries - manifest entries scoped to one ticket
  * @param {object} [opts]
- * @param {string|null} [opts.key] - the operator's ADLC_MANIFEST_KEY
+ * @param {string|null} [opts.key] - ADLC_MANIFEST_KEY or ADLC_MANIFEST_PRIVATE_KEY
+ * @param {string|null} [opts.publicKey] - Ed25519 SPKI PEM (from admin.pub)
+ * @param {string} [opts.dir] - explicit ledger dir to read admin.pub from when publicKey is undefined
  * @returns {object[]}
  */
-export function trustedCacheEntries(entries, { key = null } = {}) {
-  if (typeof key !== 'string' || key.length === 0) return [];
-  return (entries ?? []).filter((entry) => verifyEntrySig(key, entry));
+export function trustedCacheEntries(entries, { key = null, publicKey, dir } = {}) {
+  const effectivePublicKey = publicKey !== undefined
+    ? publicKey
+    : (typeof dir === 'string' && dir.length > 0 ? resolveCachePublicKey(dir) : null);
+  const hasKey = typeof key === 'string' && key.length > 0;
+  const hasPublicKey = typeof effectivePublicKey === 'string' && effectivePublicKey.length > 0;
+  if (!hasKey && !hasPublicKey) return [];
+  const normalizedKey = hasKey ? key : null;
+  const normalizedPublicKey = hasPublicKey ? effectivePublicKey : null;
+  return (entries ?? []).filter((entry) =>
+    verifyEntrySig(normalizedKey, entry, { publicKey: normalizedPublicKey }),
+  );
 }
 
 /**

@@ -1,14 +1,15 @@
 // mine.mjs — core mining pipeline for rejection-mining.
 // Orchestrates gh fetching, signal extraction, and clustering.
 
-import { fetchPRList, fetchPRDetail, fetchPRsGraphQL } from './gh.mjs';
+import { fetchPRList, fetchPRDetail, fetchPRReviewComments, fetchPRsGraphQL } from './gh.mjs';
 import { extractBodies, filterNegativeSignals } from './signal.mjs';
 import { clusterSignals, deriveSlug } from './cluster.mjs';
 
 /**
  * Fetch all PR signals using the injectable ghRunner.
  * Prefers a single paginated `gh api graphql` query (1 call for <=100 PRs)
- * and falls back to `gh pr list` + `gh pr view` when GraphQL is unavailable.
+ * and falls back to `gh pr list` + `gh pr view` (+ best-effort REST inline
+ * review comments) when GraphQL is unavailable.
  * Returns { signals, totalPRs, skippedPRs, firstError }
  *
  * @param {object} opts
@@ -25,9 +26,17 @@ export async function fetchSignals({ limit, ghRunner, repo }) {
     let firstError = null;
     for (const pr of gqlPrs) {
       let detail = pr;
-      if (pr.truncated) {
+      const needsDetailHydration = Boolean(
+        pr.truncatedReviewsOrComments || (pr.truncated && !pr.truncatedReviewThreads),
+      );
+      if (needsDetailHydration) {
         try {
-          detail = fetchPRDetail(pr.number, ghRunner, { repo });
+          const hydrated = fetchPRDetail(pr.number, ghRunner, { repo });
+          detail = {
+            ...hydrated,
+            reviewThreads: hydrated.reviewThreads ?? pr.reviewThreads,
+            reviewComments: hydrated.reviewComments ?? pr.reviewComments,
+          };
         } catch (err) {
           skippedPRs++;
           if (firstError === null) {
@@ -35,6 +44,16 @@ export async function fetchSignals({ limit, ghRunner, repo }) {
             firstError = (stderr || err?.message || String(err)).trim().replace(/\r?\n.*/s, '');
           }
           continue;
+        }
+      }
+      if (pr.truncatedReviewThreads) {
+        try {
+          const reviewComments = fetchPRReviewComments(pr.number, ghRunner, { repo });
+          if (Array.isArray(reviewComments) && reviewComments.length > 0) {
+            detail = { ...detail, reviewComments };
+          }
+        } catch {
+          // Best-effort REST hydration; retain GraphQL reviewThreads already collected.
         }
       }
       const bodies = extractBodies(detail, pr.number);
@@ -70,6 +89,17 @@ export async function fetchSignals({ limit, ghRunner, repo }) {
         firstError = (stderr || err?.message || String(err)).trim().replace(/\r?\n.*/s, '');
       }
       continue;
+    }
+
+    if (!detail.reviewThreads && !detail.reviewComments) {
+      try {
+        const reviewComments = fetchPRReviewComments(pr.number, ghRunner, { repo });
+        if (Array.isArray(reviewComments) && reviewComments.length > 0) {
+          detail = { ...detail, reviewComments };
+        }
+      } catch {
+        // Best-effort inline comment fetch; never penalize pr-view-only environments.
+      }
     }
 
     const bodies = extractBodies(detail, pr.number);

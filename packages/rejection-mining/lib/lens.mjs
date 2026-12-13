@@ -1,7 +1,38 @@
 // lens.mjs — lens file rendering for rejection-mining.
 // Pure functions — no I/O.
 
+import { fence } from '@adlc/core';
 import { deriveSlug } from './cluster.mjs';
+
+const CONTROL_AND_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
+
+/**
+ * Sanitize untrusted PR comment / LLM-derived text before embedding in Markdown:
+ * - replaces C0/C1 control bytes, newlines, and Unicode BiDi overrides with spaces
+ * - breaks triple-backtick and triple-tilde fence sequences
+ * - escapes angle brackets (neutralizing HTML tags, comments, and forged fence markers)
+ * - collapses whitespace to single spaces
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function sanitizeMarkdownText(text) {
+  return String(text ?? '')
+    .replace(CONTROL_AND_BIDI_RE, ' ')
+    .replace(/`{3,}/g, (m) => m.split('').join(' '))
+    .replace(/~{3,}/g, (m) => m.split('').join(' '))
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizeSlug(raw) {
+  return String(raw ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'cluster';
+}
 
 /**
  * Derive a human-readable title from signals or LLM refinement.
@@ -12,7 +43,6 @@ import { deriveSlug } from './cluster.mjs';
 export function deriveTitle(signals, llmResult = null) {
   if (llmResult?.title) return llmResult.title;
   const slug = deriveSlug(signals);
-  // Convert slug to title-case words
   return slug
     .split('-')
     .filter(Boolean)
@@ -27,19 +57,19 @@ export function deriveTitle(signals, llmResult = null) {
  */
 export function anonymizeAuthor(author) {
   if (!author || author === 'unknown') return 'reviewer';
-  const clean = String(author).trim();
-  if (clean.length === 0) return 'reviewer';
+  const clean = sanitizeMarkdownText(author);
+  if (clean.length === 0 || clean.toLowerCase() === 'unknown') return 'reviewer';
   return clean.charAt(0).toUpperCase() + '***';
 }
 
 /**
- * Truncate a quote to a readable length.
+ * Truncate a quote to a readable length after Markdown/control sanitization.
  * @param {string} body
  * @param {number} maxLen
  * @returns {string}
  */
 export function truncateQuote(body, maxLen = 200) {
-  const oneLine = body.replace(/\s+/g, ' ').trim();
+  const oneLine = sanitizeMarkdownText(body);
   if (oneLine.length <= maxLen) return oneLine;
   return oneLine.slice(0, maxLen - 1) + '…';
 }
@@ -51,34 +81,41 @@ export function truncateQuote(body, maxLen = 200) {
  * @param {string} opts.slug
  * @param {string} opts.title
  * @param {string} opts.charter  - charter paragraph (from LLM or derived)
- * @param {Array<{body: string, author: string, prNumber: number}>} opts.signals
+ * @param {Array<{body: string, author: string, prNumber: number, path?: string, line?: number}>} opts.signals
  * @param {Set<number>} opts.prNumbers - distinct PR numbers in cluster
  * @returns {string}
  */
 export function renderLensFile({ title, charter, signals, prNumbers }) {
   const count = signals.length;
   const prCount = prNumbers.size;
+  const safeTitle = sanitizeMarkdownText(title) || 'Unnamed Lens';
+  const checklistTitle = safeTitle.replace(/\*/g, '\\*');
+  const safeCharter = sanitizeMarkdownText(charter) || 'this pattern of reviewer objection.';
 
-  // Up to 3 anonymized example quotes
+  // Up to 3 anonymized example quotes wrapped inside a cryptographic nonce fence.
   const quotes = signals.slice(0, 3).map((s) => {
     const anon = anonymizeAuthor(s.author);
     const quote = truncateQuote(s.body);
-    return `> "${quote}" — ${anon} on PR #${s.prNumber}`;
+    const safePath = typeof s.path === 'string' && s.path.trim() ? sanitizeMarkdownText(s.path) : '';
+    const loc = safePath
+      ? ` (${safePath}${typeof s.line === 'number' && Number.isFinite(s.line) ? `:${s.line}` : ''})`
+      : '';
+    return `> "${quote}" — ${anon} on PR #${s.prNumber}${loc}`;
   });
 
   const quotesSection = quotes.length > 0
-    ? quotes.join('\n\n')
+    ? fence('EXAMPLE_OBJECTIONS', quotes.join('\n\n'), 1200, { bias: 'head' })
     : '> (no example quotes available)';
 
-  return `# Lens: ${title}
+  return `# Lens: ${safeTitle}
 
 ## Charter
 
-When prosecuting a diff, specifically attempt to refute: ${charter}
+When prosecuting a diff, specifically attempt to refute: ${safeCharter}
 
 ## Checklist
 
-- [ ] Does this diff trigger the pattern: *${title}*?
+- [ ] Does this diff trigger the pattern: *${checklistTitle}*?
 
 ## Example Objections
 
@@ -102,10 +139,7 @@ ${quotesSection}
  * @returns {Array<{slug: string, title: string, path: string, content: string, prNumbers: Set, count: number}>}
  */
 export function planLensEmissions(clusters, signals, outDir, llmRefinements = new Map()) {
-  // Two clusters whose representative comments open with the same words derive
-  // the same slug (issue #746); the paths are made unique here so a later plan
-  // can never silently overwrite an earlier one.
-  const slugs = dedupeSlugs(clusters.map((c) => c.slug));
+  const slugs = dedupeSlugs(clusters.map((c) => sanitizeSlug(c.slug)));
   return clusters.map((cluster, idx) => {
     const clusterSignals = cluster.indices.map((i) => signals[i]);
     const llm = llmRefinements.get(idx) ?? null;

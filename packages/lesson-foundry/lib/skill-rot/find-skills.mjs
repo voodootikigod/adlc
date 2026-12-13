@@ -7,7 +7,7 @@ import { readdirSync, existsSync, statSync, realpathSync } from 'node:fs';
 import { join, resolve, basename, relative } from 'node:path';
 
 /** Default search roots (only those that exist are searched). */
-export const DEFAULT_ROOTS = ['.claude/skills', '.agents/skills', 'skills'];
+export const DEFAULT_ROOTS = ['.claude/skills', '.agents/skills', 'skills', '.adlc/lessons'];
 
 /** Directory names never searched below a search root. */
 const EXCLUDED_DIRS = new Set(['node_modules', '.git']);
