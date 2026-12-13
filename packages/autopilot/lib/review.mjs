@@ -127,7 +127,7 @@ const keyEnv = (ctx) => childEnv(ctx.env.base, { key: ctx.key, keyBearing: true 
 export async function sizeGate({ ctx, cwd, baseOid }) {
   const max = ctx.config.autopilot.reviewMaxBytes;
   const base = validateOid(baseOid, { field: 'baseOid' });
-  const r = await ctx.git.local(cwd, ['diff', `${base}...HEAD`]);
+  const r = await ctx.git.local(cwd, ['diff', '--text', '--no-ext-diff', '--no-textconv', '--no-color', `${base}...HEAD`]);
   if (r.status !== 0) throw new ReviewError('git-failed', `diff exited ${r.status}`);
   const bytes = r.truncated ? Number.POSITIVE_INFINITY : Buffer.byteLength(r.stdout, 'utf8');
   if (active('review.skipSizeGate') || bytes <= max) return { ok: true, bytes, max, code: null, largest: [] };

@@ -104,9 +104,27 @@ function partitionMarkdown(body) {
 function parseProseLine(line) {
   const spans = [];
   const outsideParts = [];
-  let i = 0;
   const len = line.length;
+  const runsByLen = new Map();
+  for (let p = 0; p < len; ) {
+    if (line[p] !== '`') {
+      const next = line.indexOf('`', p);
+      if (next === -1) break;
+      p = next;
+    }
+    let end = p;
+    while (end < len && line[end] === '`') end += 1;
+    const tickLen = end - p;
+    let bucket = runsByLen.get(tickLen);
+    if (!bucket) {
+      runsByLen.set(tickLen, { positions: [p], cursor: 1 });
+    } else {
+      bucket.positions.push(p);
+    }
+    p = end;
+  }
 
+  let i = 0;
   while (i < len) {
     if (line[i] !== '`') {
       const nextTick = line.indexOf('`', i);
@@ -124,22 +142,11 @@ function parseProseLine(line) {
     while (runEnd < len && line[runEnd] === '`') runEnd += 1;
     const tickLen = runEnd - i;
 
-    // Search for matching exact-length closing backtick run
-    let j = runEnd;
-    let found = -1;
-    while (j < len) {
-      if (line[j] !== '`') {
-        j += 1;
-        continue;
-      }
-      let closeEnd = j;
-      while (closeEnd < len && line[closeEnd] === '`') closeEnd += 1;
-      if (closeEnd - j === tickLen) {
-        found = j;
-        break;
-      }
-      j = closeEnd;
+    const bucket = runsByLen.get(tickLen);
+    while (bucket.cursor < bucket.positions.length && bucket.positions[bucket.cursor] <= i) {
+      bucket.cursor += 1;
     }
+    const found = bucket.cursor < bucket.positions.length ? bucket.positions[bucket.cursor] : -1;
 
     if (found === -1) {
       // Unclosed backtick run is literal prose

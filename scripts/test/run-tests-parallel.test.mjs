@@ -60,6 +60,7 @@ test('preflight-fast runs sub-second static gates before run-tests and mutation-
     'findings-ledger',
     'findings-append-only',
     'reviewer-directed-comments',
+    'lesson-checks',
     'tests',
     'mutation-gate',
   ]);
@@ -67,6 +68,7 @@ test('preflight-fast runs sub-second static gates before run-tests and mutation-
   assert.deepEqual(gates[1].argv, ['node', ['scripts/rails-guard-ci.mjs', 'origin/main']]);
   assert.deepEqual(gates[3].argv, ['node', ['scripts/guard-findings-ledger-append-only.mjs', 'origin/main']]);
   assert.deepEqual(gates[4].argv, ['node', ['scripts/check-reviewer-directed-comments.mjs', 'origin/main']]);
+  assert.deepEqual(gates[5].argv, ['node', ['scripts/run-lesson-checks.mjs']]);
 
   const ran = [];
   let observedCwd = null;
@@ -97,7 +99,8 @@ test('preflight-fast runs sub-second static gates before run-tests and mutation-
     },
   });
   assert.equal(staticOk.ok, true);
-  assert.equal(staticRan.length, 5);
+  assert.equal(staticRan.length, 6);
+  assert.equal(staticRan[5], 'scripts/run-lesson-checks.mjs');
 });
 
 test('preflight-fast refreshes base before running gates, supports noFetch, and fails closed on signal exits', () => {

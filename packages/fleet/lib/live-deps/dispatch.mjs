@@ -2,7 +2,7 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { redactSecrets } from '@adlc/core';
+import { HOOK_SECRET_ENV_VARS, redactSecrets, scrubHookSecrets } from '@adlc/core';
 import * as worktrees from '../worktrees.mjs';
 import { getAdapter } from '../adapters/index.mjs';
 import { serializeStrikeTranscriptJsonl } from '../adapters/_shared.mjs';
@@ -47,7 +47,7 @@ export function createDispatchOps({
       );
       res = await io.spawnWorker(cmd, args, {
         cwd: repo,
-        env: { ...(config.preStrikeEnv ?? {}) },
+        env: scrubHookSecrets(config.preStrikeEnv ?? {}),
         shell: false,
         killGroup: true,
         maxOutputBytes: PRE_STRIKE_MAX_OUTPUT_BYTES,
@@ -105,10 +105,12 @@ export function createDispatchOps({
     });
     dispatchedBuilders.set(ticket.id, priorBuilders);
 
-    const env = modelPlaneEnv(io.env, {
-      modelAuthKey: seat ? transportCredential(adapter, seat.transport) : config.modelAuthKey,
+    const rawAuthKey = seat ? transportCredential(adapter, seat.transport) : config.modelAuthKey;
+    const modelAuthKey = HOOK_SECRET_ENV_VARS.includes(rawAuthKey) ? null : rawAuthKey;
+    const env = scrubHookSecrets(modelPlaneEnv(io.env, {
+      modelAuthKey,
       extra: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: ticket.id },
-    });
+    }));
 
     let modelSandbox;
     let egress = null;

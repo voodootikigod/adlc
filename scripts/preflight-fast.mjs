@@ -22,6 +22,7 @@ export function buildFastPreflightGates(base = 'origin/main') {
     { name: 'findings-ledger', argv: ['node', ['scripts/scan-findings-ledger.mjs']] },
     { name: 'findings-append-only', argv: ['node', ['scripts/guard-findings-ledger-append-only.mjs', base]] },
     { name: 'reviewer-directed-comments', argv: ['node', ['scripts/check-reviewer-directed-comments.mjs', base]] },
+    { name: 'lesson-checks', argv: ['node', ['scripts/run-lesson-checks.mjs']] },
     { name: 'tests', argv: ['node', ['scripts/run-tests.mjs']] },
     { name: 'mutation-gate', argv: ['node', ['scripts/mutation-gate.mjs', base, '--max', '12']] },
   ];
@@ -76,7 +77,7 @@ export function runFastPreflight({
     return { ok: false, failedGate: 'refresh-base', status: 1 };
   }
   const all = buildFastPreflightGates(base);
-  const gates = staticOnly ? all.slice(0, 5) : all;
+  const gates = staticOnly ? all.slice(0, 6) : all;
   for (const gate of gates) {
     const [cmd, args] = gate.argv;
     const bin = cmd === 'node' ? process.execPath : cmd;

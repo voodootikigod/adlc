@@ -182,8 +182,7 @@ function stripRedirArgs(rawArgs) {
   return out;
 }
 
-function skipPrefixAndWrappers(tokens) {
-  let idx = 0;
+function skipPrefixAndWrappers(tokens, idx = 0) {
   while (idx < tokens.length) {
     const tok = tokens[idx];
     if (ENV_ASSIGN_RE.test(tok)) { idx += 1; continue; }
@@ -238,39 +237,41 @@ function segmentHasTracing(segment) {
 
 function segmentPrintsSecret(segment) {
   const tokens = stripRedirArgs(tokenizeSimple(segment));
-  if (tokens.length === 0) return false;
-  const idx = skipPrefixAndWrappers(tokens);
-  if (idx >= tokens.length) return false;
-  const cmd = tokens[idx].replace(/^.*\//, '').replace(/^\\/, '');
-  const args = tokens.slice(idx + 1);
+  let pos = 0;
+  while (pos < tokens.length) {
+    pos = skipPrefixAndWrappers(tokens, pos);
+    if (pos >= tokens.length) return false;
+    const cmd = tokens[pos].replace(/^.*\//, '').replace(/^\\/, '');
 
-  if (cmd === 'echo' || cmd === 'printf') {
-    return hasSecretVarReference(segment);
-  }
-  if (cmd === 'printenv') {
-    const nonFlags = args.filter((a) => !a.startsWith('-'));
-    return nonFlags.length === 0 || nonFlags.some((a) => SECRET_ENV_VAR.test(a));
-  }
-  if (cmd === 'env') {
-    let i = 0;
-    while (i < args.length) {
-      const a = args[i];
-      if (a === '--') { i += 1; break; }
-      if (ENV_VALUE_FLAGS.has(a)) { i += 2; continue; }
-      if (a.startsWith('-') || ENV_ASSIGN_RE.test(a) || a === '__SUB__') { i += 1; continue; }
-      return false; // executes a subsequent command rather than dumping env
+    if (cmd === 'env') {
+      let i = pos + 1;
+      while (i < tokens.length) {
+        const a = tokens[i];
+        if (a === '--') { i += 1; break; }
+        if (ENV_VALUE_FLAGS.has(a)) { i += 2; continue; }
+        if (a.startsWith('-') || ENV_ASSIGN_RE.test(a) || a === '__SUB__') { i += 1; continue; }
+        break;
+      }
+      if (i >= tokens.length) return true; // bare `env` / flags-only / assignments-only dumps env
+      pos = i;
+      continue;
     }
-    return i >= args.length;
-  }
-  if (cmd === 'export') {
-    const hasPrintFlag = args.some((a) => /^-[a-zA-Z]*p/.test(a));
-    return args.length === 0 || hasPrintFlag;
-  }
-  if (cmd === 'declare' || cmd === 'typeset') {
-    const hasPrintFlag = args.some((a) => /^-[a-zA-Z]*p/.test(a));
-    if (!hasPrintFlag) return false;
-    const targets = args.filter((a) => !a.startsWith('-'));
-    return targets.length === 0 || targets.some((a) => SECRET_ENV_VAR.test(a));
+    const args = tokens.slice(pos + 1);
+    if (cmd === 'set') return args.length === 0;
+    if (cmd === 'echo' || cmd === 'printf') return hasSecretVarReference(segment);
+    if (cmd === 'printenv') {
+      const nonFlags = args.filter((a) => !a.startsWith('-'));
+      return nonFlags.length === 0 || nonFlags.some((a) => SECRET_ENV_VAR.test(a));
+    }
+    if (cmd === 'export') {
+      return args.length === 0 || args.some((a) => /^-[a-zA-Z]*p/.test(a));
+    }
+    if (cmd === 'declare' || cmd === 'typeset') {
+      if (!args.some((a) => /^-[a-zA-Z]*p/.test(a))) return false;
+      const targets = args.filter((a) => !a.startsWith('-'));
+      return targets.length === 0 || targets.some((a) => SECRET_ENV_VAR.test(a));
+    }
+    break;
   }
   return false;
 }

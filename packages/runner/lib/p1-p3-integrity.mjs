@@ -116,9 +116,8 @@ export function coldstartIntegrityErrors(entries, ticket, cwd, dir, phase) {
   return errors;
 }
 
-const FAILING_PARALLAX_STATUSES = new Set([
-  'fail', 'failed', 'error', 'rejected', 'blocked', 'needs-attention', 'ambiguous', 'divergent',
-]);
+const FAILING_PARALLAX_VERDICT_RE =
+  /^(?:verdict\s*:\s*)?(?:fail|failed|error|clarify|reject|rejected|blocked|needs-attention|ambiguous|divergent)\b/i;
 
 function checkParallaxPayload(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
@@ -138,7 +137,7 @@ function checkParallaxPayload(obj) {
         } catch {
           return `parallax ${field} is malformed JSON`;
         }
-      } else if (FAILING_PARALLAX_STATUSES.has(trimmed.toLowerCase())) {
+      } else if (FAILING_PARALLAX_VERDICT_RE.test(trimmed) === true) {
         return `parallax ${field} is "${trimmed}"`;
       }
     } else if (val && typeof val === 'object' && !Array.isArray(val)) {

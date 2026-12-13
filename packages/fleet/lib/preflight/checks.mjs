@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { detectProvider, git, ADLC_DIR } from '@adlc/core';
+import { detectProvider, git, ADLC_DIR, scrubHookSecrets } from '@adlc/core';
 
 const DEFAULT_CMD_TIMEOUT_MS = 60_000;
 
@@ -208,7 +208,7 @@ export async function checkTestCmd(cmd, cwd = process.cwd(), { env, timeoutMs } 
     // For commands with shell features, delegate to sh -c
     const { exitCode, stdout, stderr } = await runCmd('sh', ['-c', cmd], {
       cwd,
-      ...(env ? { env } : {}),
+      env: scrubHookSecrets(env ?? process.env),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     });
     const output = (stdout + stderr).trim();

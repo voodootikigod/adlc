@@ -36,14 +36,23 @@ export const TOOLS = [
   },
 ];
 
-// Untrusted agent-callable surface: never hold or forward the trust-root manifest keys.
-delete process.env.ADLC_MANIFEST_KEY;
-delete process.env.ADLC_MANIFEST_PRIVATE_KEY;
+export const SCRUBBED_SECRET_ENV_VARS = Object.freeze([
+  'ADLC_MANIFEST_KEY',
+  'ADLC_MANIFEST_PRIVATE_KEY',
+  'ADLC_ADMIN_KEY',
+  'ADLC_SIGNING_KEY',
+]);
+
+// Untrusted agent-callable surface: never hold or forward the trust-root signing/admin keys.
+for (const name of SCRUBBED_SECRET_ENV_VARS) {
+  delete process.env[name];
+}
 
 export function scrubbedChildEnv(env = process.env) {
   const copy = { ...env };
-  delete copy.ADLC_MANIFEST_KEY;
-  delete copy.ADLC_MANIFEST_PRIVATE_KEY;
+  for (const name of SCRUBBED_SECRET_ENV_VARS) {
+    if (copy[name] !== undefined) delete copy[name];
+  }
   return copy;
 }
 

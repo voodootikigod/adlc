@@ -891,14 +891,10 @@ export function createExtension({ env = process.env } = {}) {
         const current = snapshotFile(snapRoot, path);
         const newContent = current.existed ? current.content ?? '' : '';
         const contents = new Map([[path, newContent]]);
-        let added;
-        if (snapEntry.preStamps.has(path)) {
-          const diff = await git(['diff', 'HEAD', '--unified=0', '--', path], snapRoot);
-          added = parseAddedLines(diff);
-        } else {
-          const diff = await git(['diff', 'HEAD', '--unified=0', '--', path], snapRoot);
-          added = diff.trim() ? parseAddedLines(diff) : diffAddedLines('', newContent, path);
-        }
+        const diff = await git(['diff', 'HEAD', '--text', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--', path], snapRoot);
+        const added = snapEntry.preStamps.has(path)
+          ? parseAddedLines(diff)
+          : (diff.trim() ? parseAddedLines(diff) : diffAddedLines('', newContent, path));
         allViolations.push(
           ...scanAddedLines(added, contents, getAllowedSuppressions(snapTicket), snapTicket.body)
         );

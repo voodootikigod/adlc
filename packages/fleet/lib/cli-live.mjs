@@ -1,7 +1,7 @@
 // Live orchestration, quartermaster planning, extension file loading, and canary
 // execution extracted from bin/fleet.mjs to keep both modules under 400 lines.
 
-import { printJson } from '@adlc/core';
+import { printJson, scrubHookSecrets } from '@adlc/core';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -204,9 +204,10 @@ export async function runLive({ repo, dir, all, config, onlyIds, json = false },
           return `${r.stdout ?? ''}`;
         },
       });
+      const canaryEnv = scrubHookSecrets(repoCommandEnv(io.env, { syntheticHome: join(tmp, '.home') }));
       const out = await sb.run(
         ['/bin/sh', '-c', 'echo __fleet_canary_ok__'],
-        { env: repoCommandEnv(io.env, { syntheticHome: join(tmp, '.home') }), ...(canaryTimeoutMs() != null ? { timeout: canaryTimeoutMs() } : {}) },
+        { env: canaryEnv, ...(canaryTimeoutMs() != null ? { timeout: canaryTimeoutMs() } : {}) },
       );
       return { ok: String(out).includes('__fleet_canary_ok__'), output: String(out) };
     } catch (e) { return { ok: false, output: e.message }; }

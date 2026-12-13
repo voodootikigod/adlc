@@ -76,7 +76,7 @@ export function inspectGitCheckout(dir) {
         const realWorktrees = realpathSync(join(realCommon, 'worktrees'));
         const relWt = relative(realWorktrees, realGitDir);
         const underWorktrees = relWt !== '' && !relWt.startsWith('..') && !isAbsolute(relWt);
-        if (realBackDir === realDir && underWorktrees && existsSync(join(realCommon, 'HEAD'))) {
+        if (realBackDir === realDir && underWorktrees && !isCanonInside(realCommon, realDir) && existsSync(join(realCommon, 'HEAD'))) {
           return { kind: 'worktree', gitDir: realGitDir, commonGitDir: realCommon };
         }
       }
@@ -222,16 +222,20 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
     rawCur = parent;
   }
 
-  // Truncate at the innermost verified linked worktree whose commonGitDir
-  // matches an enclosing checkout above it. Everything above that worktree is
-  // an outer checkout (primary repo or parent worktree) and must not capture it.
-  const nestedWorktreeIdx = chain.findIndex(
-    (entry, idx) =>
-      entry.info?.kind === 'worktree' &&
-      entry.info.commonGitDir !== null &&
-      chain.slice(idx + 1).some((anc) => anc.info?.commonGitDir === entry.info?.commonGitDir)
+  // Truncate at an innermost verified worktree ONLY when its commonGitDir matches
+  // the outermost non-$HOME real checkout and no non-$HOME remembered/enclosing store sits above it.
+  const outerCheckoutIdx = chain.findLastIndex((e) => !e.atHome && e.checkout);
+  const outerCommon = outerCheckoutIdx > 0 ? chain[outerCheckoutIdx].info?.commonGitDir ?? null : null;
+  const blockedByAbove = outerCheckoutIdx > 0 && chain.slice(outerCheckoutIdx + 1).some(
+    (a) => !a.atHome && (a.remembered || (a.store && !chain[outerCheckoutIdx].store))
   );
-  const effectiveChain = nestedWorktreeIdx >= 0 ? chain.slice(0, nestedWorktreeIdx + 1) : chain;
+  let effectiveChain = chain;
+  if (outerCommon !== null && !blockedByAbove) {
+    const idx = chain.findIndex(
+      (e, i) => i < outerCheckoutIdx && e.info?.kind === 'worktree' && e.info.commonGitDir === outerCommon
+    );
+    if (idx >= 0) effectiveChain = chain.slice(0, idx + 1);
+  }
 
   // $HOME (even when a dotfiles git repo) never overrides a distinct git repo
   // cloned beneath $HOME; it only governs non-repo dotfiles paths beneath it.

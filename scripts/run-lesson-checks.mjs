@@ -233,7 +233,6 @@ function main(argv = process.argv.slice(2)) {
   }
   const verdict = runLessonChecks({
     root: parsed.opts.root ?? process.cwd(),
-    env: process.env,
     timeoutMs: parsed.opts.timeoutMs,
   });
   if (parsed.opts.json) {

@@ -9,8 +9,9 @@
 //   (b) independently-approved: a separate fresh-context lens confirms the witness
 //       pins a genuine defect and is not contrived to the diff
 
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { globMatch } from '@adlc/core';
 
@@ -41,6 +42,60 @@ export function hasContractIndependence(gates) {
  * @param {string[]} [surface]
  * @returns {string}
  */
+const SKIP_SURFACE_DIRS = new Set(['.git', '.worktrees']);
+
+function isExcludedSurfacePath(relPath, includeNodeModules) {
+  if (relPath === '.gf-candidate.patch') return true;
+  const parts = relPath.split('/');
+  return parts.some(
+    (seg, i) =>
+      SKIP_SURFACE_DIRS.has(seg) ||
+      (seg === 'node_modules' && !includeNodeModules) ||
+      (i === parts.length - 1 && (seg === '.env' || seg.startsWith('.env.')))
+  );
+}
+
+function listGitWorktreePaths(rootDir) {
+  if (!existsSync(join(rootDir, '.git'))) return null;
+  try {
+    const out = execFileSync(
+      'git',
+      ['-c', 'safe.directory=*', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+      {
+        cwd: rootDir,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: 'pipe',
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+      },
+    );
+    return [...new Set(out.split('\0').filter(Boolean))];
+  } catch {
+    return null;
+  }
+}
+
+function recordSurfaceEntry(rootDir, relPath, entries) {
+  const fullPath = join(rootDir, relPath);
+  let st;
+  try {
+    st = lstatSync(fullPath);
+  } catch {
+    return;
+  }
+  if (st.isDirectory()) return;
+  let kind = 'o';
+  let hash = '';
+  if (st.isSymbolicLink()) {
+    kind = 'l';
+    hash = createHash('sha256').update(readlinkSync(fullPath, 'utf8')).digest('hex');
+  } else if (st.isFile()) {
+    kind = 'f';
+    hash = createHash('sha256').update(readFileSync(fullPath)).digest('hex');
+  }
+  entries.push({ relPath, kind, hash });
+}
+
 export function computeSurfaceDigest(rootDir, surface = ['**']) {
   const rootStat = statSync(rootDir);
   if (!rootStat.isDirectory()) {
@@ -50,37 +105,36 @@ export function computeSurfaceDigest(rootDir, surface = ['**']) {
   const includeNodeModules = patterns.some((p) => typeof p === 'string' && p.includes('node_modules'));
   const entries = [];
 
-  const walk = (absDir, relPrefix) => {
-    const dirents = readdirSync(absDir, { withFileTypes: true });
-    for (const entry of dirents) {
-      const name = entry.name;
-      const relPath = relPrefix ? `${relPrefix}/${name}` : name;
-      const fullPath = join(absDir, name);
-
-      if (entry.isDirectory()) {
-        if (name === '.git') continue;
-        if (name === 'node_modules' && !includeNodeModules) continue;
-        walk(fullPath, relPath);
-        continue;
-      }
-
-      if (relPath === '.gf-candidate.patch') continue;
+  const gitPaths = listGitWorktreePaths(rootDir);
+  if (gitPaths !== null) {
+    for (const relPath of gitPaths) {
+      if (isExcludedSurfacePath(relPath, includeNodeModules)) continue;
       if (!patterns.some((p) => globMatch(p, relPath))) continue;
-
-      let kind = 'o';
-      let hash = '';
-      if (entry.isSymbolicLink()) {
-        kind = 'l';
-        hash = createHash('sha256').update(readlinkSync(fullPath, 'utf8')).digest('hex');
-      } else if (entry.isFile()) {
-        kind = 'f';
-        hash = createHash('sha256').update(readFileSync(fullPath)).digest('hex');
-      }
-      entries.push({ relPath, kind, hash });
+      recordSurfaceEntry(rootDir, relPath, entries);
     }
-  };
+  } else {
+    const walk = (absDir, relPrefix) => {
+      const dirents = readdirSync(absDir, { withFileTypes: true });
+      for (const entry of dirents) {
+        const name = entry.name;
+        const relPath = relPrefix ? `${relPrefix}/${name}` : name;
+        const fullPath = join(absDir, name);
 
-  walk(rootDir, '');
+        if (entry.isDirectory()) {
+          if (SKIP_SURFACE_DIRS.has(name)) continue;
+          if (name === 'node_modules' && !includeNodeModules) continue;
+          walk(fullPath, relPath);
+          continue;
+        }
+
+        if (isExcludedSurfacePath(relPath, includeNodeModules)) continue;
+        if (!patterns.some((p) => globMatch(p, relPath))) continue;
+        recordSurfaceEntry(rootDir, relPath, entries);
+      }
+    };
+    walk(rootDir, '');
+  }
+
   entries.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
 
   const digest = createHash('sha256');
@@ -167,8 +221,9 @@ export function deriveContractWitness(gate, candidate, baselineDir, _cloneDir) {
 
 function buildFreezeCheckScript(surface, expectedDigest) {
   return `
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 const surface = ${JSON.stringify(surface)};
@@ -221,33 +276,81 @@ const patterns = Array.isArray(surface) && surface.length > 0 ? surface : ['**']
 const includeNodeModules = patterns.some((p) => typeof p === 'string' && p.includes('node_modules'));
 const entries = [];
 
-function walk(absDir, relPrefix) {
-  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
-    const name = entry.name;
-    const relPath = relPrefix ? relPrefix + '/' + name : name;
-    const fullPath = join(absDir, name);
-    if (entry.isDirectory()) {
-      if (name === '.git') continue;
-      if (name === 'node_modules' && !includeNodeModules) continue;
-      walk(fullPath, relPath);
-      continue;
-    }
-    if (relPath === '.gf-candidate.patch') continue;
-    if (!patterns.some((p) => globMatch(p, relPath))) continue;
-    let kind = 'o';
-    let hash = '';
-    if (entry.isSymbolicLink()) {
-      kind = 'l';
-      hash = createHash('sha256').update(readlinkSync(fullPath, 'utf8')).digest('hex');
-    } else if (entry.isFile()) {
-      kind = 'f';
-      hash = createHash('sha256').update(readFileSync(fullPath)).digest('hex');
-    }
-    entries.push({ relPath, kind, hash });
+function isExcluded(relPath) {
+  if (relPath === '.gf-candidate.patch') return true;
+  const parts = relPath.split('/');
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i];
+    if (seg === '.git' || seg === '.worktrees') return true;
+    if (seg === 'node_modules' && !includeNodeModules) return true;
+    if (i === parts.length - 1 && (seg === '.env' || seg.startsWith('.env.'))) return true;
+  }
+  return false;
+}
+
+function recordEntry(relPath) {
+  const fullPath = join(targetDir, relPath);
+  let st;
+  try { st = lstatSync(fullPath); } catch { return; }
+  if (st.isDirectory()) return;
+  let kind = 'o';
+  let hash = '';
+  if (st.isSymbolicLink()) {
+    kind = 'l';
+    hash = createHash('sha256').update(readlinkSync(fullPath, 'utf8')).digest('hex');
+  } else if (st.isFile()) {
+    kind = 'f';
+    hash = createHash('sha256').update(readFileSync(fullPath)).digest('hex');
+  }
+  entries.push({ relPath, kind, hash });
+}
+
+let gitPaths = null;
+if (existsSync(join(targetDir, '.git'))) {
+  try {
+    const out = execFileSync(
+      'git',
+      ['-c', 'safe.directory=*', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+      {
+        cwd: targetDir,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+      },
+    );
+    gitPaths = [...new Set(out.split('\\0').filter((p) => p.length > 0))];
+  } catch {
+    gitPaths = null;
   }
 }
 
-walk(targetDir, '');
+if (gitPaths !== null) {
+  for (const relPath of gitPaths) {
+    if (isExcluded(relPath)) continue;
+    if (!patterns.some((p) => globMatch(p, relPath))) continue;
+    recordEntry(relPath);
+  }
+} else {
+  function walk(absDir, relPrefix) {
+    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+      const name = entry.name;
+      const relPath = relPrefix ? relPrefix + '/' + name : name;
+      const fullPath = join(absDir, name);
+      if (entry.isDirectory()) {
+        if (name === '.git' || name === '.worktrees') continue;
+        if (name === 'node_modules' && !includeNodeModules) continue;
+        walk(fullPath, relPath);
+        continue;
+      }
+      if (isExcluded(relPath)) continue;
+      if (!patterns.some((p) => globMatch(p, relPath))) continue;
+      recordEntry(relPath);
+    }
+  }
+  walk(targetDir, '');
+}
+
 entries.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
 const digest = createHash('sha256');
 for (const e of entries) {

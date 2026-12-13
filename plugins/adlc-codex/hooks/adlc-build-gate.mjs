@@ -2680,7 +2680,7 @@ function inspectGitCheckout(dir) {
         const realWorktrees = realpathSync3(join5(realCommon, "worktrees"));
         const relWt = relative2(realWorktrees, realGitDir);
         const underWorktrees = relWt !== "" && !relWt.startsWith("..") && !isAbsolute4(relWt);
-        if (realBackDir === realDir && underWorktrees && existsSync2(join5(realCommon, "HEAD"))) {
+        if (realBackDir === realDir && underWorktrees && !isCanonInside(realCommon, realDir) && existsSync2(join5(realCommon, "HEAD"))) {
           return { kind: "worktree", gitDir: realGitDir, commonGitDir: realCommon };
         }
       }
@@ -2767,10 +2767,18 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
     if (parent === nextBase || atHome && !rememberedRoots) break;
     rawCur = parent;
   }
-  const nestedWorktreeIdx = chain.findIndex(
-    (entry, idx) => entry.info?.kind === "worktree" && entry.info.commonGitDir !== null && chain.slice(idx + 1).some((anc) => anc.info?.commonGitDir === entry.info?.commonGitDir)
+  const outerCheckoutIdx = chain.findLastIndex((e) => !e.atHome && e.checkout);
+  const outerCommon = outerCheckoutIdx > 0 ? chain[outerCheckoutIdx].info?.commonGitDir ?? null : null;
+  const blockedByAbove = outerCheckoutIdx > 0 && chain.slice(outerCheckoutIdx + 1).some(
+    (a) => !a.atHome && (a.remembered || a.store && !chain[outerCheckoutIdx].store)
   );
-  const effectiveChain = nestedWorktreeIdx >= 0 ? chain.slice(0, nestedWorktreeIdx + 1) : chain;
+  let effectiveChain = chain;
+  if (outerCommon !== null && !blockedByAbove) {
+    const idx = chain.findIndex(
+      (e, i) => i < outerCheckoutIdx && e.info?.kind === "worktree" && e.info.commonGitDir === outerCommon
+    );
+    if (idx >= 0) effectiveChain = chain.slice(0, idx + 1);
+  }
   const externalStoreActive = hasExternalAbsoluteStore(storeOverride);
   const adlcRepoAbove = effectiveChain.map(() => false);
   for (let i = effectiveChain.length - 2; i >= 0; i -= 1) {

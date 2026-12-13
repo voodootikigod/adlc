@@ -15,7 +15,7 @@
 
 import { basename, dirname, isAbsolute, join, delimiter, resolve, sep } from 'node:path';
 import { accessSync, constants as fsConstants, realpathSync, statSync } from 'node:fs';
-import { candidateRejection, candidateStats, ownershipRejection } from '@adlc/core';
+import { candidateRejection, candidateStats, ownershipRejection, scrubHookSecrets } from '@adlc/core';
 import { spawnAsync } from './spawn-async.mjs';
 import { denyNeverExempt } from './env-scrub.mjs';
 import { REVIEW_PROVIDER_RE } from './prosecutor-config.mjs';
@@ -179,7 +179,7 @@ export function makeReviewRunner({ spawn = defaultSpawn, reviewBin = 'adversaria
     // The set is ITERATED, never restated: a second copy of its members is a
     // second thing to forget when it grows, and the reviewer would silently stop
     // being protected while the worker still was.
-    const env = { ...denyNeverExempt(source), PATH: safePath };
+    const env = { ...scrubHookSecrets(denyNeverExempt(source)), PATH: safePath };
 
     let res;
     try {

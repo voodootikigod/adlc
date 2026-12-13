@@ -4,6 +4,7 @@ import { ADLC_DIR } from '@adlc/core';
 // which is only true of a chain this checkout can place in sequence. See
 // own-chain.mjs for why the forest's own order cannot carry that weight.
 import { readOwnManifestChain } from '@adlc/gate-manifest/lib/own-chain.mjs';
+import { readAdminPublicKey } from '@adlc/gate-manifest/lib/sign.mjs';
 import { verify } from '@adlc/gate-manifest/lib/verify.mjs';
 import { specApprovalIntegrityErrors, validateSpecApprovalRecord } from '@adlc/gate-manifest';
 import {
@@ -128,8 +129,24 @@ export function assertPhase(
 
   const { dir: normalizedDir, cwd: normalizedCwd } = resolveRunnerDirAndCwd(dir, cwd);
   const { entries, skipped, identityError } = readOwnManifestChain(normalizedDir, { cwd: normalizedCwd });
-  if (typeof key === 'string' && key.length > 0 && skipped.length === 0 && !identityError) {
-    const verified = verify(normalizedDir, { requireSignatures: false, key });
+  const adminPub = readAdminPublicKey(normalizedDir);
+  if (adminPub.status === 'error') {
+    return {
+      ok: false,
+      operational: false,
+      phase,
+      ticket,
+      missing: [],
+      errors: [`manifest verification failed: admin.pub: ${adminPub.reason}`],
+    };
+  }
+  const normalizedKey = typeof key === 'string' && key.length > 0 ? key : null;
+  if ((normalizedKey !== null || adminPub.publicKey !== null) && skipped.length === 0 && !identityError) {
+    const verified = verify(normalizedDir, {
+      requireSignatures: false,
+      key: normalizedKey,
+      publicKey: adminPub.publicKey,
+    });
     if (!verified.valid) {
       return {
         ok: false,

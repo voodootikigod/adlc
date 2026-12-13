@@ -87,7 +87,7 @@ export async function validateBaseRef(pi, root, base, env = process.env) {
 
 // Keep `git diff` output plain whatever the user's git config says: a colored or
 // external-driver diff is not the format maskRemovedSecrets parses.
-const PLAIN_DIFF = ['--no-color', '--no-ext-diff'];
+const PLAIN_DIFF = ['--text', '--no-color', '--no-ext-diff', '--no-textconv'];
 
 /**
  * The diff under prosecution: `git diff <base> HEAD --`. Empty when no base.

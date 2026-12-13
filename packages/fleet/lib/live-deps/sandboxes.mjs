@@ -1,6 +1,7 @@
 // Sandbox builders for live-deps: repo-command plane (signal-safe) and model plane.
 
 import { join } from 'node:path';
+import { HOOK_SECRET_ENV_VARS, scrubHookSecrets } from '@adlc/core';
 import { NETWORK, READ_POLICY } from '../sandbox.mjs';
 import { SafeSandbox } from '../safe-sandbox.mjs';
 import { modelPlaneFilesystem, allocateModelPlaneTmpDir } from '../model-plane.mjs';
@@ -8,6 +9,7 @@ import { repoCommandEnv } from '../env-scrub.mjs';
 import { defaultBoundedReadOnlyPaths } from './io.mjs';
 
 const REPO_COMMAND_AMBIENT_ADLC_VARS = new Set(['ADLC_TICKET', 'ADLC_P4_ENFORCEMENT']);
+const BLOCKED_TRUST_ROOT_VARS = new Set(HOOK_SECRET_ENV_VARS);
 
 export function createSandboxBuilders({ config, io, sandboxSpec }) {
   const sandboxFor = (worktree) => new SafeSandbox({
@@ -49,17 +51,18 @@ export function createSandboxBuilders({ config, io, sandboxSpec }) {
   });
 
   const repoCmdEnv = (worktree) => {
-    const passthrough = config.envPassthrough ?? [];
+    const passthrough = (config.envPassthrough ?? []).filter((name) => !BLOCKED_TRUST_ROOT_VARS.has(name));
     const passthroughSet = new Set(passthrough);
     const filteredSource = {};
     for (const [k, v] of Object.entries(io.env ?? {})) {
+      if (BLOCKED_TRUST_ROOT_VARS.has(k)) continue;
       if (k.startsWith('ADLC_') && !REPO_COMMAND_AMBIENT_ADLC_VARS.has(k) && !passthroughSet.has(k)) continue;
       filteredSource[k] = v;
     }
-    return repoCommandEnv(filteredSource, {
+    return scrubHookSecrets(repoCommandEnv(filteredSource, {
       passthrough,
       syntheticHome: join(worktree, '.fleet-home'),
-    });
+    }));
   };
 
   const warnedMissingState = new Set();

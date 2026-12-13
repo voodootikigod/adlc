@@ -39,6 +39,7 @@ test('the sensitive set includes the six trust-root/override variables plus the 
   assert.deepEqual(
     [...SCRUBBED_ENV_VARS].sort(),
     [
+      'ADLC_ADMIN_KEY',
       'ADLC_BUILD_GATE_BYPASS',
       'ADLC_CURSOR_SESSION_ID',
       'ADLC_GATE_MOCK_RESPONSE',
@@ -46,6 +47,7 @@ test('the sensitive set includes the six trust-root/override variables plus the 
       'ADLC_MANIFEST_PRIVATE_KEY',
       'ADLC_RAILS_BYPASS',
       'ADLC_SESSION_ID',
+      'ADLC_SIGNING_KEY',
       'AGY_SESSION_ID',
       'ANTIGRAVITY_CONVERSATION_ID',
       'BASE_REF',

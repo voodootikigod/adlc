@@ -95,7 +95,7 @@ export function captureDiff({ base = 'main', cwd = process.cwd(), env = process.
   }
   try {
     return {
-      diff: maskRemovedSecrets(String(spawnImpl('git', ['diff', `${base}...HEAD`, '--no-color', '--no-ext-diff'], {
+      diff: maskRemovedSecrets(String(spawnImpl('git', ['diff', `${base}...HEAD`, '--text', '--no-color', '--no-ext-diff', '--no-textconv'], {
         cwd,
         encoding: 'utf8',
         env: gateSpawnEnv(env),

@@ -501,24 +501,47 @@ async function main() {
   //    neither and is skipped. The walk never continues ABOVE `$HOME`.
   const homeDir = realOrSelf(homedir());
   const startDir = realOrSelf(process.cwd());
-  let adlcRoot = null;
-  let gitRoot = null;
-  let adlcGitRoot = null;
+  const walkChain = [];
   for (let cur = process.cwd(), i = 0; i < 256; i++) {
     const real = realOrSelf(cur);
     const atHome = real === homeDir;
-      const hasDotGit = existsSync(join(cur, '.git'));
-    const examine = !atHome || real === startDir || hasDotGit;
-    if (examine) {
-      const curEnv = envForCheckoutRoot(cur, cur);
-      if (gitRoot === null && hasDotGit) gitRoot = cur;
-      if (hasDotGit && !atHome && ticketStoreExists(cur, curEnv)) adlcGitRoot = cur;
-      if (adlcRoot === null && ticketStoreExists(cur, curEnv)) adlcRoot = cur;
-      if (inspectGitCheckout(real)?.kind === 'worktree') break; // verified linked worktree boundary
+    const gitInfo = inspectGitCheckout(real);
+    let hasDotGitDir = false;
+    try {
+      hasDotGitDir = lstatSync(join(cur, '.git')).isDirectory();
+    } catch {
+      /* missing or unreadable */
     }
+    const hasDotGit = hasDotGitDir || gitInfo?.kind === 'worktree';
+    const examine = !atHome || real === startDir || hasDotGit;
+    const hasStore = examine && ticketStoreExists(cur, envForCheckoutRoot(cur, cur));
+    walkChain.push({ cur, real, atHome, gitInfo, hasDotGit, examine, hasStore });
     const parent = dirname(cur);
     if (parent === cur || atHome) break; // filesystem root, or never ascend above $HOME
     cur = parent;
+  }
+  const outerRealIdx = walkChain.findLastIndex(
+    (entry) => !entry.atHome && (entry.gitInfo?.kind === 'repo' || entry.gitInfo?.kind === 'worktree')
+  );
+  const outerCommon = outerRealIdx > 0 ? walkChain[outerRealIdx].gitInfo?.commonGitDir ?? null : null;
+  let effectiveWalk = walkChain;
+  if (outerCommon !== null) {
+    const wtIdx = walkChain.findIndex(
+      (entry, idx) =>
+        idx < outerRealIdx &&
+        entry.gitInfo?.kind === 'worktree' &&
+        entry.gitInfo.commonGitDir === outerCommon
+    );
+    if (wtIdx >= 0) effectiveWalk = walkChain.slice(0, wtIdx + 1);
+  }
+  let adlcRoot = null;
+  let gitRoot = null;
+  let adlcGitRoot = null;
+  for (const entry of effectiveWalk) {
+    if (!entry.examine) continue;
+    if (gitRoot === null && entry.hasDotGit) gitRoot = entry.cur;
+    if (entry.hasDotGit && !entry.atHome && entry.hasStore) adlcGitRoot = entry.cur;
+    if (adlcRoot === null && entry.hasStore) adlcRoot = entry.cur;
   }
   // Prefer an enclosing git checkout that actually owns an ADLC ticket store
   // (`adlcGitRoot`, so a forged subdirectory `.git` inside an ADLC repo can never

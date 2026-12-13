@@ -76,7 +76,7 @@ function run(exec, bin, args, cwd, env = process.env) {
 
 /** Newly ADDED lines for one file (git diff HEAD, "+" lines only, diff-based like pi). */
 function addedLines(root, rel, exec, env = process.env) {
-  const diff = run(exec, 'git', ['diff', 'HEAD', '--', rel], root, env);
+  const diff = run(exec, 'git', ['diff', 'HEAD', '--text', '--no-ext-diff', '--no-textconv', '--no-color', '--', rel], root, env);
   if (diff.status !== 0) return [];
   return diff.stdout
     .split('\n')

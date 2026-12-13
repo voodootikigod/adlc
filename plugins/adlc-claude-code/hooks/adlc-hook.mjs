@@ -771,7 +771,7 @@ function inspectGitCheckout(dir) {
         const realWorktrees = realpathSync2(join3(realCommon, "worktrees"));
         const relWt = relative2(realWorktrees, realGitDir);
         const underWorktrees = relWt !== "" && !relWt.startsWith("..") && !isAbsolute3(relWt);
-        if (realBackDir === realDir && underWorktrees && existsSync2(join3(realCommon, "HEAD"))) {
+        if (realBackDir === realDir && underWorktrees && !isCanonInside(realCommon, realDir) && existsSync2(join3(realCommon, "HEAD"))) {
           return { kind: "worktree", gitDir: realGitDir, commonGitDir: realCommon };
         }
       }
@@ -858,10 +858,18 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
     if (parent === nextBase || atHome && !rememberedRoots) break;
     rawCur = parent;
   }
-  const nestedWorktreeIdx = chain.findIndex(
-    (entry, idx) => entry.info?.kind === "worktree" && entry.info.commonGitDir !== null && chain.slice(idx + 1).some((anc) => anc.info?.commonGitDir === entry.info?.commonGitDir)
+  const outerCheckoutIdx = chain.findLastIndex((e) => !e.atHome && e.checkout);
+  const outerCommon = outerCheckoutIdx > 0 ? chain[outerCheckoutIdx].info?.commonGitDir ?? null : null;
+  const blockedByAbove = outerCheckoutIdx > 0 && chain.slice(outerCheckoutIdx + 1).some(
+    (a) => !a.atHome && (a.remembered || a.store && !chain[outerCheckoutIdx].store)
   );
-  const effectiveChain = nestedWorktreeIdx >= 0 ? chain.slice(0, nestedWorktreeIdx + 1) : chain;
+  let effectiveChain = chain;
+  if (outerCommon !== null && !blockedByAbove) {
+    const idx = chain.findIndex(
+      (e, i) => i < outerCheckoutIdx && e.info?.kind === "worktree" && e.info.commonGitDir === outerCommon
+    );
+    if (idx >= 0) effectiveChain = chain.slice(0, idx + 1);
+  }
   const externalStoreActive = hasExternalAbsoluteStore(storeOverride);
   const adlcRepoAbove = effectiveChain.map(() => false);
   for (let i = effectiveChain.length - 2; i >= 0; i -= 1) {
@@ -12670,24 +12678,43 @@ async function main() {
   }
   const homeDir = realOrSelf(homedir2());
   const startDir = realOrSelf(process.cwd());
-  let adlcRoot = null;
-  let gitRoot = null;
-  let adlcGitRoot = null;
+  const walkChain = [];
   for (let cur = process.cwd(), i = 0; i < 256; i++) {
     const real = realOrSelf(cur);
     const atHome = real === homeDir;
-    const hasDotGit = existsSync16(join23(cur, ".git"));
-    const examine = !atHome || real === startDir || hasDotGit;
-    if (examine) {
-      const curEnv = envForCheckoutRoot(cur, cur);
-      if (gitRoot === null && hasDotGit) gitRoot = cur;
-      if (hasDotGit && !atHome && ticketStoreExists(cur, curEnv)) adlcGitRoot = cur;
-      if (adlcRoot === null && ticketStoreExists(cur, curEnv)) adlcRoot = cur;
-      if (inspectGitCheckout(real)?.kind === "worktree") break;
+    const gitInfo = inspectGitCheckout(real);
+    let hasDotGitDir = false;
+    try {
+      hasDotGitDir = lstatSync17(join23(cur, ".git")).isDirectory();
+    } catch {
     }
+    const hasDotGit = hasDotGitDir || gitInfo?.kind === "worktree";
+    const examine = !atHome || real === startDir || hasDotGit;
+    const hasStore = examine && ticketStoreExists(cur, envForCheckoutRoot(cur, cur));
+    walkChain.push({ cur, real, atHome, gitInfo, hasDotGit, examine, hasStore });
     const parent = dirname16(cur);
     if (parent === cur || atHome) break;
     cur = parent;
+  }
+  const outerRealIdx = walkChain.findLastIndex(
+    (entry) => !entry.atHome && (entry.gitInfo?.kind === "repo" || entry.gitInfo?.kind === "worktree")
+  );
+  const outerCommon = outerRealIdx > 0 ? walkChain[outerRealIdx].gitInfo?.commonGitDir ?? null : null;
+  let effectiveWalk = walkChain;
+  if (outerCommon !== null) {
+    const wtIdx = walkChain.findIndex(
+      (entry, idx) => idx < outerRealIdx && entry.gitInfo?.kind === "worktree" && entry.gitInfo.commonGitDir === outerCommon
+    );
+    if (wtIdx >= 0) effectiveWalk = walkChain.slice(0, wtIdx + 1);
+  }
+  let adlcRoot = null;
+  let gitRoot = null;
+  let adlcGitRoot = null;
+  for (const entry of effectiveWalk) {
+    if (!entry.examine) continue;
+    if (gitRoot === null && entry.hasDotGit) gitRoot = entry.cur;
+    if (entry.hasDotGit && !entry.atHome && entry.hasStore) adlcGitRoot = entry.cur;
+    if (adlcRoot === null && entry.hasStore) adlcRoot = entry.cur;
   }
   const walkedRoot = adlcGitRoot ? adlcGitRoot : gitRoot && ticketStoreExists(gitRoot, envForCheckoutRoot(gitRoot, gitRoot)) ? gitRoot : adlcRoot && (!gitRoot || isInside(adlcRoot, gitRoot)) ? adlcRoot : null;
   if (walkedRoot && !process.env.CLAUDE_PROJECT_DIR) {

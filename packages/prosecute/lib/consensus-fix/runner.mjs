@@ -8,7 +8,7 @@ import { takeSnapshot, restoreSnapshot, applyChanges } from './snapshot.mjs';
 import { totalHunkChangedLines } from './hunks.mjs';
 import { groupByChangeset, selectWinner, isAllDivergent } from './agreement.mjs';
 import { buildPrompt } from './prompt.mjs';
-import { extractJson } from '@adlc/core';
+import { extractJson, scrubHookSecrets } from '@adlc/core';
 
 /** How long an aborted command's process group gets after SIGTERM before SIGKILL. */
 export const ABORT_GRACE_MS = 2000;
@@ -52,6 +52,7 @@ export function runCommand(
     signal,
     platform = process.platform,
     spawnFn = spawn,
+    env = process.env,
     timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
     maxBuffer = DEFAULT_MAX_BUFFER_BYTES,
   } = {},
@@ -61,7 +62,11 @@ export function runCommand(
   }
   const { file, args } = shellInvocation(cmd, platform);
   return new Promise((resolvePromise) => {
-    const child = spawnFn(file, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnFn(file, args, {
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: scrubHookSecrets(env),
+    });
     const chunks = [];
     let byteLen = 0;
     let truncated = false;
