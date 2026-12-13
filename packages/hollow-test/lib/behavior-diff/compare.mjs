@@ -171,6 +171,10 @@ export function diffCommand(beforeCmd, afterCmd) {
   const diffs = [];
 
   if (beforeCmd.error && afterCmd.error) {
+    if (beforeCmd.error !== afterCmd.error) {
+      diffs.push({ field: 'error', before: beforeCmd.error, after: afterCmd.error });
+      return { kind: 'command', id, route: key, diffs };
+    }
     return { kind: 'command', id, route: key, unreachable: true, error: beforeCmd.error };
   }
 

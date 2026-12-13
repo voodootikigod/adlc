@@ -31,9 +31,11 @@ test('HOST_SAFE_GIT disables core.logallrefupdates and symlinked .git/info or .g
   assert.equal(normalizeProvider('o3-mini'), 'openai');
   assert.equal(normalizeProvider('claude-opus-4'), 'anthropic');
   assert.equal(normalizeProvider('anthropic'), 'anthropic');
-  assert.equal(normalizeProvider('agy'), 'google');
+  assert.equal(normalizeProvider('agy'), '');
+  assert.equal(normalizeProvider('agy', { model: 'gemini-2.5-pro' }), 'google');
+  assert.equal(normalizeProvider('agy', { model: 'claude-opus-4-6' }), 'anthropic');
   assert.equal(normalizeProvider('gemini-2.5-pro'), 'google');
-  assert.equal(normalizeProvider('Antigravity'), 'google');
+  assert.equal(normalizeProvider('Antigravity'), '');
   assert.equal(normalizeProvider('google'), 'google');
   assert.equal(normalizeProvider('  Mistral AI '), 'mistralai');
   const scratchRoot = mkdtempSync(join(tmpdir(), 'gate-symlink-'));

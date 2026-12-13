@@ -1,13 +1,14 @@
 /**
  * Session lock: `.adlc/handoffs/<session_id>.lock`
- * Reclaim only when PID is dead AND the lock belongs to this host AND
- * {pid,started_at,host,nonce} fully match.
+ * Reclaim only when PID is dead (or PID-reused via start-time mismatch) AND the
+ * lock belongs to this host AND quarantine-verified before unlink.
  */
 
-import { unlinkSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { unlinkSync, existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, linkSync, lstatSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
+import { procStartTimeOf } from '@adlc/core';
 import { lockPath } from './paths.mjs';
 import { readJsonFile, writeJsonAtomic } from './atomic-json.mjs';
 
@@ -28,10 +29,130 @@ export function isPidAlive(pid, { kill = (p, sig) => process.kill(p, sig) } = {}
 }
 
 /**
+ * Check whether the process that created `lock` is still the same live process.
+ * Combines PID liveness with process start-time comparison to defeat PID reuse.
+ */
+export function isLockOwnerAlive(lock, { alive = isPidAlive, procStartTime = procStartTimeOf } = {}) {
+  const pid = Number(lock?.pid);
+  if (!alive(pid)) return false;
+  const recordedStart = lock?.pid_start_time;
+  if (recordedStart != null && String(recordedStart).length > 0 && typeof procStartTime === 'function') {
+    const liveStart = procStartTime(pid);
+    if (liveStart != null && String(liveStart).length > 0 && String(liveStart) !== String(recordedStart)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isUnsafeLockTarget(path, fs) {
+  if (typeof fs?.lstatSync !== 'function') return false;
+  try {
+    const st = fs.lstatSync(path);
+    return st.isSymbolicLink() || !st.isFile();
+  } catch {
+    return false;
+  }
+}
+
+function lstatOrNull(path, fs) {
+  if (typeof fs?.lstatSync !== 'function') return null;
+  try {
+    return fs.lstatSync(path);
+  } catch {
+    return null;
+  }
+}
+
+function lockMatchesIdentity(candidate, expected) {
+  if (!candidate || typeof candidate !== 'object') return false;
+  return (
+    Number(candidate.pid) === Number(expected.pid) &&
+    String(candidate.started_at) === String(expected.started_at) &&
+    String(candidate.host) === String(expected.host) &&
+    String(candidate.nonce) === String(expected.nonce)
+  );
+}
+
+/**
+ * Restore a quarantined lock back to `path` without overwriting any newer lock.
+ * Uses kernel-atomic `linkSync` (fails with EEXIST if another winner exists) + `unlinkSync`.
+ */
+function restoreQuarantinedLock(quarantine, path, fs) {
+  if (typeof fs.linkSync === 'function') {
+    try {
+      fs.linkSync(quarantine, path);
+      try { fs.unlinkSync(quarantine); } catch { /* best effort cleanup of quarantine alias */ }
+      return;
+    } catch (err) {
+      if (err?.code === 'EEXIST') {
+        // Another lock now occupies `path`; do not overwrite it, remove stale quarantine file.
+        try { fs.unlinkSync(quarantine); } catch { /* best effort */ }
+        return;
+      }
+      // Fall through to rename fallback on filesystems lacking hard links (e.g. FAT/virtual fs).
+    }
+  }
+  try {
+    if (!fs.existsSync(path)) fs.renameSync(quarantine, path);
+  } catch { /* a newer lock appeared in the meantime */ }
+}
+
+/**
+ * Quarantine-rename a lock file, re-verify its inode and nonce/identity after moving,
+ * atomically restore via linkSync if a concurrent winner replaced it, and unlink only our verified match.
+ */
+function quarantineAndUnlink(path, expectedLock, fs) {
+  const preStat = lstatOrNull(path, fs);
+  if (preStat && (preStat.isSymbolicLink() || !preStat.isFile())) {
+    return { ok: false, error: 'symlink_lock', exitCode: 2 };
+  }
+  const judgedIno = preStat?.ino ?? null;
+  if (typeof fs.renameSync !== 'function') {
+    const current = readJsonFile(path, { fs });
+    if (!current.ok || !lockMatchesIdentity(current.value, expectedLock)) {
+      return { ok: false, error: 'lock_replaced_by_racer', exitCode: 2 };
+    }
+    try {
+      fs.unlinkSync(path);
+      return { ok: true };
+    } catch (err) {
+      if (err?.code === 'ENOENT') return { ok: true };
+      return { ok: false, error: err?.code || err?.message || 'lock_unlink_failed', exitCode: 1 };
+    }
+  }
+  const quarantine = `${path}.reclaim-${process.pid}-${randomBytes(6).toString('hex')}`;
+  try {
+    fs.renameSync(path, quarantine);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { ok: true };
+    return { ok: false, error: err?.code || err?.message || 'lock_rename_failed', exitCode: 1 };
+  }
+  const movedStat = lstatOrNull(quarantine, fs);
+  const inoOk = judgedIno === null || (movedStat !== null && movedStat.ino === judgedIno);
+  const moved = readJsonFile(quarantine, { fs });
+  if (!inoOk || !moved.ok || !lockMatchesIdentity(moved.value, expectedLock)) {
+    restoreQuarantinedLock(quarantine, path, fs);
+    return { ok: false, error: 'lock_replaced_by_racer', exitCode: 2 };
+  }
+  try {
+    fs.unlinkSync(quarantine);
+    return { ok: true };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { ok: true };
+    return { ok: false, error: err?.code || err?.message || 'lock_unlink_failed', exitCode: 1 };
+  }
+}
+
+/**
  * @returns {{ ok: true, lock: object } | { ok: false, error: string }}
  */
 export function loadLock(root, sessionId, opts = {}) {
-  const got = readJsonFile(lockPath(root, sessionId), opts);
+  const path = lockPath(root, sessionId);
+  if (isUnsafeLockTarget(path, opts.fs ?? { lstatSync })) {
+    return { ok: false, error: 'symlink_lock' };
+  }
+  const got = readJsonFile(path, opts);
   if (!got.ok) return { ok: false, error: got.error };
   return { ok: true, lock: got.value };
 }
@@ -47,12 +168,9 @@ export const LOCK_SCHEMA = 1;
 export const NONCE_HEX_BYTES = 8;
 
 /**
- * Take a session's lock exclusively so deny-marker read-modify-write cannot
- * interleave. Creation is O_EXCL, not write-then-rename: a rename lets two
- * writers both believe they won. A dead lock from this host is reclaimed in
- * place; a live one — or any lock minted elsewhere — refuses with exit 2, since
- * a PID means nothing off the host that issued it.
- * @returns {{ ok: true, lock: object, path: string } | { ok: false, error: string, exitCode: number }}
+ * Take a session's lock exclusively via O_EXCL. Reclaims a dead or PID-reused
+ * lock from this host using quarantine-rename + identity re-verification so a
+ * concurrent racer cannot unlink a winner's newly acquired lock.
  */
 export function acquireSessionLock(
   root,
@@ -62,24 +180,34 @@ export function acquireSessionLock(
     startedAt = new Date().toISOString(),
     host = hostname(),
     nonce = randomBytes(NONCE_HEX_BYTES).toString('hex'),
+    pidStartTime = undefined,
   } = {},
   {
-    fs = { mkdirSync, writeFileSync, existsSync, readFileSync, unlinkSync },
+    fs = { mkdirSync, writeFileSync, existsSync, readFileSync, unlinkSync, renameSync, linkSync, lstatSync },
     alive = isPidAlive,
+    procStartTime = procStartTimeOf,
   } = {},
 ) {
   const path = lockPath(root, sessionId);
+  const recordedStart =
+    pidStartTime !== undefined
+      ? pidStartTime
+      : (typeof procStartTime === 'function' ? procStartTime(pid) : null);
   const lock = {
     schema: LOCK_SCHEMA,
     session_id: sessionId,
     pid,
+    pid_start_time: recordedStart != null ? String(recordedStart) : null,
     started_at: startedAt,
     host,
     nonce,
   };
   const body = `${JSON.stringify(lock, null, 2)}\n`;
-  // Two passes at most: create, then create again after reclaiming one dead lock.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (isUnsafeLockTarget(path, fs)) {
+      return { ok: false, error: `session ${sessionId} lock is a symlink — refusing`, exitCode: 2 };
+    }
     try {
       fs.mkdirSync(dirname(path), { recursive: true });
       fs.writeFileSync(path, body, { encoding: 'utf8', flag: 'wx' });
@@ -88,6 +216,9 @@ export function acquireSessionLock(
       if (err?.code !== 'EEXIST') {
         return { ok: false, error: err?.code || err?.message || 'lock_write_failed', exitCode: 1 };
       }
+    }
+    if (isUnsafeLockTarget(path, fs)) {
+      return { ok: false, error: `session ${sessionId} lock is a symlink — refusing`, exitCode: 2 };
     }
     const held = loadLock(root, sessionId, { fs });
     if (!held.ok) {
@@ -104,62 +235,65 @@ export function acquireSessionLock(
         exitCode: 2,
       };
     }
-    if (alive(Number(held.lock.pid))) {
+    if (isLockOwnerAlive(held.lock, { alive, procStartTime })) {
       return {
         ok: false,
         error: `session ${sessionId} is locked by live pid ${held.lock.pid}`,
         exitCode: 2,
       };
     }
-    try {
-      fs.unlinkSync(path);
-    } catch (err) {
-      if (err?.code !== 'ENOENT') {
-        return { ok: false, error: err?.code || err?.message || 'lock_unlink_failed', exitCode: 1 };
-      }
+    const reclaimed = quarantineAndUnlink(path, held.lock, fs);
+    if (!reclaimed.ok) {
+      return {
+        ok: false,
+        error: reclaimed.error === 'lock_replaced_by_racer'
+          ? `session ${sessionId} lock is contended`
+          : reclaimed.error,
+        exitCode: reclaimed.exitCode,
+      };
     }
   }
   return { ok: false, error: `session ${sessionId} lock is contended`, exitCode: 2 };
 }
 
 /**
- * Drop a lock this process holds. The nonce check keeps a loser that reclaimed
- * nothing from deleting the winner's lock.
+ * Drop a lock this process holds. Uses quarantine-rename + nonce re-verification
+ * so a delayed release cannot delete another winner's lock.
  * @returns {boolean} true when our lock was removed
  */
 export function releaseSessionLock(
   root,
   sessionId,
   nonce,
-  { fs = { existsSync, readFileSync, unlinkSync } } = {},
+  { fs = { existsSync, readFileSync, unlinkSync, renameSync, linkSync, lstatSync } } = {},
 ) {
+  const path = lockPath(root, sessionId);
+  if (isUnsafeLockTarget(path, fs)) return false;
   const held = loadLock(root, sessionId, { fs });
   if (!held.ok) return false;
   if (String(held.lock.nonce) !== String(nonce)) return false;
-  try {
-    fs.unlinkSync(lockPath(root, sessionId));
-    return true;
-  } catch {
-    return false;
-  }
+  const removed = quarantineAndUnlink(path, held.lock, fs);
+  return removed.ok;
 }
 
 /**
- * Attempt unlock: require full field match, a lock owned by this host, and a dead PID.
- * A PID is only meaningful on the host that minted it, so a foreign-host lock is
- * never reclaimable here however dead the number looks locally.
- * @returns {{ ok: true, dryRun?: boolean, lock?: object } | { ok: false, error: string, exitCode: number }}
+ * Attempt unlock: require full field match, a lock owned by this host, and a
+ * dead (or PID-reused) PID. Uses quarantine-rename + re-verification before unlink.
  */
 export function unlockSession(
   root,
   { sessionId, pid, startedAt, host, nonce, write = false },
   {
-    fs = { existsSync, unlinkSync, readFileSync },
+    fs = { existsSync, unlinkSync, readFileSync, renameSync, linkSync, lstatSync },
     alive = isPidAlive,
+    procStartTime = procStartTimeOf,
     localHost = hostname(),
   } = {},
 ) {
   const path = lockPath(root, sessionId);
+  if (isUnsafeLockTarget(path, fs)) {
+    return { ok: false, error: 'lock is a symlink', exitCode: 2 };
+  }
   const loaded = loadLock(root, sessionId, { fs });
   if (!loaded.ok) {
     return { ok: false, error: `lock ${loaded.error}`, exitCode: 1 };
@@ -171,12 +305,7 @@ export function unlockSession(
     host: String(host),
     nonce: String(nonce),
   };
-  if (
-    Number(lock.pid) !== expected.pid ||
-    String(lock.started_at) !== expected.started_at ||
-    String(lock.host) !== expected.host ||
-    String(lock.nonce) !== expected.nonce
-  ) {
+  if (!lockMatchesIdentity(lock, expected)) {
     return { ok: false, error: 'lock field mismatch', exitCode: 2 };
   }
   if (String(lock.host) !== String(localHost)) {
@@ -186,16 +315,15 @@ export function unlockSession(
       exitCode: 2,
     };
   }
-  if (alive(expected.pid)) {
+  if (isLockOwnerAlive(lock, { alive, procStartTime })) {
     return { ok: false, error: 'pid still alive', exitCode: 2 };
   }
   if (!write) {
     return { ok: true, dryRun: true, lock };
   }
-  try {
-    if (fs.existsSync(path)) fs.unlinkSync(path);
-  } catch (err) {
-    return { ok: false, error: err?.message || 'unlink_failed', exitCode: 1 };
+  const removed = quarantineAndUnlink(path, lock, fs);
+  if (!removed.ok) {
+    return { ok: false, error: removed.error, exitCode: removed.exitCode };
   }
   return { ok: true, lock };
 }

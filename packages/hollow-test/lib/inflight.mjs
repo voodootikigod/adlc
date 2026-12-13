@@ -85,11 +85,16 @@ export function decideRecovery({ ownerState, currentContent, record }) {
  * swallowed error here means the mutation proceeds with no way back — exactly the
  * SIGKILL case the record exists for, silently unprotected.
  */
-export function writeRecord(recordPath, { pid, relFile, original, mutated }) {
-  writeFileAtomic(
-    recordPath,
-    JSON.stringify({ version: RECORD_VERSION, pid, file: relFile, original, mutated }),
-  );
+export function writeRecord(recordPath, { pid, relFile, original, mutated, token }) {
+  const payload = {
+    version: RECORD_VERSION,
+    pid,
+    file: relFile,
+    original,
+    mutated,
+    ...(typeof token === 'string' && token.length > 0 ? { token } : {}),
+  };
+  writeFileAtomic(recordPath, JSON.stringify(payload));
 }
 
 export function readRecord(recordPath) {
@@ -98,6 +103,16 @@ export function readRecord(recordPath) {
   } catch {
     return null;
   }
+}
+
+export function clearRecordIfOwned(recordPath, token) {
+  if (!recordPath) return false;
+  if (typeof token === 'string' && token.length > 0) {
+    const current = readRecord(recordPath);
+    if (current === null || current.token !== token) return false;
+  }
+  clearRecord(recordPath);
+  return true;
 }
 
 export function recordPathFor(gitDir) {
@@ -145,11 +160,15 @@ export function recoverInflight({ recordPath, repoRoot, selfPid = process.pid, p
 /**
  * Run fn while protecting target file with an in-flight record.
  */
-export function withInflightRecord(recordPath, { pid = process.pid, relFile, original, mutated }, fn) {
-  writeRecord(recordPath, { pid, relFile, original, mutated });
+export function withInflightRecord(recordPath, { pid = process.pid, relFile, original, mutated, token }, fn) {
+  writeRecord(recordPath, { pid, relFile, original, mutated, token });
   try {
     return fn();
   } finally {
-    clearRecord(recordPath);
+    if (typeof token === 'string' && token.length > 0) {
+      clearRecordIfOwned(recordPath, token);
+    } else {
+      clearRecord(recordPath);
+    }
   }
 }

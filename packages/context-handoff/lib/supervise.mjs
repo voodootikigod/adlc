@@ -22,6 +22,7 @@
  * decision away.
  */
 
+import { HOOK_SECRET_ENV_VARS } from '@adlc/core';
 import { isSafeSessionId } from './deny-marker.mjs';
 import { isPromptSafeId } from './brief.mjs';
 import {
@@ -57,7 +58,7 @@ export const CHILD_SESSION_ENV_MARKERS = Object.freeze([
  * the process whose agent is one `env` away from reading it — and that agent is
  * precisely who the deny is being enforced against.
  */
-export const CHILD_SECRET_ENV_VARS = Object.freeze(['ADLC_MANIFEST_KEY', 'ADLC_ADMIN_KEY']);
+export const CHILD_SECRET_ENV_VARS = HOOK_SECRET_ENV_VARS;
 
 /**
  * Set on every supervised child so the harness's own SessionStart hook can tell

@@ -34,33 +34,38 @@ export async function readBoundedBody(res, maxBytes = MAX_BODY_BYTES) {
     const text = await res.text();
     const buf = Buffer.from(text, 'utf8');
     if (buf.length > maxBytes) {
-      return { text: buf.subarray(0, maxBytes).toString('utf8'), bytes: buf.length, truncated: true };
+      const slice = buf.subarray(0, maxBytes);
+      return { text: slice.toString('utf8'), bytes: slice.length, truncated: true };
     }
     return { text, bytes: buf.length, truncated: false };
   }
   const reader = res.body.getReader();
   const chunks = [];
-  let total = 0;
+  let keptBytes = 0;
   let truncated = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       const buf = Buffer.from(value);
-      total += buf.length;
-      if (total > maxBytes) {
-        const remaining = maxBytes - (total - buf.length);
-        if (remaining > 0) chunks.push(buf.subarray(0, remaining));
+      if (buf.length === 0) continue;
+      if (keptBytes + buf.length > maxBytes) {
+        const remaining = maxBytes - keptBytes;
+        if (remaining > 0) {
+          chunks.push(buf.subarray(0, remaining));
+          keptBytes += remaining;
+        }
         truncated = true;
         try { await reader.cancel(); } catch {}
         break;
       }
       chunks.push(buf);
+      keptBytes += buf.length;
     }
   } finally {
     try { reader.releaseLock(); } catch {}
   }
-  return { text: Buffer.concat(chunks).toString('utf8'), bytes: total, truncated };
+  return { text: Buffer.concat(chunks).toString('utf8'), bytes: keptBytes, truncated };
 }
 
 function routePathHasDotDot(p) {

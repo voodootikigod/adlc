@@ -142,7 +142,7 @@ export function resolveOperatorLocal(flags = {}, env = {}) {
     trustedBinDirs: trusted.value ?? null,
     sshIdentity: ssh.value ?? null,
     restMs: rest.value ?? null,
-    issue: flags.issue ?? null, force: flags.force === true, dryRun: flags.dryRun === true, dryRunShape: flags.dryRunShape === true,
+    issue: flags.issue ?? null, force: flags.force === true, dryRun: flags.dryRun === true, dryRunShape: flags.dryRunShape === true, promptOnly: flags.promptOnly === true,
     sources: { quotaThreshold: threshold.source, quotaReserve: reserve.source, model: model.source, adapter: adapter.source, repo: repo.source },
   };
 }

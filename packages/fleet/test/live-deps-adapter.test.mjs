@@ -155,7 +155,7 @@ function depsForRecord(adlcCalls) {
   });
 }
 
-test('recordGate passes usage evidence through as --data', () => {
+test('recordGate passes usage evidence + verdict through as --data without nonexistent --pass/--fail flags', () => {
   const adlcCalls = [];
   const data = { usageStatus: 'reported', usage: { inputTokens: 900, outputTokens: 150, cachedTokens: 40 } };
   depsForRecord(adlcCalls).recordGate({ ticket, phase: 'p4', ok: true, data });
@@ -163,21 +163,21 @@ test('recordGate passes usage evidence through as --data', () => {
   const call = adlcCalls.find((a) => a[0] === 'gate-manifest');
   assert.ok(call, 'the recorder was invoked');
   const i = call.indexOf('--data');
-  assert.notEqual(i, -1, '--data must be present when there is usage to record');
-  assert.deepEqual(JSON.parse(call[i + 1]), data, 'the payload reaches the ledger verbatim');
+  assert.notEqual(i, -1, '--data must be present');
+  assert.deepEqual(JSON.parse(call[i + 1]), { ...data, pass: true, verdict: 'pass' });
   assert.deepEqual(call.slice(0, 5), ['gate-manifest', 'record', 'p4', '--ticket', 'T1']);
-  assert.ok(call.includes('--pass'));
+  assert.equal(call.includes('--pass'), false);
+  assert.equal(call.includes('--fail'), false);
 });
 
-test('recordGate emits the SAME argv as before when there is nothing to record', () => {
-  // A pure addition to the evidence: a recorder with no usage must not start
-  // writing a new field, or every pre-T152 caller's entries change shape.
+test('recordGate emits valid --data JSON with pass/verdict when no extra data is supplied', () => {
   const adlcCalls = [];
   depsForRecord(adlcCalls).recordGate({ ticket, phase: 'p5', ok: false });
 
   const call = adlcCalls.find((a) => a[0] === 'gate-manifest');
-  assert.deepEqual(call, ['gate-manifest', 'record', 'p5', '--ticket', 'T1', '--fail']);
-  assert.equal(call.includes('--data'), false);
+  assert.deepEqual(call.slice(0, 6), ['gate-manifest', 'record', 'p5', '--ticket', 'T1', '--data']);
+  assert.deepEqual(JSON.parse(call[6]), { pass: false, verdict: 'fail' });
+  assert.equal(call.includes('--fail'), false);
 });
 
 test('a recorder failure never escapes — evidence stays best-effort (AC5)', () => {

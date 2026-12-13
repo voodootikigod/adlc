@@ -10,6 +10,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { normalizeProviderFamily } from '@adlc/core';
 import { DEADLINES } from './spawn.mjs';
 import { childEnv } from './keys.mjs';
 import { validateOid, validateTicketId, validateIssueNumber } from './input.mjs';
@@ -28,17 +29,11 @@ export const MANIFEST_PATH_RE = /^\.adlc\/manifest\.d\/[^/]+\.jsonl$/;
 export const COMMIT_IDENTITY = Object.freeze(['-c', 'user.name=adlc-autopilot', '-c', 'user.email=autopilot@adlc.invalid', '-c', 'commit.gpgsign=false']);
 const LARGEST_PATHS = 5;
 
-// Local copy of @adlc/prosecute's vendor-family mapping (this package does not depend on it).
-export function normalizeProvider(value) {
-  if (typeof value !== 'string') return '';
-  const folded = value.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-  if (folded === 'claude' || folded === 'anthropic' || /^claude[-.]/.test(folded)) return 'anthropic';
-  if (folded === 'codex' || folded === 'openai' || /^(?:gpt|o1|o3|o4)(?:[-.]|$)/.test(folded)) return 'openai';
-  if (
-    folded === 'gemini' || folded === 'agy' || folded === 'antigravity' || folded === 'google' ||
-    /^gemini[-.]/.test(folded)
-  ) return 'google';
-  return folded;
+// Delegates vendor-family normalization to @adlc/core's canonical normalizer.
+// Bare multi-family routers (e.g. `agy`, `antigravity`, `jetski` without a model)
+// fail closed to '' even with allowUnknown: true.
+export function normalizeProvider(value, options = {}) {
+  return normalizeProviderFamily(value, { allowUnknown: true, ...options });
 }
 
 export class ReviewError extends Error {
@@ -47,8 +42,6 @@ export class ReviewError extends Error {
     this.name = 'ReviewError'; this.code = code; this.exitCode = 2; Object.assign(this, extra);
   }
 }
-
-const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 
 /** Parse the LAST top-level JSON document in a stdout capture (the ticket CLI prints plan + result). */
 export function parseLastJson(stdout) {
@@ -210,8 +203,22 @@ export async function attest({ ctx, cwd, ticketId, baseOid, reviewedHead, issue 
     if ((await headOf(ctx, cwd)) !== reviewed) throw new ReviewError('oid-mismatch', 'HEAD moved since the final review');
     if (!(await isClean(ctx, cwd))) throw new ReviewError('oid-mismatch', 'tree not clean at attestation');
   }
-  const provider = normalizeProvider(ctx.config?.autopilot?.reviewProvider ?? ctx.config?.fleet?.reviewProvider ?? 'codex');
-  const authorProvider = normalizeProvider(ctx.config?.autopilot?.authorProvider ?? ctx.config?.fleet?.builderProvider ?? 'anthropic');
+  const reviewModel = ctx.config?.autopilot?.reviewModel ?? ctx.config?.fleet?.reviewModel;
+  const authorModel = ctx.local?.model ?? ctx.config?.autopilot?.authorModel ?? ctx.config?.fleet?.builderModel;
+  const provider = normalizeProvider(
+    ctx.config?.autopilot?.reviewProvider ?? ctx.config?.fleet?.reviewProvider ?? 'codex',
+    { model: reviewModel },
+  );
+  const authorProvider = normalizeProvider(
+    ctx.config?.autopilot?.authorProvider ?? ctx.config?.fleet?.builderProvider ?? 'anthropic',
+    { model: authorModel },
+  );
+  if (!provider || !authorProvider) {
+    throw new ReviewError(
+      'ambiguous-provider',
+      `cannot resolve provider family (review=${provider || 'ambiguous'}, author=${authorProvider || 'ambiguous'})`,
+    );
+  }
   const argv = adlcArgv(ctx, 'prosecute', 'record-cross-model', '--ticket', id, '--provider', provider, '--author-provider', authorProvider,
     '--verdict', 'approve', '--base', base, '--dir', join(cwd, '.adlc'), '--json');
   const { result: r, hashes } = await trackManifestLines({ ctx, cwd, issue }, () => ctx.spawn({ argv, cwd, env: keyEnv(ctx), deadlineMs: DEADLINES.adlcRecorder, label: 'adlc prosecute record-cross-model' }));

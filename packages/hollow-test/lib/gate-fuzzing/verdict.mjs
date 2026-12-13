@@ -12,8 +12,24 @@
  * @returns {'contract'|'behavioral'}
  */
 function classifyDefeatSource(defeat) {
-  if (defeat.witnessSource === 'contract-derived') return 'contract';
+  const source = defeat?.verdict?.witnessSource ?? defeat?.witnessSource;
+  if (source === 'contract-derived') return 'contract';
   return 'behavioral';
+}
+
+/**
+ * Count confirmed defeats per `gate-bypass:<strategy>` category.
+ *
+ * @param {object[]} defeats
+ * @returns {Record<string, number>}
+ */
+export function countDefeatsByCategory(defeats) {
+  const counts = {};
+  for (const d of defeats ?? []) {
+    const key = `gate-bypass:${d?.strategy ?? 'unknown'}`;
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
 }
 
 /**

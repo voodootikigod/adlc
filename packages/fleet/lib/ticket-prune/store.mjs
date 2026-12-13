@@ -2,16 +2,19 @@
 // primitives so ticket-prune interoperates on .adlc/tickets.lock with zero duplication.
 
 import { rmSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
 import { acquireTicketLock, releaseTicketLock } from '@adlc/tickets/lib/lock.mjs';
 import { durableWrite, durableRename } from '@adlc/tickets/lib/durability.mjs';
 
-const LOCK_DIR = '.adlc/tickets.lock';
+const heldLocks = new Map();
 
 /** Acquire the shared ticket lock at `.adlc/tickets.lock`. */
 export function acquireLock(dir = '.', options = {}) {
+  const key = resolve(dir);
+  if (heldLocks.has(key)) return false;
   try {
-    acquireTicketLock(dir, { ...options, command: 'ticket-prune' });
+    const lock = acquireTicketLock(dir, { ...options, command: 'ticket-prune' });
+    heldLocks.set(key, lock);
     return true;
   } catch (err) {
     if (err?.code === 'LOCK_TIMEOUT') return false;
@@ -19,15 +22,14 @@ export function acquireLock(dir = '.', options = {}) {
   }
 }
 
+/** Release only a lock handle acquired by this process via owner-verified releaseTicketLock. */
 export function releaseLock(dir = '.') {
-  const lockPath = join(dir, LOCK_DIR);
-  const res = releaseTicketLock({ path: lockPath, metadata: { pid: process.pid } });
-  if (res.released) return;
-  try {
-    rmSync(lockPath, { recursive: true, force: true });
-  } catch {
-    /* already released */
-  }
+  const key = resolve(dir);
+  const lock = heldLocks.get(key);
+  if (!lock) return false;
+  const res = releaseTicketLock(lock);
+  heldLocks.delete(key);
+  return res.released === true;
 }
 
 /**

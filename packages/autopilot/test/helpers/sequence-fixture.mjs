@@ -71,6 +71,10 @@ export async function createSequenceFixture({ issue = 7, gateStatus = () => 0, r
   cpSync(join(REPO, 'scripts', 'rails-guard-ci.mjs'), join(repoRoot, 'scripts', 'rails-guard-ci.mjs'));
   mkdirSync(join(repoRoot, 'packages', 'rails-guard', 'lib', 'ci'), { recursive: true });
   cpSync(join(REPO, 'packages', 'rails-guard', 'lib', 'ci', 'trust-roots.mjs'), join(repoRoot, 'packages', 'rails-guard', 'lib', 'ci', 'trust-roots.mjs'));
+  if (existsSync(join(REPO, 'packages', 'core', 'trust-roots.json'))) {
+    mkdirSync(join(repoRoot, 'packages', 'core'), { recursive: true });
+    cpSync(join(REPO, 'packages', 'core', 'trust-roots.json'), join(repoRoot, 'packages', 'core', 'trust-roots.json'));
+  }
   mkdirSync(join(repoRoot, 'packages', 'x'), { recursive: true });
   writeFileSync(join(repoRoot, 'packages', 'x', 'package.json'), '{"name":"@adlc/x","version":"1.0.0"}\n');
   writeFileSync(join(repoRoot, 'packages', 'x', 'index.js'), 'export const x = 1;\n');

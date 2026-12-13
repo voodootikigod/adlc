@@ -4,7 +4,7 @@
 // source texts (read from the real files, optionally EXTENDED with an entry —
 // AC 140's "adding a path to either source list extends the denylist").
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -70,6 +70,7 @@ export const SCORING_SCORES = Object.freeze({ 12: 1000, 3: 465, 7: 400, 1: 332, 
 
 /* ---------- denylist source texts ---------- */
 
+const CORE_TRUST_ROOTS_JSON_PATH = join(REPO_ROOT, 'packages', 'core', 'trust-roots.json');
 const TRUST_ROOTS_PATH = join(REPO_ROOT, 'packages', 'rails-guard', 'lib', 'ci', 'trust-roots.mjs');
 const RAILS_GUARD_CI_PATH = join(REPO_ROOT, 'scripts', 'rails-guard-ci.mjs');
 
@@ -81,10 +82,16 @@ export function extendList(text, ident, entry) {
 }
 
 /**
- * The two source texts as the pinned blob would supply them, optionally
- * extended with one extra entry each.
+ * The trust-root source texts as the pinned blob would supply them, optionally
+ * extended with one extra entry each. Prefers canonical `packages/core/trust-roots.json`.
  */
 export function denylistSources({ extraTrustRoot = null, extraRepoRoot = null } = {}) {
+  if (existsSync(CORE_TRUST_ROOTS_JSON_PATH)) {
+    const doc = JSON.parse(readFileSync(CORE_TRUST_ROOTS_JSON_PATH, 'utf8'));
+    if (extraTrustRoot) doc.immutableDefaults = [extraTrustRoot, ...(doc.immutableDefaults ?? [])];
+    if (extraRepoRoot) doc.repoTrustRoots = [extraRepoRoot, ...(doc.repoTrustRoots ?? [])];
+    return { trustRootsJsonText: JSON.stringify(doc, null, 2) };
+  }
   let trustRootsModuleText = readFileSync(TRUST_ROOTS_PATH, 'utf8');
   let railsGuardCiText = readFileSync(RAILS_GUARD_CI_PATH, 'utf8');
   if (extraTrustRoot) trustRootsModuleText = extendList(trustRootsModuleText, 'DEFAULT_IMMUTABLE_TRUST_ROOTS', extraTrustRoot);

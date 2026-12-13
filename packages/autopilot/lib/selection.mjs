@@ -8,7 +8,7 @@
 import { listOpenIssues, issueTimeline, issueBodyEdits, permissionOf, listOpenPrs } from './github.mjs';
 import { eligibleAuthor } from './authorize.mjs';
 import { hardExclusions, selectIssue, scoreIssue } from './select.mjs';
-import { buildDenylist } from './denylist.mjs';
+import { buildDenylist, CORE_TRUST_ROOTS_JSON_PATH } from './denylist.mjs';
 import { parseBlock } from './block.mjs';
 import { createAttemptStore } from './attempts.mjs';
 import { registerSeams, active } from './mutations.mjs';
@@ -17,6 +17,7 @@ registerSeams(['selection.failOpenAttempts']);
 import { showAtBaseline, PreflightError } from './preflight-common.mjs';
 import { branchFor, validateIssueNumber } from './input.mjs';
 
+export { CORE_TRUST_ROOTS_JSON_PATH };
 export const TRUST_ROOTS_PATH = 'packages/rails-guard/lib/ci/trust-roots.mjs';
 export const RAILS_GUARD_CI_PATH = 'scripts/rails-guard-ci.mjs';
 
@@ -34,11 +35,24 @@ export function normalizeIssue(raw) {
   };
 }
 
-/** The denylist of §4.2 from the two trust-root lists AT BASE_OID (never the working tree) plus config extras. */
+/** The denylist of §4.2 from canonical `packages/core/trust-roots.json` (or legacy JS lists) AT BASE_OID plus config extras. */
 export async function loadDenylist({ ctx }) {
-  const [trustRootsModuleText, railsGuardCiText] = await Promise.all([showAtBaseline(ctx, ctx.baseOid, TRUST_ROOTS_PATH), showAtBaseline(ctx, ctx.baseOid, RAILS_GUARD_CI_PATH)]);
-  if (trustRootsModuleText == null || railsGuardCiText == null) throw new PreflightError('trust-root-list-missing', `${TRUST_ROOTS_PATH} / ${RAILS_GUARD_CI_PATH} absent at ${ctx.baseOid}`);
-  return buildDenylist({ trustRootsModuleText, railsGuardCiText, extras: ctx.config?.autopilot?.protectedPathsExtra ?? [] });
+  const extras = ctx.config?.autopilot?.protectedPathsExtra ?? [];
+  const trustRootsJsonText = await showAtBaseline(ctx, ctx.baseOid, CORE_TRUST_ROOTS_JSON_PATH);
+  if (trustRootsJsonText != null) {
+    return buildDenylist({ trustRootsJsonText, extras });
+  }
+  const [trustRootsModuleText, railsGuardCiText] = await Promise.all([
+    showAtBaseline(ctx, ctx.baseOid, TRUST_ROOTS_PATH),
+    showAtBaseline(ctx, ctx.baseOid, RAILS_GUARD_CI_PATH),
+  ]);
+  if (trustRootsModuleText == null || railsGuardCiText == null) {
+    throw new PreflightError(
+      'trust-root-list-missing',
+      `${CORE_TRUST_ROOTS_JSON_PATH} and legacy ${TRUST_ROOTS_PATH} / ${RAILS_GUARD_CI_PATH} absent at ${ctx.baseOid}`,
+    );
+  }
+  return buildDenylist({ trustRootsModuleText, railsGuardCiText, extras });
 }
 
 /** The scope globs of a body's `<!-- adlc:begin -->` block, or null (a malformed block is triage's finding, not an exclusion). */

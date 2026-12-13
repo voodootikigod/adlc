@@ -38,6 +38,7 @@ export function makeProvisionFn(opts) {
     independentApprovalFn = null,
     timeout = 120_000,
     maxEnvScanDirs,
+    spawnFn,
   } = opts;
   const envMaskCache = new Map();
 
@@ -51,6 +52,7 @@ export function makeProvisionFn(opts) {
         timeout,
         maxEnvScanDirs,
         envMaskCache,
+        ...(spawnFn ? { spawnFn } : {}),
       });
       cloneDir = provisioned.cloneDir;
 
@@ -101,15 +103,24 @@ export function makeProvisionFn(opts) {
 
       // Oracle: contract-derived by default for contract gates; behavioral lens (b)
       // only when an approval fn is supplied.
+      const deriveFor = (cand) => {
+        const targetGate = suite.find((g) => g.name === cand?.target);
+        return targetGate ? deriveContractWitness(targetGate, cand, repoRoot, cloneDir) : null;
+      };
+      const derived = deriveFor(candidate);
+
       const oracleFn = (cand) => {
-        const targetGate = suite.find((g) => g.name === cand.target);
-        const derived = targetGate ? deriveContractWitness(targetGate, cand, repoRoot, cloneDir) : null;
-        const witnessSource = derived ? derived.source : 'proposed';
-        return checkOracle({
+        const derivedForCand = deriveFor(cand);
+        const witnessSource = derivedForCand ? derivedForCand.source : 'proposed';
+        const result = checkOracle({
           candidate: cand,
           witnessSource,
           independentApprovalFn,
         });
+        if (derivedForCand && result.independent && result.source === 'contract-derived') {
+          return { ...result, witnessSpec: derivedForCand.witnessSpec };
+        }
+        return result;
       };
 
       return {
@@ -117,6 +128,7 @@ export function makeProvisionFn(opts) {
         runGateFn,
         runWitnessFn,
         oracleFn,
+        witnessSpec: derived?.witnessSpec ?? null,
         destroy: () => destroyClone(cloneDir),
       };
     } catch (e) {

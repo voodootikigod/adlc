@@ -83,7 +83,7 @@ function renderDiff(d) {
     }
     if (d.type === 'json') {
       const suppressed = d.capped ? (d.total - d.changes.length) : 0;
-      const cappedSuffix = d.capped ? ` +${suppressed} more` : '';
+      const cappedSuffix = d.capped ? ` +${suppressed}+ more` : '';
       const lines = [`${d.field} (json): ${d.changes.length} change${d.changes.length !== 1 ? 's' : ''}${cappedSuffix}:`];
       for (const ch of d.changes) {
         lines.push(`        ${renderJsonChange(ch)}`);

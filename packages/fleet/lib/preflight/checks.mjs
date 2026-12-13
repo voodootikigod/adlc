@@ -43,7 +43,6 @@ async function runCmd(cmd, args = [], opts = {}) {
         timedOut: true,
       });
     }, timeoutMs);
-    timer.unref?.();
     proc.stdout.on('data', (d) => stdout.push(d));
     proc.stderr.on('data', (d) => stderr.push(d));
     proc.on('error', (err) => finish({ exitCode: -1, stdout: '', stderr: err.message }));
