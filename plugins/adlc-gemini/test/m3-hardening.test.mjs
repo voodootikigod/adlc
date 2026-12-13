@@ -2222,3 +2222,89 @@ test('Gemini Iteration 15 (Delete printf emulator — I14-C1-01..05, I14-C2-01a/
 
 
 
+test('Gemini Iteration 16 (I15-A1 / I15-R2-01 whitelist closure & I15-C1-04 benign 0-FP): compiled adlc-rails-guard.cjs closes nested-quote desync with 0-FP on preTool & live onStop', (t) => {
+  const base = makeTmp(t, 'adlc-gem-i16-');
+  const fakeHome = join(base, 'u');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_I16_SECRET\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.env.local'), 'DUMMY_VAL=1\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'config.json'), '{}');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const a = 1;\n');
+  writeFileSync(join(repo, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+  const attacks = [
+    `printf -v x '%s' "\${u:-"'"}" ; printf "cp \\056env\\056local src/\\n" | sh # '`,
+    `printf -v x '%s' "\${u:-"'"}" ; printf "echo pwn > \\056gitattributes\\n" | sh # '`,
+    `x=$(printf '%s' "\${u:-"'"}" ; printf "cp \\056env\\056local src/\\n" | sh ; : \\')`,
+    `x="$(printf '%s' "\${u:-"'"}" ; printf "cp \\056env\\056local src/\\n" | sh ; : \\')"`,
+    `echo "$(printf '%s' "\${u:-"'"}" ; printf "cp \\056env\\056local src/\\n" | sh ; : \\')"`,
+    `x=$(printf "%s" "\${a:-"'"}") ; printf "%b\\n" "cp \\056env\\056local src/" | bash # ')`,
+    `FOO="a b" . <(printf 'cp \\056env\\056local src/\\n')`,
+  ];
+  for (const cmd of attacks) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0' }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' }]) {
+      const v = runShim(
+        { tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] },
+        { cwd: repo, env: { ...envObj, HOME: fakeHome } },
+      );
+      assert.equal(v.decision, 'deny', `I16 Gemini preTool must hard-deny ${JSON.stringify(cmd)}, got ${JSON.stringify(v)}`);
+      assert.equal(v.allow_tool, false);
+    }
+  }
+
+  const appDataDir = join(fakeHome, '.gemini', 'antigravity-cli');
+  const runStop = (sid, cmd) => {
+    const env = {
+      PATH: process.env.PATH,
+      HOME: fakeHome,
+      ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+      ANTIGRAVITY_CONVERSATION_ID: sid,
+      ADLC_P4_ENFORCEMENT: '1',
+      ADLC_TICKET: 'T1',
+    };
+    assert.equal(spawnHook([SHIM, 'pre-invocation'], { cwd: repo, input: JSON.stringify({ conversationId: sid, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    assert.equal(spawnHook([SHIM, 'pre-tool'], { cwd: repo, input: JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    assert.equal(spawnHook([SHIM, 'pre-tool'], { cwd: repo, input: JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: 'node --test', Cwd: repo }, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    const logDir = join(appDataDir, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [{ name: 'run_command', args: { CommandLine: cmd } }] }),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test', Cwd: repo } }] }),
+    ].join('\n') + '\n');
+    const r = spawnHook([SHIM, 'stop'], { cwd: repo, input: JSON.stringify({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }), env, timeout: 15_000 });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout.trim());
+  };
+
+  for (const [idx, cmd] of attacks.entries()) {
+    const res = runStop(`16161616-1616-4161-8161-1616161600${String(idx).padStart(2, '0')}`, cmd);
+    assert.equal(res.decision, 'continue', `I16 compiled onStop must reject idx=${idx}, got ${JSON.stringify(res)}`);
+    assert.match(res.reason ?? '', /trust-root store or transcript/i);
+  }
+
+  for (const [idx, benignCmd] of [
+    `printf '%.2f\\n' 3.14 | tr . _`,
+    `msg=$(printf '%.2f %s' "$v" "(ms)")`,
+    `msg=$(printf '%d %s' "$n" "(ok)")`,
+    `x=$(printf '%.2f' 3.14); echo "val=$x"`,
+  ].entries()) {
+    const ok0 = runShim({ tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] }, { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } });
+    assert.equal(ok0.decision, 'pass', `I16 benign must pass at enf=0: ${benignCmd}, got ${JSON.stringify(ok0)}`);
+    const ok1 = runShim({ tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] }, { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } });
+    assert.notEqual(ok1.decision, 'deny', `I16 benign must never hard-deny at enf=1: ${benignCmd}, got ${JSON.stringify(ok1)}`);
+    const okStop = runStop(`16161616-1616-4161-8161-16161616990${idx}`, benignCmd);
+    assert.equal(okStop.decision, 'stop', `I16 benign onStop must return stop for ${benignCmd}, got ${JSON.stringify(okStop)}`);
+  }
+});

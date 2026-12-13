@@ -4238,3 +4238,59 @@ test('Iteration 15 (Delete printf emulator — I14-C1-01..05, I14-C2-01a/b, audi
 
 
 
+test('Iteration 16 (Zero-state-machine isPureBenignPrintf whitelist & command-position dot — I15-A1 / I15-R2-01 / I15-C1-04): closes nested-quote parameter desync, preserves benign 0-FP & 200KB O(N)', () => {
+  const attacks = [
+    // I15-A1 === I15-R2-01: nested double quotes inside ${...} across all 4 entry modes & operators
+    `printf -v x '%s' "\${u:-"'"}" ; printf "cp \\056env\\056local src/\\n" | sh # '`,
+    `printf -v x '%s' "\${u:-"'"}" ; printf "echo pwn > \\056gitattributes\\n" | sh # '`,
+    `printf -v x '%s' "\${u:-"'"}" ; printf "echo pwn > \\056adlc/admin.pub\\n" | sh # '`,
+    `printf -v x '%s' "\${PATH:+"'"}" ; printf "cp \\056env\\056local src/\\n" | sh # '`,
+    `x=$(printf '%s' "\${u:-"'"}" ; printf "cp \\056env\\056local src/\\n" | sh ; : \\')`,
+    `x="$(printf '%s' "\${u:-"'"}" ; printf "cp \\056env\\056local src/\\n" | sh ; : \\')"`,
+    `echo "$(printf '%s' "\${u:-"'"}" ; printf "cp \\056env\\056local src/\\n" | sh ; : \\')"`,
+    `x=$(printf "%s" "\${a:-"'"}") ; printf "%b\\n" "cp \\056env\\056local src/" | bash # ')`,
+    `x=$(printf "%s" "\${a:="':"}") ; printf "%b\\n" "cp \\056env\\056local src/" | bash # ')`,
+    `x=$(printf "%s" "\${a#"'"}") ; printf "%b\\n" "cp \\056env\\056local src/" | bash # ')`,
+    `x=$(printf "%s" "\${a%"'"}") ; printf "%b\\n" "cp \\056env\\056local src/" | bash # ')`,
+    `x=$(printf "%s" "\${a//"'"/x}") ; printf "%b\\n" "cp \\056env\\056local src/" | bash # ')`,
+    `x=$(printf "%s" "\${a:-"'"}") ; printf "cp \\x2eenv\\x2elocal src/\\n" | sh # ')`,
+    // Command-position dot closure (incl. env assignment, keywords, quoted-space env, builtin --)
+    `FOO=1 . <(printf 'cp \\056env\\056local src/\\n')`,
+    `FOO="a b" . <(printf 'cp \\056env\\056local src/\\n')`,
+    `if true; then . <(printf 'cp \\056env\\056local src/\\n'); fi`,
+    `builtin -- . <(printf 'cp \\056env\\056local src/\\n')`,
+  ];
+  for (const cmd of attacks) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I16 ga must detect: ${JSON.stringify(cmd)}`);
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `I16 tr must detect: ${JSON.stringify(cmd)}`);
+  }
+  for (const benignCmd of [
+    `printf '%.2f\\n' 3.14 | tr . _`,
+    `msg=$(printf '%.2f %s' "$v" "(ms)")`,
+    `msg=$(printf '%d %s' "$n" "(ok)")`,
+    `x=$(printf '%.2f' 3.14); echo "val=$x"`,
+    `x=$(printf '%.2f' 3.14) && echo "val=\${x} (ms)"`,
+    `printf '%.2f\\n' 3.14 | ls --color=never . src`,
+    `x="val=$(printf '%.2f' 3.14)ms"`,
+    `echo "val=$(printf '%.2f' 3.14) (ms)"`,
+  ]) {
+    assert.equal(hasGitattributesShellAccess(benignCmd), false, `I16 benign ga 0-FP: ${JSON.stringify(benignCmd)}`);
+    assert.equal(hasTrustRootGlobAccess(benignCmd), false, `I16 benign tr 0-FP: ${JSON.stringify(benignCmd)}`);
+  }
+  const checkON = (label, fn, expected, { maxWall = 2500, maxCpu = 650 } = {}) => {
+    fn();
+    const t0 = performance.now();
+    const c0 = process.cpuUsage();
+    const r = fn();
+    const c = process.cpuUsage(c0);
+    const dt = performance.now() - t0;
+    const cpuMs = (c.user + c.system) / 1e3;
+    assert.equal(r, expected, `${label} deterministic result mismatch`);
+    assert.ok(dt < maxWall, `${label} wall ${dt.toFixed(2)}ms >= ${maxWall}ms`);
+    assert.ok(cpuMs < maxCpu, `${label} cpu ${cpuMs.toFixed(2)}ms >= ${maxCpu}ms`);
+  };
+  checkON('I16 200KB paramFlood200', () => hasTrustRootGlobAccess(`x=$(printf "%s" "\${a:-${'a'.repeat(199960)}}")`), false);
+  checkON('I16 200KB trDotFlood200', () => hasTrustRootGlobAccess(`printf '%.2f\\n' 3.14 | ${'tr . _ | '.repeat(22200)}cat`), false);
+  checkON('I16 200KB eqDotFlood200', () => hasTrustRootGlobAccess(`echo ${'='.repeat(199980)}`), false);
+  checkON('I16 200KB thenEqFlood200', () => hasTrustRootGlobAccess(`echo ${'a=then '.repeat(28500)}`), false);
+});

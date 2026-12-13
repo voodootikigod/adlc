@@ -13200,7 +13200,7 @@ var TOTAL_GLOB_STEP_LIMIT = 32768;
 var BARE_DOT_WILDCARDS = /* @__PURE__ */ new Set([".*", ".?", ".?*", ".??*"]);
 var SAFE_QUOTED_BARE_DOT_BINS = /* @__PURE__ */ new Set(["echo", "printf", "grep", "rg", "node"]);
 var SAFE_NODE_TEST_FLAG_RE = /^--test-(?:(?:skip|name)-pattern=|(?:concurrency|timeout)=\d+$|(?:only|force-exit)$)/;
-var NESTED_SH_RE = /(?:^|[\s;&|()/`$\\])(?:(?:r?ba|z|da|k|a)?sh|eval|source)\b|\bprintf[ \t]+-[^-=\s]*v|\$\{?(?:BASH|SHELL|0)\b|(?:^|[\s;&|()`])\.(?=\s)|(?:^|[\s;&|()`])\.\.?\/[^\s;&|()`/]*[*?[\]{}@+!]|(?:^|[\s;&|()`/])(?:(?:usr\/(?:local\/)?)?b[i*?[\]{}]|[*?[\]{}])[^\s;&|()`/]*\/[^\s;&|()`/]*[*?[\]{}@+!]|\/proc\/[^\s;&|()`/]+\/exe\b/;
+var NESTED_SH_RE = /(?:^|[\s;&|()/`$\\])(?:(?:r?ba|z|da|k|a)?sh|eval|source)\b|\bprintf[ \t]+-[^-=\s]*v|\$\{?(?:BASH|SHELL|0)\b|(?:^|[;&|()\r\n`{!])[ \t]*(?:[A-Za-z_]\w*=[^\s;&|()`{!]*[ \t]+)*\.(?=\s)|(?:^|[\s;&|()`{!])(?:then|do|else|elif|if|while|until|command|builtin)[ \t]+(?:--[ \t]+)?(?:[A-Za-z_]\w*=[^\s;&|()`{!]*[ \t]+)*\.(?=\s)|(?:^|[\s;&|()`{!])\.(?=[ \t]+<\()|(?:^|[\s;&|()`])\.\.?\/[^\s;&|()`/]*[*?[\]{}@+!]|(?:^|[\s;&|()`/])(?:(?:usr\/(?:local\/)?)?b[i*?[\]{}]|[*?[\]{}])[^\s;&|()`/]*\/[^\s;&|()`/]*[*?[\]{}@+!]|\/proc\/[^\s;&|()`/]+\/exe\b/;
 var DOTGLOB_RE = /\b(?:dotglob|GLOBIGNORE)\b/;
 var JOIN_BINS = /* @__PURE__ */ new Set(["eval", "echo", "printf"]);
 var JOIN_EXEC_RE = /(?:^|[\s;&|()/`$\\])(?:printf|echo)\b/;
@@ -13736,83 +13736,39 @@ var decodePrintEsc = (t, cutC = false) => (cutC && t.includes("\\c") ? t.replace
 var BAD_FMT_ESC = /\\(?![nrt]|x1[bB])/;
 var OUT_ESC_RE = /\\(?:[0-7c]|x(?!1[bB])(?:[0-9a-fA-F]|$)|[uU](?:[0-9a-fA-F]|$)|$)/;
 var PURE_PR_CMD = /^(?:(?:command|builtin)[ \t]+)?(?:\/(?:[\w.+-]+\/){1,8})?printf(?=[ \t])/;
-var PURE_ECHO_TAIL = /^(?:;|&&)[ \t]*echo[ \t]+(?:-n[ \t]+)?(?:"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")$/;
+var PURE_PR_ARGS = /^(?:[ \t]+(?:'[^'$\r\n`]*(?:\$(?![({['"])[^'$\r\n`]*)*'|"[^"`$\\\r\n]*(?:(?:\\(?:[nrtEe]|x1[bB]|\\(?:[nrtEe]|x1[bB]))|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\}))[^"`$\\\r\n]*)*"|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})|[\w./:%+=,@-]+))+/;
+var PURE_ECHO_TAIL = /^(?:;|&&)[ \t]*echo[ \t]+(?:-n[ \t]+)?(?:"[^"`$\\\r\n]*(?:\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})[^"`$\\\r\n]*)*")$/;
 var isPureBenignPrintf = (s, hasXpg = false) => {
   const t = s.trim();
-  let i = 0;
-  let mode = 0;
-  let dq = false;
-  let isE = false;
-  const am = /^(?:(?:local|export|readonly)[ \t]+)?[A-Za-z_]\w*=("?)\$\([ \t]*/.exec(t);
-  const pm1 = am && PURE_PR_CMD.exec(t.slice(am[0].length));
-  if (pm1) {
-    mode = 1;
-    dq = am[1] === '"';
-    i = am[0].length + pm1[0].length;
-  } else {
-    const em = !hasXpg && /^echo[ \t]+(?:-n[ \t]+)?(")[^"`$\\;\r\n|&<>]*\$\([ \t]*/.exec(t);
-    const pm2 = em && PURE_PR_CMD.exec(t.slice(em[0].length));
-    if (pm2) {
-      mode = 1;
-      dq = true;
-      isE = true;
-      i = em[0].length + pm2[0].length;
-    } else {
-      const vm = PURE_PR_CMD.exec(t);
-      const vn = vm && /^[ \t]+-v[ \t]*[A-Za-z_]\w*(?=[ \t])/.exec(t.slice(vm[0].length));
-      if (!vn) return false;
-      mode = 2;
-      i = vm[0].length + vn[0].length;
-    }
+  if (!t || /[\r\n`]/.test(t)) return false;
+  const am = /^(?:(?:local|export|readonly)[ \t]+)?[A-Za-z_]\w*=(?:(")[^"`$\\\r\n]*(?:\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})[^"`$\\\r\n]*)*)?\$\([ \t]*/.exec(t);
+  if (am) {
+    const pm = PURE_PR_CMD.exec(t.slice(am[0].length));
+    if (!pm) return false;
+    const p12 = am[0].length + pm[0].length;
+    const ar2 = PURE_PR_ARGS.exec(t.slice(p12));
+    if (!ar2) return false;
+    const cl = (am[1] ? /^[ \t]*\)[^"`$\\\r\n]*(?:\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})[^"`$\\\r\n]*)*"/ : /^[ \t]*\)/).exec(t.slice(p12 + ar2[0].length));
+    if (!cl) return false;
+    const tail2 = t.slice(p12 + ar2[0].length + cl[0].length).trim();
+    return !tail2 || !hasXpg && PURE_ECHO_TAIL.test(tail2);
   }
-  if (t.includes("`") || t.indexOf("$(", i) >= 0) return false;
-  let q = 0;
-  let sawD = false;
-  for (; i < t.length; i += 1) {
-    const c = t[i];
-    if (c === "$") sawD = true;
-    else if (c === "(" && sawD) return false;
-    if (q === 1) {
-      if (c === "'") q = 0;
-      continue;
-    }
-    if (c === "\\") {
-      if (i + 1 >= t.length || t[i + 1] === "\n" || t[i + 1] === "\r") return false;
-      if (t[i + 1] === "$") sawD = true;
-      else if (t[i + 1] === "(" && sawD) return false;
-      i += 1;
-      continue;
-    }
-    if (c === "$" && (t[i + 1] === "'" || t[i + 1] === '"')) return false;
-    if (q === 2) {
-      if (c === '"') q = 0;
-      continue;
-    }
-    if (c === "'") {
-      q = 1;
-      continue;
-    }
-    if (c === '"') {
-      q = 2;
-      continue;
-    }
-    if (c === "\n" || c === "\r" || c === "|" || c === "<" || c === ">" || c === "#" || c === "(") return false;
-    if (mode === 1) {
-      if (c === ";" || c === "&") return false;
-      if (c === ")") {
-        if (isE) return /^[^"`$\\;\r\n|&<>]*"$/.test(t.slice(i + 1));
-        i += 1;
-        if (dq) {
-          if (t[i] !== '"') return false;
-          i += 1;
-        }
-        const tail = t.slice(i).trim();
-        return !tail || !hasXpg && PURE_ECHO_TAIL.test(tail);
-      }
-    } else if (c === ";" || c === "&") return !hasXpg && PURE_ECHO_TAIL.test(t.slice(i));
-    else if (c === ")") return false;
+  const em = !hasXpg && /^echo[ \t]+(?:-n[ \t]+)?(?:"[^"`$\\\r\n]*(?:\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})[^"`$\\\r\n]*)*\$\([ \t]*)/.exec(t);
+  if (em) {
+    const pm = PURE_PR_CMD.exec(t.slice(em[0].length));
+    if (!pm) return false;
+    const p12 = em[0].length + pm[0].length;
+    const ar2 = PURE_PR_ARGS.exec(t.slice(p12));
+    return Boolean(ar2 && /^[ \t]*\)[^"`$\\\r\n]*(?:\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})[^"`$\\\r\n]*)*"$/.test(t.slice(p12 + ar2[0].length)));
   }
-  return mode === 2 && q === 0;
+  const vm = PURE_PR_CMD.exec(t);
+  const vn = vm && /^[ \t]+-v[ \t]*[A-Za-z_]\w*(?=[ \t])/.exec(t.slice(vm[0].length));
+  if (!vn) return false;
+  const p1 = vm[0].length + vn[0].length;
+  const ar = PURE_PR_ARGS.exec(t.slice(p1));
+  if (!ar) return false;
+  const tail = t.slice(p1 + ar[0].length).trim();
+  return !tail || !hasXpg && PURE_ECHO_TAIL.test(tail);
 };
 function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = null, pBud = null, hasXpg = false, purePr = false) {
   const words = [];
