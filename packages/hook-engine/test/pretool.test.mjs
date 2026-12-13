@@ -52,7 +52,11 @@ test('isAncestorDirOfRail detects ancestor directories of literal, nested, and w
   assert.equal(isAncestorDirOfRail('packages', 'packages/core/test/**'), true);
   assert.equal(isAncestorDirOfRail('packages/core', 'packages/core/test/**'), true);
   assert.equal(isAncestorDirOfRail('packages/foo', 'packages/*/test/**'), true);
-  assert.equal(isAncestorDirOfRail('src', '**/*.test.mjs'), true);
+  assert.equal(isAncestorDirOfRail('src', '**/*.test.mjs'), false);
+  assert.equal(isAncestorDirOfRail('src/unrelated.mjs', '**/frozen.test.mjs'), false);
+  assert.equal(isAncestorDirOfRail('pkg/secret', '**/secret/**'), true);
+  assert.equal(isAncestorDirOfRail('src/a', 'src/**/*.test.mjs'), true);
+  assert.equal(isAncestorDirOfRail('.', '**/*.test.mjs'), true);
   assert.equal(isAncestorDirOfRail('.', 'test/auth.test.mjs'), true);
   assert.equal(isAncestorDirOfRail('src', 'test/auth.test.mjs'), false);
   assert.equal(isAncestorDirOfRail('../outside', 'test/auth.test.mjs'), false);
@@ -264,3 +268,51 @@ test('evaluatePreTool enforces rails across file tools, patch tools, shell comma
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('evaluatePreTool allows rm on unrelated paths under leading-** rails while denying direct hits, named ancestors, and repo root', (t) => {
+  const repo = makeAdlcRepo(t, 'adlc-he-globstar-');
+  writeFileSync(
+    join(repo, '.adlc', 'tickets.json'),
+    JSON.stringify({
+      tickets: [
+        {
+          id: 'T-GLOB',
+          title: 'Leading globstar rail',
+          completed: false,
+          scope: ['src/**'],
+          rails: ['**/frozen.test.mjs', '**/secret/**'],
+        },
+      ],
+    }, null, 2),
+  );
+  mkdirSync(join(repo, 'pkg', 'secret'), { recursive: true });
+  writeFileSync(join(repo, 'src', 'unrelated.mjs'), 'export const ok = 1;\n');
+  writeFileSync(join(repo, 'pkg', 'frozen.test.mjs'), '// frozen\n');
+  writeFileSync(join(repo, 'pkg', 'secret', 'key.txt'), 'secret\n');
+
+  assert.equal(
+    evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'rm src/unrelated.mjs' }, cwd: repo }).decision,
+    'allow',
+  );
+  assert.equal(
+    evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'rm pkg/frozen.test.mjs' }, cwd: repo }).decision,
+    'deny',
+  );
+  assert.equal(
+    evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'rm -rf pkg/secret' }, cwd: repo }).decision,
+    'deny',
+  );
+  assert.equal(
+    evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'rm -rf .' }, cwd: repo }).decision,
+    'deny',
+  );
+  assert.equal(
+    evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'rm -rf ..' }, cwd: repo }).decision,
+    'deny',
+  );
+  assert.equal(
+    evaluatePreTool({ toolName: 'Bash', toolInput: { command: 'rm -rf ../unrelated-sibling-dir' }, cwd: repo }).decision,
+    'allow',
+  );
+});
+

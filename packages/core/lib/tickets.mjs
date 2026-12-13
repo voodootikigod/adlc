@@ -33,6 +33,7 @@ export const TICKET_TRUST_ROOT_RAILS = Object.freeze([
   '.adlc/tickets/.store.json',
   '.adlc/tickets/**',
   '.adlc/current-ticket.json',
+  '.adlc/manifest.jsonl',
   '.adlc/manifest.d/**',
   '.adlc/admin.pub',
   '.adlc/config.json',

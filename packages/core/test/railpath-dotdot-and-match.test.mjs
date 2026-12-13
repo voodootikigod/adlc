@@ -21,8 +21,24 @@ test('resolveRailPath resolves symlinks after backtracking from nonexistent, nes
 
 test('isRailMatch prevents ** prefix over-blocking on file edits while matching ancestor directories when checkAncestorDir=true', () => {
   const cases = [
-    ['**/secret.mjs', 'src/app.mjs', false, true],
+    ['**/secret.mjs', 'src/app.mjs', false, false],
+    ['**/secret.mjs', 'README.md', false, false],
+    ['**/secret.mjs', '.', false, true],
     ['**/secret.mjs', 'src/deep/secret.mjs', true, true],
+    ['**/frozen.test.mjs', 'src/unrelated.mjs', false, false],
+    ['**/frozen.test.mjs', 'pkg/frozen.test.mjs', true, true],
+    ['**/secret/**', 'pkg/secret', false, true],
+    ['**/secret/**', 'pkg/secret/sub', true, true],
+    ['**/secret/**', 'src/unrelated.mjs', false, false],
+    ['**/secret/**/frozen.mjs', 'pkg/secret/sub', false, true],
+    ['**/secret/**/frozen.mjs', 'pkg/other/sub', false, false],
+    ['**/test/frozen.test.mjs', 'pkg/test', false, true],
+    ['**/a/b/c/frozen.mjs', 'src/a/b', false, true],
+    ['**/a/b/c/frozen.mjs', 'src/a/x', false, false],
+    ['*/**/frozen.test.mjs', 'src/unrelated.mjs', false, false],
+    ['**/*/frozen.test.mjs', 'src/unrelated.mjs', false, false],
+    ['**foo/bar.mjs', 'src', false, false],
+    ['**foo/bar.mjs', 'xfoo', false, true],
     ['src/**/frozen.mjs', 'src/app.mjs', false, true],
     ['src/**/frozen.mjs', 'src/a/b/c', false, true],
     ['src/**/frozen.mjs', 'other/a', false, false],
@@ -47,6 +63,21 @@ test('isRailMatch prevents ** prefix over-blocking on file edits while matching 
       `dir isRailMatch(${rail}, ${target})`,
     );
   }
+});
+
+test('isAncestorDirOfRail runs in linear O(|rail|*|dir|) time on 500-segment leading-** patterns', () => {
+  const multiGlobRail = `${'**/a/'.repeat(250)}secret/frozen.mjs`;
+  const singleGlobRail = `**/${'a/'.repeat(250)}secret/frozen.mjs`;
+  const matchDir = `${'a/'.repeat(250)}secret`;
+  const disjointMissDir = `${'b/'.repeat(250)}other`;
+  const nearMissDir = `${'a/'.repeat(250)}other`;
+  const t0 = performance.now();
+  assert.equal(isAncestorDirOfRail(matchDir, multiGlobRail), true);
+  assert.equal(isAncestorDirOfRail(disjointMissDir, multiGlobRail), false);
+  assert.equal(isAncestorDirOfRail(matchDir, singleGlobRail), true);
+  assert.equal(isAncestorDirOfRail(nearMissDir, singleGlobRail), false);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 500, `500-segment leading-** ancestor check took ${ms.toFixed(1)}ms (expected <500ms)`);
 });
 
 test('isAncestorDirOfRail handles Windows separators, leading ./, empty/invalid inputs, and outside paths', () => {

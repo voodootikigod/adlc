@@ -361,6 +361,68 @@ function normalizeRailInput(p, { convertBackslashes = IS_WIN32 } = {}) {
 function isOutsideRootPath(rel) {
   return rel === ".." || rel.startsWith("../") || isAbsolute2(rel);
 }
+var SLASH2 = "/".charCodeAt(0);
+var PURE_STARS_RE = /^\*+$/;
+function advanceGlobTokens(reach, pattern, path) {
+  const tokens = pattern.split(/(\*\*\/|\*\*|\*)/).filter((part) => part !== "");
+  const end = reach.length - 1;
+  let cur = reach;
+  for (const token of tokens) {
+    const next = new Uint8Array(cur.length);
+    if (token === "**") {
+      let open = false;
+      for (let i = 0; i <= end; i += 1) {
+        if (cur[i]) open = true;
+        if (open) next[i] = 1;
+      }
+    } else if (token === "**/") {
+      let open = false;
+      for (let i = 0; i <= end; i += 1) {
+        if (cur[i]) {
+          next[i] = 1;
+          open = true;
+        }
+        if (open && i < end && path.charCodeAt(i) === SLASH2) next[i + 1] = 1;
+      }
+    } else if (token === "*") {
+      let open = false;
+      for (let i = 0; i <= end; i += 1) {
+        if (cur[i]) open = true;
+        if (open) next[i] = 1;
+        if (i < end && path.charCodeAt(i) === SLASH2) open = false;
+      }
+    } else {
+      for (let i = 0; i + token.length <= end; i += 1) {
+        if (cur[i] && path.startsWith(token, i)) next[i + token.length] = 1;
+      }
+    }
+    cur = next;
+  }
+  return cur;
+}
+function matchNamedLeadingGlobstarAncestor(normDir, railSegs) {
+  let reach = new Uint8Array(normDir.length + 1);
+  reach[0] = 1;
+  const end = normDir.length;
+  let seenNamed = false;
+  for (let i = 0; i < railSegs.length - 1; i += 1) {
+    const seg = railSegs[i];
+    if (seg === "**") {
+      if (seenNamed && reach.includes(1)) return true;
+      reach = advanceGlobTokens(reach, "**/", normDir);
+      continue;
+    }
+    if (!PURE_STARS_RE.test(seg)) seenNamed = true;
+    reach = advanceGlobTokens(reach, seg, normDir);
+    if (i > 0 && seenNamed && reach[end] === 1) {
+      return true;
+    }
+    if (i + 1 < railSegs.length - 1) {
+      reach = advanceGlobTokens(reach, "/", normDir);
+    }
+  }
+  return false;
+}
 function matchAncestorDirNormalized(normDir, normRail) {
   if (!normRail) return false;
   if (normDir === "" || normDir === ".") return true;
@@ -369,12 +431,16 @@ function matchAncestorDirNormalized(normDir, normRail) {
   if (globMatch(normRail, normDir)) return true;
   const railSegs = normRail.split("/");
   const dirSegs = normDir.split("/");
+  if (railSegs[0] === "**") {
+    return matchNamedLeadingGlobstarAncestor(normDir, railSegs);
+  }
   if (dirSegs.length < railSegs.length) {
-    const prefix = railSegs.slice(0, dirSegs.length).join("/");
-    if (globMatch(prefix, normDir)) return true;
+    const prefixSegs = railSegs.slice(0, dirSegs.length);
+    const pureWildcardGlobstar = prefixSegs[prefixSegs.length - 1] === "**" && prefixSegs.every((s) => PURE_STARS_RE.test(s));
+    if (!pureWildcardGlobstar && globMatch(prefixSegs.join("/"), normDir)) return true;
   }
   const ddIdx = normRail.indexOf("**");
-  if (ddIdx !== -1 && globMatch(normRail.slice(0, ddIdx + 2), normDir)) {
+  if (ddIdx > 0 && !PURE_STARS_RE.test(railSegs[0]) && globMatch(normRail.slice(0, ddIdx + 2), normDir)) {
     return true;
   }
   return false;
@@ -1814,7 +1880,7 @@ var INPUT_DOCUMENT = [
 var CHECKPOINT_LINE1_LIMIT_BYTES = 48 * 1024;
 
 // packages/tickets/lib/generated-glob-match.mjs
-var SLASH2 = "/".charCodeAt(0);
+var SLASH3 = "/".charCodeAt(0);
 
 // packages/tickets/lib/manifest-rails.mjs
 var MANIFEST_BASENAMES = Object.freeze(["package.json", "plugin.json", "marketplace.json"]);
@@ -1840,6 +1906,7 @@ var TICKET_TRUST_ROOT_RAILS = Object.freeze([
   ".adlc/tickets/.store.json",
   ".adlc/tickets/**",
   ".adlc/current-ticket.json",
+  ".adlc/manifest.jsonl",
   ".adlc/manifest.d/**",
   ".adlc/admin.pub",
   ".adlc/config.json",
@@ -1855,7 +1922,7 @@ var GIT_MAX_BUFFER3 = 64 * 1024 * 1024;
 var NULL_OBJECT = "0".repeat(40);
 
 // packages/core/lib/generated-glob-match.mjs
-var SLASH3 = "/".charCodeAt(0);
+var SLASH4 = "/".charCodeAt(0);
 
 // packages/core/lib/risk-tier.mjs
 var RISK_TIER_PATTERNS = Object.freeze({

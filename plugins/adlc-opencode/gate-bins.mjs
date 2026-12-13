@@ -2,10 +2,10 @@
 //
 // First use of any gate must not fail with ENOENT, so the integration declares
 // the full set up front (integration-plan §7 Phase A). The dispatcher routes
-// `adlc <tool>`; the runner handles phase-evidence assertions.
+// `adlc <tool>` and runner verbs (`adlc run|accept|triage|simplify`).
 
-/** The umbrella dispatcher and the phase-evidence runner (ADR 0002, Option D). */
-export const DISPATCHERS = ['adlc', 'adlc-runner'];
+/** The umbrella dispatcher (`@adlc/cli`, which also routes runner verbs via `adlc run|accept|triage|simplify`). */
+export const DISPATCHERS = ['adlc'];
 
 /** The 19 gate tools dispatched via `adlc <tool>` (integration-plan §7 Phase A). */
 export const GATE_BINS = [

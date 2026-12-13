@@ -117,8 +117,9 @@ export function checkGateArgv({ gate, args = [], ticket, root }) {
   }
 
   const hasFlag = (flag) => nested.some((t) => { const s = t.trim(); return s === flag || s.startsWith(`${flag}=`); });
+  const ledgerTrustRoots = TICKET_TRUST_ROOT_RAILS.filter((r) => r !== '.adlc/manifest.jsonl');
   const vetLedger = (path) => {
-    const hit = railHit(path, ticket, root, { checkAncestorDir: false, trustRoots: TICKET_TRUST_ROOT_RAILS });
+    const hit = railHit(path, ticket, root, { checkAncestorDir: false, trustRoots: ledgerTrustRoots });
     return hit ? deny(`gate write target "${path}" resolves to frozen rail "${hit}"`) : null;
   };
 

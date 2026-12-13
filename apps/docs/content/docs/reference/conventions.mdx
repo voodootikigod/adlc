@@ -30,7 +30,7 @@ The `package.json` is uniform: `@adlc/<name>`, `"type": "module"`, a single `bin
 
 1. **Zero external runtime dependencies.** Node 18+ built-ins and internal `@adlc/*`
    workspace packages only, imported by package specifier (e.g. `@adlc/core`) and
-   declared in `package.json` — never via relative cross-package paths (`../../core/index.mjs`).
+   declared in `package.json` — never via relative cross-package paths.
 2. **Shared helpers live in core.** When a second package needs a helper, promote it into
    `packages/core/` (test in `packages/core/test/`, no new runtime dependency) instead of
    keeping a copy, and never re-implement something core exports. A defect in a core

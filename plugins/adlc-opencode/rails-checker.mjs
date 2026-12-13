@@ -1117,7 +1117,7 @@ export function checkToolCall({ tool, args, root = process.cwd(), cwd = root, en
         //   <any gate> --record-verdict → .adlc/manifest.jsonl (via gate-manifest)
         //   model-ratchet --review-cmd  → .adlc/findings.jsonl (appendEntry)
         const hasFlag = (flag) => nested.some((t) => { const s = t.trim(); return s === flag || s.startsWith(`${flag}=`); });
-        const ledgerRails = normalizeRails([...(force.ticket?.rails ?? []), ...TICKET_TRUST_ROOT_RAILS]);
+        const ledgerRails = normalizeRails([...(force.ticket?.rails ?? []), ...TICKET_TRUST_ROOT_RAILS.filter((r) => r !== '.adlc/manifest.jsonl')]);
         const vetLedger = (path) => {
           const hit = railHit(path, ledgerRails, root);
           return hit ? deny(`gate write target "${path}" resolves to frozen rail "${hit}"`) : null;

@@ -1779,9 +1779,12 @@ function isStaleTicketLock(owner, { staleMs, now, isPidAlive, procStartTime, hos
   return true;
 }
 function ownerMatchesLock(owner, lock) {
-  const expectedToken = lock.token ?? lock.metadata?.token;
-  if (owner.token !== void 0 || expectedToken !== void 0) {
-    if (owner.token !== expectedToken) return false;
+  const hasTopToken = lock.token !== void 0;
+  const hasMetaToken = lock.metadata?.token !== void 0;
+  if (owner.token !== void 0 || hasTopToken || hasMetaToken) {
+    if (!hasTopToken && !hasMetaToken) return false;
+    if (hasTopToken && owner.token !== lock.token) return false;
+    if (hasMetaToken && owner.token !== lock.metadata.token) return false;
   }
   if (owner.pid !== lock.metadata?.pid || owner.startedAt !== lock.metadata?.startedAt) return false;
   if (lock.metadata?.hostname !== void 0 && owner.hostname !== lock.metadata.hostname) return false;
@@ -4792,6 +4795,7 @@ var TICKET_TRUST_ROOT_RAILS = Object.freeze([
   ".adlc/tickets/.store.json",
   ".adlc/tickets/**",
   ".adlc/current-ticket.json",
+  ".adlc/manifest.jsonl",
   ".adlc/manifest.d/**",
   ".adlc/admin.pub",
   ".adlc/config.json",
@@ -4905,6 +4909,7 @@ var IS_WIN32 = process.platform === "win32";
 
 // packages/core/lib/railpath.mjs
 var IS_WIN322 = process.platform === "win32";
+var SLASH4 = "/".charCodeAt(0);
 
 // packages/core/lib/mutate-tuning.mjs
 function identifierSegments(name) {

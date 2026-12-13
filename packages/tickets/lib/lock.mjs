@@ -49,9 +49,12 @@ function isStaleTicketLock(owner, { staleMs, now, isPidAlive, procStartTime, hos
 }
 
 function ownerMatchesLock(owner, lock) {
-  const expectedToken = lock.token ?? lock.metadata?.token;
-  if (owner.token !== undefined || expectedToken !== undefined) {
-    if (owner.token !== expectedToken) return false;
+  const hasTopToken = lock.token !== undefined;
+  const hasMetaToken = lock.metadata?.token !== undefined;
+  if (owner.token !== undefined || hasTopToken || hasMetaToken) {
+    if (!hasTopToken && !hasMetaToken) return false;
+    if (hasTopToken && owner.token !== lock.token) return false;
+    if (hasMetaToken && owner.token !== lock.metadata.token) return false;
   }
   if (owner.pid !== lock.metadata?.pid || owner.startedAt !== lock.metadata?.startedAt) return false;
   if (lock.metadata?.hostname !== undefined && owner.hostname !== lock.metadata.hostname) return false;

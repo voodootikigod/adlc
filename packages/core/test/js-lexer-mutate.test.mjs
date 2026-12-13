@@ -453,4 +453,42 @@ test('null-return preserves trailing comments/CR, rejects embedded line terminat
   }
 });
 
+test('F07: live-code bool-flip preserves trailing // comment verbatim after column shift and regex/string literals emit 0 primary-operator mutants', () => {
+  const trailingLine = '  const x = a === b && true; // trailing comment: a === b && true || 1\n';
+  const origComment = '// trailing comment: a === b && true || 1';
+  const trailingMutants = generateMutants(trailingLine, { maxMutants: 100 });
+  assert.deepEqual(
+    trailingMutants.map((m) => m.operator).sort(),
+    ['bool-flip', 'invert-comparison', 'logic-swap'],
+  );
+  for (const m of trailingMutants) {
+    const idx = m.mutated.indexOf('//');
+    assert.ok(idx !== -1, `mutant ${m.operator} must preserve trailing // delimiter`);
+    assert.equal(
+      m.mutated.slice(idx),
+      origComment,
+      `mutant ${m.operator} must preserve trailing comment text byte-identically`,
+    );
+  }
+
+  const constLiterals = '  const re = /true|false|<1|[a, b]/g;\n  const str = "[a, b, c]";\n';
+  const constMutants = generateMutants(constLiterals, { maxMutants: 100 });
+  assert.equal(
+    constMutants.filter((m) => m.operator !== 'value-substitute').length,
+    0,
+    'zero primary OPERATORS may mutate inside regex or string literals',
+  );
+  assert.deepEqual(
+    constMutants.map((m) => [m.line, m.operator, m.mutated]),
+    [
+      [1, 'value-substitute', '  const re = undefined;'],
+      [2, 'value-substitute', '  const str = undefined;'],
+    ],
+  );
+
+  const letLiterals = '  let re = /true|false|<1|[a, b]/g;\n  let str = "[a, b, c]";\n';
+  assert.equal(generateMutants(letLiterals, { maxMutants: 100 }).length, 0);
+});
+
+
 

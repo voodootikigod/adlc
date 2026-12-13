@@ -13,6 +13,7 @@ import {
   findInnermostCheckoutRoot,
   hasConflictingToolWorkdirs,
   isAncestorDirOfRail,
+  isPathInside,
   preferInnermostCheckout,
   resolveRailPath,
 } from '@adlc/core';
@@ -131,7 +132,13 @@ export function railHit(filePath, root, rails = [], opts = {}) {
   for (const cand of candidates) {
     const rel = resolveRailPath(cand, root);
     lastRel = rel;
-    if (isOutsideRoot(rel)) continue;
+    if (isOutsideRoot(rel)) {
+      if (checkAncestorDir && isPathInside(root, cand)) {
+        const firstRail = rails.find((r) => typeof r === 'string' && r.trim());
+        if (firstRail) return { hit: true, rail: firstRail, resolvedPath: rel, ancestorDir: true };
+      }
+      continue;
+    }
     for (const rail of rails) {
       if (typeof rail !== 'string' || !rail.trim()) continue;
       if (matchRailPath(rail, rel, { checkAncestorDir: false })) {

@@ -34,7 +34,7 @@ package.json template:
    `@adlc/*` workspace packages only. Import internal workspace packages by
    their `@adlc/*` package specifier (e.g. `import { … } from '@adlc/core'`) and
    declare every direct workspace dependency in `package.json` — never use
-   relative cross-package paths like `../../core/index.mjs`.
+   relative cross-package paths.
 2. **Shared helpers live in core.** When a second package needs a helper,
    promote it into `packages/core/` and import it from there: never keep a
    copy, and never re-implement something core already exports. An addition

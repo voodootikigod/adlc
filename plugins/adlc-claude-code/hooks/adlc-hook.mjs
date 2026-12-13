@@ -7714,9 +7714,12 @@ function isStaleTicketLock(owner, { staleMs, now, isPidAlive, procStartTime, hos
   return true;
 }
 function ownerMatchesLock(owner, lock) {
-  const expectedToken = lock.token ?? lock.metadata?.token;
-  if (owner.token !== void 0 || expectedToken !== void 0) {
-    if (owner.token !== expectedToken) return false;
+  const hasTopToken = lock.token !== void 0;
+  const hasMetaToken = lock.metadata?.token !== void 0;
+  if (owner.token !== void 0 || hasTopToken || hasMetaToken) {
+    if (!hasTopToken && !hasMetaToken) return false;
+    if (hasTopToken && owner.token !== lock.token) return false;
+    if (hasMetaToken && owner.token !== lock.metadata.token) return false;
   }
   if (owner.pid !== lock.metadata?.pid || owner.startedAt !== lock.metadata?.startedAt) return false;
   if (lock.metadata?.hostname !== void 0 && owner.hostname !== lock.metadata.hostname) return false;
@@ -10953,6 +10956,7 @@ var TICKET_TRUST_ROOT_RAILS = Object.freeze([
   ".adlc/tickets/.store.json",
   ".adlc/tickets/**",
   ".adlc/current-ticket.json",
+  ".adlc/manifest.jsonl",
   ".adlc/manifest.d/**",
   ".adlc/admin.pub",
   ".adlc/config.json",
@@ -11094,6 +11098,68 @@ function normalizeRailInput(p, { convertBackslashes = IS_WIN323 } = {}) {
 function isOutsideRootPath(rel) {
   return rel === ".." || rel.startsWith("../") || isAbsolute8(rel);
 }
+var SLASH4 = "/".charCodeAt(0);
+var PURE_STARS_RE = /^\*+$/;
+function advanceGlobTokens(reach, pattern, path) {
+  const tokens = pattern.split(/(\*\*\/|\*\*|\*)/).filter((part) => part !== "");
+  const end = reach.length - 1;
+  let cur = reach;
+  for (const token of tokens) {
+    const next = new Uint8Array(cur.length);
+    if (token === "**") {
+      let open = false;
+      for (let i = 0; i <= end; i += 1) {
+        if (cur[i]) open = true;
+        if (open) next[i] = 1;
+      }
+    } else if (token === "**/") {
+      let open = false;
+      for (let i = 0; i <= end; i += 1) {
+        if (cur[i]) {
+          next[i] = 1;
+          open = true;
+        }
+        if (open && i < end && path.charCodeAt(i) === SLASH4) next[i + 1] = 1;
+      }
+    } else if (token === "*") {
+      let open = false;
+      for (let i = 0; i <= end; i += 1) {
+        if (cur[i]) open = true;
+        if (open) next[i] = 1;
+        if (i < end && path.charCodeAt(i) === SLASH4) open = false;
+      }
+    } else {
+      for (let i = 0; i + token.length <= end; i += 1) {
+        if (cur[i] && path.startsWith(token, i)) next[i + token.length] = 1;
+      }
+    }
+    cur = next;
+  }
+  return cur;
+}
+function matchNamedLeadingGlobstarAncestor(normDir, railSegs) {
+  let reach = new Uint8Array(normDir.length + 1);
+  reach[0] = 1;
+  const end = normDir.length;
+  let seenNamed = false;
+  for (let i = 0; i < railSegs.length - 1; i += 1) {
+    const seg = railSegs[i];
+    if (seg === "**") {
+      if (seenNamed && reach.includes(1)) return true;
+      reach = advanceGlobTokens(reach, "**/", normDir);
+      continue;
+    }
+    if (!PURE_STARS_RE.test(seg)) seenNamed = true;
+    reach = advanceGlobTokens(reach, seg, normDir);
+    if (i > 0 && seenNamed && reach[end] === 1) {
+      return true;
+    }
+    if (i + 1 < railSegs.length - 1) {
+      reach = advanceGlobTokens(reach, "/", normDir);
+    }
+  }
+  return false;
+}
 function matchAncestorDirNormalized(normDir, normRail) {
   if (!normRail) return false;
   if (normDir === "" || normDir === ".") return true;
@@ -11102,12 +11168,16 @@ function matchAncestorDirNormalized(normDir, normRail) {
   if (globMatch3(normRail, normDir)) return true;
   const railSegs = normRail.split("/");
   const dirSegs = normDir.split("/");
+  if (railSegs[0] === "**") {
+    return matchNamedLeadingGlobstarAncestor(normDir, railSegs);
+  }
   if (dirSegs.length < railSegs.length) {
-    const prefix = railSegs.slice(0, dirSegs.length).join("/");
-    if (globMatch3(prefix, normDir)) return true;
+    const prefixSegs = railSegs.slice(0, dirSegs.length);
+    const pureWildcardGlobstar = prefixSegs[prefixSegs.length - 1] === "**" && prefixSegs.every((s) => PURE_STARS_RE.test(s));
+    if (!pureWildcardGlobstar && globMatch3(prefixSegs.join("/"), normDir)) return true;
   }
   const ddIdx = normRail.indexOf("**");
-  if (ddIdx !== -1 && globMatch3(normRail.slice(0, ddIdx + 2), normDir)) {
+  if (ddIdx > 0 && !PURE_STARS_RE.test(railSegs[0]) && globMatch3(normRail.slice(0, ddIdx + 2), normDir)) {
     return true;
   }
   return false;

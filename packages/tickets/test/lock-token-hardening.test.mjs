@@ -362,3 +362,48 @@ test('F05 Iter 2 (A8a, A8b, A8c, A3c, A7b): staleMs validation, pre-rename ino, 
   assert.equal(existsSync(lockPath), false, 'rejected custom thenable must not leak lock');
 });
 
+test('F05: releaseTicketLock rejects forged metadata.token, forged top token, null tokens, and stripped tokens', (t) => {
+  const root = tmp(t, 'f05-forged-token-');
+  const lock = acquireTicketLock(root, { retries: 0, command: 'holder' });
+  const fakeUuid = '00000000-0000-0000-0000-000000000000';
+
+  // Forged metadata.token while top-level token matches
+  const forgedMeta = releaseTicketLock({
+    ...lock,
+    metadata: { ...lock.metadata, token: fakeUuid },
+  });
+  assert.equal(forgedMeta.released, false);
+  assert.equal(forgedMeta.reason, 'not-ours');
+  assert.equal(existsSync(lock.path), true);
+
+  // Forged top-level token while metadata.token matches
+  const forgedTop = releaseTicketLock({
+    ...lock,
+    token: fakeUuid,
+  });
+  assert.equal(forgedTop.released, false);
+  assert.equal(forgedTop.reason, 'not-ours');
+  assert.equal(existsSync(lock.path), true);
+
+  // Null tokens must fail closed
+  const nullTop = releaseTicketLock({ ...lock, token: null });
+  assert.equal(nullTop.released, false);
+  assert.equal(nullTop.reason, 'not-ours');
+  const nullMeta = releaseTicketLock({ ...lock, metadata: { ...lock.metadata, token: null } });
+  assert.equal(nullMeta.released, false);
+  assert.equal(nullMeta.reason, 'not-ours');
+
+  // Stripped tokens must fail closed when owner.json carries a token
+  const { token: _dropTop, ...withoutTop } = lock;
+  const { token: _dropMeta, ...metaWithoutToken } = lock.metadata;
+  const stripped = releaseTicketLock({ ...withoutTop, metadata: metaWithoutToken });
+  assert.equal(stripped.released, false);
+  assert.equal(stripped.reason, 'not-ours');
+  assert.equal(existsSync(lock.path), true);
+
+  // Real owner handle still releases cleanly
+  assert.deepEqual(releaseTicketLock(lock), { released: true });
+  assert.equal(existsSync(lock.path), false);
+});
+
+

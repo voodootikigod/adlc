@@ -18,7 +18,8 @@ function makeTmp(t, prefix) {
 }
 
 test('gate-bins exports DISPATCHERS, GATE_BINS, and ALL_BINS consistently', () => {
-  assert.ok(DISPATCHERS.includes('adlc'));
+  assert.deepEqual(DISPATCHERS, ['adlc']);
+  assert.equal(ALL_BINS.includes('adlc-runner'), false);
   assert.ok(GATE_BINS.includes('rails-guard'));
   assert.ok(GATE_BINS.includes('gate-manifest'));
   assert.deepEqual(ALL_BINS, [...DISPATCHERS, ...GATE_BINS]);

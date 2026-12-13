@@ -1536,6 +1536,7 @@ var TICKET_TRUST_ROOT_RAILS = Object.freeze([
   ".adlc/tickets/.store.json",
   ".adlc/tickets/**",
   ".adlc/current-ticket.json",
+  ".adlc/manifest.jsonl",
   ".adlc/manifest.d/**",
   ".adlc/admin.pub",
   ".adlc/config.json",
@@ -1645,6 +1646,7 @@ var IS_WIN32 = process.platform === "win32";
 
 // packages/core/lib/railpath.mjs
 var IS_WIN322 = process.platform === "win32";
+var SLASH4 = "/".charCodeAt(0);
 
 // packages/core/lib/mutate-tuning.mjs
 function identifierSegments(name) {
