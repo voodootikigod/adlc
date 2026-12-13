@@ -34,13 +34,15 @@ const REAL_PACKAGES = join(REPO_ROOT, 'packages');
 
 const SOURCE_EXTS = ['.mjs', '.js', '.cjs'];
 
-/** List every source file under `dir`, skipping test/ and node_modules/ subtrees. */
+const SKIP_SOURCE_DIRS = new Set(['test', 'cli-test', 'adapter-test', 'scripts', 'node_modules']);
+
+/** List every source file under `dir`, skipping test/scripts/node_modules subtrees. */
 function sourceFiles(dir) {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === 'test' || entry.name === 'node_modules') continue;
+      if (SKIP_SOURCE_DIRS.has(entry.name)) continue;
       out.push(...sourceFiles(p));
     } else if (SOURCE_EXTS.some((ext) => entry.name.endsWith(ext))) {
       out.push(p);
@@ -81,32 +83,39 @@ function sourceFiles(dir) {
  * past a text scan; the round-trip PATTERN itself is the requirement, enforced by
  * review, with this gate catching the idiomatic cases.
  */
+const WRITE_PRIMITIVE_RE = /(?:writeJsonAtomic|stageJsonAtomic|writeTicketsAtomic|writeFileSync|renameSync|writeFile|durableWrite|durableRename)\s*\(/;
+
 export function isTicketsWriterSource(src) {
-  const callsDedicatedWriter = /writeTicketsAtomic\s*\(/.test(src);
+  const callsDedicatedWriter = /\b(?:writeTicketsAtomic|archiveTicket|archiveCompletedTickets|migrateLegacyToDirectory|writeTicketShard)\s*\(/.test(src);
   if (callsDedicatedWriter) return true;
+
+  const callsTicketServiceWrite =
+    /\bnew\s+TicketService\s*\(/.test(src) &&
+    /\.(?:planCreate|planUpdate|planComplete|planArchive|planMigrate|apply)\s*\(/.test(src);
+  if (callsTicketServiceWrite) return true;
+
+  // Sharded directory writes (`.adlc/tickets/<id>.json`), excluding `.gitignore`
+  // negations (`!.adlc/tickets/`), trust-root globs (`.adlc/tickets/**`), and
+  // read-only `.store.json` checks (e.g. hook-engine session-tracker).
+  const bareShard = /['"`]\.adlc\/tickets\/(?!\*\*)/.test(src);
+  const segShard = /['"`]\.adlc['"`]\s*,\s*['"`]tickets['"`]\s*,\s*(?=(?!['"`]\.store\.json['"`])\S)/.test(src);
+  if ((bareShard || segShard) && WRITE_PRIMITIVE_RE.test(src)) return true;
+
   const bareTicketsPath = /['"`]\.adlc\/tickets\.json/.test(src);
-  // Segmented construction must be ADJACENT (`'.adlc', 'tickets.json'` as
-  // consecutive join args), NOT mere file-wide co-occurrence — otherwise a
-  // package writing an UNRELATED `build/tickets.json` that merely mentions
-  // `'.adlc'` elsewhere in the file would be falsely flagged (a drift-gate that
-  // cries wolf gets disabled). Proximity is what makes it a `.adlc/tickets.json`
-  // path, not two coincidental strings.
   const segmentedTicketsPath = /['"`]\.adlc['"`]\s*,\s*['"`]tickets\.json['"`]/.test(src);
   const referencesTicketsPath = bareTicketsPath || segmentedTicketsPath;
-  // A `tickets` envelope key: `tickets:` (property) or `{ tickets }` / `{ tickets,`
-  // (shorthand). The trailing [:,}] excludes a READER's `data.tickets.map(...)`
-  // (a `.` follows `tickets`), so reads never masquerade as writes.
-  const writesEnvelope =
-    /\btickets\s*[:,}]/.test(src) &&
-    /(?:writeJsonAtomic|stageJsonAtomic|writeTicketsAtomic|writeFileSync|renameSync|writeFile)\s*\(/.test(src);
+  const writesEnvelope = /\btickets\s*[:,}]/.test(src) && WRITE_PRIMITIVE_RE.test(src);
   return referencesTicketsPath && writesEnvelope;
 }
 
-/** Names of packages under `packagesDir` that write `.adlc/tickets.json`. */
+/** Names of packages under `packagesDir` that write `.adlc/tickets.json` or `.adlc/tickets/` shards. */
 export function findTicketsWriterPackages(packagesDir) {
   const writers = [];
   for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
+    // Layer 0 `@adlc/tickets` IS the canonical store engine itself (mirroring
+    // ticket-store-boundary.test.mjs) and is round-trip tested from packages/rails-guard/test/.
+    if (entry.name === 'tickets') continue;
     const pkgDir = join(packagesDir, entry.name);
     const isWriter = sourceFiles(pkgDir).some((f) => isTicketsWriterSource(readFileSync(f, 'utf8')));
     if (isWriter) writers.push(entry.name);
@@ -120,25 +129,33 @@ function stripComments(src) {
   return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 }
 
-/**
- * True iff the package owns a test that REALLY invokes scripts/rails-guard-ci.mjs.
- * The reference must be in CODE (comments are stripped first, so a bare
- * `// rails-guard-ci` no longer counts) AND the file must spawn a subprocess
- * (`execFileSync` / `spawnSync`) — the real round-trip tests bind a
- * `RAILS_GUARD_CI` path constant (which carries the `rails-guard-ci` string) and
- * spawn it. NOTE (heuristic tripwire, see CONVENTIONS.md): a contrived file with
- * a non-comment rails-guard-ci string AND an unrelated spawn is the residual
- * lexical limit; the round-trip PATTERN, enforced by review, is the requirement.
- */
+const SUITE_DIRS = ['test', 'cli-test', 'adapter-test'];
+
+/** List every `*.mjs` test file under `pkgDir/{test,cli-test,adapter-test}` recursively. */
+export function listPackageRoundTripTests(pkgDir) {
+  const matches = [];
+  const walk = (abs) => {
+    for (const entry of readdirSync(abs, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue;
+      const full = join(abs, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.mjs')) {
+        const src = stripComments(readFileSync(full, 'utf8'));
+        if (/rails-guard-ci/.test(src) && /(?:execFileSync|spawnSync)\s*\(/.test(src)) {
+          matches.push(full);
+        }
+      }
+    }
+  };
+  for (const suite of SUITE_DIRS) {
+    const dir = join(pkgDir, suite);
+    if (existsSync(dir) && statSync(dir).isDirectory()) walk(dir);
+  }
+  return matches.sort();
+}
+
 export function packageHasRailsGuardRoundTrip(pkgDir) {
-  const testDir = join(pkgDir, 'test');
-  if (!existsSync(testDir) || !statSync(testDir).isDirectory()) return false;
-  return readdirSync(testDir)
-    .filter((f) => f.endsWith('.mjs'))
-    .some((f) => {
-      const src = stripComments(readFileSync(join(testDir, f), 'utf8'));
-      return /rails-guard-ci/.test(src) && /(?:execFileSync|spawnSync)\s*\(/.test(src);
-    });
+  return listPackageRoundTripTests(pkgDir).length > 0;
 }
 
 /** Writer packages that lack a rails-guard-ci round-trip test (the drift). */
@@ -387,3 +404,82 @@ test('the REAL packages/ tree has NO uncovered tickets.json writer (every writer
     `these packages write .adlc/tickets.json but have no test invoking scripts/rails-guard-ci.mjs: ${uncovered.join(', ')}`,
   );
 });
+
+// ── Wave 2 sharded writers & nested round-trip test discovery ────────────────
+
+test('sharded writer detection catches direct shard writes and TicketService/archiveTicket APIs without false positives', () => {
+  const directShard = `
+    import { writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    export function save(dir, id, data) {
+      writeFileSync(join(dir, '.adlc', 'tickets', id + '.json'), JSON.stringify(data));
+    }
+  `;
+  const serviceShard = `
+    import { TicketService } from '@adlc/tickets';
+    export function finish(root, id) {
+      const svc = new TicketService({ root });
+      return svc.apply(svc.planComplete(id));
+    }
+  `;
+  const archiveShard = `
+    import { archiveTicket } from '@adlc/tickets';
+    export const run = (root, id) => archiveTicket(root, id);
+  `;
+  const benignGitignore = `
+    import { writeFileSync } from 'node:fs';
+    writeFileSync('.gitignore', ['!.adlc/tickets/', '.adlc/tickets/**'].join('\\n'));
+  `;
+  const benignStoreProbe = `
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    export function track(root) {
+      if (existsSync(join(root, '.adlc', 'tickets', '.store.json'))) {
+        writeFileSync(join(root, '.adlc', 'sessions.json'), '{}');
+      }
+    }
+  `;
+
+  assert.equal(isTicketsWriterSource(directShard), true);
+  assert.equal(isTicketsWriterSource(serviceShard), true);
+  assert.equal(isTicketsWriterSource(archiveShard), true);
+  assert.equal(isTicketsWriterSource(benignGitignore), false);
+  assert.equal(isTicketsWriterSource(benignStoreProbe), false);
+
+  withScratchPackages((packagesDir) => {
+    mkPackage(packagesDir, 'shard-direct', { libSrc: directShard });
+    mkPackage(packagesDir, 'shard-service', { libSrc: serviceShard });
+    mkPackage(packagesDir, 'store-probe', { libSrc: benignStoreProbe });
+    assert.deepEqual(findUncoveredWriters(packagesDir), ['shard-direct', 'shard-service']);
+  });
+});
+
+test('recursive discovery finds nested Wave 2 round-trip tests in test/<subtool>/ and cli-test/, while rejecting comment-only nested tests', () => {
+  withScratchPackages((packagesDir) => {
+    const nestedPkg = mkPackage(packagesDir, 'nested-covered', { libSrc: WRITER_LIB });
+    mkdirSync(join(nestedPkg, 'test', 'ticket-prune'), { recursive: true });
+    writeFileSync(join(nestedPkg, 'test', 'ticket-prune', 'roundtrip.test.mjs'), ROUND_TRIP_TEST);
+
+    const cliNestedPkg = mkPackage(packagesDir, 'cli-nested-covered', { libSrc: WRITER_LIB });
+    mkdirSync(join(cliNestedPkg, 'cli-test', 'sub'), { recursive: true });
+    writeFileSync(join(cliNestedPkg, 'cli-test', 'sub', 'roundtrip.test.mjs'), ROUND_TRIP_TEST);
+
+    const hollowNested = mkPackage(packagesDir, 'nested-hollow', { libSrc: WRITER_LIB });
+    mkdirSync(join(hollowNested, 'test', 'sub'), { recursive: true });
+    writeFileSync(join(hollowNested, 'test', 'sub', 'roundtrip.test.mjs'), COMMENT_PLUS_UNRELATED_SPAWN_TEST);
+
+    assert.deepEqual(findUncoveredWriters(packagesDir), ['nested-hollow']);
+  });
+
+  const fleetTests = listPackageRoundTripTests(join(REAL_PACKAGES, 'fleet'))
+    .map((p) => p.replaceAll('\\', '/'));
+  assert.ok(
+    fleetTests.some((p) => p.endsWith('/packages/fleet/test/ticket-prune/roundtrip.test.mjs')),
+    `expected nested ticket-prune roundtrip test, got ${JSON.stringify(fleetTests)}`
+  );
+  assert.ok(
+    fleetTests.some((p) => p.endsWith('/packages/fleet/test/ticket-sync/roundtrip.test.mjs')),
+    `expected nested ticket-sync roundtrip test, got ${JSON.stringify(fleetTests)}`
+  );
+});
+

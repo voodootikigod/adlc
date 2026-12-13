@@ -483,9 +483,12 @@ test('production mkdtempSync call sites are out of scope', () => {
   for (const production of [
     'packages/tickets/lib/edit.mjs',
     'packages/autopilot/lib/lock.mjs',
-    'packages/gate-fuzzing/lib/clone.mjs',
-    'packages/fleet/bin/fleet.mjs',
+    'packages/hollow-test/lib/gate-fuzzing/clone.mjs',
+    'packages/backlog-groom/bin/backlog-groom.mjs',
   ]) {
+    const full = join(ROOT, production);
+    assert.ok(existsSync(full), `${production} must exist on disk so the out-of-scope check is not vacuous`);
+    assert.ok(readFileSync(full, 'utf8').includes('mkdtempSync'), `${production} must call mkdtempSync`);
     assert.ok(!scanned.includes(production), `${production} is production code and must not be scanned`);
   }
   assert.ok(

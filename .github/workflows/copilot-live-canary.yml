@@ -35,7 +35,7 @@ jobs:
           node-version: 22
 
       - name: Install
-        run: npm install
+        run: npm ci --ignore-scripts
 
       # Install with NO secret in scope (keeps the token out of npm lifecycle scripts).
       - name: Install copilot CLI

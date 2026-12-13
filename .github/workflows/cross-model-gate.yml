@@ -51,6 +51,7 @@ name: cross-model-gate
 on:
   pull_request_target:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 # Serializes runs PER PR so a revocation's mirror completes and is pushed before the next
 # push's gate run for the SAME PR is evaluated — the one race that could otherwise let a
@@ -78,8 +79,8 @@ jobs:
           # ambient persisted credential here would hand every base-lockfile
           # install/postinstall script (npm ci, below) that same write access — a
           # dependency compromise becomes a push primitive against a trust anchor.
-          # Set up the write credential explicitly, later, ONLY for the step that push
-          # actually needs (see "Configure a scoped git credential" below).
+          # Set up the write credential explicitly, later, in-memory via GIT_CONFIG_*
+          # ONLY for the step that push actually needs (see mirror-and-push step below).
           persist-credentials: false
 
       - name: Setup Node.js 20
@@ -88,13 +89,24 @@ jobs:
           node-version: 20
 
       - name: Install BASE dependencies (base lockfile — trusted; PR lockfile is never installed)
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Materialize the PR tree as DATA (git worktree; never executed)
         env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          git fetch --no-tags origin "$PR_HEAD"
+          set -euo pipefail
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]] || [[ ! "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "invalid PR_NUMBER or PR_HEAD" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-${PR_NUMBER}-head"
+          fetched_sha="$(git rev-parse "refs/remotes/origin/pr-${PR_NUMBER}-head^{commit}")"
+          if [ "$fetched_sha" != "$PR_HEAD" ]; then
+            echo "PR head SHA mismatch: expected $PR_HEAD, fetched $fetched_sha — failing closed" >&2
+            exit 1
+          fi
           # A detached worktree of the PR head: its FILES are readable as data (manifest, ticket
           # store) and its git tree is diff-able, but nothing in it is ever run.
           git worktree add --detach ./_pr "$PR_HEAD"
@@ -118,13 +130,6 @@ jobs:
             git -C ./_attestations rm -rf . --quiet 2>/dev/null || true
           fi
 
-      # Write credential begins HERE, not at checkout (see the persist-credentials note above)
-      # — this is the same header actions/checkout would install, just deferred until the
-      # narrow step that actually needs write access, well after npm ci already ran with none.
-      - name: Configure a scoped git credential for the attestation-store push
-        run: |
-          git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $(echo -n "x-access-token:${{ secrets.GITHUB_TOKEN }}" | base64 -w 0)"
-
       # Mirror + commit + push as ONE retryable cycle — cross-model review round 1 (codex)
       # caught two real bugs the earlier two-step version had:
       #   1. mirrorObservedAttestations returns early WITHOUT creating attestations.jsonl when
@@ -134,18 +139,26 @@ jobs:
       #   2. `concurrency.group` only serializes runs for the SAME PR; two different PRs both
       #      pushing to the shared adlc-attestations branch can race — a plain push has no
       #      retry, so an unrelated PR's push can be spuriously rejected (non-fast-forward).
-      # On a push rejection this RESETS to the fresh remote tip and RE-RUNS mirror-attestations
+      # On a push rejection this RESETS to the fresh remote tip and re-runs the mirror command
       # (rather than rebasing the stale local commit), so the retry is a clean re-derivation
       # against current state, not a git-level text merge of two independent JSONL appends.
+      #
+      # Write credential lives ONLY in process memory here (never written to ~/.gitconfig or
+      # .git/config, never expanded into command argv, explicitly absent from the mirror
+      # subshell and from the subsequent tier-check step).
       - name: Mirror newly-observed cross-model attestations and push (retries on a concurrent push from another PR)
         env:
           ADLC_MANIFEST_KEY: ${{ secrets.ADLC_MANIFEST_KEY }}
+          ATTESTATION_PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$ATTESTATION_PUSH_TOKEN" | base64 -w 0)"
+          unset ATTESTATION_PUSH_TOKEN
           git -C ./_attestations config user.name "github-actions[bot]"
           git -C ./_attestations config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3 4 5; do
-            (cd ./_pr && node "$GITHUB_WORKSPACE/packages/prosecute/bin/adlc-prosecute.mjs" mirror-attestations \
+            (unset auth_header && cd ./_pr && node "$GITHUB_WORKSPACE/packages/prosecute/bin/adlc-prosecute.mjs" mirror-attestations \
               --attestation-store "$GITHUB_WORKSPACE/_attestations/attestations.jsonl" --dir .adlc \
               --trusted-dir "$GITHUB_WORKSPACE/.adlc")
             if [ -f ./_attestations/attestations.jsonl ]; then
@@ -155,12 +168,18 @@ jobs:
               echo "no new attestations to mirror this run"
               exit 0
             fi
-            git -C ./_attestations commit -q -m "mirror cross-model attestations for PR #${{ github.event.pull_request.number }}"
-            if git -C ./_attestations push origin HEAD:adlc-attestations; then
+            git -C ./_attestations commit -q -m "mirror cross-model attestations for PR #$PR_NUMBER"
+            if GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="$auth_header" \
+              git -C ./_attestations push origin HEAD:adlc-attestations; then
               exit 0
             fi
             echo "push rejected (attempt $attempt/5) — another PR's mirror landed first; refetching and retrying"
-            git -C ./_attestations fetch origin adlc-attestations
+            GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="$auth_header" \
+              git -C ./_attestations fetch origin adlc-attestations:refs/remotes/origin/adlc-attestations
             git -C ./_attestations reset --hard origin/adlc-attestations
           done
           echo "could not push the attestation store after 5 attempts — failing closed, never gating on an unlanded update" >&2

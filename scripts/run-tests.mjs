@@ -19,8 +19,8 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
-import { join, delimiter, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, delimiter, dirname, posix } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Put the repo's node_modules/.bin on PATH for every segment. Some tests spawn
 // the workspace `adlc` bin (e.g. recordBuildGateBypass, the rails-guard-ci
@@ -142,45 +142,113 @@ export function resolveTestConcurrency(env = process.env, parallelism = availabl
   return Math.max(1, Math.min(parallelism, MAX_DEFAULT_CONCURRENCY));
 }
 
+const SKIP_TEST_SUBDIRS = new Set(['node_modules', '.git']);
+const asciiSort = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * Recursively find nested subdirectories (`depth >= 1`) under `baseDir` with
+ * direct `*.test.mjs` files. Guards against constant-array mocks (`seenRefs`),
+ * symlink cycles (`seenReal`), and runaway depth (`maxDepth`).
+ */
+export function discoverNestedTestSubdirs(baseDir, { readdirSync: readDir = readdirSync, maxDepth = 16, seenRefs = new Set() } = {}) {
+  const found = new Set();
+  const seenReal = new Set();
+  const isRealFs = readDir === readdirSync;
+
+  const walk = (absDir, relPosix, depth) => {
+    if (depth > maxDepth) return;
+    let realKey = null;
+    if (isRealFs) {
+      try { realKey = realpathSync(absDir); } catch { return; }
+      if (seenReal.has(realKey)) return;
+      seenReal.add(realKey);
+    }
+    let entries;
+    try { entries = readDir(absDir, { withFileTypes: true }); }
+    catch { if (realKey) seenReal.delete(realKey); return; }
+    if (!Array.isArray(entries) || seenRefs.has(entries)) { if (realKey) seenReal.delete(realKey); return; }
+    seenRefs.add(entries);
+    try {
+      let hasDirectTest = false;
+      const childDirs = [];
+      for (const entry of entries) {
+        if (typeof entry === 'string') { if (entry.endsWith('.test.mjs')) hasDirectTest = true; continue; }
+        const name = entry?.name;
+        if (typeof name !== 'string' || SKIP_TEST_SUBDIRS.has(name)) continue;
+        if (entry?.isDirectory?.()) childDirs.push(name);
+        else if (name.endsWith('.test.mjs')) hasDirectTest = true;
+      }
+      if (depth >= 1 && hasDirectTest) found.add(relPosix);
+      for (const sub of childDirs.sort(asciiSort)) walk(join(absDir, sub), relPosix ? `${relPosix}/${sub}` : sub, depth + 1);
+    } finally {
+      seenRefs.delete(entries);
+      if (realKey) seenReal.delete(realKey);
+    }
+  };
+
+  walk(baseDir, '', 0);
+  return [...found].sort(asciiSort);
+}
+
 /** Each package's tests run as their OWN segment: one failing package must not hide the others. */
-export function packageSegments({ existsSync: exists = existsSync, readdirSync: readDir = readdirSync } = {}) {
-  return readDir('packages', { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .filter((entry) => packageHasTests(entry.name, { existsSync: exists }))
+export function packageSegments({ existsSync: exists = existsSync, readdirSync: readDir = readdirSync, packagesDir = 'packages' } = {}) {
+  const pkgEntries = readDir(packagesDir, { withFileTypes: true });
+  const posixPkgDir = packagesDir.split('\\').join('/');
+  return pkgEntries
+    .filter((entry) => entry.isDirectory() && packageHasTests(entry.name, { existsSync: exists, packagesDir }))
+    .slice()
+    .sort((a, b) => asciiSort(a.name, b.name))
     .flatMap((entry) => {
-      const globs = PACKAGE_TEST_DIRS.filter((dir) => exists(join('packages', entry.name, dir))).map((dir) => {
-        // Exclude autopilot's spec-coverage.test.mjs from pass 1 so it executes once inside `autopilot AC gate`.
+      const topGlobs = [];
+      const nestedSegments = [];
+      for (const dir of PACKAGE_TEST_DIRS) {
+        const suiteDir = join(packagesDir, entry.name, dir);
+        if (!exists(suiteDir)) continue;
+        const nestedSubs = discoverNestedTestSubdirs(suiteDir, { readdirSync: readDir, seenRefs: new Set([pkgEntries]) });
+        for (const sub of nestedSubs) {
+          const segName = dir === 'test' ? `packages/${entry.name}/${sub}` : `packages/${entry.name}/${dir}/${sub}`;
+          nestedSegments.push([segName, `node --test ${posix.join(posixPkgDir, entry.name, dir, sub)}/*.test.mjs`]);
+        }
+        let nestedOnly = false;
+        if (nestedSubs.length > 0) {
+          try {
+            const direct = readDir(suiteDir, { withFileTypes: true });
+            if (Array.isArray(direct) && direct !== pkgEntries) {
+              nestedOnly = !direct.some((item) => {
+                const name = typeof item === 'string' ? item : item?.name;
+                return !(typeof item === 'object' && item?.isDirectory?.()) && typeof name === 'string' && name.endsWith('.test.mjs');
+              });
+            }
+          } catch { /* keep top-level glob for minimal mocks */ }
+        }
+        if (nestedOnly) continue;
         if (entry.name === 'autopilot' && dir === 'test') {
           try {
-            const files = readDir(join('packages', 'autopilot', 'test'))
+            const files = readDir(suiteDir)
               .filter((f) => typeof f === 'string' && f.endsWith('.test.mjs') && f !== 'spec-coverage.test.mjs')
-              .sort()
-              .map((f) => `packages/autopilot/test/${f}`);
-            if (files.length > 0) return files.join(' ');
+              .sort(asciiSort)
+              .map((f) => `${posix.join(posixPkgDir, 'autopilot', 'test', f)}`);
+            if (files.length > 0) { topGlobs.push(files.join(' ')); continue; }
           } catch { /* fallback to glob in synthetic test fixtures */ }
         }
-        return `packages/${entry.name}/${dir}/*.test.mjs`;
-      });
-      const segments = [[`packages/${entry.name}`, `node --test ${globs.join(' ')}`]];
-      if (exists(join('packages', entry.name, 'test'))) {
-        try {
-          const subs = readDir(join('packages', entry.name, 'test'), { withFileTypes: true })
-            .filter((sub) => sub?.isDirectory?.())
-            .filter((sub) => readDir(join('packages', entry.name, 'test', sub.name)).some(
-              (f) => typeof f === 'string' && f.endsWith('.test.mjs'),
-            ))
-            .map((sub) => sub.name)
-            .sort();
-          for (const sub of subs) {
-            segments.push([
-              `packages/${entry.name}/${sub}`,
-              `node --test packages/${entry.name}/test/${sub}/*.test.mjs`,
-            ]);
-          }
-        } catch { /* fallback to top-level segment in synthetic test fixtures */ }
+        topGlobs.push(`${posix.join(posixPkgDir, entry.name, dir)}/*.test.mjs`);
       }
-      return segments;
+      return [...(topGlobs.length ? [[`packages/${entry.name}`, `node --test ${topGlobs.join(' ')}`]] : []), ...nestedSegments];
     });
+}
+
+/** Expand single-level `node --test <relDir>/*.test.mjs` segments with recursively discovered nested test subdirs. */
+export function expandNestedSegments(segments, { root = REPO_ROOT, readdirSync: readDir = readdirSync } = {}) {
+  const out = [];
+  for (const seg of segments) {
+    out.push(seg);
+    const m = /^node --test (\S+)\/\*\.test\.mjs$/.exec(seg[1]);
+    if (!m) continue;
+    for (const sub of discoverNestedTestSubdirs(join(root, m[1]), { readdirSync: readDir })) {
+      out.push([`${seg[0]}/${sub}`, `node --test ${m[1]}/${sub}/*.test.mjs`]);
+    }
+  }
+  return out;
 }
 
 export const SEGMENTS = [
@@ -191,28 +259,30 @@ export const SEGMENTS = [
   // mutation fixture (~3 min): enforced here in CI, opt-in per package so the per-mutant runs
   // of the mutation gate do not repeat it.
   ['autopilot AC gate', 'AUTOPILOT_GATE_FULL=1 node --test packages/autopilot/test/spec-coverage.test.mjs'],
-  ['claude-code hooks', 'node --test plugins/adlc-claude-code/hooks/test/*.test.mjs'],
-  ['claude-code lib', 'node --test plugins/adlc-claude-code/lib/test/*.test.mjs'],
-  ['codex hooks', 'node --test plugins/adlc-codex/hooks/test/*.test.mjs'],
-  ['codex lib', 'node --test plugins/adlc-codex/lib/test/*.test.mjs'],
-  ['codex agents', 'node --test plugins/adlc-codex/agents/test/*.test.mjs'],
-  ['codex mcp', 'node --test plugins/adlc-codex/mcp/test/*.test.mjs'],
-  ['codex install smoke', 'node scripts/codex-install-smoke.mjs .'],
-  ['copilot contract', 'node --test plugins/adlc-copilot/test/*.test.mjs'],
-  ['copilot hooks', 'node --test plugins/adlc-copilot/hooks/test/*.test.mjs'],
-  ['copilot lib', 'node --test plugins/adlc-copilot/lib/test/*.test.mjs'],
-  ['copilot mcp', 'node --test plugins/adlc-copilot/mcp/test/*.test.mjs'],
-  ['copilot install smoke', 'node scripts/copilot-install-smoke.mjs .'],
-  ['scripts', 'node --test scripts/test/*.test.mjs'],
-  ['pi typecheck', `npx tsc ${TSC_FLAGS} plugins/adlc-pi/index.ts`],
-  ['pi', 'node --test plugins/adlc-pi/test/*.test.mjs'],
-  ['opencode', 'node --test plugins/adlc-opencode/test/*.test.mjs'],
-  ['cursor', 'node --test plugins/adlc-cursor/test/*.test.mjs'],
-  ['cursor install smoke', 'node scripts/cursor-install-smoke.mjs .'],
-  ['gemini', 'node --test plugins/adlc-gemini/test/*.test.mjs'],
-  ['gemini install smoke', 'node scripts/gemini-install-smoke.mjs .'],
-  ['herdr', 'node --test plugins/adlc-herdr/test/*.test.mjs'],
-  ['docs app', 'node --test apps/docs/test/*.test.mjs'],
+  ...expandNestedSegments([
+    ['claude-code hooks', 'node --test plugins/adlc-claude-code/hooks/test/*.test.mjs'],
+    ['claude-code lib', 'node --test plugins/adlc-claude-code/lib/test/*.test.mjs'],
+    ['codex hooks', 'node --test plugins/adlc-codex/hooks/test/*.test.mjs'],
+    ['codex lib', 'node --test plugins/adlc-codex/lib/test/*.test.mjs'],
+    ['codex agents', 'node --test plugins/adlc-codex/agents/test/*.test.mjs'],
+    ['codex mcp', 'node --test plugins/adlc-codex/mcp/test/*.test.mjs'],
+    ['codex install smoke', 'node scripts/codex-install-smoke.mjs .'],
+    ['copilot contract', 'node --test plugins/adlc-copilot/test/*.test.mjs'],
+    ['copilot hooks', 'node --test plugins/adlc-copilot/hooks/test/*.test.mjs'],
+    ['copilot lib', 'node --test plugins/adlc-copilot/lib/test/*.test.mjs'],
+    ['copilot mcp', 'node --test plugins/adlc-copilot/mcp/test/*.test.mjs'],
+    ['copilot install smoke', 'node scripts/copilot-install-smoke.mjs .'],
+    ['scripts', 'node --test scripts/test/*.test.mjs'],
+    ['pi typecheck', `npx tsc ${TSC_FLAGS} plugins/adlc-pi/index.ts`],
+    ['pi', 'node --test plugins/adlc-pi/test/*.test.mjs'],
+    ['opencode', 'node --test plugins/adlc-opencode/test/*.test.mjs'],
+    ['cursor', 'node --test plugins/adlc-cursor/test/*.test.mjs'],
+    ['cursor install smoke', 'node scripts/cursor-install-smoke.mjs .'],
+    ['gemini', 'node --test plugins/adlc-gemini/test/*.test.mjs'],
+    ['gemini install smoke', 'node scripts/gemini-install-smoke.mjs .'],
+    ['herdr', 'node --test plugins/adlc-herdr/test/*.test.mjs'],
+    ['docs app', 'node --test apps/docs/test/*.test.mjs'],
+  ]),
 ];
 
 function runSegmentAsync(command, env) {
@@ -310,10 +380,9 @@ async function main() {
   console.log('  all green');
 }
 
-// Only run the suite when executed directly — the hermeticity test imports this module
-// for buildSegmentEnv, and an import must never launch every test segment. realpathSync
-// on BOTH sides: macOS /tmp is a symlink, so a path-string comparison can disagree
-// locally while agreeing on Linux CI (or vice versa).
-const invokedDirectly = process.argv[1]
-  && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
-if (invokedDirectly) main();
+function isDirectEntry(metaUrl = import.meta.url, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  try { return realpathSync(fileURLToPath(metaUrl)) === realpathSync(argv1); }
+  catch { return metaUrl === pathToFileURL(argv1).href; }
+}
+if (isDirectEntry()) main();
