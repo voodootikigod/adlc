@@ -11305,7 +11305,7 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
   const outerCanon = canonicalizePath(trimmedOuter);
   const rawOuterInfo = inspectGitCheckout(outerCanon);
   const rawOuterStore = hasTicketStoreAt(outerCanon, typeof options.storeOverride === "string" ? options.storeOverride.trim() : null);
-  let outerResolved = findInnermostCheckoutRoot(trimmedOuter, { ...options, allowFileStart: false });
+  let outerResolved = findInnermostCheckoutRoot(trimmedOuter, { ...options, allowFileStart: false, preserveSpelling: true });
   let outerResolvedCanon = outerResolved ? canonicalizePath(outerResolved) : null;
   if (outerCanon !== outerLex) {
     const canonResolved = findInnermostCheckoutRoot(outerCanon, { ...options, allowFileStart: false, preserveSpelling: false });
@@ -11317,10 +11317,13 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
   const outerResolvedInfo = outerResolvedCanon ? inspectGitCheckout(outerResolvedCanon) : null;
   const outerLexCanon = canonicalizePath(outerLex);
   const outerResolvedCheckout = outerResolvedInfo?.kind === "repo" || outerResolvedInfo?.kind === "worktree";
-  const climbsOuter = outerResolved !== null && outerResolvedCanon !== outerCanon && isCanonInside(outerCanon, outerResolvedCanon) && (rawOuterInfo !== null || rawOuterStore && outerResolvedCheckout || outerLexCanon !== outerCanon || !isCanonInside(outerLex, resolve8(outerResolved)));
+  const climbsOuter = outerResolved !== null && outerResolvedCanon !== outerCanon && isCanonInside(outerCanon, outerResolvedCanon) && (rawOuterInfo !== null || rawOuterStore && outerResolvedCheckout || relative5(resolve8(outerResolved), outerLex) !== relative5(outerResolvedCanon, outerCanon));
   const effectiveOuter = climbsOuter ? outerResolved : outerLexCanon !== outerCanon ? outerCanon : trimmedOuter;
   const effectiveOuterCanon = climbsOuter ? outerResolvedCanon : outerCanon;
   const outerInfo = climbsOuter ? outerResolvedInfo : rawOuterInfo;
+  const rawHome = options.homeDir === void 0 ? homedir() : options.homeDir;
+  const realHome = typeof rawHome === "string" && rawHome.trim() ? canonicalizePath(rawHome) : null;
+  const outerRealCheckout = effectiveOuterCanon !== realHome && (outerInfo?.kind === "repo" || outerInfo?.kind === "worktree");
   for (const cand of dynamicCandidates) {
     if (typeof cand !== "string" || !cand.trim()) continue;
     if (!isPathInside(cand, effectiveOuter)) continue;
@@ -11329,7 +11332,8 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
     if (!isPathInside(inner, effectiveOuter)) continue;
     if (canonicalizePath(inner) === effectiveOuterCanon) continue;
     const innerInfo = inspectGitCheckout(inner);
-    if (innerInfo?.kind === "worktree" && innerInfo.commonGitDir !== null && (outerInfo === null || outerInfo.commonGitDir === innerInfo.commonGitDir)) {
+    const innerRealCheckout = innerInfo?.kind === "repo" || innerInfo?.kind === "worktree";
+    if (innerRealCheckout && (!outerRealCheckout || innerInfo.kind === "worktree" && innerInfo.commonGitDir !== null && outerInfo.commonGitDir === innerInfo.commonGitDir)) {
       return inner;
     }
   }

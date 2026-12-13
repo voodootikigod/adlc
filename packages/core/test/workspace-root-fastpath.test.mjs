@@ -910,3 +910,248 @@ test('W2-I3-A1 & W2-I3-C1-02: forged gitfile parent, $HOME dotfiles escape, and 
   assert.equal(preferInnermostCheckout(uninitSub, [uninitSub], psDir), uninitSub);
   assert.equal(preferInnermostCheckout(standaloneInner, [join(standaloneInner, 'x.mjs')], psFile), standaloneInner);
 });
+
+test('W2-I4-C1-01 & W2-I4-C2-01: symlink-redirected outerRoot (dual preserveSpelling) & parent-workspace descent closures', (t) => {
+  const { base, repo, repoReal, laneA, laneAReal, outside } = initRepoWithNestedWorktree(t);
+  mkdirSync(join(repo, 'src', 'sub'), { recursive: true });
+  writeFileSync(join(repo, 'src', 'sub', 'deep.mjs'), 'export const d = 1;\n');
+
+  const initNestedRepoWithLane = (parentDir, name) => {
+    const dir = join(parentDir, name);
+    mkdirSync(dir, { recursive: true });
+    git(dir, 'init', '-b', 'main');
+    mkdirSync(join(dir, '.adlc'), { recursive: true });
+    writeFileSync(join(dir, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'frozen.mjs'), 'export const frozen = 1;\n');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-m', `init ${name}`);
+    const lane = join(dir, '.worktrees', 'lane-b');
+    git(dir, 'worktree', 'add', '-b', 'lane-b', lane);
+    return { dir, real: realpathSync(dir), lane, laneReal: realpathSync(lane) };
+  };
+
+  // --- 1. W2-I4-C1-01: nested-worktree & in-repo symlink escapes + uninit-sub preservation under BOTH preserveSpelling modes ---
+  const laneSymToRepo = join(laneA, 'sym_to_repo');
+  symlinkSync(join(repo, 'src'), laneSymToRepo);
+  const laneSubdir = join(laneA, 'subdir');
+  mkdirSync(laneSubdir, { recursive: true });
+  const laneSubdirSrc = join(laneSubdir, 'src');
+  symlinkSync(join(repo, 'src'), laneSubdirSrc);
+  const laneSymToRepoRoot = join(laneA, 'sym_to_repo_root');
+  symlinkSync(repo, laneSymToRepoRoot);
+
+  const repoSymToSrc = join(repo, 'sym_to_src');
+  symlinkSync(join(repo, 'src'), repoSymToSrc);
+
+  const aliasRepo = join(base, 'alias-repo-i5');
+  const symlinkParent = join(base, 'symlink-parent-i5');
+  symlinkSync(repo, aliasRepo);
+  symlinkSync(base, symlinkParent);
+  const symParentRepo = join(symlinkParent, 'repo');
+
+  const uninitSub = join(repo, 'uninit-sub-i5');
+  mkdirSync(uninitSub, { recursive: true });
+  const uninitSubReal = realpathSync(uninitSub);
+
+  for (const preserveSpelling of [true, false]) {
+    const dirOpts = { allowFileStart: false, preserveSpelling };
+    const fileOpts = { allowFileStart: true, preserveSpelling };
+
+    // Cross-worktree escapes from laneA back into repo/src (incl. same-basename laneA/subdir/src & root-symlink child)
+    assert.equal(preferInnermostCheckout(laneSymToRepo, [join(laneSymToRepo, 'app.mjs')], fileOpts), repoReal, `laneA/sym_to_repo ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(join(laneSymToRepo, 'sub'), [join(laneSymToRepo, 'sub', 'deep.mjs')], fileOpts), repoReal, `laneA/sym_to_repo/sub ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(laneSubdirSrc, [join(laneSubdirSrc, 'app.mjs')], fileOpts), repoReal, `laneA/subdir/src ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(join(laneSymToRepoRoot, 'src'), [join(laneSymToRepoRoot, 'src', 'app.mjs')], fileOpts), repoReal, `laneA/sym_to_repo_root/src ps=${preserveSpelling}`);
+
+    // In-repo symlink redirects (direct, nested sub, aliasRepo, macOS-style symlinkParent)
+    const expRepo = preserveSpelling ? repo : repoReal;
+    const expAlias = preserveSpelling ? aliasRepo : repoReal;
+    const expSymParent = preserveSpelling ? symParentRepo : repoReal;
+    assert.equal(preferInnermostCheckout(repoSymToSrc, [join(repoSymToSrc, 'app.mjs')], fileOpts), expRepo, `repo/sym_to_src ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(join(repoSymToSrc, 'sub'), [join(repoSymToSrc, 'sub', 'deep.mjs')], fileOpts), expRepo, `repo/sym_to_src/sub ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(join(aliasRepo, 'sym_to_src'), [join(aliasRepo, 'sym_to_src', 'app.mjs')], fileOpts), expAlias, `aliasRepo/sym_to_src ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(join(symParentRepo, 'sym_to_src'), [join(symParentRepo, 'sym_to_src', 'app.mjs')], fileOpts), expSymParent, `symlinkParent/repo/sym_to_src ps=${preserveSpelling}`);
+
+    // Critical preserveSpelling: false trap guard — legitimate uninit-sub under alias/symlinkParent MUST NOT climb to repoReal!
+    const aliasUninit = join(aliasRepo, 'uninit-sub-i5');
+    const symParentUninit = join(symParentRepo, 'uninit-sub-i5');
+    assert.equal(preferInnermostCheckout(aliasUninit, [], dirOpts), preserveSpelling ? aliasUninit : uninitSubReal, `aliasRepo/uninit-sub ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(symParentUninit, [], dirOpts), preserveSpelling ? symParentUninit : uninitSubReal, `symlinkParent/repo/uninit-sub ps=${preserveSpelling}`);
+  }
+
+  // --- 2. W2-I4-C2-01: parent-workspace descent (forged gitfile, $HOME dotfiles, parent_adlc, plain_ws) + preservations ---
+  const fakeHeadDir = join(outside, 'i5-fake-head');
+  mkdirSync(fakeHeadDir, { recursive: true });
+  writeFileSync(join(fakeHeadDir, 'HEAD'), 'ref: refs/heads/main\n');
+  const realWtAdmin = join(repoReal, '.git', 'worktrees', 'lane-a');
+
+  // 2a. parent_gitfile_{fake,wt}
+  for (const [label, gitdirTarget] of [
+    ['fake', fakeHeadDir],
+    ['wt', realWtAdmin],
+  ]) {
+    const parentGf = join(outside, `i5_parent_gitfile_${label}`);
+    mkdirSync(join(parentGf, '.adlc'), { recursive: true });
+    writeFileSync(join(parentGf, '.git'), `gitdir: ${gitdirTarget}\n`);
+    writeFileSync(join(parentGf, '.adlc', 'tickets.json'), '{"tickets":[{"id":"GF","status":"in-progress","rails":[],"scope":["**"]}]}\n');
+    const parentGfReal = realpathSync(parentGf);
+    const nested = initNestedRepoWithLane(parentGf, 'nested_repo');
+    const gfEsc = join(parentGf, 'escape');
+    symlinkSync(join(nested.dir, 'src'), gfEsc);
+    const innerNonGit = join(parentGf, 'inner_nongit');
+    mkdirSync(join(innerNonGit, '.adlc'), { recursive: true });
+    writeFileSync(join(innerNonGit, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+    const innerNonGitReal = realpathSync(innerNonGit);
+
+    for (const preserveSpelling of [true, false]) {
+      const fOpts = { allowFileStart: true, preserveSpelling };
+      const dOpts = { allowFileStart: false, preserveSpelling };
+      const expNested = preserveSpelling ? nested.dir : nested.real;
+      const expLane = preserveSpelling ? nested.lane : nested.laneReal;
+      assert.equal(preferInnermostCheckout(parentGf, [join(gfEsc, 'frozen.mjs')], fOpts), nested.real, `pg_${label} escape ps=${preserveSpelling}`);
+      assert.equal(preferInnermostCheckout(parentGf, [`${gfEsc}/..`], dOpts), nested.real, `pg_${label} escape/.. ps=${preserveSpelling}`);
+      assert.equal(preferInnermostCheckout(parentGf, [join(nested.dir, 'src', 'frozen.mjs')], fOpts), expNested, `pg_${label} direct repo ps=${preserveSpelling}`);
+      assert.equal(preferInnermostCheckout(parentGf, [join(nested.lane, 'src', 'frozen.mjs')], fOpts), expLane, `pg_${label} direct lane ps=${preserveSpelling}`);
+      assert.equal(preferInnermostCheckout(parentGf, [join(innerNonGit, 'x.mjs')], fOpts), preserveSpelling ? parentGf : parentGfReal, `pg_${label} inner_nongit not adopted ps=${preserveSpelling}`);
+      assert.equal(preferInnermostCheckout(innerNonGit, [join(innerNonGit, 'x.mjs')], fOpts), preserveSpelling ? innerNonGit : innerNonGitReal, `pg_${label} inner_nongit outer preserved ps=${preserveSpelling}`);
+    }
+  }
+
+  // 2b. $HOME dotfiles (empty, perm, nostore) + aliasHome + my_dot / forged_gitfile_sub / .worktrees/dot-lane
+  for (const [label, ticketsJson] of [
+    ['empty', '{"tickets":[]}\n'],
+    ['perm', '{"tickets":[{"id":"HP","status":"in-progress","rails":[],"scope":["**"]}]}\n'],
+    ['nostore', null],
+  ]) {
+    const fakeHome = join(outside, `i5_home_${label}`);
+    mkdirSync(fakeHome, { recursive: true });
+    git(fakeHome, 'init', '-b', 'main');
+    if (ticketsJson !== null) {
+      mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+      writeFileSync(join(fakeHome, '.adlc', 'tickets.json'), ticketsJson);
+    }
+    mkdirSync(join(fakeHome, 'dotfiles_sub'), { recursive: true });
+    writeFileSync(join(fakeHome, 'dotfiles_sub', 'rc.sh'), 'export FOO=1\n');
+    git(fakeHome, 'add', '-A');
+    git(fakeHome, 'commit', '-m', `init home ${label}`);
+    const fakeHomeReal = realpathSync(fakeHome);
+
+    const dotLane = join(fakeHome, '.worktrees', 'dot-lane');
+    git(fakeHome, 'worktree', 'add', '-b', 'dot-lane', dotLane);
+    mkdirSync(join(dotLane, '.adlc'), { recursive: true });
+    writeFileSync(join(dotLane, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+    const dotLaneReal = realpathSync(dotLane);
+
+    const myDot = join(fakeHome, 'my_dot');
+    symlinkSync(join(fakeHome, 'dotfiles_sub'), myDot);
+
+    const forgedGfSub = join(fakeHome, 'forged_gitfile_sub');
+    mkdirSync(join(forgedGfSub, '.adlc'), { recursive: true });
+    writeFileSync(join(forgedGfSub, '.git'), `gitdir: ${fakeHeadDir}\n`);
+    writeFileSync(join(forgedGfSub, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+
+    const proj = initNestedRepoWithLane(join(fakeHome, 'projects'), 'real_repo');
+    const homeEsc = join(fakeHome, 'escape');
+    symlinkSync(join(proj.dir, 'src'), homeEsc);
+
+    const aliasHome = join(outside, `i5_alias_home_${label}`);
+    symlinkSync(fakeHome, aliasHome);
+
+    for (const preserveSpelling of [true, false]) {
+      for (const [outerH, homeOpt] of [
+        [fakeHome, fakeHome],
+        [aliasHome, fakeHome],
+        [aliasHome, aliasHome],
+      ]) {
+        const fOpts = { allowFileStart: true, preserveSpelling, homeDir: homeOpt };
+        const dOpts = { allowFileStart: false, preserveSpelling, homeDir: homeOpt };
+        const expOuter = preserveSpelling ? outerH : fakeHomeReal;
+        const expProj = preserveSpelling ? join(outerH, 'projects', 'real_repo') : proj.real;
+        const expProjLane = preserveSpelling ? join(outerH, 'projects', 'real_repo', '.worktrees', 'lane-b') : proj.laneReal;
+        const expDotLane = preserveSpelling ? join(outerH, '.worktrees', 'dot-lane') : dotLaneReal;
+        assert.equal(preferInnermostCheckout(outerH, [join(outerH, 'escape', 'frozen.mjs')], fOpts), proj.real, `home_${label} esc ps=${preserveSpelling}`);
+        assert.equal(preferInnermostCheckout(outerH, [`${join(outerH, 'escape')}/..`], dOpts), proj.real, `home_${label} esc/.. ps=${preserveSpelling}`);
+        assert.equal(preferInnermostCheckout(outerH, [join(outerH, 'projects', 'real_repo', 'src', 'frozen.mjs')], fOpts), expProj, `home_${label} direct repo ps=${preserveSpelling}`);
+        assert.equal(preferInnermostCheckout(outerH, [join(outerH, 'projects', 'real_repo', '.worktrees', 'lane-b', 'src', 'frozen.mjs')], fOpts), expProjLane, `home_${label} direct lane ps=${preserveSpelling}`);
+        assert.equal(preferInnermostCheckout(outerH, [join(outerH, 'my_dot', 'rc.sh')], fOpts), expOuter, `home_${label} my_dot ps=${preserveSpelling}`);
+        assert.equal(preferInnermostCheckout(outerH, [join(outerH, 'forged_gitfile_sub', 'x.mjs')], fOpts), expOuter, `home_${label} forged_gitfile_sub ps=${preserveSpelling}`);
+        assert.equal(preferInnermostCheckout(outerH, [join(outerH, '.worktrees', 'dot-lane', 'dotfiles_sub', 'rc.sh')], fOpts), expDotLane, `home_${label} dot-lane ps=${preserveSpelling}`);
+      }
+    }
+  }
+
+  // 2c. parent_adlc (non-git parent .adlc) & plain_ws (plain multi-repo workspace, 0 .git, 0 .adlc)
+  const parentAdlc = join(outside, 'i5_parent_adlc');
+  mkdirSync(join(parentAdlc, '.adlc'), { recursive: true });
+  writeFileSync(join(parentAdlc, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+  const paNested = initNestedRepoWithLane(parentAdlc, 'nested_repo');
+  const paEsc = join(parentAdlc, 'escape');
+  symlinkSync(join(paNested.dir, 'src'), paEsc);
+
+  const plainWs = join(outside, 'i5_plain_ws');
+  mkdirSync(plainWs, { recursive: true });
+  const pwNested = initNestedRepoWithLane(plainWs, 'my_app');
+  const pwEsc = join(plainWs, 'escape');
+  symlinkSync(join(pwNested.dir, 'src'), pwEsc);
+
+  for (const [label, outerWs, nested, esc] of [
+    ['parent_adlc', parentAdlc, paNested, paEsc],
+    ['plain_ws', plainWs, pwNested, pwEsc],
+  ]) {
+    for (const preserveSpelling of [true, false]) {
+      const fOpts = { allowFileStart: true, preserveSpelling };
+      const dOpts = { allowFileStart: false, preserveSpelling };
+      assert.equal(preferInnermostCheckout(outerWs, [join(esc, 'frozen.mjs')], fOpts), nested.real, `${label} esc ps=${preserveSpelling}`);
+      assert.equal(preferInnermostCheckout(outerWs, [`${esc}/..`], dOpts), nested.real, `${label} esc/.. ps=${preserveSpelling}`);
+      assert.equal(preferInnermostCheckout(outerWs, [join(nested.dir, 'src', 'frozen.mjs')], fOpts), preserveSpelling ? nested.dir : nested.real, `${label} direct repo ps=${preserveSpelling}`);
+      assert.equal(preferInnermostCheckout(outerWs, [join(nested.lane, 'src', 'frozen.mjs')], fOpts), preserveSpelling ? nested.lane : nested.laneReal, `${label} direct lane ps=${preserveSpelling}`);
+    }
+  }
+
+  // 2d. Joint preservation & anti-forgery controls
+  const standaloneOuter = join(outside, 'i5_standalone_outer');
+  const standaloneInner = join(standaloneOuter, 'inner');
+  mkdirSync(join(standaloneOuter, '.adlc'), { recursive: true });
+  writeFileSync(join(standaloneOuter, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+  mkdirSync(join(standaloneInner, '.adlc'), { recursive: true });
+  writeFileSync(join(standaloneInner, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+  const standaloneOuterReal = realpathSync(standaloneOuter);
+  const standaloneInnerReal = realpathSync(standaloneInner);
+
+  const forgedInUninit = join(uninitSub, 'forged_nested_repo');
+  mkdirSync(join(forgedInUninit, '.git'), { recursive: true });
+  writeFileSync(join(forgedInUninit, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  mkdirSync(join(forgedInUninit, '.adlc'), { recursive: true });
+  writeFileSync(join(forgedInUninit, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+
+  const forgedSubGit = join(repo, 'packages', 'forged_sub_git_i5');
+  mkdirSync(join(forgedSubGit, '.git'), { recursive: true });
+  writeFileSync(join(forgedSubGit, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  mkdirSync(join(forgedSubGit, '.adlc'), { recursive: true });
+  writeFileSync(join(forgedSubGit, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+
+  const realRepoNoAdlc = join(outside, 'i5_real_repo_no_adlc');
+  mkdirSync(realRepoNoAdlc, { recursive: true });
+  git(realRepoNoAdlc, 'init', '-b', 'main');
+  const realRepoNoAdlcReal = realpathSync(realRepoNoAdlc);
+  const forgedInNoAdlc = join(realRepoNoAdlc, 'forged_sub_git');
+  mkdirSync(join(forgedInNoAdlc, '.git'), { recursive: true });
+  writeFileSync(join(forgedInNoAdlc, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  mkdirSync(join(forgedInNoAdlc, '.adlc'), { recursive: true });
+  writeFileSync(join(forgedInNoAdlc, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+
+  const nestedLane = join(laneA, '.worktrees', 'nested-lane');
+  git(repo, 'worktree', 'add', '-b', 'nested-lane', nestedLane);
+  const nestedLaneReal = realpathSync(nestedLane);
+
+  for (const preserveSpelling of [true, false]) {
+    const fOpts = { allowFileStart: true, preserveSpelling };
+    assert.equal(preferInnermostCheckout(standaloneOuter, [join(standaloneInner, 'x.mjs')], fOpts), preserveSpelling ? standaloneOuter : standaloneOuterReal, `standaloneOuter/inner ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(standaloneInner, [join(standaloneInner, 'x.mjs')], fOpts), preserveSpelling ? standaloneInner : standaloneInnerReal, `standaloneInner outer ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(uninitSub, [join(forgedInUninit, 'x.mjs')], fOpts), preserveSpelling ? uninitSub : uninitSubReal, `uninitSub + forged_nested_repo ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(repo, [join(forgedSubGit, 'x.mjs')], fOpts), preserveSpelling ? repo : repoReal, `realRepo + forged_sub_git ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(realRepoNoAdlc, [join(forgedInNoAdlc, 'x.mjs')], fOpts), preserveSpelling ? realRepoNoAdlc : realRepoNoAdlcReal, `realRepoNoAdlc + forged_sub_git ps=${preserveSpelling}`);
+    assert.equal(preferInnermostCheckout(laneA, [join(nestedLane, 'src', 'app.mjs')], fOpts), preserveSpelling ? nestedLane : nestedLaneReal, `laneA + nested-lane ps=${preserveSpelling}`);
+  }
+});
