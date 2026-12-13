@@ -352,8 +352,22 @@ describe('Tier 3 — File 5: Priors, Fleet Manifest Wiring & 6-Package Provider 
       }
     }
 
-    if (judge.checkProviderIndependence('agy', 'google').same !== false) {
-      failures.push('review-calibration/judge falsely collapsed bare "agy" onto "google"');
+    for (const ambig of ['agy', 'antigravity', 'jetski']) {
+      for (const concrete of ['anthropic', 'openai', 'google']) {
+        const res = judge.checkProviderIndependence(ambig, concrete);
+        if (res.same !== true || res.ambiguous !== true) {
+          failures.push(
+            `review-calibration/judge did not fail closed with ambiguous:true for bare "${ambig}" vs "${concrete}" (got ${JSON.stringify(res)})`,
+          );
+        }
+      }
+    }
+    const agyClaudeVsGoogle = judge.checkProviderIndependence('agy:Claude Opus 4.6', 'google');
+    const agyClaudeVsAnthropic = judge.checkProviderIndependence('agy:Claude Opus 4.6', 'anthropic');
+    if (agyClaudeVsGoogle.same !== false || agyClaudeVsAnthropic.same !== true || agyClaudeVsAnthropic.ambiguous === true) {
+      failures.push(
+        `review-calibration/judge failed disambiguated agy:Claude Opus 4.6 independence check (vs google=${JSON.stringify(agyClaudeVsGoogle)}, vs anthropic=${JSON.stringify(agyClaudeVsAnthropic)})`,
+      );
     }
 
     const tmpDir = track(makeTempDir('adlc-e2e-t3-05-cm-'));
