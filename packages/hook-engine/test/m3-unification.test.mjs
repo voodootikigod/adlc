@@ -4294,3 +4294,80 @@ test('Iteration 16 (Zero-state-machine isPureBenignPrintf whitelist & command-po
   checkON('I16 200KB eqDotFlood200', () => hasTrustRootGlobAccess(`echo ${'='.repeat(199980)}`), false);
   checkON('I16 200KB thenEqFlood200', () => hasTrustRootGlobAccess(`echo ${'a=then '.repeat(28500)}`), false);
 });
+
+test('Iteration 17 (Broad NESTED_SH_RE dot guard revert & zero-quote PURE_PIPE_TAIL — I16-C1-01 closure): closes all prefix-before-dot & file-source regressions, rejects dangerous pipe tails, preserves benign pipes & 200KB O(N)', () => {
+  const attacks = [
+    // I16-C1-01: . -- <(printf ...) across time, redirs, quoted/escaped-space env, append-assign
+    `time . -- <(printf 'cp \\056env\\056local src/\\n')`,
+    `time -p . -- <(printf 'echo pwn > \\056gitattributes\\n')`,
+    `</dev/null . -- <(printf 'cp \\056env\\056local src/\\n')`,
+    `2>/dev/null . -- <(printf 'echo pwn > \\056gitattributes\\n')`,
+    `</dev/null . </dev/null <(printf 'cp \\056env\\056local src/\\n')`,
+    `FOO="a b" . -- <(printf 'cp \\056env\\056local src/\\n')`,
+    `FOO="a b" . </dev/null <(printf 'cp \\056env\\056local src/\\n')`,
+    `FOO+=1 . -- <(printf 'cp \\056env\\056local src/\\n')`,
+    `FOO=a\\ b . -- <(printf 'cp \\056env\\056local src/\\n')`,
+    `if true; then FOO="a b" . -- <(printf 'cp \\056env\\056local src/\\n'); fi`,
+    `{ FOO="a b" . -- <(printf 'cp \\056env\\056local src/\\n'); }`,
+    // I16-C1-01: file-source . src/s regressions
+    `printf 'cp \\056env\\056local src/\\n' > src/s && time . src/s`,
+    `printf 'cp \\056env\\056local src/\\n' > src/s && </dev/null . src/s`,
+    `printf 'cp \\056env\\056local src/\\n' > src/s && 2>/dev/null . src/s`,
+    `printf 'cp \\056env\\056local src/\\n' > src/s && FOO="a b" . src/s`,
+    `printf 'cp \\056env\\056local src/\\n' > src/s && FOO+=1 . src/s`,
+    `printf 'cp \\056env\\056local src/\\n' > src/s && FOO=a\\ b . src/s`,
+    `printf 'cp \\056env\\056local src/\\n' > src/s && FOO="a b" \\. src/s`,
+    `printf 'cp \\056env\\056local src/\\n' > src/s && FOO="a b" '.' src/s`,
+    // PURE_PIPE_TAIL boundary rejections
+    `printf '%.2f\\n' 3.14 | tr . _ | cat .env.local`,
+    `printf '%.2f\\n' 3.14 | tr . _ | sh`,
+    `printf '%.2f\\n' 3.14 | tr . _ > .gitattributes`,
+    `printf '%.2f\\n' 3.14 | tr . _ | cut -f1; cp .env.local src/`,
+    `printf '\\056env\\056local\\n' | tr . _`,
+    `printf '\\056env\\056local\\0' | tr . . | sort --files0-from=-`,
+    `printf '%.1senv.local' '.x' | tr . . | sort --fil=-`,
+    `printf '%.1senv.local' '.x' | tr . . | wc --f=-`,
+    `printf '%.2f\\n' 3.14 | tr . . | sort --compress-program=sh`,
+    `printf -v 'a[0]' '%.2f' 3.14 | tr . _`,
+  ];
+  for (const cmd of attacks) {
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I17 ga must detect: ${JSON.stringify(cmd)}`);
+    assert.equal(hasTrustRootGlobAccess(cmd), true, `I17 tr must detect: ${JSON.stringify(cmd)}`);
+  }
+  for (const directCmd of [
+    `printf '\\056env\\056local\\n' | cat .env.local`,
+    `printf '%.2f\\n' 3.14 | cut -f1; cp .env.local src/`,
+  ]) {
+    assert.equal(
+      decide({ toolCall: { name: 'run_command', args: { CommandLine: directCmd } }, workspacePaths: [process.cwd()] }, { env: { ADLC_P4_ENFORCEMENT: '0' } }).decision,
+      'deny',
+      `I17 decide must deny: ${JSON.stringify(directCmd)}`,
+    );
+  }
+  for (const benignCmd of [
+    `printf '%.2f\\n' 3.14 | tr . _`,
+    `printf '%.2f\\n' 3.14 | ls --color=never . src`,
+    `printf '%.2f\\n' 3.14 | tr . _ | wc -l`,
+    `printf '%.2f\\n' 3.14 | tr . _ | head -n 5`,
+    `printf '%.2f\\n' 3.14 | sort --field-separator=. -k2`,
+    `printf '\\x1b[32mOK\\x1b[0m\\n' | tr . _`,
+  ]) {
+    assert.equal(hasGitattributesShellAccess(benignCmd), false, `I17 benign ga 0-FP: ${JSON.stringify(benignCmd)}`);
+    assert.equal(hasTrustRootGlobAccess(benignCmd), false, `I17 benign tr 0-FP: ${JSON.stringify(benignCmd)}`);
+  }
+  const checkON = (label, fn, expected, { maxWall = 2500, maxCpu = 650 } = {}) => {
+    fn();
+    const t0 = performance.now();
+    const c0 = process.cpuUsage();
+    const r = fn();
+    const c = process.cpuUsage(c0);
+    const dt = performance.now() - t0;
+    const cpuMs = (c.user + c.system) / 1e3;
+    assert.equal(r, expected, `${label} deterministic result mismatch`);
+    assert.ok(dt < maxWall, `${label} wall ${dt.toFixed(2)}ms >= ${maxWall}ms`);
+    assert.ok(cpuMs < maxCpu, `${label} cpu ${cpuMs.toFixed(2)}ms >= ${maxCpu}ms`);
+  };
+  checkON('I17 200KB pipeFlood200', () => hasTrustRootGlobAccess(`printf '%.2f\\n' 3.14 | ${'sort -rn | '.repeat(18180)}cat`), false);
+  checkON('I17 200KB pipeSortFail200', () => hasTrustRootGlobAccess(`printf '%.2f\\n' 3.14 | ${'tr . _ | '.repeat(22190)}sort --files0-from=-`), true);
+});
+
