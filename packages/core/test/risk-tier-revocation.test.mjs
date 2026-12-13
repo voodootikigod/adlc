@@ -335,3 +335,57 @@ test('POSIX literal-backslash paths stay risk-gated and cannot be satisfied by s
     false,
   );
 });
+
+test('decideAdversarialReviewNotice defaults requireExplicitVerdict=true, honors explicit opt-out, and revokes on reject/fail', () => {
+  // Default call (no requireExplicitVerdict option) rejects verdict-less entries
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1' }],
+    }).needed,
+    true,
+  );
+
+  // Explicit opt-out allows legacy verdict-less entry when not revoked
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      requireExplicitVerdict: false,
+      manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1' }],
+    }).needed,
+    false,
+  );
+
+  // Explicit opt-out still respects prior revocation
+  assert.equal(
+    decideAdversarialReviewNotice({
+      changedPaths: GATED,
+      ticketId: 'T1',
+      requireExplicitVerdict: false,
+      manifestEntries: [
+        { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'needs-attention', revision: 'r1' } },
+        { gate: 'adversarial-review', ticket: 'T1', revision: 'r2' },
+      ],
+    }).needed,
+    true,
+  );
+
+  // Revocation via reject and fail after approval returns needed: true
+  for (const revokingVerdict of ['reject', 'fail']) {
+    assert.equal(
+      decideAdversarialReviewNotice({
+        changedPaths: GATED,
+        ticketId: 'T1',
+        manifestEntries: [
+          { gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve' } },
+          { gate: 'adversarial-review', ticket: 'T1', data: { verdict: revokingVerdict } },
+        ],
+      }).needed,
+      true,
+      `verdict=${revokingVerdict} must revoke earlier approval`,
+    );
+  }
+});
+

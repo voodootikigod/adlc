@@ -4,7 +4,6 @@ import { appendManifestEntry } from '@adlc/gate-manifest';
 // below is a chronology claim, and only this chain can carry one. See
 // own-chain.mjs.
 import { readOwnManifestChain } from '@adlc/gate-manifest/lib/own-chain.mjs';
-import { normalizeManifestDirAndCwd } from '@adlc/gate-manifest/lib/lineage.mjs';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import {
@@ -16,6 +15,7 @@ import {
   p5ReviewPacketPaths,
   p5TranscriptPaths,
   resolveLiveP5WorktreeRevision,
+  resolveRunnerDirAndCwd,
   reviewPacketIntegrityErrors,
   staleTicketDefinitionError,
   ticketDefinitionBinding,
@@ -65,9 +65,9 @@ export function recordAcceptancePacket({
   before,
   after,
   revision,
-  cwd = process.cwd(),
+  cwd,
 } = {}) {
-  const { dir: normalizedDir, cwd: normalizedCwd } = normalizeManifestDirAndCwd(dir, { cwd });
+  const { dir: normalizedDir, cwd: normalizedCwd } = resolveRunnerDirAndCwd(dir, cwd);
   const errors = [];
   if (!ticket) errors.push('ticket is required for P6 acceptance evidence');
   if (!packet) errors.push('packet is required for P6 acceptance evidence');

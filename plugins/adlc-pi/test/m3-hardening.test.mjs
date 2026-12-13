@@ -918,4 +918,55 @@ test('Pi Iteration 5 (I5-04): defaultRunLens blocks <repo>/pi & #!/usr/bin/env n
   );
 });
 
+test('Pi extension **/frozen.mjs rail blocks a/b/frozen.mjs across scopes and allows in-scope/unrestricted a/b/other.mjs while preserving scope enforcement', async (t) => {
+  for (const { label, scope, expectOtherBlocked } of [
+    { label: 'in-scope a/**', scope: ['a/**'], expectOtherBlocked: false },
+    { label: 'unrestricted empty scope', scope: [], expectOtherBlocked: false },
+    { label: 'out-of-scope src/**', scope: ['src/**'], expectOtherBlocked: true },
+  ]) {
+    const repo = makeTmp(t, 'adlc-pi-glob-scope-');
+    mkdirSync(join(repo, '.adlc'), { recursive: true });
+    mkdirSync(join(repo, 'a', 'b'), { recursive: true });
+    writeFileSync(join(repo, 'a', 'b', 'frozen.mjs'), 'export const frozen = true;\n');
+    writeFileSync(join(repo, 'a', 'b', 'other.mjs'), 'export const other = true;\n');
+    writeFileSync(
+      join(repo, '.adlc', 'tickets.json'),
+      JSON.stringify({ tickets: [{ id: 'T1', title: 'glob scope', scope, rails: ['**/frozen.mjs'] }] }),
+    );
+    writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+    const handlers = new Map();
+    const pi = {
+      on(event, fn) { handlers.set(event, fn); },
+      registerCommand() {},
+      registerTool() {},
+      registerMessageRenderer() {},
+      appendEntry() {},
+      async exec() { return { stdout: '', stderr: '', code: 0 }; },
+    };
+    await createExtension({ env: {} })(pi);
+    const ctx = { cwd: repo, hasUI: false, ui: { notify() {}, setWidget() {}, setStatus() {} } };
+    await handlers.get('session_start')({}, ctx);
+
+    const frozenRes = await handlers.get('tool_call')(
+      { toolName: 'edit', input: { path: join(repo, 'a', 'b', 'frozen.mjs') } },
+      ctx,
+    );
+    assert.equal(frozenRes?.block, true, `${label}: a/b/frozen.mjs must be blocked`);
+    assert.match(frozenRes.reason, /frozen rail/, `${label}: frozen block reason must cite frozen rail`);
+
+    const otherRes = await handlers.get('tool_call')(
+      { toolName: 'edit', input: { path: join(repo, 'a', 'b', 'other.mjs') } },
+      ctx,
+    );
+    if (expectOtherBlocked) {
+      assert.equal(otherRes?.block, true, `${label}: out-of-scope a/b/other.mjs must be blocked by scope`);
+      assert.match(otherRes.reason, /declared scope/, `${label}: out-of-scope reason must cite declared scope`);
+    } else {
+      assert.equal(otherRes, undefined, `${label}: in-scope a/b/other.mjs must be allowed`);
+    }
+  }
+});
+
+
 

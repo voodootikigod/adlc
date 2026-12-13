@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import {
   HOOK_SECRET_ENV_VARS,
   scrubHookSecrets,
@@ -211,3 +211,65 @@ test('TOKEN_SEPARATORS splits on = and ; so unquoted 64-hex assignments and rand
   assert.equal(maskSecretText('Authorization: Bearer Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr=='), 'Authorization: [redacted]');
   assert.equal(maskSecretText('password=dGVzdA=='), 'password=[redacted]');
 });
+
+test('secret-shapes redacts standalone and assigned ADLC ed25519-priv keys, preserves benign prose, and stays linear on 50KB-200KB payloads', () => {
+  const { privateKey } = generateKeyPairSync('ed25519');
+  const pkcs8B64 = privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64');
+  const standalone = `ed25519-priv:${pkcs8B64}`;
+  const padded = 'ed25519-priv:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/==';
+  const urlSafe = 'ed25519-priv:AbCdEfGhIjKlMnOp_QrSt-UvWxYz0123456789=';
+  const upper = `ED25519-PRIV:${pkcs8B64}`;
+
+  for (const sample of [standalone, padded, urlSafe, upper]) {
+    assert.equal(redactSecrets(`leaked ${sample} end`), 'leaked [REDACTED] end', `redactSecrets missed ${sample}`);
+    assert.equal(maskSecretText(`leaked ${sample} end`), 'leaked [redacted] end', `maskSecretText missed ${sample}`);
+    assert.throws(
+      () => assertPublishableFinding({ file: 'a.mjs', desc: `leaked ${sample}` }),
+      /ADLC Ed25519 private key/i,
+      `assertPublishableFinding missed ${sample}`,
+    );
+  }
+
+  // Assignment form matches INLINE_ASSIGNMENT first, preserving env-var name and never leaking value
+  const assigned = `ADLC_MANIFEST_PRIVATE_KEY=${standalone}`;
+  assert.equal(redactSecrets(assigned), 'ADLC_MANIFEST_PRIVATE_KEY=[REDACTED]');
+  assert.ok(!redactSecrets(assigned).includes(pkcs8B64.slice(0, 12)));
+  assert.equal(redactSecrets(`ADLC_MANIFEST_PRIVATE_KEY="${standalone}"`), 'ADLC_MANIFEST_PRIVATE_KEY="[REDACTED]"');
+  assert.throws(
+    () => assertPublishableFinding({ file: 'a.mjs', desc: `saw ${assigned}` }),
+    /inline credential/i,
+  );
+
+  // Benign near-misses pass untouched
+  for (const benign of [
+    'ed25519-priv:<base64>',
+    'ed25519-priv:short',
+    'ed25519-priv:synthetic',
+    'ed25519-priv:...',
+    'ADLC_MANIFEST_KEY is configured via .env.local',
+    'sk-short',
+  ]) {
+    assert.equal(redactSecrets(benign), benign, `benign sample must stay untouched: ${benign}`);
+    assert.equal(maskSecretText(benign), benign, `maskSecretText altered benign sample: ${benign}`);
+    assert.doesNotThrow(() => assertPublishableFinding({ file: 'a.mjs', desc: benign }));
+  }
+
+  // 50KB-200KB adversarial payloads stay linear (< 500ms)
+  for (const [label, payload, expectUnchanged] of [
+    ['50KB repeated ed25519-priv:', 'ed25519-priv:'.repeat(4_000), true],
+    ['200KB repeated ed25519-priv:', 'ed25519-priv:'.repeat(15_000), true],
+    ['200KB 15-char near-miss tokens', 'ed25519-priv:aaaaaaaaaaaaaaa '.repeat(7_000), true],
+    ['200KB long key + trailing =', `ed25519-priv:${'A'.repeat(199_900)}====`, false],
+  ]) {
+    const t0 = performance.now();
+    const out = redactSecrets(payload);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+    if (expectUnchanged) {
+      assert.equal(out, payload, label);
+    } else {
+      assert.equal(out, '[REDACTED]==', label);
+    }
+  }
+});
+

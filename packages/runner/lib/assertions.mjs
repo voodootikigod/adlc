@@ -4,7 +4,6 @@ import { ADLC_DIR } from '@adlc/core';
 // which is only true of a chain this checkout can place in sequence. See
 // own-chain.mjs for why the forest's own order cannot carry that weight.
 import { readOwnManifestChain } from '@adlc/gate-manifest/lib/own-chain.mjs';
-import { normalizeManifestDirAndCwd } from '@adlc/gate-manifest/lib/lineage.mjs';
 import { verify } from '@adlc/gate-manifest/lib/verify.mjs';
 import { specApprovalIntegrityErrors, validateSpecApprovalRecord } from '@adlc/gate-manifest';
 import {
@@ -18,6 +17,7 @@ import {
   p5ReviewPacketPaths,
   p5TranscriptPaths,
   resolveLiveP5WorktreeRevision,
+  resolveRunnerDirAndCwd,
   staleTicketDefinitionError,
   ticketDefinitionBinding,
   transcriptIntegrityErrors,
@@ -106,7 +106,7 @@ const REVISION_BOUND_TYPES = new Set(['p5-pass-completed', 'p5-dry-pass', 'p5-co
 
 export function assertPhase(
   phase,
-  { dir = ADLC_DIR, ticket, revision, key, cwd = process.cwd(), track, requireFreshContext } = {},
+  { dir = ADLC_DIR, ticket, revision, key, cwd, track, requireFreshContext } = {},
 ) {
   const baseRequirements = requirementsForPhase(phase);
   if (baseRequirements === null) {
@@ -126,7 +126,7 @@ export function assertPhase(
       ? [...baseRequirements, 'parallax']
       : baseRequirements;
 
-  const { dir: normalizedDir, cwd: normalizedCwd } = normalizeManifestDirAndCwd(dir, { cwd });
+  const { dir: normalizedDir, cwd: normalizedCwd } = resolveRunnerDirAndCwd(dir, cwd);
   const { entries, skipped, identityError } = readOwnManifestChain(normalizedDir, { cwd: normalizedCwd });
   if (typeof key === 'string' && key.length > 0 && skipped.length === 0 && !identityError) {
     const verified = verify(normalizedDir, { requireSignatures: false, key });

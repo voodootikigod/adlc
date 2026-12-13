@@ -171,7 +171,7 @@ function hasExplicitApprovalSignal(obj) {
   return false;
 }
 
-function classifyEntryVerdict(entry, { requireExplicitVerdict = false } = {}) {
+function classifyEntryVerdict(entry, requireExplicitVerdict) {
   const hasDataProp = hasOwn(entry, 'data') && entry.data !== undefined;
   const dataObj = isPlainRecord(entry.data) ? entry.data : null;
 
@@ -212,7 +212,7 @@ export function decideAdversarialReviewNotice({
   changedPaths = [],
   manifestEntries = [],
   ticketId = null,
-  requireExplicitVerdict = false,
+  requireExplicitVerdict = true,
 } = {}) {
   const { gated, matches } = classifyRiskTier(changedPaths);
   if (!gated) return { needed: false, matches: [] };
@@ -225,7 +225,7 @@ export function decideAdversarialReviewNotice({
 
   for (const entry of manifestEntries ?? []) {
     if (!entryMatchesScope(entry, ticketId, matches)) continue;
-    const kind = classifyEntryVerdict(entry, { requireExplicitVerdict });
+    const kind = classifyEntryVerdict(entry, requireExplicitVerdict);
     if (kind === 'revoked') {
       revoked = true;
       approved = false;

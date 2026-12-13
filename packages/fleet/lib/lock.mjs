@@ -151,7 +151,7 @@ export function acquireLock(dir, self, probes, fsImpl = {}) {
 
   // Stage owner.json inside a private directory and publish via atomic rename so
   // no reader ever observes an empty lock directory.
-  const token = self?.token ?? randomUUID();
+  const token = typeof self?.token === 'string' && self.token.length > 0 ? self.token : randomUUID();
   const ownerRecord = {
     ...self,
     hostname: self?.host ?? self?.hostname,
@@ -192,30 +192,77 @@ export function acquireLock(dir, self, probes, fsImpl = {}) {
   };
 }
 
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function parseExpectedOwner(expected) {
+  if (expected === undefined) {
+    return { hasExplicit: false, token: null, ownerFilter: null };
+  }
+  if (typeof expected === 'string') {
+    return expected.length > 0 ? { hasExplicit: true, token: expected, ownerFilter: null } : null;
+  }
+  if (isPlainObject(expected)) {
+    const hasTop = expected.token !== undefined;
+    const nestedOwner = isPlainObject(expected.owner) ? expected.owner : null;
+    const hasNested = nestedOwner?.token !== undefined;
+    if (!hasTop && !hasNested) return null;
+    if (hasTop && (typeof expected.token !== 'string' || expected.token.length === 0)) return null;
+    if (hasNested && (typeof nestedOwner.token !== 'string' || nestedOwner.token.length === 0)) return null;
+    if (hasTop && hasNested && expected.token !== nestedOwner.token) return null;
+    const token = hasTop ? expected.token : nestedOwner.token;
+    return { hasExplicit: true, token, ownerFilter: nestedOwner ?? expected };
+  }
+  return null;
+}
+
+function ownerMatchesFilter(owner, filter) {
+  if (!filter) return true;
+  if (filter.pid !== undefined && owner.pid !== filter.pid) return false;
+  if (filter.runId !== undefined && owner.runId !== filter.runId) return false;
+  if (filter.startedAt !== undefined && owner.startedAt !== filter.startedAt) return false;
+  const expHost = filter.host ?? filter.hostname;
+  if (expHost !== undefined && (owner.host ?? owner.hostname) !== expHost) return false;
+  const expStart = filter.procStartTime ?? filter.pidStartTime;
+  if (expStart !== undefined && (owner.procStartTime ?? owner.pidStartTime) !== expStart) return false;
+  return true;
+}
+
 /**
- * Release the lock ONLY if this process holds the matching owner token and inode.
+ * Release the lock ONLY if the current on-disk lock matches the expected owner
+ * token (and owner metadata when an owner object is supplied) and inode.
+ * Accepts omitted 2nd arg (uses process-held handle), a non-empty string token,
+ * or an owner/acquire-result object carrying a non-empty string `.token`.
  * Quarantines before deleting and restores if a concurrent racer replaced the lock.
  */
-export function releaseLock(dir, expectedToken) {
+export function releaseLock(dir, expected) {
+  const parsed = parseExpectedOwner(expected);
+  if (!parsed) return false;
+
   const key = resolve(dir);
   const handle = heldLocks.get(key);
-  const token = expectedToken ?? handle?.token;
+  const token = parsed.hasExplicit ? parsed.token : handle?.token;
   if (!token) return false;
-  if (handle && expectedToken && handle.token !== expectedToken) return false;
+  const handleMatches = Boolean(handle && handle.token === token);
 
   const lockDir = lockDirPath(dir);
   const st = lstatOrNull(lockDir);
   if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+    if (handleMatches) heldLocks.delete(key);
+    return false;
+  }
+  if (handleMatches && handle.ino != null && st.ino !== handle.ino) {
     heldLocks.delete(key);
     return false;
   }
-  if (handle?.ino != null && st.ino !== handle.ino) {
-    heldLocks.delete(key);
-    return false;
-  }
+  const expectedIno = handleMatches && handle.ino != null ? handle.ino : st.ino;
   const current = readOwnerIn(lockDir);
   if (!current || current.token !== token) {
-    heldLocks.delete(key);
+    if (handleMatches) heldLocks.delete(key);
+    return false;
+  }
+  if (!ownerMatchesFilter(current, parsed.ownerFilter)) {
     return false;
   }
 
@@ -223,30 +270,39 @@ export function releaseLock(dir, expectedToken) {
   try {
     renameSync(lockDir, releaseDir);
   } catch {
-    heldLocks.delete(key);
+    if (handleMatches) heldLocks.delete(key);
     return false;
   }
 
   const movedStat = lstatOrNull(releaseDir);
   const movedOwner = readOwnerIn(releaseDir);
-  const inoOk = handle?.ino == null || (movedStat != null && movedStat.ino === handle.ino);
-  if (!inoOk || !movedOwner || movedOwner.token !== token) {
+  const inoOk = movedStat != null && movedStat.ino === expectedIno;
+  const tokenOk = Boolean(movedOwner && movedOwner.token === token);
+  if (!inoOk || !tokenOk || !ownerMatchesFilter(movedOwner, parsed.ownerFilter)) {
     try {
       if (!lstatOrNull(lockDir)) renameSync(releaseDir, lockDir);
     } catch { /* newer lock exists */ }
-    heldLocks.delete(key);
+    if (handleMatches && (!inoOk || !tokenOk)) heldLocks.delete(key);
     return false;
   }
 
   rmSync(releaseDir, { recursive: true, force: true });
-  heldLocks.delete(key);
+  if (handle && (handleMatches || handle.ino === st.ino)) heldLocks.delete(key);
   return true;
 }
 
 /** Refresh heartbeat timestamp on an owned fleet lock using @adlc/core's heartbeat primitive. */
-export function heartbeatLock(dir, token, options = {}) {
-  const resolvedToken = token ?? heldLocks.get(resolve(dir))?.token;
+export function heartbeatLock(dir, expected, options = {}) {
+  const parsed = parseExpectedOwner(expected);
+  if (!parsed) return false;
+  const resolvedToken = parsed.hasExplicit ? parsed.token : heldLocks.get(resolve(dir))?.token;
   if (!resolvedToken) return false;
+  if (parsed.ownerFilter) {
+    const current = readOwnerIn(lockDirPath(dir));
+    if (!current || current.token !== resolvedToken || !ownerMatchesFilter(current, parsed.ownerFilter)) {
+      return false;
+    }
+  }
   return coreHeartbeat(lockDirPath(dir), resolvedToken, options);
 }
 

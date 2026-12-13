@@ -1,7 +1,20 @@
-import { resolveChangeSetRevision, resolveRevision, sha256 } from '@adlc/core';
+import { ADLC_DIR, resolveChangeSetRevision, resolveRevision, sha256 } from '@adlc/core';
 import { existsSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
-import { LegacyTicketStore, loadTicketSnapshot } from '@adlc/tickets';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { LegacyTicketStore, loadTicketSnapshot, normalizeManifestDirAndCwd } from '@adlc/tickets';
+
+export function resolveRunnerDirAndCwd(dir = ADLC_DIR, cwd) {
+  const effectiveDir = dir || ADLC_DIR;
+  if (cwd !== undefined && cwd !== null) {
+    return normalizeManifestDirAndCwd(effectiveDir, { cwd });
+  }
+  const resolvedDir = resolve(effectiveDir);
+  const deriveCwdFromDir =
+    basename(resolvedDir) === ADLC_DIR || existsSync(join(dirname(resolvedDir), '.git'));
+  return normalizeManifestDirAndCwd(effectiveDir, {
+    cwd: deriveCwdFromDir ? undefined : process.cwd(),
+  });
+}
 
 export function entryType(entry) {
   return entry?.type ?? entry?.gate;

@@ -92,15 +92,15 @@ export function selectWinner(groups) {
 }
 
 /**
- * Determine if the result is all-divergent (every survivor is a singleton group
- * and n >= 3).
+ * Determine if the result is all-divergent (at least two surviving groups,
+ * every survivor is a singleton group, and n >= 3).
  * @param {Map<string, Array<candidate>>} groups
  * @param {number} n
  * @returns {boolean}
  */
 export function isAllDivergent(groups, n) {
-  if (n < 3) return false;
+  if (n < 3 || !groups) return false;
   const nonEmpty = [...groups.values()].filter((g) => Array.isArray(g) && g.length > 0);
-  if (nonEmpty.length === 1) return false;
+  if (nonEmpty.length < 2) return false;
   return nonEmpty.every((g) => g.length <= 1);
 }

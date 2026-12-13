@@ -190,7 +190,7 @@ test('Claude Code review mode checks segmented .adlc/manifest.d/ when root manif
   mkdirSync(join(repo, '.adlc', 'manifest.d'), { recursive: true });
   mkdirSync(join(repo, 'src', 'auth'), { recursive: true });
   writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
-  writeFileSync(join(repo, '.adlc', 'manifest.d', 'seg-01.jsonl'), `${JSON.stringify({ gate: 'adversarial-review', ticket: 'T1' })}\n`);
+  writeFileSync(join(repo, '.adlc', 'manifest.d', 'seg-01.jsonl'), `${JSON.stringify({ gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve' } })}\n`);
   writeFileSync(join(repo, 'src', 'auth', 'login.mjs'), 'export const ok = true;\n');
 
   // Fake trusted adlc on PATH owned by current user
@@ -198,7 +198,7 @@ test('Claude Code review mode checks segmented .adlc/manifest.d/ when root manif
   const fakeAdlc = join(binDir, 'adlc');
   writeFileSync(
     fakeAdlc,
-    `#!/bin/sh\necho '${JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T1', files: { 'src/auth/login.mjs': 'abc' } }] })}'\n`,
+    `#!/bin/sh\necho '${JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve' }, files: { 'src/auth/login.mjs': 'abc' } }] })}'\n`,
     { mode: 0o755 },
   );
   const res = runCcHook('review', {}, { cwd: repo, env: { PATH: `${binDir}:${process.env.PATH}` } });

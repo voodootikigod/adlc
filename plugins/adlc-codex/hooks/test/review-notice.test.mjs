@@ -164,7 +164,7 @@ test('stopReview: a record scoped to a DIFFERENT ticket still fires the notice (
     [(b, a) => b === 'git' && a[0] === 'status', { status: 0, stdout: ' M src/auth/login.js\0', stderr: '' }],
     [(b, a) => b === 'git' && a[0] === 'rev-parse', { status: 1, stdout: '', stderr: '' }],
     [(b, a) => b === 'adlc' && a.includes('show'),
-      { status: 0, stdout: JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T99' }] }), stderr: '' }],
+      { status: 0, stdout: JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T99', data: { verdict: 'approve' } }] }), stderr: '' }],
   ]);
   try {
     const res = stopReview(root, { spawnImpl: impl, env: { ADLC_TICKET: 'T50' } });
@@ -178,7 +178,7 @@ test('stopReview: a record for the ACTIVE ticket silences the notice', () => {
     [(b, a) => b === 'git' && a[0] === 'status', { status: 0, stdout: ' M src/auth/login.js\0', stderr: '' }],
     [(b, a) => b === 'git' && a[0] === 'rev-parse', { status: 1, stdout: '', stderr: '' }],
     [(b, a) => b === 'adlc' && a.includes('show'),
-      { status: 0, stdout: JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T50' }] }), stderr: '' }],
+      { status: 0, stdout: JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T50', data: { verdict: 'approve' } }] }), stderr: '' }],
   ]);
   try {
     const res = stopReview(root, { spawnImpl: impl, env: { ADLC_TICKET: 'T50' } });

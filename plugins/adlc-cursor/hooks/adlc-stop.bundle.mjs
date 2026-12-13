@@ -856,6 +856,7 @@ var SECRET_PATTERNS = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key block"],
   [/\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/i, "a bearer token"],
   [INLINE_ASSIGNMENT, "an inline credential assignment"],
+  [/\bed25519-priv:[A-Za-z0-9+/_-]{16,}={0,2}/i, "an ADLC Ed25519 private key"],
   [/\beyJ[A-Za-z0-9_-]{10,256}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, "a JWT"]
 ];
 
@@ -5083,7 +5084,7 @@ function hasExplicitApprovalSignal(obj) {
   if (obj.pass === true || obj.passed === true || obj.ok === true) return true;
   return false;
 }
-function classifyEntryVerdict(entry, { requireExplicitVerdict = false } = {}) {
+function classifyEntryVerdict(entry, requireExplicitVerdict) {
   const hasDataProp = hasOwn(entry, "data") && entry.data !== void 0;
   const dataObj = isPlainRecord(entry.data) ? entry.data : null;
   if (hasRevokingSignal(dataObj) || hasRevokingSignal(entry)) return "revoked";
@@ -5112,7 +5113,7 @@ function decideAdversarialReviewNotice({
   changedPaths = [],
   manifestEntries = [],
   ticketId = null,
-  requireExplicitVerdict = false
+  requireExplicitVerdict = true
 } = {}) {
   const { gated, matches } = classifyRiskTier(changedPaths);
   if (!gated) return { needed: false, matches: [] };
@@ -5123,7 +5124,7 @@ function decideAdversarialReviewNotice({
   const seenRevisions = /* @__PURE__ */ new Set();
   for (const entry of manifestEntries ?? []) {
     if (!entryMatchesScope(entry, ticketId, matches)) continue;
-    const kind = classifyEntryVerdict(entry, { requireExplicitVerdict });
+    const kind = classifyEntryVerdict(entry, requireExplicitVerdict);
     if (kind === "revoked") {
       revoked = true;
       approved = false;

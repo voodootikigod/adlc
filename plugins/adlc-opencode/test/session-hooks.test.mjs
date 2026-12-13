@@ -183,10 +183,10 @@ test('auditAdversarialReview: risk-tier path changed but adlc unreachable → st
 
 test('auditAdversarialReview: unscoped adversarial-review (no ticket and no files) → still needed (T-P10)', (t) => {
   const root = initAdlc(mkroot(t));
-  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review"}\n');
+  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","data":{"verdict":"approve"}}\n');
   const spawnImpl = stub({
     'git status': { status: 0, stdout: '?? src/auth/login.mjs\n' },
-    'adlc gate-manifest show': { status: 0, stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review' }] }) },
+    'adlc gate-manifest show': { status: 0, stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', data: { verdict: 'approve' } }] }) },
   });
   const r = auditAdversarialReview(root, { spawnImpl, env: {} });
   assert.equal(r.needed, true);
@@ -194,10 +194,10 @@ test('auditAdversarialReview: unscoped adversarial-review (no ticket and no file
 
 test('auditAdversarialReview: recorded for the active ticket (ADLC_TICKET) → not needed', (t) => {
   const root = initAdlc(mkroot(t));
-  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","ticket":"T1"}\n');
+  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","ticket":"T1","data":{"verdict":"approve"}}\n');
   const spawnImpl = stub({
     'git status': { status: 0, stdout: '?? src/auth/login.mjs\n' },
-    'adlc gate-manifest show': { status: 0, stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', ticket: 'T1' }] }) },
+    'adlc gate-manifest show': { status: 0, stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve' } }] }) },
   });
   const r = auditAdversarialReview(root, { spawnImpl, env: { ADLC_TICKET: 'T1' } });
   assert.equal(r.needed, false);
@@ -205,10 +205,10 @@ test('auditAdversarialReview: recorded for the active ticket (ADLC_TICKET) → n
 
 test('auditAdversarialReview: recorded for a DIFFERENT ticket than active → still needed', (t) => {
   const root = initAdlc(mkroot(t));
-  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","ticket":"T2"}\n');
+  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","ticket":"T2","data":{"verdict":"approve"}}\n');
   const spawnImpl = stub({
     'git status': { status: 0, stdout: '?? src/auth/login.mjs\n' },
-    'adlc gate-manifest show': { status: 0, stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', ticket: 'T2' }] }) },
+    'adlc gate-manifest show': { status: 0, stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', ticket: 'T2', data: { verdict: 'approve' } }] }) },
   });
   const r = auditAdversarialReview(root, { spawnImpl, env: { ADLC_TICKET: 'T1' } });
   assert.equal(r.needed, true);
@@ -217,10 +217,10 @@ test('auditAdversarialReview: recorded for a DIFFERENT ticket than active → st
 test('auditAdversarialReview: conflicting ADLC_TICKET vs current-ticket.json degrades to unscoped (advisory, does not fail closed)', (t) => {
   const root = initAdlc(mkroot(t));
   writeFileSync(join(root, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T9' }));
-  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","ticket":"T9"}\n');
+  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","ticket":"T9","data":{"verdict":"approve"}}\n');
   const spawnImpl = stub({
     'git status': { status: 0, stdout: '?? src/auth/login.mjs\n' },
-    'adlc gate-manifest show': { status: 0, stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', ticket: 'T9' }] }) },
+    'adlc gate-manifest show': { status: 0, stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', ticket: 'T9', data: { verdict: 'approve' } }] }) },
   });
   // ADLC_TICKET ('T1') conflicts with current-ticket.json ('T9') — must not throw
   // or fail closed; degrades to "no active ticket", so the scoped ticket record above still satisfies it.
@@ -230,12 +230,12 @@ test('auditAdversarialReview: conflicting ADLC_TICKET vs current-ticket.json deg
 
 test('auditAdversarialReview: recorded with --files for a DIFFERENT (non-overlapping) path → still needed', (t) => {
   const root = initAdlc(mkroot(t));
-  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","files":{"unrelated/file.mjs":"deadbeef"}}\n');
+  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","files":{"unrelated/file.mjs":"deadbeef"},"data":{"verdict":"approve"}}\n');
   const spawnImpl = stub({
     'git status': { status: 0, stdout: '?? src/auth/login.mjs\n' },
     'adlc gate-manifest show': {
       status: 0,
-      stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', files: { 'unrelated/file.mjs': 'deadbeef' } }] }),
+      stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', files: { 'unrelated/file.mjs': 'deadbeef' }, data: { verdict: 'approve' } }] }),
     },
   });
   const r = auditAdversarialReview(root, { spawnImpl, env: {} });
@@ -244,12 +244,12 @@ test('auditAdversarialReview: recorded with --files for a DIFFERENT (non-overlap
 
 test('auditAdversarialReview: recorded with --files overlapping the gated path → not needed', (t) => {
   const root = initAdlc(mkroot(t));
-  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","files":{"src/auth/login.mjs":"deadbeef"}}\n');
+  writeFileSync(join(root, '.adlc', 'manifest.jsonl'), '{"seq":1,"gate":"adversarial-review","files":{"src/auth/login.mjs":"deadbeef"},"data":{"verdict":"approve"}}\n');
   const spawnImpl = stub({
     'git status': { status: 0, stdout: '?? src/auth/login.mjs\n' },
     'adlc gate-manifest show': {
       status: 0,
-      stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', files: { 'src/auth/login.mjs': 'deadbeef' } }] }),
+      stdout: JSON.stringify({ entries: [{ seq: 1, gate: 'adversarial-review', files: { 'src/auth/login.mjs': 'deadbeef' }, data: { verdict: 'approve' } }] }),
     },
   });
   const r = auditAdversarialReview(root, { spawnImpl, env: {} });

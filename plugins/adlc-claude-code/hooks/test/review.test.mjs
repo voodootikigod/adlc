@@ -204,7 +204,7 @@ test('risk-gated change but adlc unreachable (no manifest file at all) → still
 // ---- already satisfied → silent ----
 
 test('risk-gated change + completely unscoped adversarial-review record → still warns (scoped ticket record silences)', () => {
-  const dir = initRepo({ manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ts: '2026-07-01T00:00:00.000Z' })}\n` });
+  const dir = initRepo({ manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', data: { verdict: 'approve' }, ts: '2026-07-01T00:00:00.000Z' })}\n` });
   try {
     mkdirSync(join(dir, 'src', 'auth'), { recursive: true });
     writeFileSync(join(dir, 'src', 'auth', 'login.mjs'), 'export function login() {}\n');
@@ -213,7 +213,7 @@ test('risk-gated change + completely unscoped adversarial-review record → stil
 
     writeFileSync(
       join(dir, '.adlc', 'manifest.jsonl'),
-      `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ticket: 'T9', ts: '2026-07-01T00:00:00.000Z' })}\n`,
+      `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ticket: 'T9', data: { verdict: 'approve' }, ts: '2026-07-01T00:00:00.000Z' })}\n`,
     );
     const scoped = runReview(dir, { env: { PATH: WITH_ADLC } });
     assert.equal(scoped.hasNotice, false, 'ticket-scoped record silences notice when no active ticket is set');
@@ -225,7 +225,7 @@ test('risk-gated change + completely unscoped adversarial-review record → stil
 test('risk-gated change + adversarial-review recorded for the ACTIVE ticket → silent', () => {
   const dir = initRepo({
     currentTicket: 'T1',
-    manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ticket: 'T1', ts: '2026-07-01T00:00:00.000Z' })}\n`,
+    manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve' }, ts: '2026-07-01T00:00:00.000Z' })}\n`,
   });
   try {
     mkdirSync(join(dir, 'src', 'auth'), { recursive: true });
@@ -240,7 +240,7 @@ test('risk-gated change + adversarial-review recorded for the ACTIVE ticket → 
 test('risk-gated change + adversarial-review recorded for a DIFFERENT ticket → still advisory notice', () => {
   const dir = initRepo({
     currentTicket: 'T1',
-    manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ticket: 'T2', ts: '2026-07-01T00:00:00.000Z' })}\n`,
+    manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ticket: 'T2', data: { verdict: 'approve' }, ts: '2026-07-01T00:00:00.000Z' })}\n`,
   });
   try {
     mkdirSync(join(dir, 'src', 'auth'), { recursive: true });
@@ -266,7 +266,7 @@ test('risk-gated change + only an UNRELATED gate recorded → still advisory not
 
 test('risk-gated change + adversarial-review recorded with --files for a DIFFERENT (non-overlapping) path → still advisory notice', () => {
   const dir = initRepo({
-    manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ts: '2026-07-01T00:00:00.000Z', files: { 'unrelated/file.mjs': 'deadbeef' } })}\n`,
+    manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', data: { verdict: 'approve' }, ts: '2026-07-01T00:00:00.000Z', files: { 'unrelated/file.mjs': 'deadbeef' } })}\n`,
   });
   try {
     mkdirSync(join(dir, 'src', 'auth'), { recursive: true });
@@ -280,7 +280,7 @@ test('risk-gated change + adversarial-review recorded with --files for a DIFFERE
 
 test('risk-gated change + adversarial-review recorded with --files overlapping the gated path → silent', () => {
   const dir = initRepo({
-    manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ts: '2026-07-01T00:00:00.000Z', files: { 'src/auth/login.mjs': 'deadbeef' } })}\n`,
+    manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', data: { verdict: 'approve' }, ts: '2026-07-01T00:00:00.000Z', files: { 'src/auth/login.mjs': 'deadbeef' } })}\n`,
   });
   try {
     mkdirSync(join(dir, 'src', 'auth'), { recursive: true });

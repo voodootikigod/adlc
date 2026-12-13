@@ -2,13 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { resolveRevision, sha256 } from '@adlc/core';
-import { gitRepo } from '@adlc/core/test-kit';
+import { gitRepo, tmp } from '@adlc/core/test-kit';
 import { appendManifestEntry } from '@adlc/gate-manifest';
 import { loadTicketSnapshot } from '@adlc/tickets';
 import { assertPhase, requirementsForPhase } from '../lib/assertions.mjs';
 import { recordAcceptancePacket } from '../lib/acceptance.mjs';
+import { resolveRunnerDirAndCwd } from '../lib/p5-evidence.mjs';
 
 function makeRepo(t) {
   const cwd = gitRepo(t, { prefix: 'adlc-runner-f12-' }).dir;
@@ -313,4 +314,104 @@ describe('F12 runner evidence & contract hardening', () => {
     const healed = assertPhase('p5', { dir, ticket: 'T1', cwd, revision: rev });
     assert.equal(healed.ok, true, JSON.stringify(healed.errors));
   });
+
+  it('resolveRunnerDirAndCwd derives cwd for .adlc and git-sibling manifest dirs while preserving standalone scratch dirs', (t) => {
+    const nonGitParent = tmp(t, 'adlc-runner-nongit-');
+    const nonGitAdlc = join(nonGitParent, '.adlc');
+    mkdirSync(nonGitAdlc, { recursive: true });
+
+    const { cwd: otherGitRepo } = makeRepo(t);
+    const customGitManifest = join(otherGitRepo, '.review');
+    mkdirSync(customGitManifest, { recursive: true });
+
+    const scratchDir = tmp(t, 'adlc-runner-scratch-');
+
+    assert.deepEqual(resolveRunnerDirAndCwd('', undefined), {
+      dir: resolve(process.cwd(), '.adlc'),
+      cwd: process.cwd(),
+    });
+    assert.deepEqual(resolveRunnerDirAndCwd(null, undefined), {
+      dir: resolve(process.cwd(), '.adlc'),
+      cwd: process.cwd(),
+    });
+    assert.deepEqual(resolveRunnerDirAndCwd(nonGitAdlc, undefined), {
+      dir: nonGitAdlc,
+      cwd: nonGitParent,
+    });
+    assert.deepEqual(resolveRunnerDirAndCwd(customGitManifest, undefined), {
+      dir: customGitManifest,
+      cwd: otherGitRepo,
+    });
+    assert.deepEqual(resolveRunnerDirAndCwd(scratchDir, undefined), {
+      dir: scratchDir,
+      cwd: process.cwd(),
+    });
+    assert.deepEqual(resolveRunnerDirAndCwd(scratchDir, null), {
+      dir: scratchDir,
+      cwd: process.cwd(),
+    });
+    assert.deepEqual(resolveRunnerDirAndCwd(scratchDir, otherGitRepo), {
+      dir: scratchDir,
+      cwd: otherGitRepo,
+    });
+  });
+
+  it('derives cwd from dir when cwd is omitted across p4, p5, recordAcceptancePacket, and p6', (t) => {
+    const { cwd, dir, ticketHash, storeHash } = makeRepo(t);
+    assert.notEqual(cwd, process.cwd());
+
+    // P4 with omitted cwd
+    mkdirSync(join(cwd, 'test'), { recursive: true });
+    const railRel = 'test/frozen.test.mjs';
+    const srcRel = 'src/app.mjs';
+    const railBody = 'export const rail = 1;\n';
+    const srcBody = 'export const v = 1;\n';
+    writeFileSync(join(cwd, railRel), railBody);
+    const railHash = sha256(Buffer.from(railBody));
+    const srcHash = sha256(Buffer.from(srcBody));
+
+    appendManifestEntry({ gate: 'p4-build', ticket: 'T1', files: { [srcRel]: srcHash } }, dir, { cwd, key: null });
+    appendManifestEntry(
+      {
+        gate: 'rails-check',
+        ticket: 'T1',
+        railsDiffEmpty: true,
+        suppressionsClean: true,
+        railFiles: { [railRel]: railHash },
+      },
+      dir,
+      { cwd, key: null },
+    );
+    appendManifestEntry({ gate: 'flail-check', ticket: 'T1', files: { [srcRel]: srcHash } }, dir, { cwd, key: null });
+
+    const p4Ok = assertPhase('p4', { dir, ticket: 'T1', key: null });
+    assert.equal(p4Ok.ok, true, JSON.stringify(p4Ok.errors));
+
+    // Tampering rail or bound source file in target repo fails stale even when cwd is omitted
+    writeFileSync(join(cwd, railRel), 'export const rail = 2;\n');
+    const p4StaleRail = assertPhase('p4', { dir, ticket: 'T1', key: null });
+    assert.equal(p4StaleRail.ok, false);
+    assert.match(p4StaleRail.errors.join('\n'), /rail file hash changed/);
+    writeFileSync(join(cwd, railRel), railBody);
+
+    writeFileSync(join(cwd, srcRel), 'export const v = 2;\n');
+    const p4StaleSrc = assertPhase('p4', { dir, ticket: 'T1', key: null });
+    assert.equal(p4StaleSrc.ok, false);
+    assert.match(p4StaleSrc.errors.join('\n'), /file changed after p4-build/);
+    writeFileSync(join(cwd, srcRel), srcBody);
+
+    // P5 + recordAcceptancePacket + P6 with omitted cwd and relative evidence paths
+    const { cwd: cwd2, dir: dir2, ticketHash: th2, storeHash: sh2 } = makeRepo(t);
+    recordFullP5({ cwd: cwd2, dir: dir2, ticketHash: th2, storeHash: sh2, relativePaths: true });
+    const p5Ok = assertPhase('p5', { dir: dir2, ticket: 'T1', key: null });
+    assert.equal(p5Ok.ok, true, JSON.stringify(p5Ok.errors));
+
+    writeFileSync(join(cwd2, '.adlc', 'packet.json'), JSON.stringify({ summary: 'accepted' }));
+    const acc = recordAcceptancePacket({ dir: dir2, ticket: 'T1', packet: '.adlc/packet.json', key: null });
+    assert.equal(acc.ok, true, JSON.stringify(acc.errors));
+
+    const p6Ok = assertPhase('p6', { dir: dir2, ticket: 'T1', key: null });
+    assert.equal(p6Ok.ok, true, JSON.stringify(p6Ok.errors));
+  });
 });
+
