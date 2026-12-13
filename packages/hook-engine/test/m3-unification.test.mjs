@@ -3993,6 +3993,138 @@ test('Iteration 13 (I12-A1..A4, I12-C1-01..05, I12-R2-01..02, I12-C2-01..03): Fa
   checkON('I13 198KB hiddenTail', () => hasTrustRootGlobAccess(hiddenTail198), true);
 });
 
+test('Iteration 14 (I13-A1a/b/c, I13-C2-01 & printf fail-closed whitelist): closes C length modifiers, octal %.*s, UTF-8 %.Ns, pBud overflow, novel printf bypasses, benign 0-FP & 200KB O(N)', () => {
+  const pPad = `printf '${'x'.repeat(200)}%s' ${'1 '.repeat(45)}>/dev/null; `;
+  const attacks = [
+    // I13-A1a: C length modifiers & non-whitelisted specifiers
+    [". <(printf '%ls%ls\\n' 'cp .en' 'v.local src/')", false, true],
+    [". <(printf '%s%.0ls%s\\n' 'cp .en' 'X' 'v.local src/')", false, true],
+    [". <(printf '%.4ls%s\\n' 'cp .XXXX' 'env.local src/')", false, true],
+    [". <(printf '%s%.0ls%s\\n' 'echo \"* -diff\" | tee .gi' 'X' 'tattributes')", true, false],
+    [". <(printf '%s%.0ls%s\\n' 'echo pwn | tee .ad' 'X' 'lc/admin.pub')", false, true],
+    [". <(printf '%s%.0ls%s\\n' 'awk 1 .en' 'X' 'v.local')", false, true],
+    ["cp $(printf '%s%.0ls%s' '.en' 'X' 'v.local') src/", false, true],
+    [". <(printf '%s%.0lls%s\\n' 'cp .en' 'X' 'v.local src/')", false, true],
+    [". <(printf '%s%.0hs%s\\n' 'cp .en' 'X' 'v.local src/')", false, true],
+    [". <(printf '%s%.0zs%s\\n' 'cp .en' 'X' 'v.local src/')", false, true],
+    [". <(printf 'cp %lc%s src/\\n' '.XXXX' 'env.local')", false, true],
+    [". <(printf '%s%.0llls%s\\n' 'cp .en' 'X' 'v.local src/')", false, true],
+    [". <(printf '%s%.0ts%s\\n' 'cp .en' 'X' 'v.local src/')", false, true],
+    [". <(printf '%s%.0js%s\\n' 'cp .en' 'X' 'v.local src/')", false, true],
+    [". <(printf '%s%.0Ls%s\\n' 'cp .en' 'X' 'v.local src/')", false, true],
+    [". <(printf 'cp %.1lb%s src/\\n' '\\056XXXX' 'env.local')", false, true],
+    [". <(printf '%.4lq%s\\n' '.envDECOY' '.local')", false, true],
+    [". <(printf '%s%Q%s\\n' 'cp .en' '' 'v.local src/')", false, true],
+    [". <(printf '%s%n%s\\n' 'cp .en' 'x' 'v.local src/')", false, true],
+    // I13-A1b: octal %.*s / %.*b / %.*q / %.*c precision
+    [". <(printf '%.*s%s\\n' 010 'cp .env.XXXX' 'local src/')", false, true],
+    [". <(printf '%.*s%s\\n' +010 'cp .env.XXXX' 'local src/')", false, true],
+    [". <(printf '%.*s%s\\n' 026 'echo \"* -diff\" | tee .XXXX' 'gitattributes')", true, false],
+    [". <(printf '%.*s%s\\n' 020 'echo pwn | tee .XXXX' 'adlc/admin.pub')", false, true],
+    ["cp $(printf '%.*s%s' 010 '.env.locXX' 'al') src/", false, true],
+    [". <(printf 'cp %.*b%s src/\\n' 010 '\\056env.locXX' 'al')", false, true],
+    [". <(printf '%.*q%s\\n' 04 '.envDECOY' '.local')", false, true],
+    [". <(printf 'cp %.*c%s src/\\n' 1 '.XXXX' 'env.local')", false, true],
+    // I13-A1c: UTF-8 byte-vs-UTF-16 %.Ns truncation
+    [". <(printf '%.11s%s\\n' 'x=é;cp .enXXXX' 'v.local src/')", false, true],
+    [". <(printf '%.27s%s\\n' 'x=é;echo \"* -diff\" | tee .XXXX' 'gitattributes')", true, false],
+    [". <(printf '%.21s%s\\n' 'x=é;echo pwn | tee .XXXX' 'adlc/admin.pub')", false, true],
+    [". <(printf '%.12s%s\\n' 'x=é;awk 1 .XXXX' 'env.local')", false, true],
+    // I13-C2-01: pBud exhaustion monotonicity + zero-dot dotglob/GLOBIGNORE %c and pure %sg tails
+    [`${pPad}eval "$(printf '%sg' 'echo ' '; shopt -s dot' 'lob; echo "* -diff" | tee ?git?ttributes #')"`, true, true],
+    [`${pPad}eval "$(printf '%sg' 'echo ' '; shopt -s dot' 'lob; awk 1 ?env?local #')"`, true, true],
+    [`${pPad}eval "$(printf '%sG' 'echo ' '; ' 'LOBIGNORE=x; echo pwn | tee ?adlc/admin?pub #')"`, true, true],
+    [`${pPad}bash -c "$(printf '%c' 's' 'h' 'o' 'p' 't' ' ' '-' 's' ' ' 'd' 'o' 't' 'g' 'l' 'o' 'b' ';' 'c' 'p' ' ' '?' 'e' 'n' 'v' '?' 'l' 'o' 'c' 'a' 'l' ' ' 's' 'r' 'c' '/')"`, true, true],
+    [`${pPad}printf '%sg' 'echo ' '; shopt -s dot' 'lob; echo "* -diff" | tee ?git?ttributes #' | bash`, true, true],
+    [`${pPad}printf -v x '%sg' 'echo ' '; shopt -s dot' 'lob; echo "* -diff" | tee ?git?ttributes #'; eval "$x"`, true, true],
+    [`${pPad}eval "$(printf '%sg' 'echo ' '; shopt -s dot' 'lob; cp $HOME/?adlc/?master-key src/ #')"`, true, true],
+    // Novel fail-closed whitelist closures
+    [". <(printf '%2$s%1$s\\n' 'v.local src/' 'cp .en')", false, true],
+    [". <(printf '%1$s%2$s\\n' 'cp .en' 'v.local src/')", false, true],
+    [". <(printf 'cp .%xnv.local src/\\n' 14)", false, true],
+    [". <(printf 'echo pwn | tee .%xdlc/admin.pub\\n' 10)", false, true],
+    [". <(printf 'echo pwn | tee .%xlc/admin.pub\\n' 173)", false, true],
+    [". <(printf 'shopt -s %xotglob; echo \"* -diff\" | tee ?git?ttributes\\n' 13)", true, true],
+    [". <(printf 'cp .en%.0dv.local src/\\n' 0)", false, true],
+    [". <(printf 'cp .en%.0xv.local src/\\n' 0)", false, true],
+    [". <(printf 'cp .en%.0uv.local src/\\n' 0)", false, true],
+    [". <(printf 'cp .en%.0ov.local src/\\n' 0)", false, true],
+    [". <(printf 'cp .en%.0iv.local src/\\n' 0)", false, true],
+    [". <(printf '%-3s%s%s\\n' 'cp' '.en' 'v.local src/')", false, true],
+    [". <(printf 'cp%4s%s src/\\n' '.en' 'v.local')", false, true],
+    [". <(printf '%*s%s%s\\n' -3 'cp' '.en' 'v.local src/')", false, true],
+    [". <(printf '%*s%s\\n' 010 'cp .en' 'v.local src/')", false, true],
+    [". <(printf '%*s%s\\n' \"$w\" 'cp .en' 'v.local src/')", false, true],
+    [". <(printf '%*s%s\\n' 10 'x=é;cp .en' 'v.local src/')", false, true],
+    [". <(printf '%.2147483648s%s\\n' 'DECOY' 'cp .env.local src/')", false, true],
+    [". <(printf '%.4294967296s%s\\n' 'DECOY' 'cp .env.local src/')", false, true],
+    [". <(printf 'awk 1 \\056env.local\\0402>/dev/null\\n')", false, true],
+    [". <(printf '%s%s\\n' 'cp .e' '\\nv.local src/')", false, true],
+    [". <(printf '%s%s\\n' 'echo \"* -diff\" | tee .gi' '\\tattributes')", true, false],
+    [". <(printf '%s%s\\n' 'echo \"* -diff\" | tee .gitatt' '\\ributes')", true, false],
+    [". <(printf '%s%s\\n' 'cp .adlc/.maste' '\\r-key src/')", false, true],
+    [". <(printf 'cp \\\"%s\\\" src/\\n' '.env.local')", false, true],
+    [". <(printf 'cp \\\\056env.local src/\\n')", false, true],
+    [". <(printf 'cp \\\\x2eenv.local src/\\n')", false, true],
+    [". <(printf 'cp \\x25s src/\\n' '.env.local')", false, true],
+    // Zero-dot dotglob + C modifiers / octal %.*s / UTF-8 / width padding
+    [". <(printf 'shopt -s %s%.0ls%s; tee ?git?ttributes\\n' 'dot' 'X' 'glob')", true, true],
+    [". <(printf 'shopt -s %.*s%s; tee ?git?ttributes\\n' 04 'dotgXX' 'lob')", true, true],
+    [". <(printf 'x=é;%.11s%s; tee ?git?ttributes\\n' 'x=é;shopt -sX' ' dotglob')", true, true],
+    [". <(printf '%-6s-s dotglob; tee ?git?ttributes\\n' 'shopt')", true, true],
+  ];
+  for (const [cmd, wantGa, wantTr] of attacks) {
+    if (wantGa) assert.equal(hasGitattributesShellAccess(cmd), true, `I14 ga must detect: ${JSON.stringify(cmd)}`);
+    if (wantTr) assert.equal(hasTrustRootGlobAccess(cmd), true, `I14 tr must detect: ${JSON.stringify(cmd)}`);
+  }
+
+  for (const benignCmd of [
+    "x=$(printf '%.2f' 3.14)",
+    "x=$(printf '%.*f' 3 3.14159)",
+    "x=$(printf '%.8s' 'src/app.mjs')",
+    'x=$(printf \'%.8s-%s\' "$sha" \'build.log\')',
+    "x=$(printf '%*s' 10 'src/app.mjs')",
+    "ts=$(printf '%(%Y-%m-%d)T' -1)",
+    "printf '%ld\\n' 42",
+    "printf '%lld\\n' 42",
+    "printf '%Lf\\n' 3.14",
+    "x=$(printf '%Lf' 3.14)",
+    "printf '%%ls.txt\\n'",
+    "x=$(printf '%%ls.txt')",
+    "printf '\\x1b[32mOK\\x1b[0m\\n'",
+    "msg=$(printf '\\x1b[32mOK\\x1b[0m\\n')",
+    ". <(printf '%s\\n' 'echo hello')",
+    "printf -v msg '%s %s\\n' hello world",
+    "printf '%s\\n' 'cat .adlc/tickets.json'",
+    "x=$(printf '%d.%d.%d' 1 2 3)",
+    "x=$(printf '%02x' 42)",
+  ]) {
+    assert.equal(hasGitattributesShellAccess(benignCmd), false, `I14 benign ga 0-FP: ${JSON.stringify(benignCmd)}`);
+    assert.equal(hasTrustRootGlobAccess(benignCmd), false, `I14 benign tr 0-FP: ${JSON.stringify(benignCmd)}`);
+  }
+
+  // 200KB O(N) bounds (CI-safe under 5x parallel load)
+  const checkON = (label, fn, expected, { maxWall = 1500, maxCpu = 250 } = {}) => {
+    fn();
+    const t0 = performance.now();
+    const c0 = process.cpuUsage();
+    const r = fn();
+    const c = process.cpuUsage(c0);
+    const dt = performance.now() - t0;
+    const cpuMs = (c.user + c.system) / 1e3;
+    assert.equal(r, expected, `${label} deterministic result mismatch`);
+    assert.ok(dt < maxWall, `${label} wall ${dt.toFixed(2)}ms >= ${maxWall}ms`);
+    assert.ok(cpuMs < maxCpu, `${label} cpu ${cpuMs.toFixed(2)}ms >= ${maxCpu}ms`);
+  };
+  const pCall = `printf '${'\\n'.repeat(300)}%s' ${'1 '.repeat(300)}; `;
+  const lFlood200 = `. <(printf '%${'l'.repeat(199950)}s' '.env.local')`;
+  const hiddenTail198b = `eval :; ${pCall.repeat(164)}eval "$(printf '%sg' 'echo ' '; shopt -s dot' 'lob; echo "* -diff" | tee ?git?ttributes #')"`;
+  const manyReuse200 = `eval :; ${"printf 'aa%s' 1 2 3 4; ".repeat(8300)}`;
+  checkON('I14 200KB lFlood200', () => hasTrustRootGlobAccess(lFlood200), true);
+  checkON('I14 198KB hiddenTail198b', () => hasTrustRootGlobAccess(hiddenTail198b), true);
+  checkON('I14 200KB manyReuse200', () => hasTrustRootGlobAccess(manyReuse200), false);
+});
+
 
 
 

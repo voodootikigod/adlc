@@ -13735,7 +13735,7 @@ var matchGlobBin = (bn) => {
 var decodePrintEsc = (t, cutC = false) => (cutC && t.includes("\\c") ? t.replace(/(\\\\)|\\c[\s\S]*$/g, (_, b) => b || "") : t).replace(/\\(\\|[nrt]|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|(0[0-7]{0,3}|[1-7][0-7]{0,2}))/g, (_, a, x, u, U, o) => a === "\\" ? "\\" : a === "n" ? "\n" : a === "r" ? "\r" : a === "t" ? "	" : ((cp) => cp > 0 && cp <= 1114111 ? String.fromCodePoint(cp) : "")(parseInt(x || u || U || o, o ? 8 : 16)));
 function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = null, pBud = null, hasXpg = false) {
   const words = [];
-  const sThreat = joins ? hasDotOrPosix(s) || /\\(?:[0-7]|x|u|U|c)/i.test(s) || DOTGLOB_RE.test(s) : false;
+  const sOvf = joins ? hasDotOrPosix(s) || DOTGLOB_RE.test(s) || /\\[^nrt\r\n]|[*?[\]{}!]|%[-+ #0'\d.*hljztL]*[aAeEfFgG]/.test(s) : false;
   const mk = () => ({ w: "", changed: false, unqGlob: false, cont: false, esc: false, skipLf: false, ev: null, evCh: false, evK: "", evSkip: false });
   const emitEv = (st) => {
     if (!joins || !st?.ev) return;
@@ -13746,63 +13746,74 @@ function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = nu
     }
     if (st.evK === "printf" && st.ev.length) {
       const fmt = st.ev[0];
-      if (pBud && (fmt.includes("%(") && sThreat || /\\(?:[0-7]{0,3}|[xuU])%/.test(fmt))) pBud.ovf = true;
+      if (pBud && (/\\(?:[0-7]{0,3}|[xuU])%/.test(fmt) || sOvf && (/\\(?![nrtEe]|x1[bB])/.test(fmt.replace(/\\\\/g, "")) || /\\\\(?:[0-7]|(?:x(?!1[bB])|[uU])[0-9a-fA-F])/.test(fmt)))) pBud.ovf = true;
       else {
-        const ps = fmt.split(/(%(?:%|[^a-zA-Z%]*[a-zA-Z]))/);
-        const sp = [];
-        for (let k = 1; k < ps.length; k += 2) {
-          const m = ps[k];
-          const pm = /\.(\d*)[sbq]$/.exec(m);
-          sp.push({ p: m === "%%", pr: pm ? Number(pm[1] || "0") : -1, st: m.includes("*") ? m.split("*").length - 1 : 0, ds: m.includes(".*"), c: m.endsWith("c"), b: m.endsWith("b") });
+        const ps = fmt.split(/(%(?:%|\.(?:[1-9]\d{0,5}s|\d{1,3}f|\*f)|\*?s|d|L?f))/);
+        let bad = false;
+        for (let k = 0; k < ps.length; k += 2) {
+          if (ps[k].includes("%")) {
+            bad = true;
+            break;
+          }
+          if (ps[k].includes("\\")) ps[k] = decodePrintEsc(ps[k]);
         }
-        let ai = 1;
-        let out = "";
-        let pass2 = 0;
-        let stop = false;
-        do {
-          const prev = ai;
-          if (pass2 > 0 && pBud) {
-            pBud.rem -= fmt.length + 1;
-            if (pBud.rem < 0) {
-              if (sThreat) pBud.ovf = true;
-              else out += st.ev.slice(ai).join("");
-              break;
-            }
+        if (bad) {
+          if (pBud && sOvf) pBud.ovf = true;
+        } else {
+          const sp = [];
+          for (let k = 1; k < ps.length; k += 2) {
+            const m = ps[k];
+            sp.push({ p: m === "%%", pr: m.startsWith("%.") && m.endsWith("s") ? Number(m.slice(2, -1)) : -1, sw: m === "%*s", n: m === "%.*f" ? 2 : m.endsWith("f") || m === "%d" ? 1 : 0 });
           }
-          pass2 += 1;
-          out += ps[0];
-          for (let k = 0; k < sp.length; k += 1) {
-            const d = sp[k];
-            if (d.p) out += "%";
-            else {
-              let pr = d.pr;
-              for (let j = 0; j < d.st; j += 1) {
-                if (j === d.st - 1 && d.ds) {
-                  const pv = parseInt(String(st.ev[ai] ?? "").trim() || "0", 0);
-                  if (Number.isNaN(pv)) {
-                    if (pBud && sThreat) pBud.ovf = true;
-                    pr = -1;
-                  } else pr = pv;
-                }
-                ai += 1;
+          let ai = 1;
+          let out = "";
+          let pass2 = 0;
+          do {
+            const prev = ai;
+            if (pass2 > 0 && pBud) {
+              pBud.rem -= fmt.length + 1;
+              if (pBud.rem < 0) {
+                if (sOvf) pBud.ovf = true;
+                else out += st.ev.slice(ai).join("");
+                break;
               }
-              let v = st.ev[ai++] ?? "";
-              if (d.b) {
-                const dv = decodePrintEsc(v, true);
-                if (v.includes("\\c") && dv !== decodePrintEsc(v, false)) {
-                  out += pr >= 0 ? dv.slice(0, pr) : dv;
-                  stop = true;
-                  break;
-                }
-                v = dv;
-              }
-              out += d.c ? v.slice(0, 1) : pr >= 0 ? v.slice(0, pr) : v;
             }
-            out += ps[k * 2 + 2];
-          }
-          if (stop || ai === prev) break;
-        } while (ai < st.ev.length);
-        (synthJoins ?? joins).push(out.includes("\\") ? decodePrintEsc(out) : out);
+            pass2 += 1;
+            out += ps[0];
+            for (let k = 0; k < sp.length; k += 1) {
+              const d = sp[k];
+              if (d.p) out += "%";
+              else if (d.n) {
+                ai += d.n;
+                out += "0";
+              } else {
+                let w = 0;
+                if (d.sw) {
+                  const wa = String(st.ev[ai++] ?? "");
+                  if (!/^[1-9]\d{0,5}$/.test(wa)) {
+                    if (pBud && sOvf) {
+                      pBud.ovf = true;
+                      ai = -1;
+                      break;
+                    }
+                  } else w = Number(wa);
+                }
+                const v = st.ev[ai++] ?? "";
+                if ((d.pr > 0 || d.sw) && /[^\x00-\x7f]/.test(v)) {
+                  if (pBud && sOvf) {
+                    pBud.ovf = true;
+                    ai = -1;
+                    break;
+                  }
+                }
+                out += d.pr > 0 ? v.slice(0, d.pr) : w > v.length ? ` ${v}` : v;
+              }
+              out += ps[k * 2 + 2];
+            }
+            if (ai < 0 || ai === prev) break;
+          } while (ai < st.ev.length);
+          if (ai >= 0) (synthJoins ?? joins).push(out);
+        }
       }
     }
     st.ev = null;
