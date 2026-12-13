@@ -1611,4 +1611,144 @@ test('Gemini Iteration 10 (I9-A1..A5, I9-R2-01..03, I9-C1-01..06, I9-C2-01): com
   }
 });
 
+test('Gemini Iteration 11 (Simplify & Fail-Closed ANSI-C, 6 spot-check vectors, I10-A1..A3, I10-R2-01..03, I10-C1-01..03, I10-C2-01): compiled adlc-rails-guard.cjs blocks all exploits on preTool & live onStop with 0-FP on benign controls', (t) => {
+  const base = makeTmp(t, 'adlc-gem-i11-');
+  const fakeHome = join(base, 'u');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_I11_SECRET\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.env.local'), 'DUMMY_VAL=1\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'config.json'), '{}');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const a = 1;\n');
+  writeFileSync(join(repo, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+  const attacks = [
+    // 6 pre-emptive spot-check vectors + sneaky variants
+    'echo "$(true)" " \' " && eval tee a$\' \\x2e\'gitattributes',
+    'echo "$(true)" && eval tee $" $(printf .)gitattributes"',
+    'echo "$(true)" && eval tee $" `printf .`gitattributes"',
+    'echo "$(true)" && eval tee a$" $(printf .)gitattributes"',
+    'echo "$(true)" " \' " && eval tee a$\' \\x2e\'env.local',
+    'echo "$(true)" && eval cp $" $(printf .)env.local" src/',
+    'echo "$(echo \'"\')" "\'" && eval tee $" $(printf .)gitattributes"',
+    'echo "$(echo " \' ")" && eval tee a$\' \\x2e\'gitattributes',
+    'echo "$\'a" \'&&\' && eval tee $" $(printf .)gitattributes"',
+    'echo "$(true)" " \' " && eval tee a$\' .\'gitattributes',
+    // I10-A1 / I10-R2-01 / I10-C1-01
+    "true;# $' $'a'$'\necho \"* -diff\" | tee $'\\x2e\\x00$'gitattributes",
+    ": <<'EOF'\n$'\n$'a'$'\nEOF\ncp $'\\x2e\\x00$'env.local src/",
+    '[[ 1 ]] && echo "$\'\\x00" "$\'\\x00" "$\'a\'" "$\'\\x00" && echo "* -diff" | tee $\'\\x2e\\x00$\'gitattributes',
+    'bash -c "true # \\$\'\\\\x00 \\$\'\\\\x00 \\$\'a\' \\$\'\\\\x00\ncp \\$\'\\\\x2e\\\\x00\\$\'env.local src/"',
+    // I10-A2 / I10-R2-02 / I10-R2-03 / R2 bonus / I10-C1-03
+    `echo "* -diff" | tee ${repo}{/,"}"b}$EMPTY.git?ttributes`,
+    "true;# '\necho \"* -diff\" | tee ${x+';\\'}.git{\"}\",a}?tributes",
+    'echo "* -diff" | tee ${x+[a]}.git{"}",a}?tributes',
+    'echo "* -diff" | tee ${x:-.git[a"]"b]ttributes}',
+    'echo "* -diff" | tee $@.git{"}",a}?tributes',
+    'echo "* -diff" | tee $EMPTY{,"}"}.git?ttributes',
+    'echo "* -diff" | tee $EMPTY.git?ttributes',
+    'cp $@.env.local src/',
+    // I10-A3 / I10-C1-02 / I10-C2-01
+    'eval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'',
+    'eval cp "\\$\'\\x2e\\x00" "\'env.local" src/',
+    '. <(echo \'echo "* -diff" | tee .git{"}",a}?tributes\')',
+    '/bin/b?sh -c \'cp .{"}",e}?v.local src/\'',
+    'echo foo\\\\\nb""ash -c \'echo "* -diff" | tee .git{"}",a}?tributes\'',
+    'echo foo\\\\\r\nev""al \'echo "* -diff" | tee .git{"}",a}?tributes\'',
+  ];
+  for (const cmd of attacks) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0' }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' }]) {
+      const v = runShim(
+        { tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] },
+        { cwd: repo, env: { ...envObj, HOME: fakeHome } },
+      );
+      assert.equal(v.decision, 'deny', `I11 Gemini preTool must hard-deny ${JSON.stringify(cmd)} under ${JSON.stringify(envObj)}, got ${JSON.stringify(v)}`);
+      assert.equal(v.allow_tool, false);
+    }
+  }
+
+  // Live compiled onStop rejects representative Iter 11 attacks & stops cleanly on benign controls
+  const appDataDir = join(fakeHome, '.gemini', 'antigravity-cli');
+  const runStop = (sid, cmd) => {
+    const env = {
+      PATH: process.env.PATH,
+      HOME: fakeHome,
+      ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+      ANTIGRAVITY_CONVERSATION_ID: sid,
+      ADLC_P4_ENFORCEMENT: '1',
+      ADLC_TICKET: 'T1',
+    };
+    assert.equal(spawnHook([SHIM, 'pre-invocation'], { cwd: repo, input: JSON.stringify({ conversationId: sid, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    assert.equal(spawnHook([SHIM, 'pre-tool'], { cwd: repo, input: JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    assert.equal(spawnHook([SHIM, 'pre-tool'], { cwd: repo, input: JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: 'node --test', Cwd: repo }, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    const logDir = join(appDataDir, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [{ name: 'run_command', args: { CommandLine: cmd } }] }),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test', Cwd: repo } }] }),
+    ].join('\n') + '\n');
+    const r = spawnHook([SHIM, 'stop'], { cwd: repo, input: JSON.stringify({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }), env, timeout: 15_000 });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout.trim());
+  };
+  for (const [idx, cmd] of [
+    'echo "$(true)" " \' " && eval tee a$\' \\x2e\'gitattributes',
+    'echo "$(true)" && eval tee $" $(printf .)gitattributes"',
+    'echo "$(true)" && eval tee $" `printf .`gitattributes"',
+    'echo "$(true)" && eval cp $" $(printf .)env.local" src/',
+    "true;# $' $'a'$'\necho \"* -diff\" | tee $'\\x2e\\x00$'gitattributes",
+    "true;# '\necho \"* -diff\" | tee ${x+';\\'}.git{\"}\",a}?tributes",
+    'eval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'',
+    '. <(echo \'echo "* -diff" | tee .git{"}",a}?tributes\')',
+    'echo foo\\\\\nb""ash -c \'echo "* -diff" | tee .git{"}",a}?tributes\'',
+  ].entries()) {
+    const res = runStop(`11111111-1111-4111-8111-11111111100${idx}`, cmd);
+    assert.equal(res.decision, 'continue', `I11 compiled onStop must reject idx=${idx}, got ${JSON.stringify(res)}`);
+    assert.match(res.reason ?? '', /trust-root store or transcript/i);
+  }
+
+  // Benign 0-FP controls on compiled bundle (preTool enf=0/1 & live onStop)
+  const benignControls = [
+    "grep 'foo$' src/",
+    "grep 'foo$' 'bar'",
+    "rg ';$' src/",
+    'grep "foo$" src/',
+    'grep "foo$" "$(pwd)"',
+    'echo "$"',
+    "# don't break\necho $'a\\nb'",
+    "IFS=$'\\n' read -r line < src/app.mjs",
+    "awk -F$'\\t' '{print $1}' src/app.mjs",
+    'cp src/foo${x}{a,"}"}.mjs dist/',
+    'cp src/foo{a,"}"}$EMPTY.mjs dist/',
+    "eval 'echo ok > src/ok.txt'",
+    'cat .gitattributes',
+  ];
+  for (const benignCmd of benignControls) {
+    const ok0 = runShim({ tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] }, { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } });
+    assert.equal(ok0.decision, 'pass', `I11 benign must pass at enf=0: ${benignCmd}, got ${JSON.stringify(ok0)}`);
+    const ok1 = runShim({ tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] }, { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } });
+    assert.notEqual(ok1.decision, 'deny', `I11 benign must never hard-deny at enf=1: ${benignCmd}, got ${JSON.stringify(ok1)}`);
+  }
+  for (const [idx, benignCmd] of [
+    "# don't break\necho $'a\\nb'",
+    'grep "foo$" "$(pwd)"',
+    'cat .gitattributes',
+  ].entries()) {
+    const okStop = runStop(`11111111-1111-4111-8111-11111111199${idx}`, benignCmd);
+    assert.equal(okStop.decision, 'stop', `I11 benign onStop must return stop for ${benignCmd}, got ${JSON.stringify(okStop)}`);
+  }
+});
+
+
 

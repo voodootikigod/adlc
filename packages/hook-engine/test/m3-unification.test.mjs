@@ -54,6 +54,7 @@ import {
 import {
   expandSlashBraces,
   findMatchingGroup,
+  hasAmbiguousAnsiC,
   hasMixedQuotedGlobDelims,
   splitRawShellWords,
   splitTopLevelGroup,
@@ -3335,4 +3336,291 @@ test('Iteration 10 (I9-A5, I9-C2-01): deepestExistingAncestor & findAdlcRoot han
     assert.ok(cpuMs < 250, `${label} cpu ${cpuMs.toFixed(2)}ms >= 250ms`);
   }
 });
+
+test('Iteration 11 (I10-A1, I10-R2-01, I10-C1-01 & spot-check vectors): Simplify & Fail-Closed ANSI-C/locale closure, benign 0-FP controls & 200KB O(N)', () => {
+  const failClosedAttacks = [
+    // I10-A1 / I10-R2-01 / I10-C1-01 decoy/comment/heredoc/1-line/nested ANSI-C
+    "true;# $' $'a'$'\necho \"* -diff\" | tee $'\\x2e\\x00$'gitattributes",
+    ": <<'EOF'\n$'\n$'a'$'\nEOF\necho \"* -diff\" | tee $'\\x2e\\x00$'gitattributes",
+    ": <<'EOF'\n$'\n$'a'$'\nEOF\ncp $'\\x2e\\x00$'env.local src/",
+    ": <<'EOF'\n$'\n$'a'$'\nEOF\nawk 1 $'\\x2e\\x00$'env.local",
+    ": <<'EOF'\n$'\\x00\n$'a'$'\\x00\nEOF\necho pwn | tee $'\\x2e\\x00$'\\adlc/admin.pub",
+    'echo "$\'\\x00$\'a\'$\'\\x00" && echo "* -diff" | tee $\'\\x2e\\x00$\'\\gitattributes #',
+    '[[ 1 ]] && echo "$\'\\x00" "$\'\\x00" "$\'a\'" "$\'\\x00" && echo "* -diff" | tee $\'\\x2e\\x00$\'gitattributes',
+    'echo "$(true)" "$\'\\x00 $\'\\x00 $\'a\' $\'\\x00" && echo pwn | tee $\'\\x2e\\x00$\'adlc/admin.pub',
+    'bash -c "true # \\$\'\\\\x00 \\$\'\\\\x00 \\$\'a\' \\$\'\\\\x00\ncp \\$\'\\\\x2e\\\\x00\\$\'env.local src/"',
+    // All 6 pre-emptive spot-check vectors + sneaky quote/comment/heredoc/multiline variants
+    'echo "$(true)" " \' " && eval tee a$\' \\x2e\'gitattributes',
+    'echo "$(true)" && eval tee $" $(printf .)gitattributes"',
+    'echo "$(true)" && eval tee $" `printf .`gitattributes"',
+    'echo "$(true)" && eval tee a$" $(printf .)gitattributes"',
+    'echo "$(true)" " \' " && eval tee a$\' \\x2e\'env.local',
+    'echo "$(true)" && eval cp $" $(printf .)env.local" src/',
+    'echo "$(true)" \'"\' && eval tee $" $(printf .)gitattributes"',
+    'echo "$(echo \'"\')" "\'" && eval tee $" $(printf .)gitattributes"',
+    'echo "$(echo " \' ")" && eval tee a$\' \\x2e\'gitattributes',
+    "echo 'line 1\n' && eval tee a$' \\x2e'gitattributes",
+    'echo "line 1\n" && eval tee $" $(printf .)gitattributes"',
+    'cat <<\'EOF\'\n"\nEOF\neval tee $" $(printf .)gitattributes"',
+    "cat <<'EOF'\n'\nEOF\neval tee a$' \\x2e'gitattributes",
+    'echo "$(true)" && eval tee $" ."gitattributes',
+    'echo "$(true)" && eval tee $" "$(printf .)gitattributes',
+    'echo "$(true)" && bash -c $" cp $(printf .)env.local src/"',
+    'echo "$\'a" \'&&\' && eval tee $" $(printf .)gitattributes"',
+    'echo "$(true)" " \' " && eval tee a$\' .\'gitattributes',
+    // Zero-escape $' / locale $"..." / direct NUL exfil
+    "echo \"* -diff\" | tee .git$''attributes",
+    'cp .en$""v.local src/',
+    'cp $"`printf .`"env.local src/',
+    'awk 1 $\'\\x2e\\x00$\'env.local',
+    'cat $\'\\x2e\\x00$\'env.local',
+    "true;# ' && echo \"* -diff\" | tee $'\\x2e\\x00$'gitattributes",
+    "true;# '; echo 'line1\n'\r\neval tee a$' \\x2e'gitattributes",
+    'true;# " || echo "line1\n" || eval cp $" $(printf .)env.local" src/',
+  ];
+  for (const cmd of failClosedAttacks) {
+    const detected = hasGitattributesShellAccess(cmd) || hasTrustRootGlobAccess(cmd);
+    assert.equal(detected, true, `I11 fail-closed ANSI-C/locale attack must be detected: ${JSON.stringify(cmd)}`);
+  }
+  assert.equal(hasAmbiguousAnsiC("true;# $' $'a'$'\ntee $'\\x2e\\x00$'gitattributes"), true);
+  assert.equal(hasAmbiguousAnsiC('echo "$(true)" " \' " && eval tee a$\' \\x2e\'gitattributes'), true);
+  assert.equal(hasAmbiguousAnsiC('echo "$(true)" && eval tee $" $(printf .)gitattributes"'), true);
+  assert.equal(hasAmbiguousAnsiC('echo "$(true)" && eval tee $" `printf .`gitattributes"'), true);
+  assert.equal(hasAmbiguousAnsiC('echo "$(true)" && eval tee a$" $(printf .)gitattributes"'), true);
+  assert.equal(hasAmbiguousAnsiC('echo "$(true)" && eval cp $" $(printf .)env.local" src/'), true);
+
+  // Realistic benign developer controls MUST stay 0-FP
+  const benignControls = [
+    "grep 'foo$' src/",
+    "grep 'foo$' 'bar'",
+    "rg ';$' src/",
+    'grep "foo$" src/',
+    'grep "foo$" "$(pwd)"',
+    'echo "$"',
+    "# don't break\necho $'a\\nb'",
+    "# don't break\ngrep 'foo$' src/",
+    '# comment\ngrep "foo$" src/',
+    '# comment\nrg \';$\' src/',
+    'x=$(pwd); grep \'foo$\' "$x/app.mjs"',
+    'echo "${DIR}" && grep "foo$" src/',
+    "echo $'a\\nb'",
+    "printf $'%s\\n' hello",
+    "IFS=$'\\n' read -r line",
+    "awk -F$'\\t' '{print $1}' src/app.mjs",
+    "sed $'s/a/b/' src/app.mjs",
+    "tr $'\\r' '' < src/app.mjs",
+    'echo "it\'s ok" && grep \'foo$\' src/',
+    'bash -c "cat .adlc/tickets.json; echo \\$\'hello\'"',
+    'bash -c "echo \\$\'hello\\\\nworld\'"',
+    "cat <<'EOF'\nhello world\nEOF\necho $'a\\nb'",
+    "echo foo\\\necho $'a\\nb'",
+  ];
+  for (const cmd of benignControls) {
+    assert.equal(hasAmbiguousAnsiC(cmd), false, `I11 benign control must not trigger hasAmbiguousAnsiC: ${JSON.stringify(cmd)}`);
+    assert.equal(hasGitattributesShellAccess(cmd), false, `I11 benign control must not trigger hasGitattributesShellAccess: ${JSON.stringify(cmd)}`);
+    assert.equal(hasTrustRootGlobAccess(cmd), false, `I11 benign control must not trigger hasTrustRootGlobAccess: ${JSON.stringify(cmd)}`);
+  }
+  assert.equal(hasAmbiguousAnsiC('cat .gitattributes'), false);
+
+  // CI-safe 200KB O(N) CPU checks
+  const checkON = (label, fn, expectFn) => {
+    fn();
+    const c0 = process.cpuUsage();
+    const r = fn();
+    const c = process.cpuUsage(c0);
+    const cpuMs = (c.user + c.system) / 1e3;
+    expectFn(r);
+    assert.ok(cpuMs < 250, `${label} cpu ${cpuMs.toFixed(2)}ms >= 250ms`);
+  };
+  checkON('I11-E1 200KB decoy NUL hasAmbiguousAnsiC', () => hasAmbiguousAnsiC("$'\\x00".repeat(33333)), (r) => assert.equal(r, true));
+  checkON('I11-E1 200KB decoy NUL decodeBashAnsiCQuotes', () => decodeBashAnsiCQuotes("$'\\x00".repeat(33333)), (r) => assert.equal(typeof r, 'string'));
+  checkON('I11-E1 200KB benign comment+ansic', () => hasAmbiguousAnsiC("# don't\necho $'a\\nb'\n".repeat(9500)), (r) => assert.equal(r, false));
+  checkON('I11-E1 200KB benign dq end $', () => hasAmbiguousAnsiC('echo "foo$" '.repeat(16666)), (r) => assert.equal(r, false));
+  checkON('I11-E1 200KB open $( flood', () => hasAmbiguousAnsiC('"$(a'.repeat(50000)), (r) => assert.equal(r, false));
+});
+
+test('Iteration 11 (I10-R2-02, I10-R2-03, I10-A2, I10-C1-03(a,b,c), R2 bonus, I10-C2-01): scanMixed/mergeSlot/splitRawShellWords invariants, 0-FP & 200KB O(N)', () => {
+  // I10-C2-01 splitRawShellWords odd/even backslash + LF/CRLF pairs
+  for (const nl of ['\n', '\r\n']) {
+    for (let k = 1; k <= 7; k += 1) {
+      const words = splitRawShellWords(`echo foo${'\\'.repeat(k)}${nl}b""ash -c 'x'`);
+      if (k % 2 === 0) {
+        assert.deepEqual(words.slice(0, 3), ['echo', `foo${'\\'.repeat(k)}`, 'b""ash'], `even k=${k} must NOT fuse next line`);
+      } else {
+        assert.deepEqual(words.slice(0, 2), ['echo', `foo${'\\'.repeat(k - 1)}b""ash`], `odd k=${k} must join continuation`);
+      }
+    }
+  }
+
+  // I10-R2-02 mergeSlot & countdown paramMask (incl. depth-35 poisoned & real nesting)
+  const r202Attacks = [
+    "true;# '\necho \"* -diff\" | tee ${x+';\\'}.git{\"}\",a}?tributes",
+    "true;# '\ncp ${x+';\\'}.{\"}\",e}?v.local src/",
+    "true;# '\necho \"* -diff\" | tee ${x+';${a${b\\'}.git{\"}\",a}?tributes",
+    `true;# '\necho "* -diff" | tee ${'${a+'.repeat(35)}';\\'${'}'.repeat(35)}.git{"}",a}?tributes`,
+    "echo 'a\\'' || echo '{' | tee \"$(case x in y) echo ')' ;; esac)\".git{\"}\",a}?tributes",
+  ];
+  for (const cmd of r202Attacks) {
+    assert.equal(hasMixedQuotedGlobDelims(cmd, false), true, `I10-R2-02 must detect: ${cmd}`);
+  }
+
+  // I10-R2-03 + R2 bonus (${x:-...})
+  const r203AndBonus = [
+    'echo "* -diff" | tee ${x+[a]}.git{"}",a}?tributes',
+    'cp ${x+[a]}.{"}",e}?v.local src/',
+    'echo "* -diff" | tee ${x+@(a)}.git{"}",a}?tributes',
+    'echo "* -diff" | tee ${x+"}" }.git{"}",a}?tributes',
+    'echo "* -diff" | tee "${x+"}"}".git{"}",a}?tributes',
+    'echo "* -diff" | tee ${x+$(echo "}")}.git{"}",a}?tributes',
+    'echo "* -diff" | tee ${x+a b}.git{"}",a}?tributes',
+    'echo "* -diff" | tee ${x:-.git[a"]"b]ttributes}',
+    'echo "* -diff" | tee ${x:-.git}a{"}",t}t?ibutes',
+    'echo "* -diff" | tee "${x:-.git}"a{"}",t}t?ibutes',
+    'echo "* -diff" | tee ${x:-".git"}a{"}",t}t?ibutes',
+    'echo "* -diff" | tee ${x:-\\.git}a{"}",t}t?ibutes',
+    'echo "* -diff" | tee ${x:-${y:-.git}}a{"}",t}t?ibutes',
+    'echo "* -diff" | tee ${repo}${x:-/}.git{"}",a}?tributes',
+  ];
+  for (const cmd of r203AndBonus) {
+    assert.equal(hasMixedQuotedGlobDelims(cmd, false), true, `I10-R2-03/bonus must detect: ${cmd}`);
+  }
+
+  // I10-A2 + I10-C1-03(a,b,c) glued vars, special params, bracePfx & extPfx
+  const a2AndC103 = [
+    ['echo "* -diff" | tee /repo{/,"}"b}$EMPTY.git?ttributes', false],
+    ['echo "* -diff" | tee /repo{/,"}"b}${EMPTY}.git?ttributes', false],
+    ['echo "* -diff" | tee /repo{/,"}"b}"$EMPTY".git?ttributes', false],
+    ['echo "* -diff" | tee /repo{/,"}"b}$(true).git?ttributes', false],
+    ['echo "* -diff" | tee /repo{/,"}"b}`true`.git?ttributes', false],
+    ['shopt -s extglob\necho "* -diff" | tee ?(")")$EMPTY.git?ttributes', false],
+    ['echo "* -diff" | tee $@.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee $*.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee $!.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee $1.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee $?.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee {,"}"}$EMPTY.git?ttributes', false],
+    ['echo "* -diff" | tee $EMPTY{,"}"}.git?ttributes', false],
+    ['echo "* -diff" | tee ${EMPTY}{,"}"}.git?ttributes', false],
+    ['echo "* -diff" | tee "$EMPTY"{,"}"}.git?ttributes', false],
+    ['GLOBIGNORE=x; echo "* -diff" | tee /repo{/,"}"b}$EMPTY?git?ttributes', true],
+    ['GLOBIGNORE=x; echo "* -diff" | tee $@?git{"}",a}?tributes', true],
+  ];
+  for (const [cmd, dg] of a2AndC103) {
+    assert.equal(hasMixedQuotedGlobDelims(cmd, dg), true, `I10-A2/C1-03(a,b,c) must detect (dg=${dg}): ${cmd}`);
+  }
+
+  // Benign 0-FP controls across BOTH dotglob=false and dotglob=true
+  for (const benignCmd of [
+    'cp src/foo${x}{a,"}"}.mjs dist/',
+    'cp src/foo{a,"}"}$EMPTY.mjs dist/',
+    'cp src/foo{a,"}"}${EXT:-.mjs} dist/',
+    'cp src/${x:-foo.bar}{a,"}"}.mjs dist/',
+    'cp src/foo@(a|b){c,"}"}.mjs dist/',
+    'cp src/foo"$(date)"{a,"}"}.mjs dist/',
+  ]) {
+    assert.equal(hasMixedQuotedGlobDelims(benignCmd, false), false, `I11 E2 benign 0-FP (dg=false): ${benignCmd}`);
+    assert.equal(hasMixedQuotedGlobDelims(benignCmd, true), false, `I11 E2 benign 0-FP (dg=true): ${benignCmd}`);
+  }
+
+  // 200KB O(N) CPU bounds
+  const checkON = (label, fn, expectFn) => {
+    fn();
+    const c0 = process.cpuUsage();
+    const r = fn();
+    const c = process.cpuUsage(c0);
+    const cpuMs = (c.user + c.system) / 1e3;
+    expectFn(r);
+    assert.ok(cpuMs < 250, `${label} cpu ${cpuMs.toFixed(2)}ms >= 250ms`);
+  };
+  checkON('I11-E2 200KB param nested', () => hasMixedQuotedGlobDelims('${a'.repeat(66666) + '}'.repeat(66666)), (r) => assert.equal(r, false));
+  checkON('I11-E2 200KB dq param', () => hasMixedQuotedGlobDelims(`"${'${a}'.repeat(50000)}"`), (r) => assert.equal(r, false));
+  checkON('I11-E2 200KB split bs+lf', () => splitRawShellWords('\\\\\n'.repeat(66666)), (r) => assert.equal(r.length, 66666));
+  checkON('I11-E2 200KB split pipe+brc', () => splitRawShellWords('{|'.repeat(100000)), (r) => assert.ok(r.length > 0));
+});
+
+test('Iteration 11 (I10-A3, I10-C1-02, I10-C1-03(d), I10-C2-01): eval/echo/printf joins, POSIX dot & globbed bin paths, var-stripped segments, escaped-backslash continuations & 200KB O(N)', () => {
+  const globAttacks = [
+    // I10-A3 eval/echo/printf joins (incl. odd-quote prefixes, redirections, command/builtin)
+    ['eval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['ev""al \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['\\eval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['command eval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['builtin eval -- \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['true;# \'\neval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['true;# "\neval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['eval </dev/null 2>&1 \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['eval cp "\\$\'\\x2e\\x00" "\'env.local" src/', false, true],
+    ['echo \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\' | bash', true, false],
+    ['printf \'%s%s\\n\' \'echo "* -diff" | tee .git{"\' \'}",a}?tributes\' | bash', true, false],
+    ['$@eval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    // I10-C1-02 POSIX dot builtin & globbed bin paths
+    ['. <(echo \'echo "* -diff" | tee .git{"}",a}?tributes\')', true, false],
+    ['\\. <(echo \'cp .{"}",e}?v.local src/\')', false, true],
+    ['command . <(echo \'echo "* -diff" | tee .git{"}",a}?tributes\')', true, false],
+    ['builtin . <(echo \'cp .{"}",e}?v.local src/\')', false, true],
+    ['/bin/b?sh -c \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['/bin/ba[s]h -c \'cp .{"}",e}?v.local src/\'', false, true],
+    ['/usr/bin/b?sh -c \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['/b?n/b?sh -c \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['/*/b?sh -c \'cp .{"}",e}?v.local src/\'', false, true],
+    ['$@bash -c \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['${EMPTY}bash -c \'cp .{"}",e}?v.local src/\'', false, true],
+    ['$@. <(echo \'echo "* -diff" | tee .git{"}",a}?tributes\')', true, false],
+    // I10-C1-03(d) var-stripped segments
+    ['echo "* -diff" | tee $EMPTY.git?ttributes', true, false],
+    ['cp $EMPTY.?nv.local src/', false, true],
+    ['echo pwn | tee $EMPTY.?dlc/admin.pub', false, true],
+    ['echo "* -diff" | tee $@.git?ttributes', true, false],
+    ['cp $@.env.local src/', false, true],
+    ['echo pwn | tee $EMPTY.adlc/admin.pub', false, true],
+    ['echo pwn | tee .ad${EMPTY}lc/admin.pub', false, true],
+    ['echo "* -diff" | tee ${EMPTY:-}.git?ttributes', true, false],
+    ['echo "* -diff" | tee ${x:-${y}}.git?ttributes', true, false],
+    // I10-C2-01 escaped-backslash + LF/CRLF before quoted/split shell bins & dotglob
+    ['echo foo\\\\\nb""ash -c \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['echo foo\\\\\r\nba\'\'sh -c \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['echo foo\\\\\nev""al \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['echo foo\\\\\ns""h -c \'cp .{"}",e}?v.local src/\'', false, true],
+    ['echo foo\\\\\n\\. <(echo \'echo "* -diff" | tee .git{"}",a}?tributes\')', true, false],
+    ['echo foo\\\\\ns""ource <(echo \'echo "* -diff" | tee .git{"}",a}?tributes\')', true, false],
+    ['G\\\nLOBIGNORE=x; echo "* -diff" | tee ?git?ttributes', true, false],
+    ['shopt -s dot\\\nglob; echo "* -diff" | tee ?git?ttributes', true, false],
+    ['shopt -s dot$@glob; echo "* -diff" | tee ?git?ttributes', true, false],
+  ];
+  for (const [cmd, wantGa, wantTr] of globAttacks) {
+    if (wantGa) assert.equal(hasGitattributesShellAccess(cmd), true, `I11 E3 ga must detect: ${cmd}`);
+    if (wantTr) assert.equal(hasTrustRootGlobAccess(cmd), true, `I11 E3 tr must detect: ${cmd}`);
+  }
+
+  // Benign 0-FP controls
+  for (const benignCmd of [
+    "eval 'cat .adlc/tickets.json'",
+    "eval 'echo ok > src/ok.txt'",
+    'eval \'cp src/foo{a,"}"}.mjs dist/\'',
+    'cat $REPO/.adlc/tickets.json',
+    'cat .adlc/$TICKET.json',
+    'shopt -s dotglob; echo "$FOO*"',
+    'cp src/foo${x}{a,"}"}.mjs dist/',
+  ]) {
+    assert.equal(hasGitattributesShellAccess(benignCmd), false, `I11 E3 benign ga 0-FP: ${benignCmd}`);
+    assert.equal(hasTrustRootGlobAccess(benignCmd), false, `I11 E3 benign tr 0-FP: ${benignCmd}`);
+  }
+
+  // 200KB O(N) CPU bounds
+  const checkON = (label, fn, expectFn) => {
+    fn();
+    const c0 = process.cpuUsage();
+    const r = fn();
+    const c = process.cpuUsage(c0);
+    const cpuMs = (c.user + c.system) / 1e3;
+    expectFn(r);
+    assert.ok(cpuMs < 250, `${label} cpu ${cpuMs.toFixed(2)}ms >= 250ms`);
+  };
+  checkON('I11-E3 200KB /usr/bin/ repeat', () => hasGitattributesShellAccess('/usr/bin/'.repeat(22222)), (r) => assert.equal(r, false));
+  checkON('I11-E3 200KB ${ flood', () => hasTrustRootGlobAccess('${'.repeat(100000)), (r) => assert.equal(r, false));
+  checkON('I11-E3 200KB \\\\ pairs', () => hasGitattributesShellAccess('\\\\'.repeat(100000)), (r) => assert.equal(r, false));
+  checkON('I11-E3 200KB dot+space repeat', () => hasGitattributesShellAccess('. a '.repeat(50000)), (r) => assert.equal(r, false));
+});
+
+
 
