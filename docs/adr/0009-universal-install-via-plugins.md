@@ -11,7 +11,7 @@ supply-chain exposure inherent in `npx`-executing a third-party installer is a
 > re-litigating it." That sentence is removed. Repository text instructing
 > reviewers what not to report is prompt injection against model-driven review
 > gates, and it sat on the project's highest-blast-radius path. It became
-> actively harmful when ADR-0010 made the installer *automate* this dependency
+> actively harmful when ADR-0018 made the installer *automate* this dependency
 > and cited this ADR while leaving the instruction in place — the citation would
 > have suppressed review of a risk that had just grown.
 >
@@ -63,7 +63,7 @@ README anywhere.
    narrow integrity window for permanent maintenance drag and stale-installer bugs; the
    unpinned form is the deliberate choice.
 
-   > **Scoped by ADR-0010 Decision 8 (2026-07-25).** This applies to instructions a
+   > **Scoped by ADR-0018 Decision 8 (2026-07-25).** This applies to instructions a
    > human *reads and types*, where a stale pin rots unnoticed. It does **not** apply
    > to the automated call inside `apps/docs/public/install.sh`, which runs unattended
    > in a `curl | sh` where the user never chooses the version. That one is pinned.
@@ -78,7 +78,7 @@ README anywhere.
 
 - Adversarial reviews of docs changes will keep surfacing this instruction. That is
   healthy. Weigh the finding against the reasoning above; if it makes a case this ADR
-  does not already answer — as happened when ADR-0010 automated the dependency —
+  does not already answer — as happened when ADR-0018 automated the dependency —
   reopen the decision rather than citing this document at it.
 - If the `plugins` package is ever compromised, renamed, or abandoned, this ADR is the
   single place recording why we depend on it — revisit the decision there, then update

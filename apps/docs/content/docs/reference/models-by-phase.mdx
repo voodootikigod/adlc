@@ -10,8 +10,10 @@ description: A dated binding from the router's abstract tiers to concrete provid
 > Re-verify against provider pricing pages before committing budget, run
 > [`model-ratchet`](/docs/toolkit/model-ratchet) after any model swap, and let your own
 > [`gate-manifest`](/docs/toolkit/gate-manifest) first-pass ledger override every static
-> prior here once you have ≥3 samples per tier. The canonical, most-current version of
-> this table lives in the repo at
+> prior here once build entries carrying tier/model, category, and boolean `firstPass`
+> accumulate ≥3 samples per `(tier, category)` bucket (interactive `--prompt-only` sessions
+> stay on static cold-start defaults until build outcomes are logged). The canonical,
+> most-current version of this table lives in the repo at
 > [`docs/models-by-phase.md`](https://github.com/voodootikigod/adlc/blob/main/docs/models-by-phase.md).
 
 The [ADLC series](https://voodootikigod.com/series/adlc) argues that using the most
@@ -48,16 +50,31 @@ Two doctrine points shape everything below:
 | Phase | Tier | Why |
 | --- | --- | --- |
 | **P0 Triage** | cheap | Classification with low escaped-error cost: a mis-triaged ticket is caught by the lifecycle it's routed into. |
-| **P1 Interrogate** | **frontier** | The spec is the least-verified artifact in the system; a subtly wrong requirement poisons everything downstream. *Do not economize in this phase.* [`parallax`](/docs/toolkit/parallax) divergence readings can run on mid. |
+| **P1 Interrogate** | **frontier** | The spec is the least-verified artifact in the system; a subtly wrong requirement poisons everything downstream. *Do not economize in this phase.* [`parallax`](/docs/toolkit/parallax) divergence readings can run on mid; pass `--providers <a,b>` (≥2 distinct vendor families) on architectural/security specs to counter shared-family priors (`F10`). |
 | **P2 Decompose** | **frontier** for contracts; **cheap** as the gate probe | Interface contracts are frontier work for the same reason as specs. The [`coldstart`](/docs/toolkit/coldstart) gate *deliberately* probes with a cheap model: if a cheap model can enumerate what's missing, the ticket is underspecified for the mid model that will build it. |
-| **P3 Rail** | mid | Tests and contracts authored from spec alone in fresh context; [`hollow-test`](/docs/toolkit/hollow-test) catches weak rails deterministically. |
+| **P3 Rail** | mid | Tests and contracts authored from spec alone in fresh context; [`hollow-test`](/docs/toolkit/hollow-test) audits rail adequacy statically pre-build (`--audit-rails <file>`) and runs diff-scoped implementation mutation post-P4 / pre-P5 (`--test-cmd "..."`). |
 | **P4 Build** | router-decided: **ladder cheap→mid** with float, **direct best-tier** on the critical path | [`model-router`](/docs/toolkit/model-router)'s home turf. Float > 0 and rail density ≥ 0.5 → start cheap and ladder up on gate failure (escalation is regeneration, never rescue). Float = 0 → the tier with the best first-pass rate from your manifest. |
-| **P5 Prosecute** | **mid, stacked**, plus a **second provider family** on high blast radius | N fresh-context mid passes with loop-until-dry beat one frontier pass. For trust-boundary, auth, secrets, data-loss, schema, or CI/CD changes, run ≥2 distinct-family providers, because different models have different blind spots. |
+| **P5 Prosecute** | **mid, stacked**, plus a **second provider family** on high blast radius | N fresh-context mid passes with loop-until-dry beat one frontier pass. For trust-boundary, auth, secrets, data-loss, schema, or CI/CD changes, run ≥2 distinct-family providers (closed `subscription:`/`api:`/`gateway:` taxonomy; seats sharing a `gateway:*` transport collapse to 1 family and cannot declare `directAuth: true`). |
 | **P6 Integrate** | none (human gate) | [`behavior-diff`](/docs/toolkit/behavior-diff) is deterministic. The human is the frontier tier here. |
 | **P7 Distill** | mid for mining; **rent one frontier pass to mint structure** | Lesson mining runs fine on mid. Occasionally rent the frontier model to crystallize judgment into a skill or template, then spend mid inside that structure indefinitely. |
 
 The barbell falls out of this table: heavy spend at P1–P2 and P5, light in the middle
 where rails make building cheap.
+
+## Built-in CLI/API defaults (`@adlc/core`)
+
+When LLM-backed CLI tools run directly without explicit `ADLC_MODEL_CHEAP`, `ADLC_MODEL_MID`, or `ADLC_MODEL_FRONTIER` overrides, `@adlc/core` (`packages/core/lib/model-defaults.mjs`, shared by HTTP API `llm.mjs` and headless CLI `cli-providers.mjs`) selects these built-in defaults:
+
+| Provider (`ADLC_PROVIDER`) | Env Enable / Key | `cheap` (`ADLC_MODEL_CHEAP`) | `mid` (`ADLC_MODEL_MID`) | `frontier` (`ADLC_MODEL_FRONTIER`) |
+| --- | --- | --- | --- | --- |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-4-5` | `claude-sonnet-4-6` | `claude-opus-4-8` |
+| `claude-cli` | `ADLC_CLAUDE_CLI` | `claude-haiku-4-5` | `claude-sonnet-4-6` | `claude-opus-4-8` |
+| `openai` | `OPENAI_API_KEY` | `gpt-5-mini` | `gpt-5.1` | `gpt-5.1` |
+| `codex-cli` | `ADLC_CODEX_CLI` | `gpt-5-mini` | `gpt-5.1` | `gpt-5.1` |
+| `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` | `gemini-2.5-pro` | `gemini-2.5-pro` |
+| `agy` | `ADLC_AGY` | `Gemini 3.5 Flash (Medium)` | `Claude Sonnet 4.6 (Thinking)` | `Claude Opus 4.6 (Thinking)` |
+
+Override per tier via `ADLC_MODEL_CHEAP`, `ADLC_MODEL_MID`, and `ADLC_MODEL_FRONTIER`. The provider tables below are **operator catalog recommendations** for teams configuring `ADLC_MODEL_*`, harness selection, or `quartermaster.json`.
 
 ## Tier → model, by provider
 
@@ -164,9 +181,12 @@ gate-pass.
 
 ## Keeping this honest
 
-- **Your ledger beats this page.** [`model-router`](/docs/toolkit/model-router) prefers
-  empirical per-repo priors from `.adlc/manifest.jsonl` over any static table. This
-  page is the cold-start estimate.
+- **Your ledger beats this page — once build outcomes are logged.** [`model-router`](/docs/toolkit/model-router)
+  reads build entries (`gate: "p4" | "p4-build" | "build"` or legacy `type: "build"`) from
+  `.adlc/manifest.jsonl` and `.adlc/manifest.d/*.jsonl` carrying tier/model, category (or
+  ticket-store lookup), and boolean `firstPass`, preferring empirical per-repo priors over
+  any static table once `>= 3` samples accumulate per bucket. Interactive `--prompt-only`
+  sessions stay on static cold-start defaults until build outcomes are recorded.
 - **Re-verify on model churn.** New model ships →
   [`model-ratchet`](/docs/toolkit/model-ratchet) schedules re-prosecution;
   [`review-calibration`](/docs/toolkit/review-calibration) re-measures reviewer recall

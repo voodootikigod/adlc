@@ -738,7 +738,7 @@ test('install.sh passes non-interactive flags to every nested installer', () => 
 
     // An EXACT version, never a tag. This call runs unattended inside a
     // `curl | sh`, so the user never chooses which third-party code executes —
-    // the narrowing of ADR-0009 Decision 3 recorded in ADR-0010 Decision 8.
+    // the narrowing of ADR-0009 Decision 3 recorded in ADR-0018 Decision 8.
     // Two independent cross-model reviews flagged the unpinned form.
     assert.match(
       npxLine,
@@ -866,7 +866,7 @@ test('no Windows installer is served while the toolkit fails on Windows', () => 
   // A windows-latest run of the core gate suites passed 6 of 28: the shared
   // bin-resolution path builds `D:\D:\...` from an already-absolute Windows
   // path. Serving an installer for a platform the toolkit does not run on is a
-  // claim we cannot back (ADR-0009 Decision 4, ADR-0010 Decision 6).
+  // claim we cannot back (ADR-0009 Decision 4, ADR-0018 Decision 6).
   //
   // This test is the tripwire on re-adding one: restore install.ps1 only
   // together with a green windows-latest job, and update this test in the same

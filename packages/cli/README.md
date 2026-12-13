@@ -46,7 +46,7 @@ adlc review --base origin/main
 adlc run p5 --ticket T1 --dir .adlc --json
 adlc accept --ticket T1 --packet .adlc/packet.json --dir .adlc --json
 adlc triage --files src/a.mjs,src/b.mjs --json
-adlc simplify --base origin/main --json
+adlc simplify --root . --json
 adlc mcp-server
 ```
 

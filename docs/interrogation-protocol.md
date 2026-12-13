@@ -22,9 +22,16 @@ serializer?" is a child of "do we persist at all?").
 The **frontier** is the set of decisions whose prerequisites are all settled.
 Each round of interrogation:
 
-1. Puts **every** frontier question to the human at once — numbered, each with
-   a recommended answer stated first. Never drip one question at a time; never
-   ask a question whose premise depends on an unanswered earlier question.
+1. Puts **every** frontier question to the human at once — numbered, with
+   options in **neutral order**, an explicit **concrete tradeoff / downside per
+   option**, and a custom/other escape ("none of the above"). For low-risk,
+   reversible choices, a clearly labeled recommendation may follow the tradeoffs
+   (never silently pre-selected). For high-risk, architectural, security, or
+   irreversible decisions, **withhold a pre-selected default**, steelman at
+   least two competing options, and require an explicit human choice plus brief
+   rationale (or an explicit approved-assumption record). Never drip one
+   question at a time; never ask a question whose premise depends on an
+   unanswered earlier question.
 2. Folds the answers in (see *Transcript handling*), which settles nodes and
    exposes their children — the new frontier.
 3. Repeats.
@@ -59,7 +66,11 @@ evidence, not intuition:
    already exists, so coldstart gaps are available from the first round.
 2. **parallax divergences** — `adlc parallax` fans out independent readings
    and renders the points where they split, already shaped as lettered
-   multiple-choice. Each divergence becomes one frontier question.
+   multiple-choice (presented in neutral order with explicit tradeoffs). For
+   architectural, security, or trust-boundary specs, pass `--providers <a,b>`
+   (≥2 distinct vendor families) so same-family shared pre-training priors
+   (`F10`) are not mistaken for unambiguity. Each divergence becomes one
+   frontier question.
 3. **premortem interrogation questions** — `adlc premortem` outputs one
    question per postulated failure cause ("Questions to fold into
    interrogation"). Fold them into the frontier. Timing: premortem stress-tests
@@ -85,9 +96,11 @@ evidence, not intuition:
 
 The loop ends when the frontier is empty: every branch of the design tree
 visited, nothing left silently assumed. Then give the human a one-screen
-readback of every resolved decision and get an explicit confirmation of shared
-understanding. Only after that confirmation does the flow proceed — to the
-store write in P0, or toward Gate 1 approval in P1.
+readback summarizing **both** every resolved decision **and** any unchallenged
+agreement-set assumptions (so shared-prior defaults are inspected rather than
+rubber-stamped), and get an explicit confirmation of shared understanding. Only
+after that confirmation does the flow proceed — to the store write in P0, or
+toward Gate 1 approval in P1.
 
 The loop is also bounded when the frontier refuses to empty: **5 rounds
 maximum** in any interrogation mode (P0 or P1). Hitting the cap triggers the
@@ -128,7 +141,8 @@ human gate can see what was assumed rather than resolved.
 ## Harness bindings
 
 - **Claude Code** — ask via `AskUserQuestion`: one call per round, numbered
-  questions, the recommended answer as the first option.
+  questions with neutral options and explicit tradeoffs (withholding a
+  pre-selected default on architectural or security decisions).
 - **Other harnesses** (Cursor, OpenCode, Codex, Copilot, pi) — use the
   harness-native prompt affordance with the same round discipline.
 - **Headless / CI** — interrogation is skipped; the gates instead check that

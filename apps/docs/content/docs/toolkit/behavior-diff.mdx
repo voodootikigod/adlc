@@ -13,10 +13,12 @@ description: Captures each route's observable HTTP behavior before and after a c
 
 A large code diff hides its own consequences: the reviewer cannot tell, from 5,000
 changed lines, which of them actually altered what a client observes. `behavior-diff`
-captures the HTTP surface (status, content-type, body structure) of every route
-before and after a change, then reports the delta in behavior-space: "2 routes
-identical, 2 changed, 0 errored." The human spends the gate on the one judgment a
-machine cannot make: does the observed behavior change match the intended one?
+captures the observable **HTTP/API surface** (status, normalized headers, JSON/hashed
+body) and **CLI command outputs** (stdout, stderr, exit code) before and after a change,
+then reports the delta in behavior-space: "2 routes identical, 2 changed, 0 errored."
+(Headless browser route rendering and event-stream capture are not yet implemented.)
+The human spends the gate on the one judgment a machine cannot make: does the observed
+behavior change match the intended one?
 
 ## Usage
 
@@ -27,8 +29,8 @@ adlc behavior-diff compare before.json after.json [--json]
 
 | Verb / Flag | Description |
 | --- | --- |
-| `capture` | Hit every route in the config and write an observable-behavior snapshot. |
-| `--config <path>` | (capture, required) Behavior config JSON: `baseUrl` plus a `routes` array of `{ method, path, body?, headers? }`. |
+| `capture` | Hit every HTTP `routes` entry and run every CLI `commands` entry in the config and write an observable-behavior snapshot. |
+| `--config <path>` | (capture, required) Behavior config JSON with HTTP `baseUrl` + `routes` (`{ method, path, body?, headers? }`) and/or CLI `commands` (`{ id, cmd, args?, stdin?, timeoutMs?, cwd? }`; executed with `shell: false` and scrubbed environment — `env` is not accepted). |
 | `--out <path>` | (capture, required) Output path for the snapshot JSON. |
 | `compare` | Diff two snapshots and print a human-readable behavior report. |
 | `--json` | Machine-readable output for orchestrators (both verbs). |

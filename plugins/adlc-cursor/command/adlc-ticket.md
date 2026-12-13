@@ -80,7 +80,7 @@ it audited: get it with `adlc ticket show <id> --json` (the `ticketHash`
 field), write `{"gaps":[],"ticketHash":"<that hash>"}`, then
 `adlc coldstart <id> --prompt-only --record-verdict <file|->`.
 
-`adlc-runner run p0` requires `--ticket <id>` — p0 is ticket-scoped, not a
+`adlc run p0` requires `--ticket <id>` — p0 is ticket-scoped, not a
 global presence check.
 
 ## 6. Summarize

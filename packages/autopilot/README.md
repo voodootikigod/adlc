@@ -100,7 +100,7 @@ loudly when the host lacks them.
 
 None. Runtime dependencies are `@adlc/core`, `@adlc/fleet` and `@adlc/tickets`
 only; the ticket-sync config schema is read from the pinned blob and evaluated
-by `lib/schema-lite.mjs` rather than importing `@adlc/ticket-sync`.
+by `lib/schema-lite.mjs` rather than importing `@adlc/fleet`'s ticket-sync module (`packages/fleet/lib/ticket-sync/`).
 
 ## The AC coverage gate
 

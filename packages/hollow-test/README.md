@@ -1,11 +1,10 @@
 # hollow-test
 
-**ADLC phase: P3 gate (C4 — diff-scoped mutation)**
+**ADLC phase: P3 static rail audit (`--audit-rails <file>`) & Post-P4 / Pre-P5 diff-scoped mutation (C4, 100% deterministic — zero LLM calls)**
 
-Diff-scoped mutation gate — the honest coverage check. Mutates only the lines
-changed in your diff, runs your test suite against each mutant, and fails if
-any mutation survives. A surviving mutant proves hollow coverage: lines are
-executed but their behavior is unconstrained by any assertion.
+Two deterministic stages — the honest coverage check:
+1. **Pre-build at P3 (`--audit-rails <file>`):** Statically audits rail test files (without `--test-cmd`) for missing assertions, tautological-only assertions, and unbacked internal module mocks.
+2. **Post-P4 / Pre-P5 (`--test-cmd "..."`):** Mutates only the lines changed in your diff, runs your test suite against each mutant, and fails if any mutation survives. A surviving mutant proves hollow coverage: lines are executed but their behavior is unconstrained by any assertion.
 
 Diff-scoping keeps the run at seconds-to-minutes rather than the hours that
 kill whole-codebase mutation testing.
@@ -71,9 +70,10 @@ $ hollow-test --test-cmd "node --test test/*.test.mjs" --base HEAD~1 --max 1
 error: 2 selected file(s) received no mutation budget and were NOT prosecuted: src/b.mjs, src/c.mjs — raise --max to cover them.
 ```
 
-This does not apply to a file that received budget but has no mutable line at all (a
-comment-only or import-only change) — that case still only warns, since the file genuinely
-has nothing to mutate rather than having been skipped for lack of budget.
+Likewise, a changed non-comment, non-generated file that received budget but produced
+**zero mutable lines** (`noMutableLines`, such as an import-only or type-only change)
+**fails closed (exit `1`)** so unprosecuted files cannot silently pass behind other
+mutated files in a multi-file diff. Pure comment-only diffs are handled separately below.
 
 ### `--target` / `--rails`: the P3 rails-authoring / characterization-test case
 

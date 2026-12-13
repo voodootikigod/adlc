@@ -2,10 +2,10 @@
 
 **ADLC phase: P7 — cache invalidation (C10)**
 
-Skills are caches. `skill-rot` validates that the verifiable claims inside each
-`SKILL.md` file still hold against the current repository. Stale skills deliver
-misinformation with the authority of a cached expert — worse than no skill at
-all. Run weekly in CI to keep the skill corpus honest.
+Skills are caches. `skill-rot` is a purely deterministic static checker (zero LLM calls)
+that validates the verifiable claims inside each `SKILL.md` file still hold against the
+current repository. Stale skills deliver misinformation with the authority of a cached
+expert — worse than no skill at all. Run weekly in CI to keep the skill corpus honest.
 
 ## Usage
 
@@ -17,6 +17,7 @@ Default search roots (searched only when they exist):
 - `.claude/skills`
 - `.agents/skills`
 - `skills`
+- `.adlc/lessons`
 
 Pass one or more explicit path arguments to override the defaults.
 
@@ -68,7 +69,7 @@ Unverifiable claims are never counted as stale. Skills with zero checkable claim
 ## Examples
 
 ```bash
-# Check defaults (.claude/skills, .agents/skills, skills)
+# Check defaults (.claude/skills, .agents/skills, skills, .adlc/lessons)
 skill-rot
 
 # Check specific directories

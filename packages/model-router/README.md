@@ -43,7 +43,7 @@ AUTH-2        frontier    direct    0.000        0       category 'spec' require
       "id": "AUTH-1",
       "tier": "cheap",
       "mode": "ladder",
-      "budget": 50000,
+      "budget": 200000,
       "railDensity": 1.0,
       "float": 3,
       "reason": "..."
@@ -54,7 +54,7 @@ AUTH-2        frontier    direct    0.000        0       category 'spec' require
 }
 ```
 
-Each assignment includes `budget` (the per-ticket token cap from `resolveBudget`: default tier budgets for `direct` mode, or starting-tier budget plus one `frontier` regeneration in `ladder` mode).
+Each assignment includes `budget` (the per-ticket token cap from `resolveBudget`: default `direct` tier budgets are `cheap: 50000`, `mid: 150000`, `frontier: 400000`; default `ladder` budgets are `cheap: 200000` [50k + 150k], `mid: 350000` [150k + 200k], `frontier: 400000` — always clamped at or below the `400000` frontier-direct ceiling unless overridden by an explicit positive numeric `ticket.budget`).
 
 ## Exit codes
 
@@ -115,13 +115,13 @@ Classic critical-path-method float from `computeFloat()` in `@adlc/core`. Float 
 
 ### Priors from the manifest ledger
 
-Every `build`-type entry across `.adlc/manifest.jsonl` and every valid segment under `.adlc/manifest.d/` (read via `readManifestForest`) with shape `{ model, category, firstPass: boolean }` is counted. Success rate per model (and per model + category when >= 3 samples exist) is computed with Laplace smoothing:
+`buildPriors` reads `.adlc/manifest.jsonl` and every valid segment under `.adlc/manifest.d/` (via `readManifestForest`), consuming both real manifest build entries (`gate: 'p4' | 'p4-build' | 'build'`, reading `data.tier`, `data.usage.tier`, or mapping concrete `data.model` / `data.usage.model` IDs via `modelToTier()`, `data.category` with ticket-store fallback, and boolean `data.firstPass`) and legacy `{ type: 'build', model, category, firstPass: boolean }` entries. Success rate per tier (and per tier + category when `>= 3` samples exist) is computed with Laplace smoothing:
 
 ```
 rate = (passes + 1) / (n + 2)
 ```
 
-For critical-path tickets (Rule 2), the model name in the ledger is matched against the tier names `cheap`, `mid`, `frontier` to produce a tier recommendation. If no tier-named model has enough data, defaults to `mid`.
+For critical-path tickets (Rule 2), empirical priors activate once `>= 3` distinct build outcomes carrying `firstPass` accumulate in a `(tier, category)` bucket (e.g., from `@adlc/fleet` dispatches or explicit build recording). In interactive `--prompt-only` workflows where build outcomes are not logged, priors remain dormant and critical-path tickets default to `mid`.
 
 Priors are advisory, unverified input read from the repository ledger (`buildPriors` deduplicates identical entries by canonical JSON so repeated identical lines count as one sample). They affect critical-path tier choice when `>= 3` distinct samples exist, but never feed `p3Findings` or alter the P3 gate verdict.
 

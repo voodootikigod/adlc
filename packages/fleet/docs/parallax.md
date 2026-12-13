@@ -10,11 +10,11 @@ Measured-ambiguity interrogation for feature requests, ticket edge contracts, an
 
 ### SPEC MODE (default)
 
-Fan N independent readers over a raw feature request. Each commits to one reading and outputs a structured spec. A mid-tier completion diffs the readings into an **agreement set** (draft spec) and **divergences** (questions only humans can answer). An ambiguity score gates the output.
+Fan N independent readers over a raw feature request. Each commits to one reading and outputs a structured spec. A mid-tier completion diffs the readings into an **agreement set** (draft spec — still skim-confirmed by the human) and **divergences** (questions only humans can answer). An ambiguity score gates the output directly via `--threshold`. Pass `--providers <a,b>` (≥2 distinct vendor families) on architectural, security, or trust-boundary specs so shared same-family priors (`F10`) are not mistaken for unambiguity.
 
 ```
 parallax --request "text"
-parallax --file req.md
+parallax --file req.md --providers anthropic,openai
 echo "feature request" | parallax
 ```
 
@@ -49,8 +49,10 @@ parallax --route "question" --context spec.md --context arch.md
 | `--route <text>` | — | Route mode: question to route |
 | `--context <file>` | — | Route mode: context file (repeatable) |
 | `--context-cap <n>` | 6000 | Route mode: max chars embedded per `--context` file (tail-biased). A file over the cap is marked truncated in-prompt. |
-| `--tickets <path>` | `.adlc/tickets.json` | Tickets file for edge mode |
+| `--tickets <path>` | `.adlc/tickets/` (or `.adlc/tickets.json`) | Ticket store or file for edge mode |
+| `--dir <path>` | `.adlc` | ADLC control directory for manifest recording |
 | `--n <int>` | 3 | Fan width (number of independent readings). Minimum 2 — one reading cannot be compared against another. |
+| `--providers <a,b>` | — | Comma-separated cross-family providers (`anthropic`, `openai`, `gemini`, `agy`, `claude-cli`, `codex-cli`) resolving to ≥2 distinct canonical vendor families (`anthropic`, `openai`, `google`). Fails closed on same-family pairs, ambiguous unresolvable providers, or `--n < providers.length`. Emits `providers`, `families`, and `crossFamily: true`. |
 | `--allow-partial-fan` | false | Accept a verdict computed from fewer readings than `--n` requested. Off by default: a narrowed sample biases the score toward a pass. |
 | `--threshold <0-1>` | 0.25 | Ambiguity score gate threshold |
 | `--tier cheap\|mid\|frontier` | cheap for fan, mid for divergence | Override LLM tier |
@@ -226,18 +228,18 @@ When route answers are equivalent, `questions` is `[]`, `gate` is `true`, and `a
 
 `score = divergences / (divergences + agreements)`, rounded to 2 decimal places.
 
-- 0.00 = perfect convergence (nothing to ask)
+- 0.00 = perfect convergence across the sampled readers (a lower bound on ambiguity; add `--providers <a,b>` for cross-family coverage and still have the human skim-confirm the agreement set)
 - 1.00 = total divergence (no agreement at all)
 - Default gate threshold: 0.25
 
-The score is the key output: a spec that converged at N=5 with score 0.00 is a measurably safer artifact than any single-model pronouncement of completeness.
+The score is the key output: a spec that converged across ≥2 distinct model families (`--providers`) at N=5 with score 0.00 is a measurably safer artifact than any single-model pronouncement of completeness.
 
 ---
 
 ## Relationship to sibling tools
 
 - **grill-me** — predecessor; interrogation by introspection (single context, sequential). `parallax` replaces it with measurement.
-- **spec-lint (C1)** — can gate on the ambiguity score that `parallax` emits.
+- **spec-lint (C1)** — checks acceptance-criteria testability independently (static parser + optional `--llm` vacuity pass); it does not consume `parallax` scores. `parallax` gates its own `--threshold` directly (exit 2 above threshold), and `adlc run p1` composes both manifest records.
 - **model-router (D2)** — uses edge contracts that `parallax --edge` validates before speculative execution.
 - **flail-detector** — triggers `parallax --route` mid-build to route builder questions through the machine before escalating to humans.
 

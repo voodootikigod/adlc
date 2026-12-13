@@ -28,12 +28,14 @@ The `package.json` is uniform: `@adlc/<name>`, `"type": "module"`, a single `bin
 
 ## Hard rules
 
-1. **Zero runtime dependencies.** Node 18+ built-ins and `@adlc/core` only. Core is
-   imported by relative path (`../../core/index.mjs`).
+1. **Zero external runtime dependencies.** Node 18+ built-ins and internal `@adlc/*`
+   workspace packages only, imported by package specifier (e.g. `@adlc/core`) and
+   declared in `package.json` — never via relative cross-package paths (`../../core/index.mjs`).
 2. **Shared helpers live in core.** When a second package needs a helper, promote it into
    `packages/core/` (test in `packages/core/test/`, no new runtime dependency) instead of
    keeping a copy, and never re-implement something core exports. A defect in a core
-   primitive is fixed in core, not worked around locally.
+   primitive is fixed in core, not worked around locally. Dependencies form a strict
+   acyclic DAG (`@adlc/tickets` leaf → `@adlc/core` → higher-layer packages).
 3. **Scope discipline.** Write ONLY inside your own `packages/<name>/`. Never touch other
    packages, `ADLC.md`, root files, or `.adlc/`. The one exception is a helper promotion
    under rule 2, made as its own change, which touches core and the packages that drop
@@ -65,8 +67,8 @@ Tools never re-parse shared state; they go through `@adlc/core`:
 
 | Data | Location | Access |
 | --- | --- | --- |
-| Tickets | `.adlc/tickets.json` | `loadTickets()` (schema in `packages/core/lib/tickets.mjs`) |
-| Ledgers | `.adlc/<name>.jsonl` | `appendEntry` / `readEntries` |
+| Tickets | `.adlc/tickets/` (sharded canonical store; legacy `.adlc/tickets.json` 1.x fallback) | `loadTickets()` from `@adlc/core` / `@adlc/tickets` |
+| Ledgers | `.adlc/<name>.jsonl` (and `.adlc/manifest.d/*.jsonl` per ADR-0015) | `appendEntry` / `readEntries` |
 | Foundation rails | `rails` paths on a ticket | read-only to builders; enforced by tools that read them |
 
 Well-known ledgers are `manifest` (gate-manifest entries) and `findings` (prosecution
@@ -75,6 +77,6 @@ findings). See [The `.adlc/` Runtime](/docs/reference/adlc-runtime) for the full
 ## CLI shape
 
 Tools share a verb-and-flags shape (`<name> [verb] [--flags]`) and a common flag
-vocabulary where applicable: `--base <ref>` (git base, default `HEAD`), `--tickets <path>`
-(default `.adlc/tickets.json`), `--json`, `--prompt-only`, `--n <int>` (fan width), and
+vocabulary where applicable: `--base <ref>` (git base, default `HEAD`), `--ticket-store <path>`
+(default `.adlc/tickets/`; legacy `--tickets <path>`), `--json`, `--prompt-only`, `--n <int>` (fan width), and
 `--tier cheap|mid|frontier`.

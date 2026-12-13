@@ -283,8 +283,9 @@ compares in: NFKC-folded, all whitespace stripped, lower-case. `"openai"` is
 valid; `"OpenAI"`, `"open ai"`, and `"anthropic "` are rejected rather than
 silently folded, so the operator sees the typo.
 
-The authority is `normalizeProvider` in `packages/prosecute/lib/cross-model.mjs`;
-`packages/quartermaster/test/provider-normalization.test.mjs` pins the two
+The authority is `normalizeProvider` in `packages/prosecute/lib/cross-model.mjs`
+(backed by `normalizeProviderFamily` in `packages/core/lib/model-family.mjs`);
+`packages/fleet/test/quartermaster/provider-normalization.test.mjs` pins the two
 implementations together so they cannot drift.
 
 ### Why not `default`?

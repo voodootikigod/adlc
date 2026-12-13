@@ -26,19 +26,27 @@ Note the binary is `adlc-prosecute` (registry `binName`) but it dispatches as `a
 ## Usage
 
 ```sh
-adlc prosecute --input <passes.json> --ticket id [--target label] [--revision rev] [--dir .adlc] [--json]
-adlc prosecute verify-repro --input <findings.json> [--cwd <dir>] [--json]
+adlc prosecute --input <passes.json> --ticket id [--target label] [--revision rev] [--verify-repro] [--attestation-store <path>] [--trusted-dir <dir>] [--dir .adlc] [--json]
+adlc prosecute verify-repro --cmd "<argv-command>" [--expect-fail] [--timeout-ms <n>] [--unsafe-no-sandbox] [--json]
+adlc prosecute tier-check [--ticket id] [--base main] [--dir .adlc] [--author-provider <a>] [--attestation-store <path>] [--trusted-dir <dir>] [--json]
+adlc prosecute record-cross-model --ticket id --provider <p> --author-provider <a> --verdict approve [--model <m>] [--usage '{json}'] [--base main] [--dir .adlc] [--json]
+adlc prosecute review-artifact [--check] --artifact <file> [--kind spec|rails] --ticket <id> [--provider <p> --verdict approve|needs-attention] [--base <ref>] [--dir .adlc] [--json]
+adlc prosecute mirror-attestations --attestation-store <path> [--dir .adlc] [--trusted-dir <dir>]
+adlc prosecute lenses [--dir .adlc] [--json]
 ```
 
-| Flag | Description |
+| Flag / Subcommand | Description |
 | --- | --- |
 | `--input <passes.json>` | (required) Normalized reviewer-produced pass evidence to record. |
 | `--ticket id` | (required) Ticket the evidence is bound to; must be referenced by the transcript. |
 | `--target label` | Human-readable label for what was reviewed (e.g. `feature branch`). |
 | `--revision rev` | Reviewed revision string; defaults to `git-worktree:<hash>`. |
+| `--verify-repro` | Require executable sandboxed reproducers (`repro_cmd`) for verified/killed findings and execute them via `verifyRepro` before recording. |
+| `--attestation-store <path>` / `--trusted-dir <dir>` | Read mirrored cross-model attestations and trusted base evidence. |
 | `--dir path` | Ledger directory (default `.adlc`). |
 | `--json` | Machine-readable result. |
-| `verify-repro` | Subcommand that executes finding reproduction commands against `--cwd` to verify or kill prosecutor findings deterministically. |
+| `verify-repro` | Subcommand executing `--cmd "<argv-command>"` inside an OS-sandboxed disposable workspace copy (`bwrap` / `sandbox-exec`) to verify or kill prosecutor findings deterministically. |
+| `tier-check` / `record-cross-model` / `review-artifact` / `mirror-attestations` / `lenses` | Subcommands for trust-root tier classification, signed cross-model quorum recording (with optional `--model` / `--usage`), spec/rail artifact reviews, attestation mirroring, and inspecting `.adlc/lenses/*.md`. |
 | `--help` | Show usage and exit 0. |
 
 Evidence files (transcript, prompt, inputs) that resolve inside the worktree must live under
@@ -69,7 +77,7 @@ benefits.
 ## Example
 
 ```sh
-$ adlc-prosecute --input p5-passes.json --ticket T1 --dir .adlc
+$ adlc prosecute --input p5-passes.json --ticket T1 --dir .adlc
 recorded 2 consecutive dry passes across 3 lenses (security, correctness, tests)
 exit 0
 ```
