@@ -737,3 +737,176 @@ test('W2-I2-C1-01/R2-I2-B1/W2-I2-C2-01: decoy-store symlink escapes & forged-adl
   assert.equal(findInnermostCheckoutRoot(v8SymInner, psFile), v8Repo);
   assert.equal(findInnermostCheckoutRoot(v8SymRepo, psFile), v8Repo);
 });
+
+test('W2-I3-A1 & W2-I3-C1-02: forged gitfile parent, $HOME dotfiles escape, and raw symlink+.. outerRoot', (t) => {
+  const { base, repo, repoReal, laneA, laneAReal, outside } = initRepoWithNestedWorktree(t);
+  mkdirSync(join(repo, 'src', 'sub'), { recursive: true });
+  writeFileSync(join(repo, 'src', 'sub', 'deep.mjs'), 'export const deep = true;\n');
+  const psDir = { allowFileStart: false, preserveSpelling: true };
+  const psFile = { allowFileStart: true, preserveSpelling: true };
+
+  // 1. W2-I3-A1 Vector 1: forged .git gitfile on parent decoy (fake HEAD dir & real worktree admin back-pointer mismatch)
+  const fakeHeadDir = join(outside, 'fake-git-head-dir');
+  mkdirSync(fakeHeadDir, { recursive: true });
+  writeFileSync(join(fakeHeadDir, 'HEAD'), 'ref: refs/heads/main\n');
+
+  const realWtAdmin = join(repoReal, '.git', 'worktrees', 'lane-a');
+  for (const [label, gitdirTarget] of [
+    ['fake-head', fakeHeadDir],
+    ['wt-mismatch', realWtAdmin],
+  ]) {
+    const parentGf = join(outside, `parent_gitfile_${label}`);
+    mkdirSync(join(parentGf, '.adlc'), { recursive: true });
+    writeFileSync(join(parentGf, '.git'), `gitdir: ${gitdirTarget}\n`);
+    writeFileSync(
+      join(parentGf, '.adlc', 'tickets.json'),
+      '{"tickets":[{"id":"T-DEC","status":"in-progress","rails":[],"scope":["**"]}]}\n',
+    );
+    const nested = join(parentGf, 'nested_repo');
+    mkdirSync(join(nested, '.git'), { recursive: true });
+    writeFileSync(join(nested, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    mkdirSync(join(nested, '.adlc'), { recursive: true });
+    writeFileSync(join(nested, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+    mkdirSync(join(nested, 'src'), { recursive: true });
+    writeFileSync(join(nested, 'src', 'frozen.mjs'), 'export const frozen = 1;\n');
+    const nestedReal = realpathSync(nested);
+
+    const gfEscape = join(parentGf, 'escape');
+    symlinkSync(join(nested, 'src'), gfEscape);
+    assert.equal(findInnermostCheckoutRoot(gfEscape, psDir), nestedReal, `${label} escape dir`);
+    assert.equal(findInnermostCheckoutRoot(join(gfEscape, 'frozen.mjs'), psFile), nestedReal, `${label} escape file`);
+    assert.equal(findInnermostCheckoutRoot(join(gfEscape, 'new.mjs'), psFile), nestedReal, `${label} escape new`);
+    assert.equal(preferInnermostCheckout(gfEscape, [join(gfEscape, 'frozen.mjs')], psFile), nestedReal, `${label} prefer escape`);
+
+    // L372 preservation: forged gitfile parent must NOT hijack a non-git nested .adlc store
+    const innerNonGit = join(parentGf, 'inner_nongit');
+    mkdirSync(join(innerNonGit, '.adlc'), { recursive: true });
+    writeFileSync(join(innerNonGit, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+    assert.equal(preferInnermostCheckout(innerNonGit, [join(innerNonGit, 'x.mjs')], psFile), innerNonGit, `${label} inner_nongit`);
+  }
+
+  // 2. W2-I3-A1 Vector 2: $HOME dotfiles git repo (both empty and permissive .adlc)
+  for (const [label, homeTickets] of [
+    ['empty', '{"tickets":[]}\n'],
+    ['perm', '{"tickets":[{"id":"HP1","status":"in-progress","rails":[],"scope":["**"]}]}\n'],
+  ]) {
+    const fakeHome = join(outside, `home_dot_${label}`);
+    mkdirSync(fakeHome, { recursive: true });
+    git(fakeHome, 'init', '-b', 'main');
+    mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+    writeFileSync(join(fakeHome, '.adlc', 'tickets.json'), homeTickets);
+    mkdirSync(join(fakeHome, 'dotfiles_sub'), { recursive: true });
+    writeFileSync(join(fakeHome, 'dotfiles_sub', 'rc.sh'), 'export FOO=1\n');
+    const myDot = join(fakeHome, 'my_dot');
+    symlinkSync(join(fakeHome, 'dotfiles_sub'), myDot);
+
+    const realProj = join(fakeHome, 'projects', 'real_repo');
+    mkdirSync(realProj, { recursive: true });
+    git(realProj, 'init', '-b', 'main');
+    mkdirSync(join(realProj, '.adlc'), { recursive: true });
+    writeFileSync(join(realProj, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+    mkdirSync(join(realProj, 'src'), { recursive: true });
+    writeFileSync(join(realProj, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+    git(realProj, 'add', '-A');
+    git(realProj, 'commit', '-m', 'init proj');
+    const projLane = join(realProj, '.worktrees', 'lane-a');
+    git(realProj, 'worktree', 'add', '-b', 'lane-a', projLane);
+    const realProjReal = realpathSync(realProj);
+    const projLaneReal = realpathSync(projLane);
+
+    const homeEsc = join(fakeHome, 'escape');
+    const homeEscLane = join(fakeHome, 'escape_lane');
+    symlinkSync(join(realProj, 'src'), homeEsc);
+    symlinkSync(join(projLane, 'src'), homeEscLane);
+
+    const hDir = { allowFileStart: false, preserveSpelling: true, homeDir: fakeHome };
+    const hFile = { allowFileStart: true, preserveSpelling: true, homeDir: fakeHome };
+    assert.equal(findInnermostCheckoutRoot(homeEsc, hDir), realProjReal, `home ${label} escape dir`);
+    assert.equal(findInnermostCheckoutRoot(join(homeEsc, 'frozen.mjs'), hFile), realProjReal, `home ${label} escape file`);
+    assert.equal(findInnermostCheckoutRoot(join(homeEsc, 'new.mjs'), hFile), realProjReal, `home ${label} escape new`);
+    assert.equal(preferInnermostCheckout(homeEsc, [join(homeEsc, 'frozen.mjs')], hFile), realProjReal, `home ${label} prefer escape`);
+    assert.equal(findInnermostCheckoutRoot(homeEscLane, hDir), projLaneReal, `home ${label} escape_lane dir`);
+    assert.equal(findInnermostCheckoutRoot(join(homeEscLane, 'frozen.mjs'), hFile), projLaneReal, `home ${label} escape_lane file`);
+    assert.equal(preferInnermostCheckout(homeEscLane, [join(homeEscLane, 'frozen.mjs')], hFile), projLaneReal, `home ${label} prefer escape_lane`);
+    assert.equal(findInnermostCheckoutRoot(myDot, hDir), fakeHome, `home ${label} my_dot preserved`);
+    assert.equal(findInnermostCheckoutRoot(join(myDot, 'rc.sh'), hFile), fakeHome, `home ${label} my_dot file preserved`);
+    assert.equal(findInnermostCheckoutRoot(join(realProj, 'src'), hDir), realProj, `home ${label} direct real_repo/src`);
+    assert.equal(
+      findInnermostCheckoutRoot(join(realProj, 'src'), { allowFileStart: false, preserveSpelling: false, homeDir: fakeHome }),
+      realProjReal,
+      `home ${label} direct real_repo/src canon`,
+    );
+  }
+
+  // 3. W2-I3-C1-02 & V4: raw symlink+.. outerRoot in preferInnermostCheckout + legitimate alias preservation
+  const symIntoRepo = join(outside, 'sym_into_repo_dotdot');
+  symlinkSync(join(repo, 'src'), symIntoRepo);
+
+  const decoyPerm = join(outside, 'decoy_perm_dotdot');
+  mkdirSync(join(decoyPerm, '.git'), { recursive: true });
+  writeFileSync(join(decoyPerm, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  mkdirSync(join(decoyPerm, '.adlc'), { recursive: true });
+  writeFileSync(
+    join(decoyPerm, '.adlc', 'tickets.json'),
+    '{"tickets":[{"id":"DP1","status":"in-progress","rails":[],"scope":["**"]}]}\n',
+  );
+  const decoyEscape = join(decoyPerm, 'escape');
+  symlinkSync(join(repo, 'src'), decoyEscape);
+
+  // External git submodule (kind: 'gitfile' + .adlc) protected by realInfo !== null
+  const extSubmod = join(outside, 'ext_submod');
+  mkdirSync(join(extSubmod, '.adlc'), { recursive: true });
+  writeFileSync(join(extSubmod, '.git'), `gitdir: ${fakeHeadDir}\n`);
+  writeFileSync(join(extSubmod, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+  mkdirSync(join(extSubmod, 'lib'), { recursive: true });
+  const extSubmodReal = realpathSync(extSubmod);
+  const decoyEscSubmod = join(decoyPerm, 'esc_submod');
+  symlinkSync(join(extSubmod, 'lib'), decoyEscSubmod);
+  assert.equal(findInnermostCheckoutRoot(decoyEscSubmod, psDir), extSubmodReal);
+
+  const symInnerSub = join(repo, 'sym_inner_sub_dotdot');
+  symlinkSync(join(laneA, 'packages'), symInnerSub);
+
+  const danglingToRepoNonexist = join(outside, 'dangling_to_repo_nonexist');
+  symlinkSync(join(repo, 'nonexist-slot'), danglingToRepoNonexist);
+
+  const symRepoSub = join(repo, 'sym_repo_sub');
+  symlinkSync(join(repo, 'src', 'sub'), symRepoSub);
+
+  assert.equal(preferInnermostCheckout(`${symIntoRepo}/..`, [repo], psDir), repoReal);
+  assert.equal(preferInnermostCheckout(`${symIntoRepo}/../`, [repo], psDir), repoReal);
+  assert.equal(preferInnermostCheckout(`${decoyEscape}/..`, [repo], psDir), repoReal);
+  assert.equal(preferInnermostCheckout(`${symInnerSub}/..`, [], psDir), laneAReal);
+  assert.equal(
+    preferInnermostCheckout(`${decoyEscape}/..`, [join(laneA, 'packages', 'sub', 'item.mjs')], psFile),
+    laneA,
+  );
+  assert.equal(preferInnermostCheckout(`${danglingToRepoNonexist}/..`, [], psDir), repoReal);
+  assert.equal(preferInnermostCheckout(`${symRepoSub}/..`, [], psDir), repoReal);
+  assert.equal(preferInnermostCheckout(`${symRepoSub}/..`, [join(repo, 'src', 'app.mjs')], psFile), repoReal);
+
+  // Legitimate symlink alias & subdir preservations
+  const aliasRepo = join(base, 'alias-repo-i4');
+  const aliasLaneA = join(base, 'alias-lane-a-i4');
+  const symlinkParent = join(base, 'symlink-parent-i4');
+  symlinkSync(repo, aliasRepo);
+  symlinkSync(laneA, aliasLaneA);
+  symlinkSync(base, symlinkParent);
+  const uninitSub = join(repo, 'uninit-sub-i4');
+  mkdirSync(uninitSub, { recursive: true });
+  const standaloneAdlc = join(outside, 'standalone_adlc_i4');
+  const standaloneInner = join(standaloneAdlc, 'inner');
+  mkdirSync(join(standaloneAdlc, '.adlc'), { recursive: true });
+  writeFileSync(join(standaloneAdlc, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+  mkdirSync(join(standaloneInner, '.adlc'), { recursive: true });
+  writeFileSync(join(standaloneInner, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+
+  assert.equal(preferInnermostCheckout(aliasRepo, [join(aliasRepo, 'src', 'app.mjs')], psFile), aliasRepo);
+  assert.equal(preferInnermostCheckout(aliasLaneA, [join(aliasLaneA, 'packages', 'sub', 'item.mjs')], psFile), aliasLaneA);
+  assert.equal(preferInnermostCheckout(`${aliasRepo}/src/..`, [], psDir), `${aliasRepo}/src/..`);
+  assert.equal(preferInnermostCheckout(join(symlinkParent, 'repo'), [], psDir), join(symlinkParent, 'repo'));
+  assert.equal(preferInnermostCheckout(`${join(symlinkParent, 'repo')}/src/..`, [], psDir), `${join(symlinkParent, 'repo')}/src/..`);
+  assert.equal(preferInnermostCheckout(join(aliasRepo, 'uninit-sub-i4'), [join(aliasRepo, 'uninit-sub-i4')], psDir), join(aliasRepo, 'uninit-sub-i4'));
+  assert.equal(preferInnermostCheckout(uninitSub, [uninitSub], psDir), uninitSub);
+  assert.equal(preferInnermostCheckout(standaloneInner, [join(standaloneInner, 'x.mjs')], psFile), standaloneInner);
+});

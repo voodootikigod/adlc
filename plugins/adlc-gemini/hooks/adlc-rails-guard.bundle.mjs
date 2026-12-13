@@ -11255,7 +11255,9 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
       }
       if (!res.looped && res.deepestRaw !== res.deepestReal) {
         const real = canonOwner(res.deepestReal);
-        if (real !== null && real !== outermostLink.dir && inspectGitCheckout(real) !== null && !(inspectGitCheckout(outermostLink.dir) !== null && isCanonInside(real, outermostLink.dir))) return real;
+        const realInfo = real !== null ? inspectGitCheckout(real) : null;
+        const isNestedWorktreeOfOuter = outermostLink.checkout && !outermostLink.atHome && realInfo?.kind === "worktree" && realInfo.commonGitDir !== null && realInfo.commonGitDir === outermostLink.info?.commonGitDir && isCanonInside(real, outermostLink.dir);
+        if (real !== null && real !== outermostLink.dir && realInfo !== null && !isNestedWorktreeOfOuter) return real;
       }
     }
     return outermost;
@@ -11313,8 +11315,10 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
     }
   }
   const outerResolvedInfo = outerResolvedCanon ? inspectGitCheckout(outerResolvedCanon) : null;
-  const climbsOuter = outerResolved !== null && outerResolvedCanon !== outerCanon && isCanonInside(outerCanon, outerResolvedCanon) && (rawOuterInfo !== null || rawOuterStore && outerResolvedInfo !== null || !isCanonInside(outerLex, resolve8(outerResolved)));
-  const effectiveOuter = climbsOuter ? outerResolved : trimmedOuter;
+  const outerLexCanon = canonicalizePath(outerLex);
+  const outerResolvedCheckout = outerResolvedInfo?.kind === "repo" || outerResolvedInfo?.kind === "worktree";
+  const climbsOuter = outerResolved !== null && outerResolvedCanon !== outerCanon && isCanonInside(outerCanon, outerResolvedCanon) && (rawOuterInfo !== null || rawOuterStore && outerResolvedCheckout || outerLexCanon !== outerCanon || !isCanonInside(outerLex, resolve8(outerResolved)));
+  const effectiveOuter = climbsOuter ? outerResolved : outerLexCanon !== outerCanon ? outerCanon : trimmedOuter;
   const effectiveOuterCanon = climbsOuter ? outerResolvedCanon : outerCanon;
   const outerInfo = climbsOuter ? outerResolvedInfo : rawOuterInfo;
   for (const cand of dynamicCandidates) {
