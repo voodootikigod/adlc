@@ -14,7 +14,7 @@ From the ADLC D2 field notes:
 
 ## Platform support
 
-`@adlc/preflight` requires a POSIX environment (`darwin`, `linux`, or a POSIX
+`adlc preflight` (`@adlc/fleet`) requires a POSIX environment (`darwin`, `linux`, or a POSIX
 shell on Windows such as Git Bash / WSL) because the `bash` (`sh -c 'echo preflight-ok'`) and
 `test-cmd` (`sh -c`) checks invoke POSIX `sh`.
 

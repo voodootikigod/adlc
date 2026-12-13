@@ -892,7 +892,7 @@ between plan-time artifact compilation and runtime dispatch scheduling:
 
 - **Decomposition compilers** (e.g., interactive P2 ticket authoring via
   `adlc ticket create` + `adlc coldstart` / `adlc merge-forecast`, or external
-  DAG compilers such as `agb plan`): Compilers operate once at P2 plan time.
+  plan-time DAG compilers): Compilers operate once at P2 plan time.
   They *may* invoke frontier models in a single dedicated context to analyze the
   interrogated spec and propose a candidate ticket DAG.
   However, this invocation is strictly a **compilation pass**: the candidate DAG

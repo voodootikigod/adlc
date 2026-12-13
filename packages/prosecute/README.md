@@ -300,11 +300,11 @@ why the store path must live outside the tree being tiered.
 
 This package records cross-model attestations through `@adlc/gate-manifest`'s chained
 `record()` (see `lib/cross-model.mjs`) and reads them back via `@adlc/gate-manifest/lib/forest.mjs`'s `readManifestForest` (and `readOwnManifestChain` in `lib/run.mjs`).
-The trust-root-tier classifier (`lib/tier.mjs`) lives here rather than in `@adlc/core`
-(frozen) because it is prosecute-specific policy; if a second package ever needs the same
-binary trust-root decision, the enumerated surfaces (enforcement packages, producers,
-trust-root files) would ideally graduate into `@adlc/core` alongside the existing
-`railpath`/`risk-tier` helpers so the list has a single source of truth.
+The enumerated trust-root surfaces (enforcement packages, producers, CI/policy prefixes,
+and trust-root files) have graduated to the canonical `packages/core/trust-roots.json`
+manifest exported as `TRUST_ROOTS` from `@adlc/core`, so all enforcement authorities share
+a single source of truth; the binary trust-root-tier classifier (`lib/tier.mjs`) remains
+here because it applies prosecute-specific ticket-rail and test-file exemption policy.
 
 ## ADLC phase
 

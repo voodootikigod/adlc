@@ -30,7 +30,7 @@ adlc behavior-diff compare before.json after.json [--json]
 | Verb / Flag | Description |
 | --- | --- |
 | `capture` | Hit every HTTP `routes` entry and run every CLI `commands` entry in the config and write an observable-behavior snapshot. |
-| `--config <path>` | (capture, required) Behavior config JSON with HTTP `baseUrl` + `routes` (`{ method, path, body?, headers? }`) and/or CLI `commands` (`{ name, argv, cwd?, env? }`). |
+| `--config <path>` | (capture, required) Behavior config JSON with HTTP `baseUrl` + `routes` (`{ method, path, body?, headers? }`) and/or CLI `commands` (`{ id, cmd, args?, stdin?, timeoutMs?, cwd? }`; executed with `shell: false` and scrubbed environment — `env` is not accepted). |
 | `--out <path>` | (capture, required) Output path for the snapshot JSON. |
 | `compare` | Diff two snapshots and print a human-readable behavior report. |
 | `--json` | Machine-readable output for orchestrators (both verbs). |

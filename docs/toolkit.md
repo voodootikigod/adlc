@@ -153,11 +153,13 @@ summary.)
 
 **Scope the record to what it actually covered.** The mechanical trigger
 (`decideAdversarialReviewNotice` — [packages/core/lib/risk-tier.mjs](../packages/core/lib/risk-tier.mjs))
-treats a matching `adversarial-review` record as satisfying ANY later risk-gated change under the
-same ticket (or any change at all, if no ticket-scoped/unscoped record exists to disambiguate).
-Without evidence tying a record to the paths it reviewed, a single old or unrelated review can
-silently satisfy every subsequent risk-gated change forever. Pass `--files` naming the exact
-risk-gated paths the review covered so the record is scoped:
+rejects completely unscoped records (an `adversarial-review` entry must carry at least `--ticket`
+or `--files`/`data.files` to count), and treats a ticket-only record with no `--files` as
+satisfying ANY later risk-gated change under that same ticket (unless revoked by a non-approving
+verdict, in which case only an explicit `approve` for a new `revision` clears it).
+Without evidence tying a record to the paths it reviewed, a single old or unrelated review on the
+same ticket can silently satisfy every subsequent risk-gated change under it. Pass `--files`
+naming the exact risk-gated paths the review covered so the record is path-scoped:
 
     adlc gate-manifest record adversarial-review --ticket <id> \
       --files 'secrets/api-key.pem,.github/workflows/deploy.yml' \
