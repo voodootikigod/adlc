@@ -285,7 +285,8 @@ test('runStdioServer honors SIGHUP after stdin EOF without AbortSignal and drain
   assert.equal(responses.length, 0);
 });
 
-test('real MCP server subprocess kills active tool child on post-EOF SIGTERM with zero orphan process', { skip: process.platform === 'win32' }, async (t) => {
+test('real MCP server subprocess kills active tool child on post-EOF SIGTERM with zero orphan process', async (t) => {
+  if (process.platform === 'win32') return;
   const dir = mkdtempSync(join(tmpdir(), 'mcp-real-sigterm-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 

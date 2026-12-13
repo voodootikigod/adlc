@@ -3,36 +3,30 @@
 // workspace-root.mjs — canonical checkout-root, nested linked-worktree, and
 // tool working-directory resolution shared across ADLC packages and harnesses.
 
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  SHELL_WORKDIR_KEYS,
+  extractAllToolWorkdirs,
+  extractToolWorkdir,
+  hasConflictingToolWorkdirs,
+  canonicalizePath,
+  isPathInside,
+  lstatSafe,
+  resolveKernelPath,
+} from './workspace-path.mjs';
+
+export {
+  SHELL_WORKDIR_KEYS,
+  extractAllToolWorkdirs,
+  extractToolWorkdir,
+  hasConflictingToolWorkdirs,
+  canonicalizePath,
+  isPathInside,
+};
 
 const GITDIR_POINTER_MAX_BYTES = 4096;
-
-export const SHELL_WORKDIR_KEYS = Object.freeze([
-  'Cwd',
-  'cwd',
-  'dir_path',
-  'dirPath',
-  'working_directory',
-  'workingDirectory',
-  'working_dir',
-  'workingDir',
-  'workdir',
-  'workDir',
-]);
-
-const WORKDIR_CONTAINERS = Object.freeze([
-  'options',
-  'params',
-  'parameters',
-  'payload',
-  'input',
-  'tool_input',
-  'toolInput',
-  'args',
-  'arguments',
-]);
 
 function readSmallRegularFile(filePath) {
   try {
@@ -44,119 +38,8 @@ function readSmallRegularFile(filePath) {
   }
 }
 
-/**
- * Extract all explicit non-empty working directory strings from a tool
- * invocation's arguments object across all supported harness schemas.
- *
- * @param {unknown} args
- * @returns {string[]}
- */
-export function extractAllToolWorkdirs(args) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return [];
-  const record = /** @type {Record<string, unknown>} */ (args);
-  /** @type {string[]} */
-  const out = [];
-  const seenRaw = new Set();
-  const pushVal = (val) => {
-    if (typeof val !== 'string') return;
-    const trimmed = val.trim();
-    if (!trimmed || seenRaw.has(trimmed)) return;
-    seenRaw.add(trimmed);
-    out.push(trimmed);
-  };
-  for (const key of SHELL_WORKDIR_KEYS) {
-    pushVal(record[key]);
-  }
-  for (const containerKey of WORKDIR_CONTAINERS) {
-    const nested = record[containerKey];
-    if (!nested || typeof nested !== 'object' || Array.isArray(nested)) continue;
-    const nestedRecord = /** @type {Record<string, unknown>} */ (nested);
-    for (const key of SHELL_WORKDIR_KEYS) {
-      pushVal(nestedRecord[key]);
-    }
-  }
-  return out;
-}
-
-/**
- * Extract the first explicit non-empty working directory string from a tool
- * invocation's arguments object across all supported harness schemas.
- *
- * @param {unknown} args
- * @returns {string | null}
- */
-export function extractToolWorkdir(args) {
-  return extractAllToolWorkdirs(args)[0] ?? null;
-}
-
-/**
- * True when a tool's arguments supply two or more working-directory keys that
- * resolve to distinct canonical directories relative to `baseDir` (for example
- * `{ Cwd: ".", workdir: "test" }`). Gates fail closed on conflicting workdir
- * claims so a benign first key can never mask a different runtime key.
- *
- * @param {unknown} args
- * @param {string} [baseDir]
- * @returns {boolean}
- */
-export function hasConflictingToolWorkdirs(args, baseDir = process.cwd()) {
-  const candidates = extractAllToolWorkdirs(args);
-  if (candidates.length <= 1) return false;
-  const anchor = typeof baseDir === 'string' && baseDir.trim() ? baseDir : process.cwd();
-  const resolved = new Set(
-    candidates.map((w) => canonicalizePath(isAbsolute(w) ? w : resolve(anchor, w)))
-  );
-  return resolved.size > 1;
-}
-
-/**
- * Resolve `targetPath` through symlinks on its deepest existing ancestor while
- * preserving any trailing non-existent path segments lexically.
- *
- * @param {string} targetPath
- * @returns {string}
- */
-export function canonicalizePath(targetPath) {
-  const abs = resolve(targetPath);
-  let cur = abs;
-  const pending = [];
-  const seen = new Set();
-  for (let guard = 0; guard < 64; guard += 1) {
-    try {
-      const realBase = realpathSync(cur);
-      return pending.length === 0 ? realBase : join(realBase, ...pending);
-    } catch {
-      if (seen.has(cur)) return abs;
-      seen.add(cur);
-      try {
-        if (lstatSync(cur).isSymbolicLink()) {
-          cur = resolve(dirname(cur), readlinkSync(cur));
-          continue;
-        }
-      } catch {
-        // Does not exist -> ascend to parent
-      }
-      const parent = dirname(cur);
-      if (parent === cur) return pending.length === 0 ? cur : join(cur, ...pending);
-      pending.unshift(basename(cur));
-      cur = parent;
-    }
-  }
-  return abs;
-}
-
-/**
- * Symlink-aware, boundary-safe containment check: true iff `childPath` resolves
- * to `parentPath` itself or a descendant beneath `parentPath`.
- *
- * @param {string} childPath
- * @param {string} parentPath
- * @returns {boolean}
- */
-export function isPathInside(childPath, parentPath) {
-  if (typeof childPath !== 'string' || !childPath.trim()) return false;
-  if (typeof parentPath !== 'string' || !parentPath.trim()) return false;
-  const rel = relative(canonicalizePath(parentPath), canonicalizePath(childPath));
+function isCanonInside(childCanon, parentCanon) {
+  const rel = relative(parentCanon, childCanon);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
@@ -303,28 +186,47 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
     preserveSpelling = false,
   } = options;
 
-  let startLexical = resolve(startPath);
+  let res = resolveKernelPath(startPath);
   if (allowFileStart) {
     let isDir = false;
-    try {
-      isDir = statSync(startLexical).isDirectory();
-    } catch {
-      isDir = false;
+    if (res.missingDepth === 0 && !res.looped) {
+      try {
+        isDir = statSync(res.canonical).isDirectory();
+      } catch {
+        isDir = false;
+      }
     }
     if (!isDir) {
-      let isSym = false;
-      try {
-        isSym = lstatSync(startLexical).isSymbolicLink();
-      } catch {
-        isSym = false;
+      if (res.missingDepth >= 2) {
+        res = {
+          ...res,
+          lexical: dirname(res.lexical),
+          canonical: dirname(res.canonical),
+          missingDepth: res.missingDepth - 1,
+        };
+      } else if (res.looped && res.deepestRaw !== res.lexical) {
+        res = {
+          ...res,
+          lexical: dirname(res.lexical),
+          canonical: dirname(res.canonical),
+        };
+      } else {
+        const useCanonParent = res.symlinkCrossed || Boolean(res.deepestStat?.isSymbolicLink());
+        res = resolveKernelPath(dirname(useCanonParent ? res.canonical : res.lexical));
       }
-      startLexical = isSym ? dirname(canonicalizePath(startLexical)) : dirname(startLexical);
     }
   }
 
-  if (pluginDir && isPathInside(startLexical, pluginDir)) return null;
+  const startLexical = res.lexical;
+  const startCanonical = res.canonical;
+  if (
+    typeof pluginDir === 'string' &&
+    pluginDir.trim() &&
+    isCanonInside(startCanonical, canonicalizePath(pluginDir))
+  ) {
+    return null;
+  }
 
-  const startCanonical = canonicalizePath(startLexical);
   const realHome = typeof homeDir === 'string' && homeDir.trim() ? canonicalizePath(homeDir) : null;
   const trimmedOverride = typeof storeOverride === 'string' && storeOverride.trim() ? storeOverride.trim() : null;
   const isExternalOverride = trimmedOverride !== null && isAbsolute(trimmedOverride);
@@ -340,9 +242,10 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
    *   checkout: boolean,
    * }>} */
   const chain = [];
-  let rawCur = startLexical;
+  let rawCur = res.deepestRaw;
   for (let depth = 0; depth < 256; depth += 1) {
-    const canonicalCur = canonicalizePath(rawCur);
+    const curStat = depth === 0 ? res.deepestStat : lstatSafe(rawCur);
+    const canonicalCur = depth === 0 ? res.deepestReal : canonicalizePath(rawCur);
     const atHome = realHome !== null && canonicalCur === realHome;
     const rawInfo = inspectGitCheckout(canonicalCur);
     const examine = !atHome || canonicalCur === startCanonical || rawInfo !== null;
@@ -356,8 +259,12 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
       info,
       checkout: info?.kind === 'repo' || info?.kind === 'worktree',
     });
-    const parent = dirname(rawCur);
-    if (parent === rawCur || (atHome && !rememberedRoots)) break;
+    const nextBase =
+      !preserveSpelling && (!res.looped || depth > 0) && curStat?.isSymbolicLink() && canonicalCur !== rawCur
+        ? canonicalCur
+        : rawCur;
+    const parent = dirname(nextBase);
+    if (parent === nextBase || (atHome && !rememberedRoots)) break;
     rawCur = parent;
   }
 
@@ -405,6 +312,19 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
   }
 
   if (outermost !== null) return outermost;
+
+  if (rememberedRoots && !res.looped && res.missingDepth > 0) {
+    const tailOffset = res.deepestReal.endsWith(sep) ? res.deepestReal.length : res.deepestReal.length + sep.length;
+    const tailSegs = startCanonical.slice(tailOffset).split(sep).filter(Boolean);
+    const limit = Math.min(tailSegs.length, 256);
+    let candCanon = res.deepestReal;
+    let candRaw = res.deepestRaw;
+    for (let i = 0; i < limit; i += 1) {
+      candCanon = candCanon.endsWith(sep) ? `${candCanon}${tailSegs[i]}` : `${candCanon}${sep}${tailSegs[i]}`;
+      candRaw = candRaw.endsWith(sep) ? `${candRaw}${tailSegs[i]}` : `${candRaw}${sep}${tailSegs[i]}`;
+      if (rememberedRoots.has(candCanon)) return preserveSpelling ? candRaw : candCanon;
+    }
+  }
 
   if (hasExternalAbsoluteStore(storeOverride)) {
     return checkoutRoot ?? (preserveSpelling ? startLexical : startCanonical);

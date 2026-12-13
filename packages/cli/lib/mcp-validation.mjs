@@ -40,37 +40,6 @@ export const FORBIDDEN_FLAGS = new Set([
   '--yes',
 ]);
 
-export const TOOLS = [
-  {
-    name: 'adlc_gate',
-    description: 'Run one allowlisted ADLC check in the current repository. Writer and nested-command arguments are rejected.',
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['gate'],
-      properties: {
-        gate: { type: 'string', enum: [...ALLOWED_GATES].sort() },
-        args: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 500 } },
-      },
-    },
-  },
-  {
-    name: 'adlc_prosecute',
-    description: 'Record revision- and ticket-bound P5 review evidence from an existing prosecution input file.',
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['input', 'ticket'],
-      properties: {
-        input: { type: 'string', minLength: 1 },
-        ticket: { type: 'string', minLength: 1, maxLength: 128 },
-        revision: { type: 'string', minLength: 1, maxLength: 256 },
-        dir: { type: 'string', minLength: 1, default: '.adlc' },
-      },
-    },
-  },
-];
-
 export function invalid(message) {
   const error = new Error(message);
   error.code = -32602;

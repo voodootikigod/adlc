@@ -35,7 +35,7 @@ function readAnsiCBody(cmd, start) {
     if (esc >= '0' && esc <= '7') { const m = /^[0-7]{1,3}/.exec(cmd.slice(i + 1, i + 4)); const c = parseInt(m[0], 8) & 0xff; if (c === 0) nulHit = true; else if (!nulHit) out += String.fromCharCode(c); i += 1 + m[0].length; continue; }
     if (esc === 'c') {
       amb = true; if (i + 2 >= cmd.length || cmd[i + 2] === "'") { if (!nulHit) out += '\\c'; return { value: out, nextIdx: i + 2 >= cmd.length ? cmd.length : i + 3, amb: true }; }
-      const next = cmd[i + 2]; if (next === '\\' && cmd[i + 3] === "'") { if (!nulHit) out += "\x1c'"; i += 4; continue; }
+      const next = cmd[i + 2]; if (next === '\\' && cmd[i + 3] === "'") { if (!nulHit) out += `${String.fromCharCode(0x1c)}'`; i += 4; continue; }
       const dblBs = next === '\\' && cmd[i + 3] === '\\'; const c = dblBs ? 0x1c : (next === '?' ? 0x7f : (next.toUpperCase().charCodeAt(0) & 0x1f));
       if (c === 0) nulHit = true; else if (!nulHit) out += String.fromCharCode(c); i += dblBs ? 4 : 3; continue;
     }

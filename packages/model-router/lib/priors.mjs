@@ -11,7 +11,7 @@
  * The global (per-tier) rate is always available.
  */
 
-import { canonicalJson, DEFAULT_PROVIDER_MODELS } from '@adlc/core';
+import { canonicalJson, DEFAULT_PROVIDER_MODELS, isPlainObject } from '@adlc/core';
 
 const TIERS = ['cheap', 'mid', 'frontier'];
 const BUILD_GATES = new Set(['p4', 'p4-build', 'build']);
@@ -39,10 +39,6 @@ const MINI_NANO_RE = /(?:^|[\s/:._-])(?:mini|nano)(?:$|[\s/:._0-9-])/;
 const PRO_RE = /(?:^|[\s/:._-])pro(?:$|[\s/:._0-9-])/;
 const FLASH_RE = /(?:^|[\s/:._-])flash(?:$|[\s/:._0-9-])/;
 const PRO_ULTRA_RE = /(?:^|[\s/:._-])(?:pro|ultra)(?:$|[\s/:._0-9-])/;
-
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 function nonEmptyString(value) {
   if (typeof value !== 'string') return null;

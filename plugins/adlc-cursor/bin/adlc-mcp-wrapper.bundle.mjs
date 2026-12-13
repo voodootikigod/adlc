@@ -5462,7 +5462,9 @@ var ASSIGNMENT_RULES = [
 var SHAPE_RULES = SECRET_PATTERNS.filter(([pattern]) => pattern !== INLINE_ASSIGNMENT).map(([pattern]) => [new RegExp(pattern.source, `${pattern.flags}g`), () => MASKED_SECRET]);
 var MASK_RULES = [...ASSIGNMENT_RULES, ...SHAPE_RULES];
 
-// packages/core/lib/workspace-root.mjs
+// packages/core/lib/workspace-path.mjs
+var IS_WIN323 = process.platform === "win32";
+var IS_LINUX = process.platform === "linux";
 var SHELL_WORKDIR_KEYS = Object.freeze([
   "Cwd",
   "cwd",

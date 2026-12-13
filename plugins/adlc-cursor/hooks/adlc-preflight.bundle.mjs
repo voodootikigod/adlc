@@ -81,7 +81,7 @@ function runCliCommand(bin, args, input, opts = {}) {
     } catch {
     }
   };
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     let child;
     try {
       child = spawnFn(bin, args, {
@@ -135,7 +135,7 @@ function runCliCommand(bin, args, input, opts = {}) {
         if (code !== 0) {
           return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
         }
-        resolve10(stdout);
+        resolve11(stdout);
       });
       child.stdin.end(input);
     } catch (err) {
@@ -221,7 +221,7 @@ ${prompt}` : prompt;
   const effectiveNodeEnv = env && Object.prototype.hasOwnProperty.call(env, "NODE_ENV") ? env.NODE_ENV : process.env.NODE_ENV;
   const isTest = effectiveNodeEnv === "test";
   const spawnFn = isTest && typeof env?.__adlcCliSpawn === "function" ? env.__adlcCliSpawn : spawn2;
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     let p;
     try {
       p = spawnFn(bin, args, { stdio: "pipe", env: sanitizeProviderEnv(env) });
@@ -266,7 +266,7 @@ ${prompt}` : prompt;
         if (isAgyTimeout(out)) {
           return reject(new Error("agy: timed out waiting for response"));
         }
-        resolve10({ text: out.trimEnd(), usage: null });
+        resolve11({ text: out.trimEnd(), usage: null });
       });
       p.stdin.end(input);
     } catch (e) {
@@ -5583,10 +5583,10 @@ function candidateAncestors(candidate, dir, name) {
 }
 function binaryCandidates(name, pathEnv) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return [];
-  const sep3 = process.platform === "win32" ? ";" : ":";
+  const sep5 = process.platform === "win32" ? ";" : ":";
   const selfUid = typeof process.getuid === "function" ? process.getuid() : null;
   const out = [];
-  for (const dir of pathEnv.split(sep3)) {
+  for (const dir of pathEnv.split(sep5)) {
     if (!dir) continue;
     const candidate = join16(dir, name);
     let file;
@@ -5654,10 +5654,17 @@ var SHAPE_RULES = SECRET_PATTERNS.filter(([pattern]) => pattern !== INLINE_ASSIG
 var MASK_RULES = [...ASSIGNMENT_RULES, ...SHAPE_RULES];
 
 // packages/core/lib/workspace-root.mjs
-import { existsSync as existsSync12, lstatSync as lstatSync12, readFileSync as readFileSync11, readlinkSync as readlinkSync2, realpathSync as realpathSync3, statSync as statSync2 } from "node:fs";
+import { existsSync as existsSync12, lstatSync as lstatSync13, readFileSync as readFileSync11, realpathSync as realpathSync4, statSync as statSync2 } from "node:fs";
 import { homedir } from "node:os";
-import { basename as basename3, dirname as dirname11, isAbsolute as isAbsolute6, join as join17, relative as relative4, resolve as resolve6 } from "node:path";
-var GITDIR_POINTER_MAX_BYTES = 4096;
+import { dirname as dirname11, isAbsolute as isAbsolute7, join as join17, relative as relative5, resolve as resolve7, sep as sep4 } from "node:path";
+
+// packages/core/lib/workspace-path.mjs
+import { lstatSync as lstatSync12, readdirSync as readdirSync5, readlinkSync as readlinkSync2, realpathSync as realpathSync3 } from "node:fs";
+import { isAbsolute as isAbsolute6, parse as parse2, relative as relative4, resolve as resolve6, sep as sep3 } from "node:path";
+var MAX_SYMLINK_HOPS2 = 40;
+var DIR_CACHE_THRESHOLD = 8;
+var IS_WIN323 = process.platform === "win32";
+var IS_LINUX = process.platform === "linux";
 var SHELL_WORKDIR_KEYS = Object.freeze([
   "Cwd",
   "cwd",
@@ -5681,14 +5688,238 @@ var WORKDIR_CONTAINERS = Object.freeze([
   "args",
   "arguments"
 ]);
-function readSmallRegularFile(filePath) {
+function lstatSafe(p) {
   try {
-    const st = lstatSync12(filePath);
-    if (!st.isFile() || st.size > GITDIR_POINTER_MAX_BYTES) return null;
-    return readFileSync11(filePath, "utf8");
+    return lstatSync12(p);
   } catch {
     return null;
   }
+}
+function readlinkSafe(p) {
+  try {
+    return readlinkSync2(p);
+  } catch {
+    return null;
+  }
+}
+function realpathOrNull(p) {
+  try {
+    return realpathSync3(p);
+  } catch {
+    return null;
+  }
+}
+function splitCleanSegments(rest) {
+  const raw = IS_WIN323 ? rest.split(/[\\/]+/) : rest.split("/");
+  const out = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const s = raw[i];
+    if (s !== "" && s !== ".") out.push(s);
+  }
+  return out;
+}
+function joinWithRoot(rootPrefix, segs, end = segs.length) {
+  if (end <= 0) return rootPrefix;
+  const base = rootPrefix.endsWith(sep3) ? rootPrefix : `${rootPrefix}${sep3}`;
+  return base + (end === segs.length ? segs.join(sep3) : segs.slice(0, end).join(sep3));
+}
+function joinTail(base, segs, start = 0) {
+  if (start >= segs.length) return base;
+  const prefix = base.endsWith(sep3) ? base : `${base}${sep3}`;
+  return prefix + (start === 0 ? segs.join(sep3) : segs.slice(start).join(sep3));
+}
+function pushReversed(stack, segs) {
+  for (let i = segs.length - 1; i >= 0; i -= 1) stack.push(segs[i]);
+}
+function binarySearchRun(basePath, baseStat, run) {
+  const prefix = basePath.endsWith(sep3) ? basePath : `${basePath}${sep3}`;
+  const full = prefix + run.join(sep3);
+  const fullStat = lstatSafe(full);
+  if (fullStat !== null) return { depth: run.length, path: full, stat: fullStat };
+  const offsets = new Array(run.length);
+  let pos = prefix.length;
+  for (let i = 0; i < run.length; i += 1) {
+    pos += run[i].length;
+    offsets[i] = pos;
+    pos += sep3.length;
+  }
+  let lo = 0;
+  let hi = run.length - 2;
+  let best = -1;
+  let bestStat = baseStat;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    const st = lstatSafe(full.slice(0, offsets[mid]));
+    if (st !== null) {
+      best = mid;
+      bestStat = st;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (best < 0) return { depth: 0, path: basePath, stat: bestStat };
+  return { depth: best + 1, path: full.slice(0, offsets[best]), stat: bestStat };
+}
+function resolveKernelPath(targetPath) {
+  const raw = String(targetPath ?? "");
+  let curRoot;
+  const rem = [];
+  if (isAbsolute6(raw)) {
+    curRoot = parse2(raw).root;
+    pushReversed(rem, splitCleanSegments(raw.slice(curRoot.length)));
+  } else {
+    const cwd = process.cwd();
+    curRoot = parse2(cwd).root;
+    pushReversed(rem, splitCleanSegments(raw));
+    pushReversed(rem, splitCleanSegments(cwd.slice(curRoot.length)));
+  }
+  const curParts = [];
+  let missingDepth = 0;
+  let hops = 0;
+  let symlinkCrossed = false;
+  let looped = false;
+  let lastStat = lstatSafe(curRoot);
+  let statCache = null;
+  let dirMissCount = null;
+  let dirEntries = null;
+  let seenDangling = null;
+  const cachedLstat = (dirPath, seg, fullPath) => {
+    if (!statCache) statCache = /* @__PURE__ */ new Map();
+    if (statCache.has(fullPath)) return statCache.get(fullPath);
+    if (IS_LINUX) {
+      if (!dirEntries) dirEntries = /* @__PURE__ */ new Map();
+      let entries = dirEntries.get(dirPath);
+      if (entries === void 0 && dirMissCount && (dirMissCount.get(dirPath) ?? 0) >= DIR_CACHE_THRESHOLD) {
+        try {
+          entries = new Set(readdirSync5(dirPath));
+        } catch {
+          entries = null;
+        }
+        dirEntries.set(dirPath, entries);
+      }
+      if (entries && !entries.has(seg)) {
+        statCache.set(fullPath, null);
+        return null;
+      }
+    }
+    const st = lstatSafe(fullPath);
+    statCache.set(fullPath, st);
+    if (st === null && IS_LINUX) {
+      if (!dirMissCount) dirMissCount = /* @__PURE__ */ new Map();
+      dirMissCount.set(dirPath, (dirMissCount.get(dirPath) ?? 0) + 1);
+    }
+    return st;
+  };
+  const expandSymlinkAtCur = (curPath, queueDotDotAfterDangling = false) => {
+    if (++hops > MAX_SYMLINK_HOPS2) {
+      looped = true;
+      return "loop";
+    }
+    symlinkCrossed = true;
+    const realTarget = realpathOrNull(curPath);
+    if (realTarget !== null) {
+      curRoot = parse2(realTarget).root;
+      curParts.length = 0;
+      for (const s of splitCleanSegments(realTarget.slice(curRoot.length))) curParts.push(s);
+      lastStat = lstatSafe(realTarget);
+      return "live";
+    }
+    if (!seenDangling) seenDangling = /* @__PURE__ */ new Map();
+    if (seenDangling.has(curPath) && rem.length >= seenDangling.get(curPath)) {
+      looped = true;
+      return "loop";
+    }
+    seenDangling.set(curPath, rem.length);
+    const linkTarget = readlinkSafe(curPath);
+    if (linkTarget === null) {
+      looped = true;
+      return "loop";
+    }
+    if (queueDotDotAfterDangling) rem.push("..");
+    const parentPath = joinWithRoot(curRoot, curParts, Math.max(0, curParts.length - 1));
+    const realParent = realpathOrNull(parentPath) ?? parentPath;
+    if (isAbsolute6(linkTarget)) {
+      curRoot = parse2(linkTarget).root;
+      curParts.length = 0;
+      lastStat = lstatSafe(curRoot);
+      pushReversed(rem, splitCleanSegments(linkTarget.slice(curRoot.length)));
+    } else {
+      curRoot = parse2(realParent).root;
+      curParts.length = 0;
+      for (const s of splitCleanSegments(realParent.slice(curRoot.length))) curParts.push(s);
+      lastStat = lstatSafe(realParent);
+      pushReversed(rem, splitCleanSegments(linkTarget));
+    }
+    return "dangling";
+  };
+  while (rem.length > 0) {
+    const seg = rem.pop();
+    if (seg === "..") {
+      if (missingDepth > 0) {
+        curParts.pop();
+        missingDepth -= 1;
+        continue;
+      }
+      if (curParts.length === 0) continue;
+      const curPath = joinWithRoot(curRoot, curParts);
+      const st2 = statCache?.has(curPath) ? statCache.get(curPath) : lstatSafe(curPath);
+      if (st2?.isSymbolicLink()) {
+        const kind = expandSymlinkAtCur(curPath, true);
+        if (kind === "loop") break;
+        if (kind === "dangling") continue;
+      }
+      if (curParts.length > 0) curParts.pop();
+      lastStat = null;
+      continue;
+    }
+    if (missingDepth > 0) {
+      curParts.push(seg);
+      missingDepth += 1;
+      continue;
+    }
+    let runLen = 1;
+    while (runLen <= rem.length && rem[rem.length - runLen] !== "..") runLen += 1;
+    if (runLen >= 2) {
+      const run = new Array(runLen);
+      run[0] = seg;
+      for (let i = 1; i < runLen; i += 1) run[i] = rem.pop();
+      const basePath = joinWithRoot(curRoot, curParts);
+      const hit = binarySearchRun(basePath, lastStat ?? lstatSafe(basePath), run);
+      for (let i = 0; i < hit.depth; i += 1) curParts.push(run[i]);
+      lastStat = hit.stat;
+      if (hit.depth > 0 && hit.stat?.isSymbolicLink() && realpathOrNull(hit.path) === null) {
+        for (let i = runLen - 1; i >= hit.depth; i -= 1) rem.push(run[i]);
+        if (expandSymlinkAtCur(hit.path) === "loop") break;
+        continue;
+      }
+      if (hit.depth < runLen) {
+        for (let i = hit.depth; i < runLen; i += 1) curParts.push(run[i]);
+        missingDepth = runLen - hit.depth;
+      }
+      continue;
+    }
+    const dirPath = joinWithRoot(curRoot, curParts);
+    const nextPath = dirPath.endsWith(sep3) ? `${dirPath}${seg}` : `${dirPath}${sep3}${seg}`;
+    const st = cachedLstat(dirPath, seg, nextPath);
+    if (st === null) {
+      curParts.push(seg);
+      missingDepth = 1;
+      continue;
+    }
+    curParts.push(seg);
+    lastStat = st;
+    if (st.isSymbolicLink() && realpathOrNull(nextPath) === null) {
+      if (expandSymlinkAtCur(nextPath) === "loop") break;
+    }
+  }
+  const existingLen = curParts.length - missingDepth;
+  const deepestRaw = joinWithRoot(curRoot, curParts, existingLen);
+  const deepestStat = missingDepth === 0 && lastStat ? lastStat : lstatSafe(deepestRaw);
+  const deepestReal = !looped && deepestStat !== null ? realpathOrNull(deepestRaw) ?? deepestRaw : deepestRaw;
+  const lexical = looped ? resolve6(raw) : joinWithRoot(curRoot, curParts);
+  const canonical = looped ? resolve6(raw) : joinTail(deepestReal, curParts, existingLen);
+  return { canonical, deepestRaw, deepestReal, deepestStat, lexical, missingDepth, symlinkCrossed, looped };
 }
 function extractAllToolWorkdirs(args) {
   if (!args || typeof args !== "object" || Array.isArray(args)) return [];
@@ -5705,9 +5936,7 @@ function extractAllToolWorkdirs(args) {
     seenRaw.add(trimmed2);
     out.push(trimmed2);
   };
-  for (const key of SHELL_WORKDIR_KEYS) {
-    pushVal(record[key]);
-  }
+  for (const key of SHELL_WORKDIR_KEYS) pushVal(record[key]);
   for (const containerKey of WORKDIR_CONTAINERS) {
     const nested = record[containerKey];
     if (!nested || typeof nested !== "object" || Array.isArray(nested)) continue;
@@ -5715,38 +5944,13 @@ function extractAllToolWorkdirs(args) {
       /** @type {Record<string, unknown>} */
       nested
     );
-    for (const key of SHELL_WORKDIR_KEYS) {
-      pushVal(nestedRecord[key]);
-    }
+    for (const key of SHELL_WORKDIR_KEYS) pushVal(nestedRecord[key]);
   }
   return out;
 }
 function canonicalizePath(targetPath) {
-  const abs = resolve6(targetPath);
-  let cur = abs;
-  const pending = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (let guard = 0; guard < 64; guard += 1) {
-    try {
-      const realBase = realpathSync3(cur);
-      return pending.length === 0 ? realBase : join17(realBase, ...pending);
-    } catch {
-      if (seen.has(cur)) return abs;
-      seen.add(cur);
-      try {
-        if (lstatSync12(cur).isSymbolicLink()) {
-          cur = resolve6(dirname11(cur), readlinkSync2(cur));
-          continue;
-        }
-      } catch {
-      }
-      const parent = dirname11(cur);
-      if (parent === cur) return pending.length === 0 ? cur : join17(cur, ...pending);
-      pending.unshift(basename3(cur));
-      cur = parent;
-    }
-  }
-  return abs;
+  if (typeof targetPath !== "string") return resolve6(targetPath);
+  return resolveKernelPath(targetPath).canonical;
 }
 function isPathInside(childPath, parentPath) {
   if (typeof childPath !== "string" || !childPath.trim()) return false;
@@ -5754,12 +5958,28 @@ function isPathInside(childPath, parentPath) {
   const rel = relative4(canonicalizePath(parentPath), canonicalizePath(childPath));
   return rel === "" || !rel.startsWith("..") && !isAbsolute6(rel);
 }
+
+// packages/core/lib/workspace-root.mjs
+var GITDIR_POINTER_MAX_BYTES = 4096;
+function readSmallRegularFile(filePath) {
+  try {
+    const st = lstatSync13(filePath);
+    if (!st.isFile() || st.size > GITDIR_POINTER_MAX_BYTES) return null;
+    return readFileSync11(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+function isCanonInside(childCanon, parentCanon) {
+  const rel = relative5(parentCanon, childCanon);
+  return rel === "" || !rel.startsWith("..") && !isAbsolute7(rel);
+}
 function inspectGitCheckout(dir) {
   if (typeof dir !== "string" || !dir.trim()) return null;
   const gitEntry = join17(dir, ".git");
   let stats;
   try {
-    stats = lstatSync12(gitEntry);
+    stats = lstatSync13(gitEntry);
   } catch {
     return null;
   }
@@ -5780,21 +6000,21 @@ function inspectGitCheckout(dir) {
   const firstLine = trimmed2.split(/\r?\n/, 1)[0];
   const rawPtr = firstLine.slice("gitdir:".length).trim();
   if (!rawPtr) return null;
-  const resolvedGitDir = resolve6(dir, rawPtr);
+  const resolvedGitDir = resolve7(dir, rawPtr);
   try {
-    const realGitDir = realpathSync3(resolvedGitDir);
-    const realDir = realpathSync3(dir);
+    const realGitDir = realpathSync4(resolvedGitDir);
+    const realDir = realpathSync4(dir);
     const backRaw = readSmallRegularFile(join17(realGitDir, "gitdir"));
     const commonRaw = readSmallRegularFile(join17(realGitDir, "commondir"));
     if (backRaw && commonRaw) {
       const backTrimmed = backRaw.trim();
       const commonTrimmed = commonRaw.trim();
       if (backTrimmed && commonTrimmed) {
-        const realBackDir = realpathSync3(dirname11(resolve6(realGitDir, backTrimmed)));
-        const realCommon = realpathSync3(resolve6(realGitDir, commonTrimmed));
-        const realWorktrees = realpathSync3(join17(realCommon, "worktrees"));
-        const relWt = relative4(realWorktrees, realGitDir);
-        const underWorktrees = relWt !== "" && !relWt.startsWith("..") && !isAbsolute6(relWt);
+        const realBackDir = realpathSync4(dirname11(resolve7(realGitDir, backTrimmed)));
+        const realCommon = realpathSync4(resolve7(realGitDir, commonTrimmed));
+        const realWorktrees = realpathSync4(join17(realCommon, "worktrees"));
+        const relWt = relative5(realWorktrees, realGitDir);
+        const underWorktrees = relWt !== "" && !relWt.startsWith("..") && !isAbsolute7(relWt);
         if (realBackDir === realDir && underWorktrees && existsSync12(join17(realCommon, "HEAD"))) {
           return { kind: "worktree", gitDir: realGitDir, commonGitDir: realCommon };
         }
@@ -5813,13 +6033,13 @@ function inspectGitCheckout(dir) {
 }
 function hasTicketStoreAt(dir, storeOverride = null) {
   if (typeof dir !== "string" || !dir.trim()) return false;
-  if (typeof storeOverride === "string" && storeOverride.trim() && !isAbsolute6(storeOverride)) {
+  if (typeof storeOverride === "string" && storeOverride.trim() && !isAbsolute7(storeOverride)) {
     return existsSync12(join17(dir, storeOverride.trim()));
   }
   return existsSync12(join17(dir, ".adlc", "tickets", ".store.json")) || existsSync12(join17(dir, ".adlc", "tickets.json"));
 }
 function hasExternalAbsoluteStore(storeOverride) {
-  return typeof storeOverride === "string" && storeOverride.trim().length > 0 && isAbsolute6(storeOverride.trim()) && existsSync12(storeOverride.trim());
+  return typeof storeOverride === "string" && storeOverride.trim().length > 0 && isAbsolute7(storeOverride.trim()) && existsSync12(storeOverride.trim());
 }
 function findInnermostCheckoutRoot(startPath, options = {}) {
   if (typeof startPath !== "string" || !startPath.trim()) return null;
@@ -5832,34 +6052,50 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
     requireStore = true,
     preserveSpelling = false
   } = options;
-  let startLexical = resolve6(startPath);
+  let res = resolveKernelPath(startPath);
   if (allowFileStart) {
     let isDir = false;
-    try {
-      isDir = statSync2(startLexical).isDirectory();
-    } catch {
-      isDir = false;
+    if (res.missingDepth === 0 && !res.looped) {
+      try {
+        isDir = statSync2(res.canonical).isDirectory();
+      } catch {
+        isDir = false;
+      }
     }
     if (!isDir) {
-      let isSym = false;
-      try {
-        isSym = lstatSync12(startLexical).isSymbolicLink();
-      } catch {
-        isSym = false;
+      if (res.missingDepth >= 2) {
+        res = {
+          ...res,
+          lexical: dirname11(res.lexical),
+          canonical: dirname11(res.canonical),
+          missingDepth: res.missingDepth - 1
+        };
+      } else if (res.looped && res.deepestRaw !== res.lexical) {
+        res = {
+          ...res,
+          lexical: dirname11(res.lexical),
+          canonical: dirname11(res.canonical)
+        };
+      } else {
+        const useCanonParent = res.symlinkCrossed || Boolean(res.deepestStat?.isSymbolicLink());
+        res = resolveKernelPath(dirname11(useCanonParent ? res.canonical : res.lexical));
       }
-      startLexical = isSym ? dirname11(canonicalizePath(startLexical)) : dirname11(startLexical);
     }
   }
-  if (pluginDir && isPathInside(startLexical, pluginDir)) return null;
-  const startCanonical = canonicalizePath(startLexical);
+  const startLexical = res.lexical;
+  const startCanonical = res.canonical;
+  if (typeof pluginDir === "string" && pluginDir.trim() && isCanonInside(startCanonical, canonicalizePath(pluginDir))) {
+    return null;
+  }
   const realHome = typeof homeDir === "string" && homeDir.trim() ? canonicalizePath(homeDir) : null;
   const trimmedOverride = typeof storeOverride === "string" && storeOverride.trim() ? storeOverride.trim() : null;
-  const isExternalOverride = trimmedOverride !== null && isAbsolute6(trimmedOverride);
+  const isExternalOverride = trimmedOverride !== null && isAbsolute7(trimmedOverride);
   const perDirOverride = trimmedOverride !== null && !isExternalOverride ? trimmedOverride : null;
   const chain = [];
-  let rawCur = startLexical;
+  let rawCur = res.deepestRaw;
   for (let depth = 0; depth < 256; depth += 1) {
-    const canonicalCur = canonicalizePath(rawCur);
+    const curStat = depth === 0 ? res.deepestStat : lstatSafe(rawCur);
+    const canonicalCur = depth === 0 ? res.deepestReal : canonicalizePath(rawCur);
     const atHome = realHome !== null && canonicalCur === realHome;
     const rawInfo = inspectGitCheckout(canonicalCur);
     const examine = !atHome || canonicalCur === startCanonical || rawInfo !== null;
@@ -5873,8 +6109,9 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
       info,
       checkout: info?.kind === "repo" || info?.kind === "worktree"
     });
-    const parent = dirname11(rawCur);
-    if (parent === rawCur || atHome && !rememberedRoots) break;
+    const nextBase = !preserveSpelling && (!res.looped || depth > 0) && curStat?.isSymbolicLink() && canonicalCur !== rawCur ? canonicalCur : rawCur;
+    const parent = dirname11(nextBase);
+    if (parent === nextBase || atHome && !rememberedRoots) break;
     rawCur = parent;
   }
   const nestedWorktreeIdx = chain.findIndex(
@@ -5903,6 +6140,18 @@ function findInnermostCheckoutRoot(startPath, options = {}) {
     }
   }
   if (outermost !== null) return outermost;
+  if (rememberedRoots && !res.looped && res.missingDepth > 0) {
+    const tailOffset = res.deepestReal.endsWith(sep4) ? res.deepestReal.length : res.deepestReal.length + sep4.length;
+    const tailSegs = startCanonical.slice(tailOffset).split(sep4).filter(Boolean);
+    const limit = Math.min(tailSegs.length, 256);
+    let candCanon = res.deepestReal;
+    let candRaw = res.deepestRaw;
+    for (let i = 0; i < limit; i += 1) {
+      candCanon = candCanon.endsWith(sep4) ? `${candCanon}${tailSegs[i]}` : `${candCanon}${sep4}${tailSegs[i]}`;
+      candRaw = candRaw.endsWith(sep4) ? `${candRaw}${tailSegs[i]}` : `${candRaw}${sep4}${tailSegs[i]}`;
+      if (rememberedRoots.has(candCanon)) return preserveSpelling ? candRaw : candCanon;
+    }
+  }
   if (hasExternalAbsoluteStore(storeOverride)) {
     return checkoutRoot ?? (preserveSpelling ? startLexical : startCanonical);
   }
@@ -5939,10 +6188,10 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync9, lstatSync as lstatSync13, openSync as openSync9, readSync as readSync5, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute7, resolve as resolve7 } from "node:path";
+import { closeSync as closeSync9, lstatSync as lstatSync14, openSync as openSync9, readSync as readSync5, realpathSync as realpathSync5, statSync as statSync3 } from "node:fs";
+import { delimiter, isAbsolute as isAbsolute8, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
-function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) {
+function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync5 } = {}) {
   const effectiveArgv1 = arguments.length >= 2 ? argv1 : process.argv[1];
   if (!importMetaUrl || !effectiveArgv1 || typeof effectiveArgv1 !== "string") return false;
   let selfPath;
@@ -5953,10 +6202,10 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) 
   }
   if (selfPath === effectiveArgv1) return true;
   try {
-    return realpath(selfPath) === realpath(resolve7(effectiveArgv1));
+    return realpath(selfPath) === realpath(resolve8(effectiveArgv1));
   } catch {
     try {
-      const resolvedHref = pathToFileURL(resolve7(effectiveArgv1)).href;
+      const resolvedHref = pathToFileURL(resolve8(effectiveArgv1)).href;
       return importMetaUrl === resolvedHref || importMetaUrl === pathToFileURL(effectiveArgv1).href;
     } catch {
       return false;
@@ -5965,7 +6214,7 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) 
 }
 function isUntrustedPathDir(dir) {
   if (typeof dir !== "string" || dir.length === 0) return true;
-  if (!isAbsolute7(dir)) return true;
+  if (!isAbsolute8(dir)) return true;
   if (dir.toLowerCase().includes("node_modules")) return true;
   if (dir.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) return true;
   return false;
@@ -5977,18 +6226,18 @@ function stripTrailingPathSeparators(dir) {
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;
 }
-function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
+function sanitizeTrustedPath(pathEnv, { sep: sep5 = delimiter } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
   const kept = [];
-  for (const dir of pathEnv.split(sep3)) {
+  for (const dir of pathEnv.split(sep5)) {
     if (isUntrustedPathDir(dir)) continue;
     let realDir = dir;
     try {
-      realDir = realpathSync4(dir);
+      realDir = realpathSync5(dir);
     } catch (err) {
       if (err?.code === "ELOOP") continue;
       try {
-        if (lstatSync13(stripTrailingPathSeparators(dir)).isSymbolicLink()) continue;
+        if (lstatSync14(stripTrailingPathSeparators(dir)).isSymbolicLink()) continue;
       } catch {
       }
       kept.push(dir);
@@ -6005,7 +6254,7 @@ function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
     }
     kept.push(dir);
   }
-  return kept.join(sep3);
+  return kept.join(sep5);
 }
 function buildTrustedChildEnv(env = process.env, { keyed = false, key = void 0 } = {}) {
   const childEnv = scrubHookSecrets(env);
@@ -6075,7 +6324,7 @@ function resolveTrustedNodeInvocation(bin, args = [], { execPath = process.execP
   if (!bin.includes("/") && !bin.includes("\\")) return { command: bin, args };
   let realBin;
   try {
-    realBin = realpathSync4(bin);
+    realBin = realpathSync5(bin);
   } catch {
     return { command: bin, args };
   }
@@ -6091,15 +6340,15 @@ var PREFLIGHT_MARKER_FILE = "cursor-preflight-marker.json";
 
 // plugins/adlc-cursor/hooks/adlc-rails-guard.mjs
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-import { isAbsolute as isAbsolute11, resolve as resolve9, relative as relative6, dirname as dirname14, basename as basename4, join as join21 } from "node:path";
-import { realpathSync as realpathSync5, existsSync as existsSync15 } from "node:fs";
+import { isAbsolute as isAbsolute12, resolve as resolve10, relative as relative7, dirname as dirname14, basename as basename3, join as join21 } from "node:path";
+import { realpathSync as realpathSync6, existsSync as existsSync15 } from "node:fs";
 
 // plugins/adlc-cursor/rails-checker.mjs
-import { isAbsolute as isAbsolute9, join as join19, relative as relative5 } from "node:path";
+import { isAbsolute as isAbsolute10, join as join19, relative as relative6 } from "node:path";
 
 // packages/hook-engine/lib/rail-policy.mjs
-import { existsSync as existsSync13, lstatSync as lstatSync14, readdirSync as readdirSync5, readFileSync as readFileSync12 } from "node:fs";
-import { dirname as dirname12, isAbsolute as isAbsolute8, join as join18, parse as parse2, resolve as resolve8 } from "node:path";
+import { existsSync as existsSync13, lstatSync as lstatSync15, readdirSync as readdirSync6, readFileSync as readFileSync12 } from "node:fs";
+import { dirname as dirname12, isAbsolute as isAbsolute9, join as join18, parse as parse3, resolve as resolve9 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -6117,7 +6366,7 @@ function matchRailPath(rail, relPath, { checkAncestorDir = false } = {}) {
 }
 function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
   try {
-    const st = lstatSync14(filePath);
+    const st = lstatSync15(filePath);
     if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > maxBytes) return null;
     return readFileSync12(filePath, "utf8");
   } catch {
@@ -6127,14 +6376,14 @@ function readSmallRegularFile2(filePath, maxBytes = MAX_GITDIR_BYTES) {
 function scanDotWorktreesDir(baseDir, addCandidate, maxEntries) {
   const wtBase = join18(baseDir, ".worktrees");
   try {
-    const st = lstatSync14(wtBase);
+    const st = lstatSync15(wtBase);
     if (!st.isDirectory() || st.isSymbolicLink()) return;
   } catch {
     return;
   }
   let entries;
   try {
-    entries = readdirSync5(wtBase, { withFileTypes: true });
+    entries = readdirSync6(wtBase, { withFileTypes: true });
   } catch {
     return;
   }
@@ -6153,7 +6402,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
   if (!root || typeof root !== "string") return [];
   let selfCanon;
   try {
-    selfCanon = canonicalizePath(resolve8(root));
+    selfCanon = canonicalizePath(resolve9(root));
   } catch {
     return [];
   }
@@ -6162,7 +6411,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     if (!dir || typeof dir !== "string") return;
     try {
       if (!existsSync13(dir)) return;
-      const c = canonicalizePath(resolve8(dir));
+      const c = canonicalizePath(resolve9(dir));
       if (c && c !== selfCanon) found.add(c);
     } catch {
     }
@@ -6178,9 +6427,9 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     addCandidate(mainRoot);
     const worktreesMetaDir = join18(info.commonGitDir, "worktrees");
     try {
-      const wtSt = lstatSync14(worktreesMetaDir);
+      const wtSt = lstatSync15(worktreesMetaDir);
       if (wtSt.isDirectory() && !wtSt.isSymbolicLink()) {
-        const entries = readdirSync5(worktreesMetaDir, { withFileTypes: true });
+        const entries = readdirSync6(worktreesMetaDir, { withFileTypes: true });
         let seen = 0;
         for (const ent of entries) {
           if (seen >= maxEntries) break;
@@ -6191,7 +6440,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           if (!rawGitdir) continue;
           const trimmed2 = rawGitdir.trim();
           if (!trimmed2) continue;
-          const resolvedGitdir = isAbsolute8(trimmed2) ? trimmed2 : resolve8(entryDir, trimmed2);
+          const resolvedGitdir = isAbsolute9(trimmed2) ? trimmed2 : resolve9(entryDir, trimmed2);
           const wtRoot = dirname12(resolvedGitdir);
           try {
             if (existsSync13(wtRoot) && inspectGitCheckout(wtRoot)) {
@@ -6216,32 +6465,32 @@ function envForLinkedWorktree(env = process.env) {
   return next;
 }
 function kernelResolveSingle(p, base) {
-  const origin = isAbsolute8(p) ? parse2(p).root : base;
+  const origin = isAbsolute9(p) ? parse3(p).root : base;
   const rel = resolveRailPath(p, origin);
-  return isAbsolute8(rel) ? rel : resolve8(origin, rel);
+  return isAbsolute9(rel) ? rel : resolve9(origin, rel);
 }
 function resolveKernelDir(dir, fallbackBase = process.cwd()) {
   const raw = typeof dir === "string" ? dir.trim() : "";
   if (!raw) return fallbackBase;
   const fb = typeof fallbackBase === "string" && fallbackBase.trim() ? fallbackBase.trim() : process.cwd();
   try {
-    const origin = isAbsolute8(raw) ? parse2(raw).root : kernelResolveSingle(fb, canonicalizePath(process.cwd()));
+    const origin = isAbsolute9(raw) ? parse3(raw).root : kernelResolveSingle(fb, canonicalizePath(process.cwd()));
     return kernelResolveSingle(raw, origin);
   } catch {
-    return canonicalizePath(isAbsolute8(raw) ? resolve8(raw) : resolve8(fb, raw));
+    return canonicalizePath(isAbsolute9(raw) ? resolve9(raw) : resolve9(fb, raw));
   }
 }
 function resolveTargetPathCandidates(rawPath, baseDir = process.cwd()) {
   const raw = String(rawPath ?? "").trim();
   if (!raw) return { abs: "", canon: "", kernelAbs: "", candidates: [] };
   const anchor = typeof baseDir === "string" && baseDir.trim() ? baseDir : process.cwd();
-  const abs = isAbsolute8(raw) ? resolve8(raw) : resolve8(anchor, raw);
+  const abs = isAbsolute9(raw) ? resolve9(raw) : resolve9(anchor, raw);
   const canon = canonicalizePath(abs);
   let kernelAbs = canon;
   try {
     const realBase = resolveKernelDir(anchor, process.cwd());
     const kernelRel = resolveRailPath(raw, realBase);
-    kernelAbs = isAbsolute8(kernelRel) ? kernelRel : resolve8(realBase, kernelRel);
+    kernelAbs = isAbsolute9(kernelRel) ? kernelRel : resolve9(realBase, kernelRel);
   } catch {
     kernelAbs = canon;
   }
@@ -6269,10 +6518,10 @@ function checkLinkedWorktreeTarget(rawPath, {
   if (!Array.isArray(linkedActiveRoots) || linkedActiveRoots.length === 0) return noHit;
   const { candidates } = resolveTargetPathCandidates(raw, baseDir);
   if (candidates.length === 0) return noHit;
-  const selfRoot = currentRoot ? canonicalizePath(resolve8(currentRoot)) : null;
+  const selfRoot = currentRoot ? canonicalizePath(resolve9(currentRoot)) : null;
   for (const wt of linkedActiveRoots) {
     if (!wt?.root) continue;
-    const wtRoot = canonicalizePath(resolve8(wt.root));
+    const wtRoot = canonicalizePath(resolve9(wt.root));
     const wtError = wt.error ?? (wt.loaded && !wt.loaded.ok ? wt.loaded.error ?? "unreadable" : null);
     const wtTicketId = wt.ticketId ?? wt.loaded?.activeTicket?.id ?? null;
     if (checkAncestorDir && candidates.some((c) => isPathInside(wtRoot, c))) {
@@ -6325,7 +6574,7 @@ function checkLinkedWorktreeTarget(rawPath, {
         continue;
       }
       const rel = resolveRailPath(cand, wtRoot);
-      if (rel === ".." || rel.startsWith("../") || isAbsolute8(rel)) continue;
+      if (rel === ".." || rel.startsWith("../") || isAbsolute9(rel)) continue;
       for (const rail of wtRails) {
         if (typeof rail !== "string" || !rail.trim()) continue;
         if (matchRailPath(rail, rel, { checkAncestorDir: false })) {
@@ -6546,8 +6795,8 @@ function classifyTool(name) {
   return "other";
 }
 function canonicalizePath2(filePath, root) {
-  const abs = isAbsolute9(filePath) ? filePath : join19(root, filePath);
-  return relative5(root, abs).split("\\").join("/");
+  const abs = isAbsolute10(filePath) ? filePath : join19(root, filePath);
+  return relative6(root, abs).split("\\").join("/");
 }
 function railPreconditions({ root = process.cwd(), env = process.env } = {}) {
   if (env.ADLC_P4_ENFORCEMENT === "0") {
@@ -6612,7 +6861,7 @@ function checkRail({ filePath, tool, root = process.cwd(), baseDir = root, env =
 
 // plugins/adlc-cursor/lib/workspace-resolve.mjs
 import { existsSync as existsSync14, mkdirSync as mkdirSync6, readFileSync as readFileSync13, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
-import { dirname as dirname13, isAbsolute as isAbsolute10, join as join20, normalize as normalize2, resolve as pathResolve } from "node:path";
+import { dirname as dirname13, isAbsolute as isAbsolute11, join as join20, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/lib/session-identity.mjs
 var PAYLOAD_SESSION_KEYS = Object.freeze(["session_id", "sessionId", "conversation_id", "conversationId"]);
@@ -6633,13 +6882,13 @@ function normalizeRootPath(raw) {
     if (existsSync14(p)) return pathResolve(p);
   } catch {
   }
-  return isAbsolute10(p) ? p : null;
+  return isAbsolute11(p) ? p : null;
 }
 
 // plugins/adlc-cursor/hooks/adlc-rails-guard.mjs
 function realOr(p) {
   try {
-    return realpathSync5(p);
+    return realpathSync6(p);
   } catch {
     return p;
   }
@@ -6651,10 +6900,10 @@ function realpathDeepest(absPath) {
   while (!existsSync15(cur)) {
     const parent = dirname14(cur);
     if (parent === cur) break;
-    tail.unshift(basename4(cur));
+    tail.unshift(basename3(cur));
     cur = parent;
   }
-  return tail.length ? resolve9(realOr(cur), ...tail) : realOr(cur);
+  return tail.length ? resolve10(realOr(cur), ...tail) : realOr(cur);
 }
 var TOOL_NAME_KEYS = ["tool_name", "toolName", "tool", "name"];
 var INPUT_BAG_KEYS = ["tool_input", "toolInput", "input", "args", "arguments", "params", "parameters"];
@@ -6766,7 +7015,7 @@ function candidateRoots(payload) {
 function absoluteRoot(raw) {
   if (typeof raw !== "string") return null;
   const trimmed2 = raw.trim();
-  if (!isAbsolute11(trimmed2)) return null;
+  if (!isAbsolute12(trimmed2)) return null;
   if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed2)) {
     return normalizeRootPath(resolveKernelDir(trimmed2));
   }
@@ -6808,8 +7057,8 @@ function hasLocalDefaultTicketStore(dir) {
 function storeOverrideForNestedProbe(rawOverride, outerDir) {
   if (!rawOverride || typeof rawOverride !== "string" || !rawOverride.trim()) return null;
   const trimmed2 = rawOverride.trim();
-  if (!isAbsolute11(trimmed2)) {
-    const resolvedRel = resolve9(outerDir, trimmed2);
+  if (!isAbsolute12(trimmed2)) {
+    const resolvedRel = resolve10(outerDir, trimmed2);
     return contains(outerDir, resolvedRel) && existsSync15(resolvedRel) ? trimmed2 : null;
   }
   return contains(outerDir, trimmed2) ? null : trimmed2;
@@ -6817,7 +7066,7 @@ function storeOverrideForNestedProbe(rawOverride, outerDir) {
 function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDir) {
   if (typeof rawOverride !== "string" || !rawOverride.trim()) return null;
   const trimmed2 = rawOverride.trim();
-  const resolvedStart = resolve9(startDir);
+  const resolvedStart = resolve10(startDir);
   const boundary = findInnermostCheckoutRoot(resolvedStart, {
     storeOverride: null,
     requireStore: false,
@@ -6825,14 +7074,14 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
     preserveSpelling: true
   });
   const anchor = boundary ?? resolvedStart;
-  const anchorInfo = inspectGitCheckout(realpathDeepest(resolve9(anchor)));
-  const anchorParent = dirname14(resolve9(anchor));
-  const enclosing = anchorParent !== resolve9(anchor) ? findInnermostCheckoutRoot(anchorParent, {
+  const anchorInfo = inspectGitCheckout(realpathDeepest(resolve10(anchor)));
+  const anchorParent = dirname14(resolve10(anchor));
+  const enclosing = anchorParent !== resolve10(anchor) ? findInnermostCheckoutRoot(anchorParent, {
     storeOverride: null,
     requireStore: true,
     preserveSpelling: true
   }) : null;
-  if (isAbsolute11(trimmed2)) {
+  if (isAbsolute12(trimmed2)) {
     if (enclosing && contains(enclosing, trimmed2) && !contains(anchor, trimmed2)) {
       return null;
     }
@@ -6841,13 +7090,13 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
     }
     return trimmed2;
   }
-  const lexRel = relative6("/anchor", resolve9("/anchor", trimmed2));
-  const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute11(lexRel);
+  const lexRel = relative7("/anchor", resolve10("/anchor", trimmed2));
+  const escapesLexically = lexRel === ".." || lexRel.startsWith("../") || lexRel.startsWith("..\\") || isAbsolute12(lexRel);
   if (escapesLexically) {
     if (boundary && baseCwd) {
-      const resolvedBase = resolve9(baseCwd);
+      const resolvedBase = resolve10(baseCwd);
       if (contains(boundary, resolvedBase)) {
-        const fromBase = resolve9(resolvedBase, trimmed2);
+        const fromBase = resolve10(resolvedBase, trimmed2);
         if (contains(boundary, fromBase) && existsSync15(fromBase)) {
           return fromBase;
         }
@@ -6856,18 +7105,18 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
     return null;
   }
   if (boundary) {
-    return contains(boundary, resolve9(boundary, trimmed2)) ? trimmed2 : null;
+    return contains(boundary, resolve10(boundary, trimmed2)) ? trimmed2 : null;
   }
-  const atStart = resolve9(resolvedStart, trimmed2);
+  const atStart = resolve10(resolvedStart, trimmed2);
   if (existsSync15(atStart) && !contains(resolvedStart, atStart)) return null;
   return trimmed2;
 }
 function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
   if (!checkoutRoot || !env) return env;
-  const sameAsOuter = !outerAnchor || realpathDeepest(resolve9(checkoutRoot)) === realpathDeepest(resolve9(outerAnchor));
-  const checkoutInfo = inspectGitCheckout(realpathDeepest(resolve9(checkoutRoot)));
-  const parentDir = dirname14(resolve9(checkoutRoot));
-  const enclosingCheckout = parentDir !== resolve9(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
+  const sameAsOuter = !outerAnchor || realpathDeepest(resolve10(checkoutRoot)) === realpathDeepest(resolve10(outerAnchor));
+  const checkoutInfo = inspectGitCheckout(realpathDeepest(resolve10(checkoutRoot)));
+  const parentDir = dirname14(resolve10(checkoutRoot));
+  const enclosingCheckout = parentDir !== resolve10(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
     storeOverride: null,
     requireStore: true,
     preserveSpelling: true
@@ -6880,8 +7129,8 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
       const val = next[key];
       if (typeof val !== "string" || !val.trim()) continue;
       const trimmed2 = val.trim();
-      if (isAbsolute11(trimmed2)) continue;
-      if (!contains(checkoutRoot, resolve9(checkoutRoot, trimmed2)) && localStorePresent) {
+      if (isAbsolute12(trimmed2)) continue;
+      if (!contains(checkoutRoot, resolve10(checkoutRoot, trimmed2)) && localStorePresent) {
         delete next[key];
       }
     }
@@ -6894,10 +7143,10 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
     const val = next[key];
     if (typeof val !== "string" || !val.trim()) continue;
     const trimmed2 = val.trim();
-    const resolvedRel = resolve9(checkoutRoot, trimmed2);
-    const keepRelative = !isAbsolute11(trimmed2) && contains(checkoutRoot, resolvedRel) && existsSync15(resolvedRel);
+    const resolvedRel = resolve10(checkoutRoot, trimmed2);
+    const keepRelative = !isAbsolute12(trimmed2) && contains(checkoutRoot, resolvedRel) && existsSync15(resolvedRel);
     const outsideOuter = (sameAsOuter || !contains(outerAnchor, trimmed2)) && (!enclosingCheckout || !contains(enclosingCheckout, trimmed2) || contains(checkoutRoot, trimmed2));
-    const keepExternal = isAbsolute11(trimmed2) && outsideOuter && !localStorePresent;
+    const keepExternal = isAbsolute12(trimmed2) && outsideOuter && !localStorePresent;
     if (!keepRelative && !keepExternal) {
       delete next[key];
     }
@@ -6911,7 +7160,7 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
   const rawStoreOverride = env?.ADLC_TICKET_STORE ?? env?.ADLC_TICKETS ?? null;
   const cwdOnlyRoot = roots.length > 0 && !hasExplicitWorkspaceDeclaration(payload);
   const base = effectiveRoots[0] ?? fallback ?? hostProjectRoot(env);
-  const absFile = !filePath ? void 0 : isAbsolute11(filePath) ? resolve9(filePath) : base != null ? resolve9(base, filePath) : void 0;
+  const absFile = !filePath ? void 0 : isAbsolute12(filePath) ? resolve10(filePath) : base != null ? resolve10(base, filePath) : void 0;
   const climbIfCwdOnly = (chosen) => {
     if (!cwdOnlyRoot || !chosen) return chosen;
     const safeOverride = sanitizeDiscoveryStoreOverride(rawStoreOverride, chosen, chosen);
@@ -6927,7 +7176,7 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
   let subKernelAbs = null;
   let subKernelEscapedViaSymlink = false;
   const extraWorkdirKernels = [];
-  if (filePath && (isAbsolute11(filePath) || base != null)) {
+  if (filePath && (isAbsolute12(filePath) || base != null)) {
     const primaryAnchor = base ?? dirname14(filePath);
     anchorBases.push(primaryAnchor);
     const primaryRes = resolveTargetPathCandidates(filePath, primaryAnchor);
@@ -6936,7 +7185,7 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
     if (primaryKernelAbs) rawCands.push(primaryKernelAbs);
     rawCands.push(...primaryRes.candidates);
     const subCandidates = [];
-    if (!isAbsolute11(filePath) && payloadCwd && base != null && payloadCwd !== base) {
+    if (!isAbsolute12(filePath) && payloadCwd && base != null && payloadCwd !== base) {
       if (contains(base, payloadCwd) && preferInnermostCheckout(base, [payloadCwd], { requireStore: false, preserveSpelling: true }) === base) {
         subCandidates.push({ dir: payloadCwd, isWorkdir: false });
       } else {
@@ -6946,7 +7195,7 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
         rawCands.push(...cwdRes.candidates);
       }
     }
-    if (!isAbsolute11(filePath)) {
+    if (!isAbsolute12(filePath)) {
       for (const wd of extractPayloadWorkdirs(payload, payloadCwd ?? base)) {
         if (wd === primaryAnchor) continue;
         if (base != null && contains(base, wd) && preferInnermostCheckout(base, [wd], { requireStore: false, preserveSpelling: true }) === base) {
@@ -6987,7 +7236,7 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
       }) ?? climbed;
     };
     const climbedRoots = effectiveRoots.map((raw) => climbIfCwdOnly(raw));
-    const bestRootContaining = (targetPath) => climbedRoots.filter((raw) => contains(raw, targetPath)).map((raw) => ({ raw, real: realpathDeepest(resolve9(raw)) })).sort((a, b) => b.real.length - a.real.length)[0] ?? null;
+    const bestRootContaining = (targetPath) => climbedRoots.filter((raw) => contains(raw, targetPath)).map((raw) => ({ raw, real: realpathDeepest(resolve10(raw)) })).sort((a, b) => b.real.length - a.real.length)[0] ?? null;
     const escapingExtraKernel = extraWorkdirKernels.find(
       (k) => !climbedRoots.some((r) => contains(r, k))
     ) ?? null;
@@ -6999,7 +7248,7 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
           owning = bestRootContaining(subKernelAbs);
         }
       } else {
-        owning = climbedRoots.filter((raw) => targetCandidates.some((c) => contains(raw, c))).map((raw) => ({ raw, real: realpathDeepest(resolve9(raw)) })).sort((a, b) => b.real.length - a.real.length)[0] ?? null;
+        owning = climbedRoots.filter((raw) => targetCandidates.some((c) => contains(raw, c))).map((raw) => ({ raw, real: realpathDeepest(resolve10(raw)) })).sort((a, b) => b.real.length - a.real.length)[0] ?? null;
       }
     }
     if (owning) {
@@ -7063,8 +7312,8 @@ function resolveOwning(payload, filePath, fallback, env = process.env) {
   return { root, absFile };
 }
 function contains(root, absFile) {
-  const rel = relative6(realpathDeepest(resolve9(root)), realpathDeepest(absFile));
-  return rel === "" || !rel.startsWith("..") && !isAbsolute11(rel);
+  const rel = relative7(realpathDeepest(resolve10(root)), realpathDeepest(absFile));
+  return rel === "" || !rel.startsWith("..") && !isAbsolute12(rel);
 }
 function hostProjectRoot(env = process.env) {
   return absoluteRoot(env?.CURSOR_PROJECT_DIR);
@@ -7152,7 +7401,7 @@ function decide(payload, { root, env = process.env } = {}) {
           for (const anchor of [r, outerRoot]) {
             if (!anchor) continue;
             for (const wt of discoverLinkedWorktrees(anchor)) {
-              const realWt = realpathDeepest(resolve9(wt));
+              const realWt = realpathDeepest(resolve10(wt));
               if (seenWts.has(realWt)) continue;
               seenWts.add(realWt);
               const wtPre = railPreconditions({ root: wt, env: wtEnv });
@@ -7187,10 +7436,10 @@ function decide(payload, { root, env = process.env } = {}) {
     const owners = filePaths.map((filePath) => {
       if (root != null) {
         const explicitBases = [root];
-        if (!isAbsolute11(filePath) && payloadCwd && payloadCwd !== root) {
+        if (!isAbsolute12(filePath) && payloadCwd && payloadCwd !== root) {
           explicitBases.push(payloadCwd);
         }
-        if (!isAbsolute11(filePath)) {
+        if (!isAbsolute12(filePath)) {
           for (const wd of extractPayloadWorkdirs(payload, payloadCwd ?? root)) {
             if (!explicitBases.includes(wd)) explicitBases.push(wd);
           }
@@ -7234,10 +7483,10 @@ function decide(payload, { root, env = process.env } = {}) {
         }
       }
       if (declaredRoots.length > 0) {
-        const realOwned = realpathDeepest(resolve9(owned.root));
+        const realOwned = realpathDeepest(resolve10(owned.root));
         const seenSibs = /* @__PURE__ */ new Set([realOwned]);
         for (const sibRoot of declaredRoots) {
-          const realSib = realpathDeepest(resolve9(sibRoot));
+          const realSib = realpathDeepest(resolve10(sibRoot));
           if (seenSibs.has(realSib)) continue;
           seenSibs.add(realSib);
           const ownedNestedInSib = contains(sibRoot, owned.root);
@@ -7263,12 +7512,12 @@ function decide(payload, { root, env = process.env } = {}) {
         }
       }
       if (env?.ADLC_P4_ENFORCEMENT !== "0") {
-        const realOwnedRoot = realpathDeepest(resolve9(owned.root));
+        const realOwnedRoot = realpathDeepest(resolve10(owned.root));
         const seenWts = /* @__PURE__ */ new Set([realOwnedRoot]);
         const candidateWts = [];
         const addWt = (wt) => {
           if (!wt) return;
-          const realWt = realpathDeepest(resolve9(wt));
+          const realWt = realpathDeepest(resolve10(wt));
           if (seenWts.has(realWt)) return;
           seenWts.add(realWt);
           candidateWts.push(wt);
@@ -7291,7 +7540,7 @@ function decide(payload, { root, env = process.env } = {}) {
         if (linkedActiveRoots.length > 0) {
           const checkBases = [...new Set([
             ...owned.anchorBases?.length ? owned.anchorBases : [owned.root],
-            ...!isAbsolute11(filePath) && payloadCwd ? [payloadCwd] : [],
+            ...!isAbsolute12(filePath) && payloadCwd ? [payloadCwd] : [],
             ...owned.xwtAnchorBases ?? []
           ].filter(Boolean))];
           for (const baseDir of checkBases) {
@@ -7356,7 +7605,7 @@ async function main() {
   const verdict = decide(payload, { env: process.env });
   process.stdout.write(JSON.stringify(verdict));
 }
-if (isDirectEntry(import.meta.url, process.argv[1]) && basename4(realOr(fileURLToPath4(import.meta.url))) === "adlc-rails-guard.mjs") {
+if (isDirectEntry(import.meta.url, process.argv[1]) && basename3(realOr(fileURLToPath4(import.meta.url))) === "adlc-rails-guard.mjs") {
   main();
 }
 
