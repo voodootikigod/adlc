@@ -11,12 +11,12 @@ description: Fans N independent readers over a request and surfaces only the div
 
 ## What it defends against
 
-A single model reading an ambiguous request commits to one interpretation and states it with total confidence. The ambiguity never surfaces; it just silently becomes a decision. `parallax` replaces that introspection with measurement: it fans N independent cheap-tier readings, diffs them, and reports only where they disagree. The ambiguity score (`divergences / (divergences + agreements)`) turns "is this spec clear?" into a number you can gate on.
+A single model reading an ambiguous request commits to one interpretation and states it with total confidence. The ambiguity never surfaces; it just silently becomes a decision. `parallax` replaces that introspection with measurement: it fans N independent cheap-tier readings, diffs them, and reports only where they disagree. The ambiguity score (`divergences / (divergences + agreements)`) turns "is this spec clear?" into a number you can gate on. Unanimous agreement from a single model family measures only absence of *intra-family* variance (a lower bound, still vulnerable to shared pre-training priors — `F10`), not proof of unambiguity; pass `--providers <a,b>` (≥2 distinct vendor families) on architectural, security, or trust-boundary specs and DAG edges.
 
 ## Usage
 
 ```sh
-adlc parallax --request "text" | --file req.md | --edge T1 T2 | --route "question" [--repo <dir>] [flags]
+adlc parallax --request "text" | --file req.md | --edge T1 T2 | --route "question" [--repo <dir>] [--providers <a,b>] [flags]
 ```
 
 Three modes: **spec** (default, fans readers over a raw request), **edge** (`--edge T1 T2`, authors the contract implied between two tickets), and **route** (`--route`, answers a mid-build question and checks that the answers agree).
@@ -28,12 +28,16 @@ Three modes: **spec** (default, fans readers over a raw request), **edge** (`--e
 | `--edge` | Edge mode: takes two ticket IDs as positionals. |
 | `--route <text>` | Route mode: the question to route. |
 | `--context <file>` | Route mode: context file, repeatable. |
-| `--tickets <path>` | Tickets file for edge mode (default `.adlc/tickets.json`). |
+| `--context-cap <n>` | Route mode: max chars embedded per `--context` file (default 6000, tail-biased). |
+| `--tickets <path>` | Tickets store/file for edge mode (default `.adlc/tickets/` or legacy `.adlc/tickets.json`). |
+| `--dir <path>` | ADLC control directory for manifest recording (default `.adlc`). |
 | `--n <int>` | Fan width: number of independent readings (default 3, minimum 2). |
+| `--providers <a,b>` | Comma-separated cross-family fan providers (≥2 supported providers resolving to ≥2 distinct canonical vendor families: `anthropic`, `openai`, `google`; fails closed on same-family pairs or `--n < providers.length`). |
 | `--allow-partial-fan` | Accept a verdict computed from fewer readings than `--n` requested. Off by default: a narrowed sample biases the score toward a pass. |
 | `--threshold <0-1>` | Ambiguity gate threshold (default 0.25). |
 | `--tier cheap\|mid\|frontier` | Override the LLM tier. |
 | `--json` | Machine-readable output (score + divergences). |
+| `--questions-json` | Emit open questions as structured JSON (`{mode, questions: [{point, options}], ...}`) for interrogation consumers (live mode only; mutually exclusive with `--json` and `--prompt-only`). |
 | `--prompt-only` | Print the exact prompts and exit 0. No API key needed. |
 | `--record-verdict <file\|->` | With `--prompt-only`: record the operator's answer into `.adlc/manifest.jsonl` via gate-manifest. Requires `--prompt-only` and `--ticket`. |
 | `--ticket <id>` | Ticket this run is evidence for. Required with `--record-verdict` — an unbound record can satisfy any ticket's P1 gate. |

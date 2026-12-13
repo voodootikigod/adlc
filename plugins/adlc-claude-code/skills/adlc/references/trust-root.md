@@ -13,11 +13,14 @@ author's blind spot. For most changes that's sufficient. For the
 
 If the change under prosecution touches any of —
 
-- an enforcement package (`packages/rails-guard|prosecute|gate-manifest|build-gate/`),
-- a gated-artifact producer (`packages/ticket-prune|ticket-sync/`),
-- a declared rails deny-path of any ticket, or
-- a trust-root file (`scripts/rails-guard-ci.mjs`, `docs/ci/rails-guard.yml`,
-  `scripts/test/rails-guard-workflow-hashes.json`, `.adlc/tickets.json`)
+- an enforcement or foundation package (`packages/rails-guard|prosecute|gate-manifest|build-gate|core|tickets|hollow-test|hook-engine/`
+  or plugin enforcement cores under `plugins/adlc-*/`),
+- a gated-artifact producer (`packages/fleet/{bin,lib}/ticket-{prune,sync}`),
+- a declared rails deny-path of any ticket,
+- a CI control or policy surface (`.github/workflows/`, `.github/actions/`, `skills/`, `docs/review-lenses/`), or
+- a trust-root file (`scripts/rails-guard-ci.mjs`, `docs/ci/rails-guard.yml`, `CODEOWNERS`,
+  `.adlc/admin.pub`, `.adlc/config.json`, `.gitattributes`, `package.json`, `scripts/preflight.mjs`
+  — canonical list in `packages/core/trust-roots.json`)
 
 — then a clean **same-model** P5 is not the end of the story.
 

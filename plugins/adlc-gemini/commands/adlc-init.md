@@ -71,7 +71,8 @@ Bootstrap the ADLC runtime for use with `agy` or `jetski`.
    workflow template runs `scripts/rails-guard-ci.mjs` directly; treat that script
    as a required check in branch protection, not just an informational job. In
    consumer repositories that install the published packages rather than
-   checking out the monorepo, invoke `npx @adlc/rails-guard-ci --base origin/main`
-   (or `adlc rails-guard --base origin/main`) in your CI workflow.
+   checking out the monorepo, install `@adlc/cli` and invoke
+   `adlc rails-guard-ci --base origin/main` (or `npx --package=@adlc/rails-guard
+   rails-guard-ci --base origin/main`) in your CI workflow.
 7. **Activate enforcement** for a build: `export ADLC_P4_ENFORCEMENT=1` with an active
    ticket whose `rails[]` are frozen.

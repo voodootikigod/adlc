@@ -1,8 +1,9 @@
-# ADR 0010 — @adlc/fleet: parallel ticket orchestration on the ADLC
+# ADR 0017 — @adlc/fleet: parallel ticket orchestration on the ADLC
 
 Status: Accepted (2026-07-12)
 Ticket: T42
 Spec: [docs/specs/fleet-orchestration.md](../specs/fleet-orchestration.md)
+Formerly: ADR 0010 (renumbered to resolve numbering collision with `0010-sharded-ticket-store.md`; historical completed tickets T42/T43 retain the original number)
 
 ## Context
 

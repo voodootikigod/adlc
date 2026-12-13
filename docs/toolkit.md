@@ -12,20 +12,20 @@ through the stable `adlc <tool>` dispatcher.
 | --- | --- | --- |
 | Outer loop / Quota gate | Can an autonomous batch start without hitting subscription quota cliffs? | [`adlc autopilot`](../packages/autopilot/README.md) (ADR-0016: 50% quota start-gate) |
 | Cockpit / Observability | How can an operator supervise parallel sessions across worktrees? | `adlc-herdr` (cockpit) |
-| Supply routing | Which transport channel and model provider should serve this tier? | [`adlc quartermaster`](../packages/fleet/docs/quartermaster.md) (channel registry) |
-| Triage / Fast classification | What is the probabilistic risk score and feature classification of this diff? | [`adlc decision`](../packages/prosecute/docs/decision-layer.md) (bounded by `NEVER_DELEGATE_INVARIANTS`) |
+| Supply routing | Which transport channel and model provider should serve this tier? | [quartermaster](../packages/fleet/docs/quartermaster.md) (channel registry inside `@adlc/fleet`, previewed via `adlc fleet run --dry-run`) |
+| Triage / Fast classification | What is the probabilistic risk score and feature classification of this diff? | [`adlc decision`](../packages/prosecute/docs/decision-layer.md) (shadow-only `--mode off|shadow`; advisory observations only, never overrides gates) |
 | D2 Phase 0 | Is the workspace ready for fan-out? | [`adlc preflight`](../packages/fleet/docs/preflight.md) |
 | P1 / C1-C2 | Is the spec testable and stress-tested? | [`adlc spec-lint`](../packages/spec-lint/README.md), [`adlc premortem`](../packages/fleet/docs/premortem.md), [`adlc parallax`](../packages/fleet/docs/parallax.md) |
 | P2 / C3 | Can an agent execute this ticket without guessing? | [`adlc coldstart`](../packages/coldstart/README.md), [`adlc merge-forecast`](../packages/merge-forecast/README.md), [`adlc model-router`](../packages/model-router/README.md) |
-| P3-P4 / C5-C6 | Are frozen rails protected, and is an agent flailing? | [`adlc rails-guard`](../packages/rails-guard/README.md), [`adlc flail-detector`](../packages/flail-detector/README.md) |
+| P3-P4 / C5-C6 | Are rails statically adequate, frozen rails protected, and is an agent flailing? | [`adlc hollow-test --audit-rails <file>`](../packages/hollow-test/README.md) (P3 static rail audit), [`adlc rails-guard`](../packages/rails-guard/README.md), [`adlc flail-detector`](../packages/flail-detector/README.md) |
 | P3→P4 / C13 | Is it safe to START a high-risk ticket's build in THIS session? | [`adlc build-gate`](../packages/build-gate/README.md) |
 | P4 Orchestration | How are parallel builds isolated between orchestrator and model planes? | [`adlc fleet`](../packages/fleet/README.md) |
 | P4 / C7 | Can diverse candidates resolve a hard failing test without breaking rails? | [`adlc consensus-fix`](../packages/prosecute/docs/consensus-fix.md) |
-| P5-P6 / C14 | Did prosecution dry out, did behavior change, and can a human review the evidence? | `adlc review` (runs the model review — see [seam note](#p5-recorder-vs-reviewer-seam)), [`adlc prosecute`](../packages/prosecute/README.md) (records its evidence — it runs no model review itself), [`adlc behavior-diff`](../packages/hollow-test/docs/behavior-diff.md), [`adlc gate-manifest`](../packages/gate-manifest/README.md), [`adlc hollow-test`](../packages/hollow-test/README.md) |
+| P5-P6 / C14 | Did prosecution dry out, did post-build mutation kill weak tests, did behavior change, and can a human review the evidence? | `adlc review` (runs the model review — see [seam note](#p5-recorder-vs-reviewer-seam)), [`adlc prosecute`](../packages/prosecute/README.md) (records its evidence — it runs no model review itself), [`adlc behavior-diff`](../packages/hollow-test/docs/behavior-diff.md), [`adlc gate-manifest`](../packages/gate-manifest/README.md), [`adlc hollow-test`](../packages/hollow-test/README.md) (post-P4/P5 deterministic diff-scoped mutation, zero LLM calls) |
 | C12 / maintenance | What must be re-prosecuted after model or repo drift? | [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md), [`adlc review-calibration`](../packages/review-calibration/README.md), [`adlc skill-rot`](../packages/lesson-foundry/docs/skill-rot.md), [`adlc ticket-prune`](../packages/fleet/docs/ticket-prune.md) |
 | P7 | Which repeated findings should become deterministic defenses? | [`adlc lesson-foundry`](../packages/lesson-foundry/README.md), [`adlc rejection-mining`](../packages/rejection-mining/README.md) |
 | Continuous calibration | Can hostile candidates defeat the gates? | [`adlc gate-fuzzing`](../packages/hollow-test/docs/gate-fuzzing.md) |
-| Continuous / §6 | What is the recorded token spend shape, and does it match the barbell? | [`adlc spend`](../packages/gate-manifest/README.md) |
+| Continuous / §6 | What is the recorded token spend shape, and does it match the barbell? | [`adlc spend`](../packages/gate-manifest/README.md) (aggregates recorded `data.usage` blocks and reports unmeasured `--prompt-only` calls separately without fabricating tokens) |
 
 ## Version requirements
 
@@ -77,18 +77,19 @@ statement.
    to manage fan-out width and model assignment. The router emits abstract tiers
    (`cheap` / `mid` / `frontier`); [Recommended Models by Phase](./models-by-phase.md)
    maps those tiers to concrete models per provider, including open-weight and local options.
-   In automated fleet operations, [`@adlc/quartermaster`](../packages/fleet/docs/quartermaster.md) resolves
+   In automated fleet operations, [quartermaster](../packages/fleet/docs/quartermaster.md) (inside `@adlc/fleet`) resolves
    those tiers into concrete transport channels, [`@adlc/autopilot`](../packages/autopilot/README.md)
    enforces the 50% subscription quota start-gate (`five_hour < 50 && seven_day < 50`), and
    [`adlc decision`](../packages/prosecute/docs/decision-layer.md) provides fast feature triage heads
-   bounded by `NEVER_DELEGATE_INVARIANTS`.
+   in shadow-only mode (`--mode off|shadow`, observation only).
 4. During implementation, use [`adlc rails-guard`](../packages/rails-guard/README.md) for frozen-test and suppression controls,
    [`adlc build-gate`](../packages/build-gate/README.md) to deny starting a high-risk ticket's build in a degraded
    session, and [`adlc flail-detector`](../packages/flail-detector/README.md) to catch repeated error loops, scope drift, churn,
    or oversized logs.
 5. For hard failing tests, use [`adlc consensus-fix`](../packages/prosecute/docs/consensus-fix.md) to fan out independent candidate repairs
    and select a gated consensus winner.
-6. Before review, use [`adlc hollow-test`](../packages/hollow-test/README.md) to prove tests are load-bearing. Run the actual
+6. Before review (post-build on a green suite), use [`adlc hollow-test`](../packages/hollow-test/README.md) (`adlc hollow-test --test-cmd "..."`)
+   for diff-scoped implementation mutation to prove tests are load-bearing (distinct from P3's pre-build static rail audit `adlc hollow-test --audit-rails <file>`). Run the actual
    model-judged review with [`adlc review`](#p5-recorder-vs-reviewer-seam) (passthrough to `npx adversarial-review`), then
    record its normalized output with [`adlc prosecute`](../packages/prosecute/README.md) — prosecute runs no model review of its
    own, it only records that one already happened and reached two dry passes. Use [`adlc behavior-diff`](../packages/hollow-test/docs/behavior-diff.md)
@@ -99,21 +100,22 @@ statement.
    provider's clean approve as advisory, not a gate-pass — different models have different
    blind spots (see [ADR-0007](./adr/0007-multimodel-adversarial-review.md)). Use
    [`adlc review-calibration`](../packages/review-calibration/README.md) to decide, on evidence, when one model's recall is too low to trust alone.
-   For the narrow **trust-root tier** — a change whose working tree vs `<base>` (tracked
-   changes incl. uncommitted, unioned with untracked files)
-   touches an enforcement package (`packages/rails-guard|prosecute|gate-manifest|build-gate/`),
-   a gated-artifact producer (`packages/ticket-prune|ticket-sync/`), a rails deny-path, a CI
-   control surface (`.github/workflows/`, `.github/actions/`), or a trust-root file
-   (`scripts/rails-guard-ci.mjs`, `docs/ci/rails-guard.yml`, the root install manifests,
-   `CODEOWNERS`; full list in `packages/prosecute/lib/tier.mjs`) — cross-model
+   For the **trust-root tier** — a change whose working tree vs `<base>` (tracked
+   changes incl. uncommitted, unioned with untracked files) touches any path in the canonical
+   trust-root manifest (`packages/core/trust-roots.json`, consumed by `packages/prosecute/lib/tier.mjs`):
+   enforcement and foundation packages (`packages/rails-guard|prosecute|gate-manifest|build-gate|core|tickets|hollow-test|hook-engine/`),
+   gated-artifact producers (`packages/fleet/{bin,lib}/ticket-{prune,sync}`), plugin enforcement cores,
+   a rails deny-path, CI control or policy surfaces (`.github/workflows/`, `.github/actions/`, `docs/review-lenses/`, `skills/`),
+   or trust-root files (`scripts/rails-guard-ci.mjs`, `docs/ci/rails-guard.yml`, `CODEOWNERS`, `.adlc/admin.pub`, `.adlc/config.json`, `.gitattributes`, root `package.json`, `scripts/preflight.mjs`) — cross-model
    review is no longer advisory but **GATED** under a **two-family trust-root quorum**
-   (ADR-0007, ADR-0012). Gateway discounting applies: reviewer seats sharing a `gateway:*`
-   or `openrouter:*` transport count as one family (0.5x weight) unless direct provider
-   authentication (`--require-direct-provider`) is verified. `adlc prosecute` (given `--base`)
+   (ADR-0007, ADR-0012). In `quartermaster`, transports follow the closed three-prefix taxonomy
+   (`subscription:`, `api:`, `gateway:`): reviewer seats sharing a `gateway:*` transport collapse
+   into a **single family** (never fractional credit), and `directAuth: true` is required on
+   direct (`subscription:`/`api:`) seats and **forbidden** on `gateway:*` seats. `adlc prosecute` (given `--base`)
    exits 2 unless the manifest holds a `cross-model-review` **`approve`** from an independent
-   provider distinct from the author's family, bound to the reviewed revision. Record it with
+   provider family distinct from the author's family, bound to the reviewed revision. Record it with
    `adlc prosecute record-cross-model --ticket <id> --provider <p> --author-provider <a>
-   --verdict approve [--input <passes.json>]` (T39; classifier `packages/prosecute/lib/tier.mjs`).
+   --verdict approve [--model <m>] [--usage '{json}'] [--input <passes.json>]` (T39; classifier `packages/prosecute/lib/tier.mjs`).
 7. After review, use [`adlc lesson-foundry`](../packages/lesson-foundry/README.md) and [`adlc rejection-mining`](../packages/rejection-mining/README.md) to convert repeated review
    findings into deterministic lint checks, skills, or spec-gap templates. Lenses
    that generalize past one site graduate out of the local `.adlc/lessons/` staging
@@ -126,10 +128,9 @@ statement.
 
 Several tools use `.adlc/` as the shared workspace for machine-readable state:
 
-- `.adlc/tickets.json` stores ticket metadata consumed by routing, cold-start, rail, and
-  merge-forecast tools.
-- `.adlc/manifest.jsonl` stores append-only gate evidence through `gate-manifest`.
-- `.adlc/lessons/` is the default output location for [`adlc lesson-foundry`](../packages/lesson-foundry/README.md).
+- `.adlc/tickets/` stores sharded ticket files (`<id>.json`, [ADR-0010](./adr/0010-sharded-ticket-store.md), with legacy `.adlc/tickets.json` fallback) consumed by routing, cold-start, rail, and merge-forecast tools.
+- `.adlc/manifest.jsonl` (frozen root) and `.adlc/manifest.d/*.jsonl` (per-lineage segments, [ADR-0015](./adr/0015-segmented-gate-manifest.md) & [ADR-0019](./adr/0019-manifest-segment-compaction.md)) store append-only gate evidence through `gate-manifest`.
+- `.adlc/lessons/` is the default output location for [`adlc lesson-foundry`](../packages/lesson-foundry/README.md) (and `.adlc/lenses/` holds optional custom review lenses loaded by `adlc prosecute`).
 
 ### Recording an adversarial-review verdict (P6)
 
@@ -187,11 +188,13 @@ then follow the linked README for command-specific details.
 | `p0` | yes | `coldstart` | `adlc coldstart <id> --prompt-only --record-verdict <file\|->` |
 | `p1` | yes | `spec-lint`, `premortem`, `spec-approval` | `adlc spec-lint <spec.md> --record --ticket <id>`, `adlc premortem <spec.md> --prompt-only --record-verdict <file\|-> --ticket <id>`, `adlc gate-manifest record spec-approval --ticket <id> --files <spec.md> --data '{...}'` |
 | `p2` | yes | `coldstart`, `merge-forecast` | `adlc coldstart <id> --prompt-only --record-verdict <file\|->`, `adlc gate-manifest record merge-forecast --ticket <id>` |
-| `p3` | yes | `rails-red`, `hollow-test`, `rails-frozen` | `adlc gate-manifest record rails-red --ticket <id>`, `adlc hollow-test --record --ticket <id> ...`, `adlc gate-manifest record rails-frozen --ticket <id>` |
+| `p3` | yes | `rails-red`, `rail-audit`, `rails-frozen` | `adlc gate-manifest record rails-red --ticket <id>`, `adlc hollow-test --audit-rails <rail-file>...` then `adlc gate-manifest record rail-audit --ticket <id> --data '{"ok":true}'`, `adlc gate-manifest record rails-frozen --ticket <id>` |
 | `p4` | yes | `p4-build`, `rails-check`, `flail-check` | `adlc gate-manifest record p4-build --ticket <id> --files <changed-files>`, `adlc rails-guard --record --ticket <id> ...`, `adlc flail-detector <log> --record --ticket <id> --files <changed-files>` |
-| `p5` | yes | `p5-complete` | `adlc prosecute --input <passes.json>` (after dry-pass convergence across >=3 lenses) |
+| `p5` | yes | `p5-complete` | `adlc prosecute --input <passes.json> --ticket <id>` (after dry-pass convergence across >=3 lenses) |
 | `p6` | yes | `p5-complete`, `p6-acceptance-packet` | `adlc accept --ticket <id> --packet .adlc/packet.json [--before ... --after ...]` |
 | `p7` | no | `lesson-foundry`, `rejection-mining`, `skill-rot` | `adlc gate-manifest record lesson-foundry`, `adlc gate-manifest record rejection-mining`, `adlc gate-manifest record skill-rot` |
+
+> **Post-build mutation & legacy P3 note:** Evidence from `adlc hollow-test` is logged explicitly via `adlc gate-manifest record` (there are no built-in manifest-recording flags on `hollow-test`). At P3 (before implementation exists), audit rails statically with `adlc hollow-test --audit-rails <rail-file>...` and record `rail-audit` via `adlc gate-manifest record` (an existing clean `hollow-test` manifest record still satisfies the `rail-audit` slot as a legacy P3 bridge). After P4 produces a green suite, run diff-scoped implementation mutation (`adlc hollow-test --test-cmd "..."`) and record the `hollow-test` evidence (`adlc gate-manifest record hollow-test --ticket <id> --data '{"survived":0}'`), which `adlc run` requires on `trivial`, `bounded`, `substantial`, and `architectural` execution tracks.
 
 ### Ticket argument convention
 

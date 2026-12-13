@@ -67,5 +67,5 @@ Repeat fan-out until two consecutive rounds surface no new confirmed findings.
 ## 5. Record + verdict
 Report the surviving findings (severity, file, evidence, recommendation) and a
 ship/no-ship verdict. On CLEAR, record prosecution evidence
-(`adlc gate-manifest record prosecution --files <changed files>` or `adlc-runner
+(`adlc gate-manifest record prosecution --files <changed files>` or `adlc
 run p5 --ticket <id>` on the runner path). Material findings block the merge.

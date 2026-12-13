@@ -15,11 +15,11 @@ only after two consecutive dry passes with at least three distinct dry lenses.
 ## Usage
 
 ```sh
-adlc-prosecute --input p5-passes.json --ticket T1 --dir .adlc --json
-adlc-prosecute verify-repro --input findings.json --cwd . --json
+adlc prosecute --input p5-passes.json --ticket T1 [--verify-repro] --dir .adlc --json
+adlc prosecute verify-repro --cmd "<argv-command>" [--expect-fail] [--timeout-ms <n>] [--unsafe-no-sandbox] [--json]
 ```
 
-`verify-repro` executes finding reproduction commands against the target checkout so unverifiable or stale findings can be killed deterministically before blocking merge. When invoking cross-model reviews via subscription CLIs without API keys, `@adlc/core` supports `ADLC_CLAUDE_CLI` and `ADLC_CODEX_CLI`.
+(`adlc-prosecute` is the standalone binary when `@adlc/prosecute` is installed directly; normal workflows use `adlc prosecute`.) `verify-repro` executes `--cmd "<argv-command>"` inside an OS-sandboxed disposable workspace copy (`bwrap` on Linux, `sandbox-exec` on macOS) so unverifiable or stale findings can be verified or killed deterministically before blocking merge. When invoking cross-model reviews via subscription CLIs without API keys, `@adlc/core` supports `ADLC_CLAUDE_CLI` and `ADLC_CODEX_CLI`.
 
 ## Input shape
 
@@ -86,81 +86,7 @@ carrying only killed findings does not advance the dry-pass lens count on its ow
 
 1. **`ticket:` transcript line (`transcriptReferencesTicket`).** `provenance.transcript` must
    be a readable file of at least 64 bytes containing a dedicated line matching
-   `^\s*ticket\s*:\s*<id>\s*# @adlc/prosecute
-
-> **Design decision: this is a recorder, not a reviewer.** `@adlc/prosecute` makes zero
-> model calls and runs no adversarial review of its own. It is a P5 evidence ledger: it
-> validates, hashes, and appends normalized reviewer-produced pass records to
-> `.adlc/manifest.jsonl`. The actual model-judged review is a separate tool -- run
-> `npx adversarial-review` (or `adlc review`, which passes args through to it) -- and feed
-> **its** output into `prosecute` as the `--input` evidence. If you run `adlc prosecute`
-> expecting it to find bugs, it will not; it only proves that a real review already did.
-
-P5 review-evidence recorder. It consumes normalized reviewer-produced pass evidence,
-records ticket- and revision-scoped P5 evidence to `.adlc/manifest.jsonl`, and passes
-only after two consecutive dry passes with at least three distinct dry lenses.
-
-## Usage
-
-```sh
-adlc-prosecute --input p5-passes.json --ticket T1 --dir .adlc --json
-adlc-prosecute verify-repro --input findings.json --cwd . --json
-```
-
-`verify-repro` executes finding reproduction commands against the target checkout so unverifiable or stale findings can be killed deterministically before blocking merge. When invoking cross-model reviews via subscription CLIs without API keys, `@adlc/core` supports `ADLC_CLAUDE_CLI` and `ADLC_CODEX_CLI`.
-
-## Input shape
-
-```json
-{
-  "target": "feature branch",
-  "provenance": {
-      "reviewer": "local-reviewer",
-      "session": "codex-session-123",
-      "command": "npx adversarial-review --scope working-tree --include-files",
-      "transcript": ".omo/evidence/p5-review.txt"
-  },
-  "review_packet": {
-      "prompt": ".omo/evidence/p5-prompt.txt",
-      "prompt_hash": "sha256-of-prompt-file",
-      "inputs": ".omo/evidence/p5-inputs.txt",
-      "inputs_hash": "sha256-of-reviewed-input-packet",
-      "clean_worktree": "git-worktree:..."
-  },
-  "passes": [
-    {
-      "lens": "security",
-      "findings": [
-        {
-          "id": "F1",
-          "severity": "high",
-          "category": "security",
-          "file": "src/auth.js",
-          "line_start": 10,
-          "line_end": 12,
-          "evidence": "quoted changed code",
-          "claim": "token bypass",
-          "recommendation": "validate issuer",
-          "confidence": 0.8,
-          "verified_status": "verified"
-        }
-      ]
-    },
-    {
-      "lens": "security",
-      "findings": [],
-      "dry_evidence": "review transcript reports no verified security findings"
-    },
-    {
-      "lens": "correctness",
-      "findings": [],
-      "dry_evidence": "review transcript reports no verified correctness findings"
-    }
-  ]
-}
-```
-
- (case-insensitive on `ticket`) where `<id>` equals the
+   `^\s*ticket\s*:\s*<id>\s*$` (case-insensitive on `ticket`) where `<id>` equals the
    `--ticket` value, and must also contain the resolved reviewed revision string
    (`git-worktree:<hash>` unless `--revision` is supplied). A prose mention of the ticket ID
    does **not** satisfy `transcriptReferencesTicket`. Minimal valid transcript example:
@@ -199,15 +125,17 @@ untracked, non-ignored files (`git ls-files --others --exclude-standard`) — an
 it with `lib/tier.mjs`. Working-tree-inclusive is load-bearing: prosecution binds to the
 working-tree revision, so a three-dot `<base>...HEAD` diff (committed only) would miss an
 **uncommitted** edit to a trust-root file and let a converged P5 exit 0 with no attestation. A change is
-trust-root tier iff it touches an enforcement package
-(`packages/rails-guard|prosecute|gate-manifest|build-gate/`), a gated-artifact producer
-(`packages/ticket-prune|ticket-sync/`), a declared rails deny-path of any ticket, a CI
-control surface (anything under `.github/workflows/` or `.github/actions/`, test paths
-included — a pull request runs its own copy of these, so an edit there can make a required
-check pass without running), or a trust-root file (`scripts/rails-guard-ci.mjs`,
-`docs/ci/rails-guard.yml`, the root `package.json`/`package-lock.json`/`.npmrc`,
+trust-root tier iff it touches any path in the canonical trust-root manifest
+(`packages/core/trust-roots.json`, consumed by `lib/tier.mjs`): an enforcement or foundation package
+(`packages/rails-guard|prosecute|gate-manifest|build-gate|core|tickets|hollow-test|hook-engine/`),
+plugin enforcement cores under `plugins/adlc-*/`, a gated-artifact producer
+(`packages/fleet/{bin,lib}/ticket-{prune,sync}`), a declared rails deny-path of any ticket, a CI
+control or policy surface (`.github/workflows/`, `.github/actions/`, `docs/review-lenses/`,
+`skills/`, `.adlc/lessons/`, `.adlc/lenses/`), or a trust-root file (`scripts/rails-guard-ci.mjs`,
+`docs/ci/rails-guard.yml`, `docs/ci/required-gates.json`, `.adlc/admin.pub`, `.adlc/config.json`,
+`.gitattributes`, the root `package.json`/`package-lock.json`/`.npmrc`, `scripts/preflight.mjs`,
 `CODEOWNERS` in any location GitHub reads, and the repo guard files listed in
-`lib/tier.mjs`). The ticket store is not a tier surface: rails-guard-ci already refuses
+`packages/core/trust-roots.json`). The ticket store is not a tier surface: rails-guard-ci already refuses
 any change to an existing ticket. The ticket table for
 rails-deny-path tiering is read from the **same `--dir`** the prosecution uses (falling back
 to `.adlc/tickets.json`), so rails declared under a custom `--dir` are not invisible to the

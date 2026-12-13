@@ -84,7 +84,7 @@ adlc \
   "sources":[…],"unresolved":0,"approved_assumptions":[]}'
 ```
 (the trailing `\` is a shell line-continuation — paste both lines as one
-command) — `adlc-runner run p1` requires and validates that record: it
+command) — `adlc run p1` requires and validates that record: it
 rejects a missing `--ticket`/`--files` binding, a non-`"approved"` verdict, a
 `spec_hash` that does not match the file's actual hash, and an approval
 recorded before the ticket's own spec-lint/premortem evidence. The tools:

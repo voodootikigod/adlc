@@ -30,7 +30,9 @@ function section(text, heading) {
 test('ADLC.md P6 section documents concluding acceptance with ticket completion', () => {
   const p6 = section(read('ADLC.md'), '### P6 — Integrate');
   assert.match(p6, /adlc ticket complete/, 'P6 must name the `adlc ticket complete` close step');
-  assert.match(p6, /gate-manifest record p6-accept/, 'P6 must name recording the p6-accept verdict');
+  assert.match(p6, /adlc accept\b/, 'P6 must name recording the hash-bound acceptance packet via `adlc accept`');
+  assert.match(p6, /p6-acceptance-packet/, 'P6 must name the `p6-acceptance-packet` manifest marker');
+  assert.doesNotMatch(p6, /gate-manifest record p6-accept/, 'P6 must not prescribe bare `p6-accept`, which `adlc run p6` rejects');
   assert.match(p6, /--authorize/, 'P6 must note the railed-ticket authorization/ceremony');
 });
 

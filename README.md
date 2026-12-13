@@ -17,9 +17,10 @@ full thesis in [ADLC.md](./ADLC.md).
 
 ## Why this exists
 
-> Every phase, gate, and loop in this lifecycle must trace to a specific model failure
-> mode it defends against, or a specific model property it exploits. If it traces to a
-> human failure mode instead, cut it.
+> Cut SDLC human-coordination rituals whose failure modes models do not share; every
+> phase, gate, and loop in this lifecycle traces either to a model failure mode it
+> defends against (or model property it exploits), or to a human-at-the-gate failure
+> mode at the two mandatory human gates (P1 and P6).
 
 Each tool is a small CLI that enforces one machine-checkable gate. They share a runtime
 convention (`.adlc/` for tickets, ledgers, and gate evidence) and a common contract
@@ -54,7 +55,7 @@ already-absolute Windows path, and most gates die on it. Use WSL until that is
 fixed. (`adlc fleet` is POSIX-only by design regardless.)
 
 Piping a remote script to a shell is a real tradeoff — see
-[ADR-0010](./docs/adr/0010-first-party-curl-installer.md) for why we serve one
+[ADR-0018](./docs/adr/0018-first-party-curl-installer.md) for why we serve one
 and what controls sit behind it.
 
 **For CI, or to read it first**, fetch and run as separate steps:
@@ -145,6 +146,9 @@ Each agent tool has its own native integration. See the guides:
 - **[Google Gemini](./docs/integrations/gemini.md)** — native plugin system.
 - **[OpenCode](./docs/integrations/opencode.md)** — full phase-router coverage.
 - **[Pi](./docs/integrations/pi.md)** — TypeScript Extension integration.
+- **[herdr](./plugins/adlc-herdr/README.md)** — terminal-multiplexer cockpit observing `.adlc/` state and `adlc fleet` runs across all seven harnesses.
+
+Compare all seven native harnesses side by side in the **[Harness capability matrix](./docs/integrations/harness-capability-matrix.md)**.
 
 ## Use it in any other agent
 
@@ -170,18 +174,22 @@ your only rail control — wire it and make it a required check.
 | Directory | Contents |
 |---|---|
 | `packages/` | The toolkit: zero-dependency, gate-shaped CLIs, one directory per tool |
-| `plugins/` | Native harness integrations, one `adlc-<name>/` directory each |
+| `plugins/` | Native harness integrations, one `adlc-<name>/` directory each (including `adlc-herdr`) |
+| `skills/` | Harness-neutral [skills.sh](https://skills.sh) skill catalog (`npx skills add voodootikigod/adlc`) |
 | `docs/` | Lifecycle thesis, integration guides, ADRs, CI templates |
+| `apps/docs/` | Public documentation and marketing site (Next.js / Fumadocs) and served `install.sh` |
 | `.claude/skills/` | Maintainer skills for this repo; the release procedure is `.claude/release-profile.md` |
 | `scripts/` | Release, smoke test, and CI helper scripts (not published; run by `npm test` and CI) |
 | `.adlc/` | Runtime data directory: the ticket store, specs, lessons and gate-evidence manifest are tracked; session-local state is gitignored |
 | `.claude-plugin/` | Repo-root marketplace manifest (`marketplace.json`) — the index `npx plugins add voodootikigod/adlc` (and the native `/plugin marketplace add voodootikigod/adlc`) read to resolve the plugin. See [ADR 0003](./docs/adr/0003-adlc-claude-code-plugin.md) for the subdirectory-source assumption and Pre-GA checklist. |
+| `.cursor-plugin/` | Cursor plugin marketplace manifest (`marketplace.json`) listing `adlc-cursor` |
+| `.agents/plugins/` | Generic agents plugin marketplace manifest (`marketplace.json`) listing `adlc-codex` and `adlc-gemini` |
 
 ## Design principles
 
 Every tool follows the same contract ([CONVENTIONS.md](./CONVENTIONS.md)):
 
-- **Zero runtime dependencies** — Node 18+ built-ins and `@adlc/core` only.
+- **Zero external runtime dependencies** — Node 18+ built-ins and internal `@adlc/*` workspace packages only.
 - **`--prompt-only`** on every LLM-backed tool — print the exact prompt and exit, so the
   tool is usable with zero API keys (paste into any harness).
 - **`--json`** on every tool — machine-readable output for orchestrators.
@@ -203,9 +211,16 @@ Requires **Node.js 18 or newer**.
 ## Documentation
 
 - [ADLC.md](./ADLC.md) — the full lifecycle thesis and flaw inventory.
+- [docs/toolkit.md](./docs/toolkit.md) — how the toolkit maps across ADLC phases.
+- [docs/package-reference.md](./docs/package-reference.md) — package, binary, and command reference.
+- [docs/models-by-phase.md](./docs/models-by-phase.md) — `@adlc/core` model defaults and phase-by-tier guidance.
+- [docs/integrations/harness-capability-matrix.md](./docs/integrations/harness-capability-matrix.md) — side-by-side capability comparison across all seven harnesses.
 - [docs/integrations/claude-code.md](./docs/integrations/claude-code.md) — adopt the ADLC inside Claude Code (plugin).
 - [docs/integrations/codex.md](./docs/integrations/codex.md) — native Codex integration guide.
 - [docs/integrations/copilot.md](./docs/integrations/copilot.md) — GitHub Copilot CLI plugin guide.
+- [docs/integrations/cursor.md](./docs/integrations/cursor.md) — Cursor marketplace plugin guide.
+- [docs/integrations/gemini.md](./docs/integrations/gemini.md) — Google Gemini (Antigravity / JetSki) integration guide.
+- [docs/integrations/opencode.md](./docs/integrations/opencode.md) — OpenCode v2 plugin guide.
 - [docs/integrations/pi.md](./docs/integrations/pi.md) — pi coding-agent harness integration guide.
 - [docs/](./docs/README.md) — toolkit guide, package reference, ADRs, and narrative essays.
 - [CONVENTIONS.md](./CONVENTIONS.md) — the contract every package follows.

@@ -8,7 +8,7 @@ argument-hint: [ticket id]
 Gate 1 is a human decision: "is this spec what I actually want built?" The
 model cannot self-approve. This command records the human's explicit approval —
 with the interrogation evidence behind it — so downstream phases have
-provenance. The p1 gate assertion (`adlc-runner run p1`) requires this record
+provenance. The p1 gate assertion (`adlc run p1`) requires this record
 and validates its payload.
 
 Target ticket: **$ARGUMENTS** (default to `.adlc/current-ticket.json`).
@@ -47,7 +47,7 @@ Target ticket: **$ARGUMENTS** (default to `.adlc/current-ticket.json`).
    file's CURRENT content still matches (catches editing the spec after
    approval), and requires the approval to be recorded after the latest
    `spec-lint`/`premortem` evidence (catches approving a pre-audit draft).
-   (There is no runner verb for P1 approval — `adlc-runner accept` is
+   (There is no runner verb for P1 approval — `adlc accept` is
    the P6 acceptance-packet recorder and takes `--packet`, not `--gate`.)
 4. On changes requested, loop back to `/adlc:adlc-spec`; on rejection, **record
    nothing** and stop — do not record a `spec-approval` entry with

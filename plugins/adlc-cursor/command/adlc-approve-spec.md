@@ -26,7 +26,7 @@ Target ticket: the text after the command (default to `.adlc/current-ticket.json
    '{"approver":"<who>","spec_hash":"<sha256 of the spec file>","verdict":"approved",
    "rounds":<n>,"questions":<n>,"sources":["coldstart","parallax","premortem"],
    "unresolved":0,"approved_assumptions":[]}'`.
-   (There is no runner verb for P1 approval — `adlc-runner accept` is the P6
+   (There is no runner verb for P1 approval — `adlc accept` is the P6
    acceptance-packet recorder and takes `--packet`, not `--gate`.)
 4. On changes requested, loop back to `/adlc-spec`; on rejection, **record
    nothing** and stop — never record a `spec-approval` entry with a

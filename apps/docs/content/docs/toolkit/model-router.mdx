@@ -15,10 +15,13 @@ description: Deterministically assigns every ticket a model tier and ladder mode
 
 Picking a model per ticket by vibe leaves the seams showing: a cheap model on an
 unrailed, hard-to-verify ticket, or a frontier model burned on slack work.
-`model-router` reads the ticket DAG's rail density and critical-path float, plus
-per-model first-pass rates mined from the manifest ledger, and emits a
-deterministic `tier` + `mode` for every ticket. The same inputs always produce
-the same routing.
+`model-router` reads the ticket DAG's rail density (glob ratio, or assertion-weighted
+with `--root`) and critical-path float, plus empirical per-tier first-pass rates from
+build entries in `.adlc/manifest.jsonl` / `.adlc/manifest.d/` (`gate: 'p4' | 'p4-build'
+| 'build'` or legacy `type: 'build'` carrying `firstPass`, once `>= 3` samples accumulate
+per bucket; otherwise falling back to `mid` on the critical path), and emits a
+deterministic `tier`, `mode`, and bounded `budget` for every ticket. The same inputs
+always produce the same routing.
 
 ## Usage
 

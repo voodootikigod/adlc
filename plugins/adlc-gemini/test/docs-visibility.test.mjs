@@ -145,9 +145,11 @@ test('the ADLC_AGY_TIMEOUT_MS recovery knob is discoverable, not comment-only', 
   );
 });
 
-test('adlc-init.md documents the published @adlc/rails-guard-ci CLI invocation for consumer repos (#270)', () => {
+test('adlc-init.md documents the published rails-guard-ci CLI invocation for consumer repos (#270)', () => {
   const initMd = readFileSync(join(HERE, '..', 'commands', 'adlc-init.md'), 'utf8');
-  assert.match(initMd, /@adlc\/rails-guard-ci/);
+  assert.doesNotMatch(initMd, /@adlc\/rails-guard-ci/, 'must not cite nonexistent @adlc/rails-guard-ci package');
+  assert.match(initMd, /adlc rails-guard-ci --base origin\/main/);
+  assert.match(initMd, /npx --package=@adlc\/rails-guard[\s\n]+rails-guard-ci --base origin\/main/);
 });
 
 test('plugins/adlc-gemini/README.md Install section foregrounds the fail-open risk before install commands (#825)', () => {

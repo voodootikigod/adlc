@@ -10,16 +10,20 @@ wrong.
 
 ## Before you push: `npm run preflight`
 
-Not `npm test`. CI blocks a PR on three gates, and the suite is only one:
+Not `npm test`. CI blocks a PR on six local gates (plus cross-model review on trust-root PRs), and the suite is only one:
 
 | gate | what it asks |
 | --- | --- |
-| tests | does the workspace suite pass |
-| rail-freeze | did the diff edit a frozen rail, **or change an existing ticket** |
-| mutation-gate | do the changed lines have tests that notice them breaking |
+| tests | does the workspace suite pass (`scripts/run-tests.mjs`) |
+| rail-freeze | did the diff edit a frozen rail, trust root, **or change an existing ticket** (`scripts/rails-guard-ci.mjs`) |
+| mutation-gate | do the changed lines have tests that notice them breaking (`scripts/mutation-gate.mjs`) |
+| findings-ledger | does `.adlc/findings.jsonl` carry no secret or raw dump (`scripts/scan-findings-ledger.mjs`, ADR 0014) |
+| findings-append-only | was `.adlc/findings.jsonl` only extended, never deleted/truncated/rewritten (`scripts/guard-findings-ledger-append-only.mjs`, ADR 0014) |
+| reviewer-directed-comments | does no added comment instruct a future reviewer how to classify a finding (`scripts/check-reviewer-directed-comments.mjs`) |
 
-`npm run preflight` runs all three, in CI's order, against a freshly fetched
-base.
+`npm run preflight` checks the global toolkit floor (`scripts/toolkit-floor-check.mjs`),
+fetches a fresh base, and runs all six local PR-blocking gates in CI's order
+(trust-root PRs additionally require `.github/workflows/cross-model-gate.yml`).
 
 **`adlc rails-guard` is not the CI check.** They sound interchangeable and are
 not: `scripts/rails-guard-ci.mjs` additionally forbids any change to an existing
@@ -100,7 +104,7 @@ The stakes here are higher than a merge conflict:
 
 - `mutation-gate` requires a clean tree and mutates tracked files in place.
 - `record-cross-model` derives its attestation identity from the working tree.
-- `.adlc/manifest.jsonl` is append-only and hash-chained.
+- `.adlc/manifest.jsonl` (frozen root) and `.adlc/manifest.d/*.jsonl` (per-lineage segments) are append-only and hash-chained.
 
 So a concurrent write during a gate run can mint **signed evidence describing a
 tree that never existed** — and the ledger cannot be corrected afterwards without
@@ -229,11 +233,22 @@ merge (`/adlc:adlc-prosecute`, P5). Three rules that carry real weight:
   the callee ignores, the fix is to make it load-bearing (verify against it),
   not to delete it. Deleting it removes the evidence of the missing guard.
 
-Changes under `packages/rails-guard`, `prosecute`, `gate-manifest`, or
-`build-gate` — as well as plugin enforcement cores under `plugins/adlc-pi/lib`,
-`plugins/adlc-opencode/lib`, `plugins/adlc-claude-code/hooks`,
-`plugins/adlc-codex/hooks`, `plugins/adlc-copilot/hooks`,
-`plugins/adlc-cursor/hooks`, `plugins/adlc-gemini/hooks`, and
-`plugins/adlc-{cursor,gemini,opencode}/rails-checker.mjs` — are trust-root tier:
-a same-model P5 is not sufficient, and a cross-model review must be recorded
-before merge.
+Changes under any trust-root surface in `packages/core/trust-roots.json` —
+including `packages/rails-guard`, `prosecute`, `gate-manifest`, `build-gate`,
+`packages/core`, `packages/tickets`, `packages/hollow-test`,
+`packages/hook-engine`, gated-artifact producers under
+`packages/fleet/{lib,bin}/ticket-{prune,sync}*`, CI/governance controls
+(`.github/workflows/`, `.github/actions/`, `CODEOWNERS`, `.gitattributes`,
+`.adlc/admin.pub`, `.adlc/config.json`, `docs/review-lenses/`, `skills/`,
+`.adlc/lessons/`, `.adlc/lenses/`), and plugin enforcement cores under
+`plugins/adlc-pi/{index.ts,lib}`, `plugins/adlc-opencode/{index.mjs,gate-bins.mjs,lib}`,
+`plugins/adlc-claude-code/{hooks,lib,mcp}`, `plugins/adlc-codex/{hooks,lib,mcp}`,
+`plugins/adlc-copilot/{hooks,lib,mcp}`, `plugins/adlc-cursor/{hooks,lib,bin,constants.mjs,hooks.json}`,
+`plugins/adlc-gemini/{hooks,bin,constants.mjs,hooks.json}`,
+`plugins/adlc-herdr/{lib,bin}`, and
+`plugins/adlc-{cursor,opencode}/rails-checker.mjs` (plus explicit paths in
+`plugins/adlc-claude-code/hooks`, `plugins/adlc-codex/hooks`,
+`plugins/adlc-copilot/hooks`, `plugins/adlc-cursor/hooks`,
+`plugins/adlc-gemini/hooks`, `plugins/adlc-pi/lib`, `plugins/adlc-opencode/lib`)
+— are trust-root tier: a same-model P5 is not sufficient, and a cross-model
+review must be recorded before merge.

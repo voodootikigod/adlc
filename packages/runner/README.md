@@ -5,18 +5,19 @@ Artifact-asserting phase runner for ADLC.
 ## Usage
 
 ```sh
-adlc-runner triage --json
-adlc-runner simplify --root . --json
-adlc-runner run trivial --dir .adlc --json
-adlc-runner run bounded --ticket T1 --dir .adlc --json
-adlc-runner run p1 --ticket T1 --track architectural --dir .adlc --json
-adlc-runner run p5 --ticket T1 --dir .adlc --json
-adlc-runner run p6 --ticket T1 --dir .adlc
-# or `adlc triage ...` / `adlc simplify ...` / `adlc run p5 ...` / `adlc accept ...` when `@adlc/cli` is installed
+adlc triage --json
+adlc simplify --root . --json
+adlc run trivial --dir .adlc --json
+adlc run bounded --ticket T1 --dir .adlc --json
+adlc run p1 --ticket T1 --track architectural --dir .adlc --json
+adlc run p5 --ticket T1 --dir .adlc --json
+adlc run p6 --ticket T1 --dir .adlc
+adlc accept --ticket T1 --packet .adlc/packet.json --dir .adlc
 ```
 
-Standalone installs (`npm i @adlc/runner`) provide the `adlc-runner` binary; `adlc run`,
-`adlc accept`, `adlc triage`, and `adlc simplify` are the equivalent subcommands when `@adlc/cli` is installed.
+When `@adlc/cli` is installed (`npm i -g @adlc/cli`), invoke the runner through `adlc run`,
+`adlc accept`, `adlc triage`, and `adlc simplify` (`@adlc/cli` does not link `adlc-runner` onto `PATH`).
+Standalone installs (`npm i @adlc/runner`) additionally expose the underlying `adlc-runner` binary.
 
 ## P0 Triage & Execution Tracks
 
@@ -78,11 +79,13 @@ though its paths are excluded from the worktree fingerprint.
 | `p0` | yes | `coldstart` | `adlc coldstart <id> --prompt-only --record-verdict <file\|->` |
 | `p1` | yes | `spec-lint`, `premortem`, `spec-approval` | `adlc spec-lint <spec.md> --record --ticket <id>`, `adlc premortem <spec.md> --prompt-only --record-verdict <file\|-> --ticket <id>`, `adlc gate-manifest record spec-approval --ticket <id> --files <spec.md> --data '{...}'` |
 | `p2` | yes | `coldstart`, `merge-forecast` | `adlc coldstart <id> --prompt-only --record-verdict <file\|->`, `adlc gate-manifest record merge-forecast --ticket <id>` |
-| `p3` | yes | `rails-red`, `hollow-test`, `rails-frozen` | `adlc gate-manifest record rails-red --ticket <id>`, `adlc hollow-test --record --ticket <id> ...`, `adlc gate-manifest record rails-frozen --ticket <id>` |
+| `p3` | yes | `rails-red`, `rail-audit`, `rails-frozen` | `adlc gate-manifest record rails-red --ticket <id>`, `adlc hollow-test --audit-rails <rail-file>...` then `adlc gate-manifest record rail-audit --ticket <id> --data '{"ok":true}'`, `adlc gate-manifest record rails-frozen --ticket <id>` |
 | `p4` | yes | `p4-build`, `rails-check`, `flail-check` | `adlc gate-manifest record p4-build --ticket <id> --files <changed-files>`, `adlc rails-guard --record --ticket <id> ...`, `adlc flail-detector <log> --record --ticket <id> --files <changed-files>` |
-| `p5` | yes | `p5-complete` | `adlc prosecute --input <passes.json>` (after dry-pass convergence across >=3 lenses) |
+| `p5` | yes | `p5-complete` | `adlc prosecute --input <passes.json> --ticket <id>` (after dry-pass convergence across >=3 lenses) |
 | `p6` | yes | `p5-complete`, `p6-acceptance-packet` | `adlc accept --ticket <id> --packet .adlc/packet.json [--before ... --after ...]` |
 | `p7` | no | `lesson-foundry`, `rejection-mining`, `skill-rot` | `adlc gate-manifest record lesson-foundry`, `adlc gate-manifest record rejection-mining`, `adlc gate-manifest record skill-rot` |
+
+> **Post-build `hollow-test` mutation & legacy P3 bridge:** Evidence from `adlc hollow-test` is logged explicitly via `adlc gate-manifest record` (there are no built-in manifest-recording flags on `hollow-test`). At P3 (pre-build), run `adlc hollow-test --audit-rails <rail-file>...` and record `rail-audit` (clean legacy `hollow-test` records still satisfy the P3 `rail-audit` slot). Post-build diff-scoped mutation (`adlc hollow-test --test-cmd "..."` recorded via `adlc gate-manifest record hollow-test --ticket <id> --data '{"survived":0}'`) is required on `trivial`, `bounded`, `substantial`, and `architectural` execution tracks.
 
 ## Exit codes
 

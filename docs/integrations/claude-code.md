@@ -68,6 +68,7 @@ install above) and Node 18+.
 | `/adlc:adlc-prosecute` | P5 | Multi-lens adversarial pre-merge review: fan out five independent lens subagents, dedupe findings, independently verify each via a sixth verifier subagent, loop until two consecutive dry rounds. |
 | `/adlc:adlc-distill` | P7 | Mine repeated findings and PR rejections into deterministic defenses (lint rules, skills, review lenses). |
 | `/adlc:adlc-maintain` | C10/C12 | Decay-driven checks: stale skills, hot files to re-prosecute, gate calibration. |
+| `/adlc:adlc-autopilot` | Outer loop | Inspect and drive `@adlc/autopilot` local quota-gated issue-to-PR runs. |
 
 ### The discovery skill
 
@@ -141,8 +142,8 @@ merge") keeps its full descriptive text.
 | flail-detection | PostToolUse | Advisory: flags repeated-error / churn loops over a bounded recent window of the transcript. |
 | gate-manifest audit | Stop | Advisory: warns only if the gate-evidence chain is broken. |
 | **adversarial-review trigger** | Stop | Advisory by default: diffs the working tree/branch against the [ADR-0007](../adr/0007-multimodel-adversarial-review.md) §1 risk-tier path patterns (auth/trust boundary, security controls/deny paths, secrets, data-loss ops, schema/migration, CI/CD/supply-chain) and warns if a risk-gated change has no `adversarial-review` gate-manifest record. This is the mechanical trigger [ADR-0005](../adr/0005-adversarial-design-review-gate.md)/[ADR-0007](../adr/0007-multimodel-adversarial-review.md) deferred pending operator-reliance proving insufficient — set `ADLC_ADVERSARIAL_REVIEW_ENFORCEMENT=1` to make it block (Stop `decision: "block"`) instead of just warn. |
-| **rails-guard** | PreToolUse | **Enforcing**: denies structured edits (Edit/Write/MultiEdit) to frozen rail paths declared in tickets. Bash is not gated in-session (a shell can't be reliably parsed); Bash rail mutations are caught by the CI diff gate at commit time. |
-| **build-gate** | PreToolUse | **Enforcing** (issue #48): for the *active* ticket (`ADLC_TICKET` env var or `.adlc/current-ticket.json`), denies a structured edit when the ticket is high-risk (declared `risk: 'high'`, or derived from category/external-effect/identity-mutation/trust-root-touch signals) AND this session's context-fitness signal (transcript tool-call depth or byte size) is past threshold — i.e. a context-rot backstop on the riskiest builds. Bash is not gated in-session (same reason as rails-guard) and, unlike rails, there is no CI backstop for it — see Gaps below. |
+| **rails-guard** | PreToolUse | **Enforcing**: denies structured edits (`Edit\|Write\|MultiEdit\|NotebookEdit`) and `Bash` commands targeting frozen rail or trust-root paths (via `@adlc/core` `classifyShellCommand`, failing closed on opaque/expanding/cwd-changing/rail-targeting commands). The CI diff gate (`rails-guard-ci`) remains the unbypassable backstop at commit time. |
+| **build-gate** | PreToolUse | **Enforcing** (issue #48): for the *active* ticket (`ADLC_TICKET` env var or `.adlc/current-ticket.json`), denies structured edits (`Edit\|Write\|MultiEdit\|NotebookEdit`) and non-readonly `Bash` commands when the ticket is high-risk (declared `risk: 'high'`, or derived from category/external-effect/identity-mutation/trust-root-touch signals) AND this session's context-fitness signal (transcript tool-call depth or byte size) is past threshold — i.e. a context-rot backstop on the riskiest builds. Unlike rails, there is no CI backstop for session depth — see Gaps below. |
 | **context-handoff** | — | **Ships DISCONNECTED as of 1.11.1 — see [#966](https://github.com/voodootikigod/adlc/issues/966).** `hooks.json` wires no `handoff` verb, so nothing evaluates this gate on a tool call. The implementation is intact and still tested; reconnecting is re-adding the removed entries. When wired it is an enforcing gate (T157 / context-rot handoff slice 4): evaluates D1–D3 via `@adlc/context-handoff` (`loadDenyRecords` / `mutationGateInputFromLoad` / `evaluateMutationGate`), denies Edit/Write/MultiEdit/NotebookEdit **and Bash\|Shell** under an active deny-set (fail-closed-all), ensures a deny marker when the absolute handoff/hard band fires, and protects `.adlc/handoffs/denies/**`, `.adlc/.deny-store`, and `*.resume-auth.json` / `*.model-ok` / `*.lock`. If you are seeing handoff denials, you are running a pre-1.11.1 install — see [Recovering from a handoff deny](#recovering-from-a-handoff-deny). |
 
 All hooks no-op unless the repo is ADLC-initialized. Rail enforcement
@@ -419,37 +420,29 @@ Current gaps relative to the formal ADLC doctrine:
    it. There is no example fixture yet for a CC-native run comparable to
    `docs/examples/p5-passes.json`; the Codex fixture remains the authoritative
    reference until one exists.
-2. **In-session Bash rail enforcement is absent (intentional).** A shell is
-   Turing-complete and cannot be reliably parsed for mutation targets; every
-   parser attempted had further bypasses. Rail mutations via Bash are caught at
-   commit time by the unbypassable `rails-guard` CI diff gate. See
-   [ADR 0003](../adr/0003-adlc-claude-code-plugin.md) for the full rationale.
+2. **In-session `Bash` gating is defense-in-depth, not a substitute for CI.**
+   `hooks.json` now wires `PreToolUse` `Bash` to both `rails` (via `@adlc/core`
+   `classifyShellCommand`, failing closed on opaque, expanding, cwd-changing, or
+   rail/trust-root-targeting commands) and `buildgate` (on non-readonly shell
+   commands), and `adlc-hook-run.mjs` / `adlc-hook.mjs` exit `2` (fail-closed)
+   on timeout, signal kill, entry-point errors, and uncaught exceptions in
+   enforcing modes. Missing hook script / spawn failure still exits `1`
+   (fail-open, #567), and no shell classifier is a formal proof over arbitrary
+   host execution — so rail mutations via any spelling remain caught at commit
+   time by the unbypassable `rails-guard-ci` CI diff gate.
 3. **Skill discovery depends on description matching.** The `adlc` phase router
    is one skill with a broad trigger set, but a poorly-phrased request may not
    match the description and will not route through the lifecycle.
-4. **The build-gate active-ticket pointer has no Bash or CI backstop
-   (intentional design, partially mitigated).** `.adlc/current-ticket.json`
-   is frozen as a rails trust root (same as `.adlc/tickets.json`) whenever
-   the ticket set declares ANY rails, so a structured edit that overwrites
-   the pointer is denied. But like rails-guard, build-gate's PreToolUse hook
-   only matches `Edit|Write|MultiEdit|NotebookEdit` — a Bash command can
-   still delete or overwrite `.adlc/current-ticket.json` mid-session (this is
-   never gated, trust-root or not), after which `resolveActiveTicketIdForBuildGate`
-   sees "no active ticket" and every subsequent structured edit is allowed
-   with **zero** risk evaluation and **zero** manifest entry (a strictly
-   weaker outcome than even `ADLC_BUILD_GATE_BYPASS=1`, which at least
-   requires a durably-recorded gate-manifest entry). A ticket that is
-   high-risk without declaring any `rails` (e.g. purely via `category:
-   'contract'`) gets no trust-root protection at all. Unlike the rails Bash
-   gap (#2 above), this one has **no CI diff backstop**:
-   `.adlc/current-ticket.json` is gitignored local session state (see
-   `.gitignore`), not a tracked file, so there is no diff for a commit-time
-   gate to inspect — and build-gate's degradation signal (transcript
-   tool-call depth) can't be reconstructed after the fact anyway. Mitigate by
-   treating `.adlc/current-ticket.json` deletion/edits as a reviewable signal
-   in your own audit tooling (e.g. session logging), and by not relying on
-   build-gate as the sole safeguard for a high-risk ticket — pair it with
-   human review at P5/P6.
+4. **The build-gate active-ticket pointer has no CI diff backstop.**
+   `.adlc/current-ticket.json` is frozen as a rails trust root across both
+   structured edits and `Bash` commands whenever the ticket set declares rails
+   (and `build-gate` itself now also hooks `Bash` for non-readonly commands).
+   However, a ticket that is high-risk without declaring any `rails` (e.g.
+   purely via `category: 'contract'`) gets no rail-freeze protection, and unlike
+   tracked rails there is **no CI diff backstop**: `.adlc/current-ticket.json`
+   is gitignored local session state (see `.gitignore`), and build-gate's
+   degradation signal (transcript tool-call depth) cannot be reconstructed after
+   the fact. Pair build-gate with P5 prosecution and human review at P6.
 
 ## Boundary
 

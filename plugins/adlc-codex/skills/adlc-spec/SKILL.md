@@ -103,7 +103,7 @@ without one:
    `{"gaps":[],"ticketHash":"<that hash>"}`, then
    `adlc coldstart <id> --prompt-only --record-verdict <file|->`.
 
-`adlc-runner run p0` requires `--ticket <id>` — p0 is ticket-scoped, not a
+`adlc run p0` requires `--ticket <id>` — p0 is ticket-scoped, not a
 global presence check.
 
 ## P1-P2 commands

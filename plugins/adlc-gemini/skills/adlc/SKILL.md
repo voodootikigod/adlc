@@ -78,7 +78,7 @@ adlc \
   "sources":[…],"unresolved":0,"approved_assumptions":[]}'
 ```
 (the trailing `\` is a shell line-continuation — paste both lines as one
-command) — and `adlc-runner run p1` requires and validates that record: it
+command) — and `adlc run p1` requires and validates that record: it
 rejects a missing `--ticket`/`--files` binding, a non-`"approved"` verdict, a
 `spec_hash` that does not match the file's actual hash, and an approval
 recorded before the ticket's own spec-lint/premortem evidence. The tools:
@@ -119,8 +119,12 @@ recorded before the ticket's own spec-lint/premortem evidence. The tools:
   is best-effort, not a guarantee. The unbypassable control is the CI diff gate
   (`scripts/rails-guard-ci.mjs`). See the "Rails in Gemini (Antigravity/JetSki)" section
   below. It freezes the active ticket store itself once rails exist.
-  **Bash is not gated in-session** — a shell can't be reliably parsed, so rail
-  mutations via Bash are caught by the CI diff gate (any spelling), not the hook.
+  In-session **shell** tool calls (`run_command` / `run_shell_command`) are also
+  rail-gated: shell writes to protected `.adlc/**`, `.booster/**`, and `.gitattributes`
+  roots (and trust-root secret access) are `deny`, while mutating, ambiguous, or
+  out-of-workspace shell commands under `ADLC_P4_ENFORCEMENT=1` escalate to `force_ask`
+  (hard-`deny` under `ADLC_HEADLESS=1`). Because the host fails open on hook crash/timeout,
+  rail mutations via any spelling remain caught by the CI diff gate (`scripts/rails-guard-ci.mjs`).
   Wire that gate with the template at `docs/ci/rails-guard.yml` and make it a
   required check. Override deliberately with `ADLC_RAILS_BYPASS=1` (recorded to
   the manifest).
@@ -139,7 +143,7 @@ recorded before the ticket's own spec-lint/premortem evidence. The tools:
   winner. Exploits the generator–verifier gap (E1).
 
 ### P5 — Prosecute (the change earns the merge)
-- `adlc hollow-test --test-cmd "node --test test/" [--audit-rails] [--structural] [--polyglot]` — mutate changed code (or audit rail assertions structurally across JS/TS/Python/Go/Rust) to find
+- `adlc hollow-test --test-cmd "node --test test/" [--structural] [--polyglot]` (or static rail audit `adlc hollow-test --audit-rails <file>`) — mutate changed code (or audit rail assertions statically without running `--test-cmd`) to find
   tests that pass without actually testing the behavior.
 - `adlc behavior-diff capture …` / `compare before.json after.json` — make
   behavior change visible for the P6 human gate.
@@ -149,10 +153,13 @@ recorded before the ticket's own spec-lint/premortem evidence. The tools:
 - `adversarial-review --providers A,B [--verify]` — ≥2 distinct providers, cross-model
   and fresh-context, on the risk gate; loop review→fix→re-review until `exit 0 = SHIP`.
 - **Cross-model is GATED (not just advised) for the trust-root tier.** If the change
-  touches an enforcement package (`packages/rails-guard|prosecute|gate-manifest|build-gate/`),
-  a gated-artifact producer (`packages/ticket-prune|ticket-sync/`), a rails deny-path, or a
-  trust-root file (`scripts/rails-guard-ci.mjs`, `docs/ci/rails-guard.yml`,
-  `scripts/test/rails-guard-workflow-hashes.json`, `.adlc/tickets.json`), a clean
+  touches an enforcement package (`packages/rails-guard|prosecute|gate-manifest|build-gate|core|tickets|hollow-test|hook-engine/`
+  or plugin enforcement cores under `plugins/adlc-*/`), a gated-artifact producer
+  (`packages/fleet/{bin,lib}/ticket-{prune,sync}`), a rails deny-path, a CI control or policy
+  surface (`.github/workflows/`, `skills/`, `docs/review-lenses/`), or a trust-root file
+  (`scripts/rails-guard-ci.mjs`, `docs/ci/rails-guard.yml`, `CODEOWNERS`, `.adlc/config.json`,
+  `.adlc/admin.pub`, `.gitattributes`, `package.json`, `scripts/preflight.mjs` — canonical list
+  in `packages/core/trust-roots.json`), a clean
   **same-model** P5 is NOT enough: the P5 prosecute runner (given `--base REF`) exits 2
   until the manifest holds a `cross-model-review` approve from a provider DISTINCT from the
   author, bound to the reviewed revision. Record it with the runner's `record-cross-model`

@@ -11,7 +11,7 @@ set -eu
 # are not present are left alone: nothing is installed speculatively, and no
 # harness's user-global config is touched unless that harness is installed.
 #
-# This script is a supply-chain trust root (see ADR-0010 in the ADLC repo). It
+# This script is a supply-chain trust root (see ADR-0018 in the ADLC repo). It
 # is content-pinned by scripts/test/install-digests.json — editing it without
 # updating that digest fails the repo's test suite.
 #
@@ -45,7 +45,7 @@ CLI_TAG="${ADLC_CLI_TAG:-latest}"
 # there — a stale pinned instruction in a README is worse than an unpinned one.
 # This call is different in kind: it runs UNATTENDED inside a `curl | sh`, so the
 # user never chooses which version executes. Two independent cross-model reviews
-# (codex, gemini) flagged the unpinned automated call; ADR-0010 Decision 8
+# (codex, gemini) flagged the unpinned automated call; ADR-0018 Decision 8
 # records why the narrower rule applies only here. Bump deliberately, with a
 # review, when `plugins` releases.
 PLUGINS_VERSION="1.3.4"
@@ -226,7 +226,7 @@ install_claude_code() {
     # not the version-pinning ADR-0009 Decision 3 rejects: @latest pins nothing,
     # it only refuses local shadowing.
     warn "Claude Code has no first-party shell install — delegating to the"
-    warn "third-party 'plugins' npm package (see ADR-0010 Decision 8)."
+    warn "third-party 'plugins' npm package (see ADR-0018 Decision 8)."
     # Two --yes flags, and they are NOT redundant. The first belongs to npx
     # (auto-install the package); the trailing one belongs to `plugins` itself
     # (skip its confirmation prompt). npx consumes everything before the package
