@@ -648,7 +648,7 @@ describe('Tier 2 — F13–F14: @adlc/hook-engine & Harness Plugins Adversarial 
       },
     });
     track(repo.dir);
-    writeActiveTicket(repo.dir, { id: 'T1', rails: ['**/frozen.mjs'] });
+    writeActiveTicket(repo.dir, { id: 'T1', rails: ['**/frozen.mjs'], scope: ['a/**'] });
     repo.commit('seed');
 
     const frozenPath = join(repo.dir, 'a/b/frozen.mjs');
