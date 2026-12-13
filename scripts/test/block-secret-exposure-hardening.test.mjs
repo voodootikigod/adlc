@@ -113,3 +113,72 @@ test('linear O(N) performance on 150KB deeply nested $(...) input', () => {
   assert.ok(found.length >= 1, 'unclosed nested substitution with .env.local must fail closed');
   assert.ok(elapsed < 500, `expected < 500ms linear runtime, took ${elapsed.toFixed(1)}ms`);
 });
+
+test('blocks space-separated redirection targets, compound keywords, wrapper flags, and xtrace variants (M5-I2-02)', () => {
+  for (const cmd of [
+    'env > /tmp/out',
+    'env 1> /tmp/out',
+    'env 2> /dev/null',
+    'env > /dev/stdout',
+    'env &> /tmp/out',
+    'env >| /tmp/out',
+    'env 2>&1',
+    '> /tmp/out env',
+    'printenv > /tmp/out',
+    'printenv 2> /dev/null',
+    'printenv -0 1> /tmp/out',
+    'export > /tmp/out',
+    'declare -p > /tmp/out',
+    'if true; then printenv; fi',
+    'if true; then echo $ADLC_MANIFEST_KEY; fi',
+    'for i in 1; do env; done',
+    'if false; then true; else printenv; fi',
+    'command -p env',
+    'command -- env',
+    'command -p printenv',
+    'exec -a fake env',
+    'time -p env',
+    'set -e -x; cat .env.local',
+    'set -o pipefail -x; cat .env.local',
+    'dash -x -c "cat .env.local"',
+    'bash -o xtrace -c "cat .env.local"',
+    'sh -o xtrace -c "cat .env.local"',
+  ]) {
+    assert.equal(decisionFor(cmd), 'deny', `expected deny for: ${cmd}`);
+  }
+});
+
+test('permits benign redirection, compound keyword, wrapper, and disabled-xtrace controls (M5-I2-02)', () => {
+  for (const cmd of [
+    'env FOO=bar node x.mjs > /tmp/out',
+    'env 2>&1 node x.mjs',
+    'env 2>&1 node x.mjs | cat',
+    'printenv HOME > /tmp/out',
+    'export FOO=bar > /dev/null',
+    'declare -p HOME > /tmp/out',
+    'if true; then echo "hello $USER"; fi',
+    'if true; then env FOO=bar node x.mjs; fi',
+    'command -p env FOO=bar node x.mjs',
+    'set +x; env $(echo A=1) node x.mjs',
+    'set +o xtrace; cat .env.local',
+    'bash script.sh -x',
+  ]) {
+    assert.equal(decisionFor(cmd), 'allow', `expected allow for benign command: ${cmd}`);
+  }
+});
+
+test('linear O(N) performance on 40KB space/brace trim and 50KB set -e stress inputs (M5-I2-01)', () => {
+  for (const [label, input, budgetMs] of [
+    ['40KB spaces between tokens', 'a' + ' '.repeat(40_000) + 'b', 500],
+    ['40KB echo spaces', 'echo ' + ' '.repeat(40_000) + 'x', 500],
+    ['40KB closing braces', 'a' + '}'.repeat(40_000) + 'b', 500],
+    ['50KB set -e flags', 'set ' + '-e '.repeat(50_000), 200],
+  ]) {
+    const start = performance.now();
+    const found = violations(input);
+    const elapsed = performance.now() - start;
+    assert.deepEqual(found, [], `${label} should be benign`);
+    assert.ok(elapsed < budgetMs, `${label}: expected < ${budgetMs}ms, took ${elapsed.toFixed(1)}ms`);
+  }
+});
+

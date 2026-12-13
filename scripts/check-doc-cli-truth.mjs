@@ -71,7 +71,7 @@ function stripQuotedArgs(cmd) {
     const ch = cmd[i];
     if (quote) {
       if (ch === '\\' && quote === '"' && i + 1 < cmd.length) { i += 1; continue; }
-      if (ch === quote) { quote = null; out += ' "" '; }
+      if (ch === quote) { quote = null; out += '""'; }
       continue;
     }
     if (ch === "'" || ch === '"') { quote = ch; continue; }

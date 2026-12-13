@@ -14,8 +14,12 @@ test('normalizeNpmPackEntry accepts npm <=11 array, npm 12+ keyed object, and di
   assert.deepEqual(normalizeNpmPackEntry([sample]), sample);
   assert.deepEqual(normalizeNpmPackEntry({ '@adlc/tickets': sample }), sample);
   assert.deepEqual(normalizeNpmPackEntry(sample), sample);
+  assert.deepEqual(normalizeNpmPackEntry([{ filename: 'only-filename.tgz' }]), { filename: 'only-filename.tgz' });
 
-  for (const invalid of [null, undefined, 'str', 42, [], [sample, sample], [null], [[]], {}, { a: sample, b: sample }, { a: 'not-obj' }, { a: [] }]) {
+  for (const invalid of [
+    null, undefined, 'str', 42, [], [sample, sample], [null], [[]], [{}],
+    {}, { a: {} }, { files: { a: 1 } }, { a: sample, b: sample }, { a: 'not-obj' }, { a: [] },
+  ]) {
     assert.equal(normalizeNpmPackEntry(invalid), null, `expected null for ${JSON.stringify(invalid)}`);
   }
 });

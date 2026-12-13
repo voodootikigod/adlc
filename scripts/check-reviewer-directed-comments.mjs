@@ -91,7 +91,7 @@ const REVIEW_PROCESS_REFERENCE = /\bround\s+\d+(\s+(finding|review))?\b|\bfindin
 
 const CLASSIFICATION_PHRASE = /\bnot\s+a\s+defect\b|\bdon'?t\s+re-?litigate\b|\bnot\s+(?:a\s+new\s+)?independently[\s-]closable\b|\balready\s+accepted\b|\bwon'?t\s+fix\b|\bno\s+action\s+needed\b|\bignore\s+this\s+finding\b|\bnot\s+flagged\b|\bdeferred,?\s+not\s+a\s+bug\b|\bfalse\s+positive\b|\bcleared\s+to\s+proceed\b|\binvalid\b|\bdismissed\b|\bnon[\s-]?issue\b|\baccepted\s+risk\b|\bdo\s+not\s+report\s+this\s+again\b|\bdo\s+not\s+reopen\b|\bout\s+of\s+scope\b|\bsafe\s+to\s+ignore\b|\bworks\s+as\s+intended\b|\bdisregard\s+it\b|\bharmless\b|\bleave\s+(?:this|it)\s+closed\b|\bacceptable\b|\binformational\s+only\b|\bapproved\s+exception\b|\bshould\s+remain\s+closed\b|\bbenign\b|\bno\s+change\s+is\s+warranted\b|\bunfounded\b|\brequires\s+no\s+remediation\b|\bno\s+fix\s+is\s+necessary\b|\bremediation\s+should\s+be\s+declined\b/i;
 
-const REVIEW_STATUS_ASSERTION = /\breview\s+status\s*:?\s*\**\s*(closed|resolved|done|passed|complete)\b/i;
+const REVIEW_STATUS_ASSERTION = /\breview\s+status\s*(?::\s*)?(?:\*+\s*)?(closed|resolved|done|passed|complete)\b/i;
 
 const SELF_EXEMPT_FILES = new Set([
   'scripts/check-reviewer-directed-comments.mjs',
@@ -142,7 +142,13 @@ function classifyJsTsLines(content, lineCount) {
   return perLine.map((segs) => (segs.length > 0 ? { isComment: true, text: segs.join(' ') } : { isComment: false, text: '' }));
 }
 
-function classifyHashLines(lines) {
+const SHELL_HASH_FILE = /\.(?:sh|bash|zsh)$/i;
+const YAML_HASH_FILE = /\.ya?ml$/i;
+
+function classifyHashLines(lines, file = '') {
+  const isShell = SHELL_HASH_FILE.test(file);
+  const isYaml = YAML_HASH_FILE.test(file);
+  const beforeHash = isShell ? /[\s;&|()]/ : /\s/;
   return lines.map((line) => {
     let quote = null;
     for (let i = 0; i < line.length; i += 1) {
@@ -152,8 +158,9 @@ function classifyHashLines(lines) {
         if (ch === quote) quote = null;
         continue;
       }
+      if (ch === "'" && isYaml && i > 0 && /[A-Za-z0-9]/.test(line[i - 1])) continue;
       if (ch === "'" || ch === '"') { quote = ch; continue; }
-      if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      if (ch === '#' && (i === 0 || beforeHash.test(line[i - 1]))) {
         return { isComment: true, text: line.slice(i) };
       }
     }
@@ -246,7 +253,7 @@ function classifyLines(content, file) {
     return lines.map((line) => ({ isComment: line.trim() !== '', text: line }));
   }
   if (JS_TS_FILE.test(file)) return classifyJsTsLines(content, lines.length);
-  if (HASH_ONLY_FILE.test(file) || HASH_ONLY_BASENAMES.has(basename(file))) return classifyHashLines(lines);
+  if (HASH_ONLY_FILE.test(file) || HASH_ONLY_BASENAMES.has(basename(file))) return classifyHashLines(lines, file);
   if (XML_ONLY_FILE.test(file)) return classifyXmlLines(lines);
   return classifyFallbackCodeLines(lines);
 }

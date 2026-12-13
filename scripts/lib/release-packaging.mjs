@@ -15,18 +15,23 @@ const JS_EXTENSION = /\.(mjs|cjs|js|json|node)$/;
  * `{ "@adlc/foo": { id, filename, files } }` or direct `{ filename, files }`).
  * Returns null on empty, multi-entry, or non-object shapes (fail closed).
  */
+function isPackEntry(candidate) {
+  return Boolean(
+    candidate &&
+    typeof candidate === 'object' &&
+    !Array.isArray(candidate) &&
+    (Array.isArray(candidate.files) || typeof candidate.filename === 'string')
+  );
+}
+
 export function normalizeNpmPackEntry(parsed) {
   if (Array.isArray(parsed)) {
-    return parsed.length === 1 && parsed[0] && typeof parsed[0] === 'object' && !Array.isArray(parsed[0])
-      ? parsed[0]
-      : null;
+    return parsed.length === 1 && isPackEntry(parsed[0]) ? parsed[0] : null;
   }
   if (parsed && typeof parsed === 'object') {
-    if (Array.isArray(parsed.files)) return parsed;
+    if (isPackEntry(parsed)) return parsed;
     const values = Object.values(parsed);
-    if (values.length === 1 && values[0] && typeof values[0] === 'object' && !Array.isArray(values[0])) {
-      return values[0];
-    }
+    if (values.length === 1 && isPackEntry(values[0])) return values[0];
   }
   return null;
 }

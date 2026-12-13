@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, symlinkSync, copyFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from '@adlc/core/test-kit';
-import { buildGates, buildLessonGates, isDirectEntry, runGateList } from '../preflight.mjs';
+import { buildGates, buildLessonGates, isDirectEntry, refreshBase, runGateList } from '../preflight.mjs';
 import { gateOrderFromPreflight, checkGateOrder, r13Present } from '../../packages/autopilot/lib/gates.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -87,3 +87,17 @@ test('isDirectEntry resolves symlinks and spaced paths safely', (t) => {
   assert.equal(isDirectEntry(preflightUrl, fileURLToPath(import.meta.url)), false);
   assert.equal(isDirectEntry(new URL(`file://${encodeURI(spacedCopy)}`).href, spacedCopy), true);
 });
+
+test('refreshBase rejects empty or leading-dash branch refs without invoking fetch (NB-C2-02)', () => {
+  const calls = [];
+  const mock = (b) => calls.push(b);
+  assert.equal(refreshBase('-flag', mock), false);
+  assert.equal(refreshBase('origin/-evil', mock), false);
+  assert.equal(refreshBase('', mock), false);
+  assert.equal(refreshBase('origin/', mock), false);
+  assert.deepEqual(calls, [], 'fetch callback must never run on rejected refs');
+
+  assert.equal(refreshBase('main', mock), true);
+  assert.deepEqual(calls, ['main']);
+});
+

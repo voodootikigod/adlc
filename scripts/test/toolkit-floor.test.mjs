@@ -682,3 +682,59 @@ test('adlcSpawnSpec wraps Windows .cmd/.bat shims via ComSpec and runs .exe dire
   );
 });
 
+test('Windows npm dual-shim (extensionless adlc + adlc.cmd + adlc.ps1) resolves adlc.cmd without shadowing (M5-I2-05)', (t) => {
+  // Single-dir npm i -g layout: extensionless POSIX #!/bin/sh `adlc` sits beside `adlc.cmd` and `adlc.ps1`.
+  const npmPrefix = tmp(t, 'toolkit-floor-win-dual-');
+  writeFileSync(join(npmPrefix, 'adlc'), '#!/bin/sh\necho 1.0.0\n', { mode: 0o755 });
+  const cmdShim = join(npmPrefix, 'adlc.cmd');
+  writeFileSync(cmdShim, '@echo off\r\n', { mode: 0o644 });
+  writeFileSync(join(npmPrefix, 'adlc.ps1'), '#!/usr/bin/env pwsh\r\n', { mode: 0o644 });
+
+  assert.equal(
+    lookupOnPath('adlc', npmPrefix, { platform: 'win32', pathExt: '.COM;.EXE;.BAT;.CMD' }),
+    cmdShim,
+    'extensionless POSIX adlc must not shadow adlc.cmd on win32'
+  );
+  assert.deepEqual(
+    adlcSpawnSpec(npmPrefix, { platform: 'win32', pathExt: '.COM;.EXE;.BAT;.CMD', comspec: 'cmd.exe' }),
+    { cmd: 'cmd.exe', args: ['/d', '/c', cmdShim, '--version'] }
+  );
+
+  // Two-dir PATH: extensionless `adlc` in earlier dir must not shadow `adlc.cmd` in later dir.
+  const dirBare = tmp(t, 'toolkit-floor-win-bare-');
+  const dirCmd = tmp(t, 'toolkit-floor-win-cmd-');
+  writeFileSync(join(dirBare, 'adlc'), '#!/bin/sh\n', { mode: 0o755 });
+  const laterCmd = join(dirCmd, 'adlc.cmd');
+  writeFileSync(laterCmd, '@echo off\r\n', { mode: 0o644 });
+  assert.equal(
+    lookupOnPath('adlc', `${dirBare};${dirCmd}`, { platform: 'win32', pathExt: '.COM;.EXE;.BAT;.CMD' }),
+    laterCmd
+  );
+
+  // Lowercase PATHEXT ('.cmd;.exe') still matches uppercase tool.CMD ahead of tool.exe.
+  const upperDir = tmp(t, 'toolkit-floor-win-upper-');
+  const upperCmd = join(upperDir, 'tool.CMD');
+  writeFileSync(upperCmd, '@echo off\r\n', { mode: 0o644 });
+  writeFileSync(join(upperDir, 'tool.exe'), 'MZ', { mode: 0o644 });
+  assert.equal(
+    lookupOnPath('tool', upperDir, { platform: 'win32', pathExt: '.cmd;.exe' }),
+    upperCmd
+  );
+  // Explicit extension still resolves directly.
+  assert.equal(
+    lookupOnPath('tool.exe', upperDir, { platform: 'win32', pathExt: '.cmd;.exe' }),
+    join(upperDir, 'tool.exe')
+  );
+});
+
+test('scrubNpmPath and lookupOnPath trim slashes/quotes in linear O(N) time (NB-C2-03)', () => {
+  const slashStress = 'a' + '/'.repeat(30_000) + 'b';
+  const quoteStress = 'a' + '"'.repeat(30_000) + 'b';
+  const start = performance.now();
+  assert.equal(scrubNpmPath(slashStress, ':', '/repo'), slashStress);
+  assert.equal(lookupOnPath('nonexistent-bin', quoteStress, { platform: 'win32', pathExt: '.CMD' }), null);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 200, `expected < 200ms linear runtime, took ${elapsed.toFixed(1)}ms`);
+});
+
+

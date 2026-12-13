@@ -231,3 +231,28 @@ test('O(N) anti-DoS sanity: scans a 100KB doc with repeated quotes/flags well un
   assert.equal(res.ok, true);
   assert.ok(elapsed < 500, `expected < 500ms on 100KB doc, took ${elapsed.toFixed(1)}ms`);
 });
+
+test('quoted env-var prefixes do not blind unknown-subcommand or unknown-flag checks (M5-I2-06)', (t) => {
+  const root = makeWorkspaceFixture(t);
+  write(root, 'docs/env-prefix.md', [
+    '```sh',
+    'FOO=1 BAR="a b" adlc decompose',
+    'FOO=1 BAR="a b" adlc hollow-test --bogus',
+    'FOO=1 BAR="a b" adlc prosecute --review-cmd "npx foo --unknown" --json',
+    'FOO=1 BAR="a b" adlc prosecute --review-cmd="npx foo --unknown" --json',
+    '```',
+  ].join('\n'));
+
+  const res = checkDocCliTruth(root);
+  assert.equal(res.ok, false);
+  assert.equal(res.exitCode, 2);
+  assert.deepEqual(
+    res.findings.map((f) => [f.line, f.kind]),
+    [
+      [2, 'unknown-adlc-subcommand'],
+      [3, 'unknown-flag'],
+    ],
+    `expected only lines 2 & 3 flagged (0 FPs on lines 4 & 5): ${JSON.stringify(res.findings)}`
+  );
+});
+

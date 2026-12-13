@@ -54,7 +54,7 @@ const STANDALONE_UPGRADE_COMMAND = 'npm i -g @adlc/gate-manifest@latest (or npm 
  * floor-equal triple with a prerelease tag must not satisfy the floor.
  */
 export function parseVersion(text) {
-  const m = String(text).match(/(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z][0-9A-Za-z.-]*)?/);
+  const m = String(text).match(/(?<!\d)(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z][0-9A-Za-z.-]*)?/);
   if (!m) return null;
   return {
     version: m[0],
@@ -98,7 +98,7 @@ export function meetsFloor(found, floor) {
  * Windows `C:\repo\node_modules\.bin` entry is scrubbed too.
  */
 export function scrubNpmPath(path, pathDelimiter = delimiter, workspaceDir = process.cwd()) {
-  const trimSlashes = (p) => String(p).replace(/[\\/]+$/, '');
+  const trimSlashes = (p) => { const s = String(p); let e = s.length; while (e > 0 && (s[e - 1] === '/' || s[e - 1] === '\\')) e -= 1; return s.slice(0, e); };
   // Canonicalize both sides of the ancestry comparison: a symlinked workspace
   // (macOS's /tmp → /private/tmp is the everyday case) otherwise never matches
   // the PATH entry npm derived from the same directory. A path that does not
@@ -190,7 +190,7 @@ export function parsePathExts(pathExt = process.env.PATHEXT) {
     const t = raw.trim();
     if (!t) continue;
     const ext = t.startsWith('.') ? t : `.${t}`;
-    for (const v of [ext, ext.toLowerCase()]) { if (!seen.has(v)) { seen.add(v); out.push(v); } }
+    for (const v of [ext, ext.toLowerCase(), ext.toUpperCase()]) { if (!seen.has(v)) { seen.add(v); out.push(v); } }
   }
   return out;
 }
@@ -199,9 +199,13 @@ export function parsePathExts(pathExt = process.env.PATHEXT) {
 export function lookupOnPath(bin, pathValue, { platform = process.platform, pathExt = process.env.PATHEXT, pathDelimiter } = {}) {
   const isWin = platform === 'win32';
   const sep = pathDelimiter ?? (isWin ? ';' : delimiter);
-  const names = isWin ? [...new Set([bin, ...parsePathExts(pathExt).map((ext) => `${bin}${ext}`)])] : [bin];
+  const dot = bin.lastIndexOf('.');
+  const hasWinExt = dot > 0 && dot < bin.length - 1 && /^[A-Za-z0-9]+$/.test(bin.slice(dot + 1));
+  const names = isWin ? (hasWinExt ? [bin] : parsePathExts(pathExt).map((ext) => `${bin}${ext}`)) : [bin];
   for (const rawEntry of String(pathValue ?? '').split(sep)) {
-    const entry = isWin ? rawEntry.replace(/^"+|"+$/g, '') : rawEntry;
+    let a = 0; let b = rawEntry.length;
+    if (isWin) { while (a < b && rawEntry[a] === '"') a += 1; while (b > a && rawEntry[b - 1] === '"') b -= 1; }
+    const entry = isWin ? rawEntry.slice(a, b) : rawEntry;
     if (isWin && !entry) continue;
     const dir = entry === '' ? process.cwd() : entry;
     for (const name of names) {

@@ -31,9 +31,9 @@ const SECRET_ENV_VAR = /\b(?:ADLC_(?:MANIFEST|ADMIN|SIGNING)[A-Z0-9_]*|[A-Z0-9_]
 
 const SECRET_VAR_REF = /\$\{?([A-Za-z_][A-Za-z0-9_]*)/g;
 
-// `set -x`, `set -ex`, `set -o xtrace`, `bash -x`, `sh -exc`. Deliberately NOT
+// `set -x`, `set -ex`, `set -o xtrace`, `bash -x`, `dash -x`, `sh -exc`. Deliberately NOT
 // `set +x` (that DISABLES tracing) and not `set -a` (part of SAFE_FORM).
-const TRACING = /\bset\s+-[a-wyz]*x|\bset\s+-o\s+xtrace\b|\b(?:ba|z|k)?sh\s+-[a-wyz]*x/;
+const TRACING = /\bset\s+-[a-wyz]*x|\bset\s+-o\s+xtrace\b|\b(?:ba|da|z|k)?sh\s+-[a-wyz]*x|\b(?:ba|da|z|k)?sh\s+-o\s+xtrace\b/;
 const XARGS_PIPE = /\|\s*xargs\b/;
 
 /** The executable safe alternative this guard recommends (pinned allowed in tests). */
@@ -105,19 +105,46 @@ export function extractSubstitutions(command) {
   return { chunks, outer };
 }
 
-const WRAPPER_CMDS = new Set(['command', 'builtin', 'exec', 'time', 'nohup', '!']);
+const WRAPPER_CMDS = new Set(['command', 'builtin', 'exec', 'time', 'nohup', '!', 'then', 'do', 'else']);
+const WRAPPER_WITH_FLAGS = new Set(['command', 'builtin', 'exec', 'time', 'nohup']);
+const SHELL_CMDS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
+const XTRACE_SHORT_FLAG = /^-[a-wyzA-Z]*x/;
 const ENV_VALUE_FLAGS = new Set(['-u', '-C', '-S', '--unset', '--chdir', '--split-string']);
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const BARE_REDIR_OP = /^(?:&>>?|\d*>[>|]?|\d*<&|\d*>&|\d*<<<|\d*<<-?|\d*<>?)$/;
+const REDIR_TOKEN = /^(?:&>|\d*[<>])/;
 
 function splitSegmentsLinear(text) {
-  return String(text ?? '').split(/(?:\r?\n|&&|\|\||[;|&]+)/);
+  const s = String(text ?? '');
+  const segs = [];
+  let start = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '\n' || ch === '\r' || ch === ';') {
+      segs.push(s.slice(start, i));
+      start = i + 1;
+    } else if (ch === '&') {
+      if (s[i + 1] === '&') { segs.push(s.slice(start, i)); start = i + 2; i += 1; continue; }
+      if (s[i - 1] === '>' || s[i - 1] === '<' || s[i + 1] === '>') continue;
+      segs.push(s.slice(start, i));
+      start = i + 1;
+    } else if (ch === '|') {
+      if (s[i + 1] === '|') { segs.push(s.slice(start, i)); start = i + 2; i += 1; continue; }
+      if (s[i - 1] === '>') continue;
+      segs.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  segs.push(s.slice(start));
+  return segs;
 }
 
 function tokenizeSimple(segment) {
-  const cleaned = segment
-    .replace(/^[\s({]+/, '')
-    .replace(/[\s)}]+$/, '')
-    .trim();
+  let start = 0;
+  let end = segment.length;
+  while (start < end && /[\s({]/.test(segment[start])) start += 1;
+  while (end > start && /[\s)}]/.test(segment[end - 1])) end -= 1;
+  const cleaned = segment.slice(start, end);
   if (!cleaned) return [];
   const tokens = [];
   let cur = '';
@@ -142,7 +169,41 @@ function tokenizeSimple(segment) {
 }
 
 function isRedirToken(tok) {
-  return /^(?:\d*>>?|\d*<&|\d*>&|\d*<)/.test(tok);
+  return REDIR_TOKEN.test(tok);
+}
+
+function stripRedirArgs(rawArgs) {
+  const out = [];
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    if (BARE_REDIR_OP.test(rawArgs[i])) { i += 1; continue; }
+    if (isRedirToken(rawArgs[i])) continue;
+    out.push(rawArgs[i]);
+  }
+  return out;
+}
+
+function skipPrefixAndWrappers(tokens) {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (ENV_ASSIGN_RE.test(tok)) { idx += 1; continue; }
+    const bare = tok.replace(/^\\/, '');
+    if (WRAPPER_CMDS.has(bare)) {
+      idx += 1;
+      if (WRAPPER_WITH_FLAGS.has(bare)) {
+        while (idx < tokens.length) {
+          const flag = tokens[idx];
+          if (flag === '--') { idx += 1; break; }
+          if (bare === 'exec' && flag === '-a') { idx += 2; continue; }
+          if (/^-[pPvVcl]+$/.test(flag)) { idx += 1; continue; }
+          break;
+        }
+      }
+      continue;
+    }
+    break;
+  }
+  return idx;
 }
 
 function hasSecretVarReference(segment) {
@@ -152,16 +213,36 @@ function hasSecretVarReference(segment) {
   return false;
 }
 
-function segmentPrintsSecret(segment) {
-  const tokens = tokenizeSimple(segment);
+function segmentHasTracing(segment) {
+  const tokens = stripRedirArgs(tokenizeSimple(segment));
   if (tokens.length === 0) return false;
-  let idx = 0;
-  while (idx < tokens.length && (ENV_ASSIGN_RE.test(tokens[idx]) || WRAPPER_CMDS.has(tokens[idx]))) {
-    idx += 1;
-  }
+  const idx = skipPrefixAndWrappers(tokens);
   if (idx >= tokens.length) return false;
   const cmd = tokens[idx].replace(/^.*\//, '').replace(/^\\/, '');
-  const args = tokens.slice(idx + 1).filter((t) => !isRedirToken(t));
+  if (cmd !== 'set' && !SHELL_CMDS.has(cmd)) return false;
+  const args = tokens.slice(idx + 1);
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === '--') break;
+    if (cmd !== 'set' && a === '-c') break;
+    if (a === '-o' || a === '+o') {
+      if (a === '-o' && args[i + 1] === 'xtrace') return true;
+      i += 1;
+      continue;
+    }
+    if (a === '-oxtrace' || XTRACE_SHORT_FLAG.test(a)) return true;
+    if (!a.startsWith('-') && !a.startsWith('+')) break;
+  }
+  return false;
+}
+
+function segmentPrintsSecret(segment) {
+  const tokens = stripRedirArgs(tokenizeSimple(segment));
+  if (tokens.length === 0) return false;
+  const idx = skipPrefixAndWrappers(tokens);
+  if (idx >= tokens.length) return false;
+  const cmd = tokens[idx].replace(/^.*\//, '').replace(/^\\/, '');
+  const args = tokens.slice(idx + 1);
 
   if (cmd === 'echo' || cmd === 'printf') {
     return hasSecretVarReference(segment);
@@ -194,6 +275,28 @@ function segmentPrintsSecret(segment) {
   return false;
 }
 
+function chunkInteriorSegments(chunk) {
+  const interior = chunk
+    .replace(/^\$\(/, '')
+    .replace(/\)$/, '')
+    .replace(/^`|`$/g, '')
+    .replace(/\$\(|[)`]/g, '\n');
+  return splitSegmentsLinear(interior);
+}
+
+function hasTracing(cmd, outer, chunks) {
+  if (TRACING.test(cmd)) return true;
+  for (const seg of splitSegmentsLinear(outer)) {
+    if (segmentHasTracing(seg)) return true;
+  }
+  for (const chunk of chunks) {
+    for (const seg of chunkInteriorSegments(chunk)) {
+      if (segmentHasTracing(seg)) return true;
+    }
+  }
+  return false;
+}
+
 function hasDirectSecretPrint(outer, chunks) {
   for (const seg of splitSegmentsLinear(outer)) {
     if (segmentPrintsSecret(seg)) return true;
@@ -202,12 +305,7 @@ function hasDirectSecretPrint(outer, chunks) {
   // as flat segment boundaries so arbitrarily nested `echo $(echo $(printenv))`
   // is checked in O(N) without O(N^2) substring recursion.
   for (const chunk of chunks) {
-    const interior = chunk
-      .replace(/^\$\(/, '')
-      .replace(/\)$/, '')
-      .replace(/^`|`$/g, '')
-      .replace(/\$\(|[)`]/g, '\n');
-    for (const seg of splitSegmentsLinear(interior)) {
+    for (const seg of chunkInteriorSegments(chunk)) {
       if (segmentPrintsSecret(seg)) return true;
     }
   }
@@ -217,8 +315,9 @@ function hasDirectSecretPrint(outer, chunks) {
 function violations(command) {
   const cmd = String(command ?? '');
   const found = [];
+  const { chunks, outer } = extractSubstitutions(cmd);
 
-  if (TRACING.test(cmd) && (SECRET_FILE.test(cmd) || SECRET_ENV_VAR.test(cmd))) {
+  if (hasTracing(cmd, outer, chunks) && (SECRET_FILE.test(cmd) || SECRET_ENV_VAR.test(cmd))) {
     found.push(
       'shell tracing (set -x / sh -x) is enabled in a command that references a secrets file or secret variable. '
       + 'xtrace prints every command in its FULLY EXPANDED form, so redacting the display path does not stop '
@@ -226,7 +325,6 @@ function violations(command) {
     );
   }
 
-  const { chunks, outer } = extractSubstitutions(cmd);
   if (chunks.some((chunk) => SECRET_FILE.test(chunk) || SECRET_ENV_VAR.test(chunk))) {
     found.push(
       'a secrets file or secret variable is expanded through $(...) or backticks into an argument list. '

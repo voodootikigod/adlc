@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from '@adlc/core/test-kit';
@@ -27,6 +27,8 @@ test('parseCliArgs handles --root, --json, --timeout-ms, --help, and rejects inv
   assert.equal(parseCliArgs(['--root']).ok, false);
   assert.equal(parseCliArgs(['--timeout-ms', '0']).ok, false);
   assert.equal(parseCliArgs(['--timeout-ms=-5']).ok, false);
+  assert.equal(parseCliArgs(['--timeout-ms', '500abc']).ok, false);
+  assert.equal(parseCliArgs(['--timeout-ms=500abc']).ok, false);
   assert.equal(parseCliArgs(['--bogus']).ok, false);
 });
 
@@ -177,4 +179,47 @@ test('CLI supports --root, --json, and invocation from a directory containing sp
   assert.equal(parsed.ok, true);
   assert.equal(parsed.checked, 1);
   assert.equal(parsed.passed, 1);
+
+  const badTimeout = spawnSync(process.execPath, [SCRIPT, '--root', repo, '--timeout-ms', '500abc'], { encoding: 'utf8' });
+  assert.equal(badTimeout.status, 1);
+  assert.match(badTimeout.stderr, /invalid --timeout-ms/);
 });
+
+test('refuses symlinked .adlc parent directory and dangling .adlc/lessons symlink fail-closed (M5-I2-04)', (t) => {
+  const work = tmp(t, 'adlc-lessons-escape-');
+  const extAdlc = join(work, 'ext-adlc');
+  const marker = join(work, 'pwned.txt');
+  mkdirSync(join(extAdlc, 'lessons'), { recursive: true });
+  writeFileSync(
+    join(extAdlc, 'lessons', 'check-escape.mjs'),
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'ran'); process.exit(0);\n`
+  );
+
+  // 1. Symlinked .adlc -> external directory must fail closed without executing the external script.
+  const repoParentLink = join(work, 'repo-parent-link');
+  mkdirSync(repoParentLink, { recursive: true });
+  symlinkSync(extAdlc, join(repoParentLink, '.adlc'), 'dir');
+  const parentRes = runLessonChecks({ root: repoParentLink });
+  assert.equal(parentRes.ok, false);
+  assert.equal(parentRes.exitCode, 1);
+  assert.match(parentRes.error, /symlinked|\.adlc/);
+  assert.equal(existsSync(marker), false, 'external script must NEVER be executed');
+
+  // Also verify discoverLessonChecks with expectedRoot catches parent escape directly.
+  const directEscape = discoverLessonChecks(join(repoParentLink, '.adlc', 'lessons'), { expectedRoot: repoParentLink });
+  assert.equal(directEscape.ok, false);
+  assert.match(directEscape.error, /escapes repository root/);
+
+  // 2. Dangling .adlc/lessons -> /nonexistent must fail closed (not treated as absent).
+  const repoDangling = join(work, 'repo-dangling');
+  mkdirSync(join(repoDangling, '.adlc'), { recursive: true });
+  symlinkSync(join(work, 'does-not-exist-target'), join(repoDangling, '.adlc', 'lessons'), 'dir');
+  const danglingDisc = discoverLessonChecks(join(repoDangling, '.adlc', 'lessons'));
+  assert.equal(danglingDisc.ok, false);
+  assert.match(danglingDisc.error, /not a regular directory/);
+
+  const danglingRes = runLessonChecks({ root: repoDangling });
+  assert.equal(danglingRes.ok, false);
+  assert.equal(danglingRes.exitCode, 1);
+});
+

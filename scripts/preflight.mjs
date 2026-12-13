@@ -104,6 +104,12 @@ const GATES = buildGates(BASE);
  * script exists to close.
  */
 export function refreshBase(base = BASE, run = defaultFetch) {
+  const raw = String(base ?? '');
+  const branch = raw.startsWith('origin/') ? raw.slice('origin/'.length) : raw;
+  if (!branch || branch.startsWith('-')) {
+    console.error(`preflight: invalid base ref ${JSON.stringify(base)} — refusing to fetch.`);
+    return false;
+  }
   try {
     run(base);
     return true;

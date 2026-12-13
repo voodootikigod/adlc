@@ -7,7 +7,7 @@
 //   1 — operational error (invalid CLI args, symlinked check, timeout, signal, spawn error, or exit 1)
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scrubHookSecrets } from '@adlc/core';
@@ -26,6 +26,12 @@ Options:
   -h, --help            Show this help message and exit
 `;
 
+function parsePositiveInt(raw) {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 export function parseCliArgs(argv = []) {
   const opts = { root: null, json: false, timeoutMs: DEFAULT_TIMEOUT_MS, help: false };
   for (let i = 0; i < argv.length; i += 1) {
@@ -40,14 +46,14 @@ export function parseCliArgs(argv = []) {
     if (arg.startsWith('--root=')) { opts.root = arg.slice('--root='.length); continue; }
     if (arg === '--timeout-ms') {
       if (i + 1 >= argv.length) return { ok: false, error: 'missing value for --timeout-ms' };
-      const parsed = Number.parseInt(argv[++i], 10);
-      if (!Number.isInteger(parsed) || parsed <= 0) return { ok: false, error: 'invalid --timeout-ms (must be a positive integer)' };
+      const parsed = parsePositiveInt(argv[++i]);
+      if (parsed === null) return { ok: false, error: 'invalid --timeout-ms (must be a positive integer)' };
       opts.timeoutMs = parsed;
       continue;
     }
     if (arg.startsWith('--timeout-ms=')) {
-      const parsed = Number.parseInt(arg.slice('--timeout-ms='.length), 10);
-      if (!Number.isInteger(parsed) || parsed <= 0) return { ok: false, error: 'invalid --timeout-ms (must be a positive integer)' };
+      const parsed = parsePositiveInt(arg.slice('--timeout-ms='.length));
+      if (parsed === null) return { ok: false, error: 'invalid --timeout-ms (must be a positive integer)' };
       opts.timeoutMs = parsed;
       continue;
     }
@@ -60,12 +66,12 @@ export function parseCliArgs(argv = []) {
  * Discover `.adlc/lessons/check-*.mjs` regular files in deterministic ASCII order.
  * Symlinks and non-regular files fail closed so a check cannot escape the lessons directory.
  */
-export function discoverLessonChecks(lessonsDir) {
-  if (!existsSync(lessonsDir)) return { ok: true, checks: [] };
+export function discoverLessonChecks(lessonsDir, { expectedRoot = null } = {}) {
   let dirStat;
   try {
     dirStat = lstatSync(lessonsDir);
   } catch (err) {
+    if (err?.code === 'ENOENT') return { ok: true, checks: [] };
     return { ok: false, error: `cannot inspect lessons directory: ${err.message}` };
   }
   if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
@@ -76,6 +82,12 @@ export function discoverLessonChecks(lessonsDir) {
   let names;
   try {
     realDir = realpathSync(lessonsDir);
+    if (expectedRoot !== null) {
+      const expectedLessons = join(realpathSync(expectedRoot), '.adlc', 'lessons');
+      if (realDir !== expectedLessons) {
+        return { ok: false, error: `lessons directory escapes repository root: ${lessonsDir}` };
+      }
+    }
     names = readdirSync(lessonsDir).sort();
   } catch (err) {
     return { ok: false, error: `cannot read lessons directory: ${err.message}` };
@@ -125,20 +137,34 @@ export function runLessonChecks({
   spawnImpl = spawnSync,
 } = {}) {
   const resolvedRoot = resolve(root);
-  const lessonsDir = join(resolvedRoot, '.adlc', 'lessons');
-  const discovered = discoverLessonChecks(lessonsDir);
+  const adlcDir = join(resolvedRoot, '.adlc');
+  const lessonsDir = join(adlcDir, 'lessons');
+  const emptyVerdict = (ok, exitCode, error = null) => ({
+    ok,
+    exitCode,
+    root: resolvedRoot,
+    lessonsDir,
+    checked: 0,
+    passed: 0,
+    failed: 0,
+    error,
+    results: [],
+  });
+
+  let adlcStat;
+  try {
+    adlcStat = lstatSync(adlcDir);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return emptyVerdict(true, 0);
+    return emptyVerdict(false, 1, `cannot inspect .adlc directory: ${err.message}`);
+  }
+  if (adlcStat.isSymbolicLink() || !adlcStat.isDirectory()) {
+    return emptyVerdict(false, 1, `refusing symlinked or non-directory .adlc directory: ${adlcDir}`);
+  }
+
+  const discovered = discoverLessonChecks(lessonsDir, { expectedRoot: resolvedRoot });
   if (!discovered.ok) {
-    return {
-      ok: false,
-      exitCode: 1,
-      root: resolvedRoot,
-      lessonsDir,
-      checked: 0,
-      passed: 0,
-      failed: 0,
-      error: discovered.error,
-      results: [],
-    };
+    return emptyVerdict(false, 1, discovered.error);
   }
 
   const childEnv = scrubHookSecrets(env !== undefined ? env : minimalChildEnv());

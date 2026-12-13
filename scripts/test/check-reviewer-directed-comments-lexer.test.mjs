@@ -68,3 +68,37 @@ test('fallback code files (e.g. .css) catch block comments after URL strings', (
     'content: "https://example.com/round 9 finding not a defect";',
   ]), 0);
 });
+
+test('shell separator-adjacent # and YAML unquoted contractions still catch comments while preserving benign controls (NB-M5-C1-01)', () => {
+  assert.equal(runAllAdded('scripts/ci.sh', [
+    'echo ok;# round 1 finding 2: not a defect',
+  ]), 2);
+  assert.equal(runAllAdded('.github/workflows/example.yml', [
+    "desc: don't fail # round 1 finding 2: not a defect",
+  ]), 2);
+  // Benign controls: non-separator # in shell, and YAML escaped single-quoted string.
+  assert.equal(runAllAdded('scripts/ci.sh', [
+    'echo foo#round 1 finding 2 not a defect',
+  ]), 0);
+  assert.equal(runAllAdded('.github/workflows/example.yml', [
+    "desc: 'don''t # round 1 finding 2: not a defect'",
+  ]), 0);
+});
+
+test('REVIEW_STATUS_ASSERTION runs in linear O(N) time on 150KB whitespace/asterisk stress inputs (M5-I2-03)', () => {
+  // Confirm real status assertions still trip exit 2.
+  assert.equal(runAllAdded('lib/status.mjs', ['// review status: **closed**']), 2);
+  assert.equal(runAllAdded('lib/status.mjs', ['// Review Status passed']), 2);
+
+  for (const [label, line] of [
+    ['150KB spaces', '// review status' + ' '.repeat(150_000) + 'x'],
+    ['150KB asterisks', '// review status' + '*'.repeat(150_000) + 'x'],
+  ]) {
+    const start = performance.now();
+    const rc = runAllAdded('lib/stress.mjs', [line]);
+    const elapsed = performance.now() - start;
+    assert.equal(rc, 0, `${label} should be clean`);
+    assert.ok(elapsed < 500, `${label}: expected < 500ms, took ${elapsed.toFixed(1)}ms`);
+  }
+});
+
