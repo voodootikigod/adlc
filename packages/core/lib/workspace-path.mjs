@@ -7,6 +7,8 @@ import { isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 const MAX_SYMLINK_HOPS = 40;
 const DIR_CACHE_THRESHOLD = 8;
+const SHORT_RUN_LIMIT = 8;
+const EMPTY_SET = new Set();
 const IS_WIN32 = process.platform === 'win32';
 const IS_LINUX = process.platform === 'linux';
 
@@ -20,24 +22,15 @@ const WORKDIR_CONTAINERS = Object.freeze([
   'tool_input', 'toolInput', 'args', 'arguments',
 ]);
 
-export function lstatSafe(p) {
-  try { return lstatSync(p); } catch { return null; }
-}
-
-function readlinkSafe(p) {
-  try { return readlinkSync(p); } catch { return null; }
-}
-
-function realpathOrNull(p) {
-  try { return realpathSync(p); } catch { return null; }
-}
+export function lstatSafe(p) { try { return lstatSync(p); } catch { return null; } }
+function readlinkSafe(p) { try { return readlinkSync(p); } catch { return null; } }
+function realpathOrNull(p) { try { return realpathSync(p); } catch { return null; } }
 
 function splitCleanSegments(rest) {
   const raw = IS_WIN32 ? rest.split(/[\\/]+/) : rest.split('/');
   const out = [];
   for (let i = 0; i < raw.length; i += 1) {
-    const s = raw[i];
-    if (s !== '' && s !== '.') out.push(s);
+    if (raw[i] !== '' && raw[i] !== '.') out.push(raw[i]);
   }
   return out;
 }
@@ -79,20 +72,11 @@ function binarySearchRun(basePath, baseStat, run) {
     offsets[i] = pos;
     pos += sep.length;
   }
-  let lo = 0;
-  let hi = run.length - 2;
-  let best = -1;
-  let bestStat = baseStat;
+  let lo = 0, hi = run.length - 2, best = -1, bestStat = baseStat;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     const st = lstatSafe(full.slice(0, offsets[mid]));
-    if (st !== null) {
-      best = mid;
-      bestStat = st;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
+    if (st !== null) { best = mid; bestStat = st; lo = mid + 1; } else hi = mid - 1;
   }
   if (best < 0) return { depth: 0, path: basePath, stat: bestStat };
   return { depth: best + 1, path: full.slice(0, offsets[best]), stat: bestStat };
@@ -118,30 +102,31 @@ export function resolveKernelPath(targetPath) {
   }
 
   const curParts = [];
-  let missingDepth = 0;
-  let hops = 0;
-  let symlinkCrossed = false;
-  let looped = false;
+  let missingDepth = 0, hops = 0, symlinkCrossed = false, looped = false;
   let lastStat = lstatSafe(curRoot);
-  let statCache = null;
-  let dirMissCount = null;
-  let dirEntries = null;
-  let seenDangling = null;
+  let statCache = null, dirMissCount = null, dirEntries = null, seenDangling = null;
 
-  const cachedLstat = (dirPath, seg, fullPath) => {
+  const statOf = (p) => {
+    if (!statCache) statCache = new Map();
+    if (statCache.has(p)) return statCache.get(p);
+    const st = lstatSafe(p);
+    statCache.set(p, st);
+    return st;
+  };
+
+  const cachedLstat = (dirPath, seg, fullPath, dirStat) => {
+    if (dirStat && !dirStat.isDirectory() && !dirStat.isSymbolicLink()) return null;
     if (!statCache) statCache = new Map();
     if (statCache.has(fullPath)) return statCache.get(fullPath);
     if (IS_LINUX) {
       if (!dirEntries) dirEntries = new Map();
       let entries = dirEntries.get(dirPath);
       if (entries === undefined && dirMissCount && (dirMissCount.get(dirPath) ?? 0) >= DIR_CACHE_THRESHOLD) {
-        try { entries = new Set(readdirSync(dirPath)); } catch { entries = null; }
+        try { entries = new Set(readdirSync(dirPath)); }
+        catch (err) { entries = err?.code === 'ENOTDIR' || err?.code === 'ENOENT' || err?.code === 'ELOOP' ? EMPTY_SET : null; }
         dirEntries.set(dirPath, entries);
       }
-      if (entries && !entries.has(seg)) {
-        statCache.set(fullPath, null);
-        return null;
-      }
+      if (entries && !entries.has(seg)) return null;
     }
     const st = lstatSafe(fullPath);
     statCache.set(fullPath, st);
@@ -154,10 +139,7 @@ export function resolveKernelPath(targetPath) {
 
   // Expand a symlink at `curParts`. Returns 'live' | 'dangling' | 'loop'.
   const expandSymlinkAtCur = (curPath, queueDotDotAfterDangling = false) => {
-    if (++hops > MAX_SYMLINK_HOPS) {
-      looped = true;
-      return 'loop';
-    }
+    if (++hops > MAX_SYMLINK_HOPS) { looped = true; return 'loop'; }
     symlinkCrossed = true;
     const realTarget = realpathOrNull(curPath);
     if (realTarget !== null) {
@@ -168,16 +150,10 @@ export function resolveKernelPath(targetPath) {
       return 'live';
     }
     if (!seenDangling) seenDangling = new Map();
-    if (seenDangling.has(curPath) && rem.length >= seenDangling.get(curPath)) {
-      looped = true;
-      return 'loop';
-    }
+    if (seenDangling.has(curPath) && rem.length >= seenDangling.get(curPath)) { looped = true; return 'loop'; }
     seenDangling.set(curPath, rem.length);
     const linkTarget = readlinkSafe(curPath);
-    if (linkTarget === null) {
-      looped = true;
-      return 'loop';
-    }
+    if (linkTarget === null) { looped = true; return 'loop'; }
     if (queueDotDotAfterDangling) rem.push('..');
     const parentPath = joinWithRoot(curRoot, curParts, Math.max(0, curParts.length - 1));
     const realParent = realpathOrNull(parentPath) ?? parentPath;
@@ -199,14 +175,10 @@ export function resolveKernelPath(targetPath) {
   while (rem.length > 0) {
     const seg = rem.pop();
     if (seg === '..') {
-      if (missingDepth > 0) {
-        curParts.pop();
-        missingDepth -= 1;
-        continue;
-      }
+      if (missingDepth > 0) { curParts.pop(); missingDepth -= 1; continue; }
       if (curParts.length === 0) continue;
       const curPath = joinWithRoot(curRoot, curParts);
-      const st = statCache?.has(curPath) ? statCache.get(curPath) : lstatSafe(curPath);
+      const st = lastStat ?? statOf(curPath);
       if (st?.isSymbolicLink()) {
         const kind = expandSymlinkAtCur(curPath, true);
         if (kind === 'loop') break;
@@ -217,47 +189,68 @@ export function resolveKernelPath(targetPath) {
       continue;
     }
 
-    if (missingDepth > 0) {
-      curParts.push(seg);
-      missingDepth += 1;
-      continue;
-    }
+    if (missingDepth > 0) { curParts.push(seg); missingDepth += 1; continue; }
 
-    // Count contiguous non-`..` segments ahead; binary search runs of >= 2.
+    const basePath = joinWithRoot(curRoot, curParts);
+    const baseStat = lastStat ?? statOf(basePath);
     let runLen = 1;
     while (runLen <= rem.length && rem[rem.length - runLen] !== '..') runLen += 1;
-    if (runLen >= 2) {
-      const run = new Array(runLen);
-      run[0] = seg;
-      for (let i = 1; i < runLen; i += 1) run[i] = rem.pop();
-      const basePath = joinWithRoot(curRoot, curParts);
-      const hit = binarySearchRun(basePath, lastStat ?? lstatSafe(basePath), run);
-      for (let i = 0; i < hit.depth; i += 1) curParts.push(run[i]);
-      lastStat = hit.stat;
-      if (hit.depth > 0 && hit.stat?.isSymbolicLink() && realpathOrNull(hit.path) === null) {
-        for (let i = runLen - 1; i >= hit.depth; i -= 1) rem.push(run[i]);
-        if (expandSymlinkAtCur(hit.path) === 'loop') break;
-        continue;
-      }
-      if (hit.depth < runLen) {
-        for (let i = hit.depth; i < runLen; i += 1) curParts.push(run[i]);
-        missingDepth = runLen - hit.depth;
-      }
+
+    if (baseStat && !baseStat.isDirectory() && !baseStat.isSymbolicLink()) {
+      curParts.push(seg);
+      for (let i = 1; i < runLen; i += 1) curParts.push(rem.pop());
+      lastStat = baseStat;
+      missingDepth = runLen;
       continue;
     }
 
-    const dirPath = joinWithRoot(curRoot, curParts);
-    const nextPath = dirPath.endsWith(sep) ? `${dirPath}${seg}` : `${dirPath}${sep}${seg}`;
-    const st = cachedLstat(dirPath, seg, nextPath);
-    if (st === null) {
-      curParts.push(seg);
-      missingDepth = 1;
+    if (runLen <= SHORT_RUN_LIMIT) {
+      let curDir = basePath, curSt = baseStat, segCur = seg, consumed = 0;
+      while (true) {
+        const nextPath = curDir.endsWith(sep) ? `${curDir}${segCur}` : `${curDir}${sep}${segCur}`;
+        const st = cachedLstat(curDir, segCur, nextPath, curSt);
+        if (st === null) {
+          curParts.push(segCur);
+          for (let j = consumed + 1; j < runLen; j += 1) curParts.push(rem.pop());
+          lastStat = curSt;
+          missingDepth = runLen - consumed;
+          break;
+        }
+        curParts.push(segCur);
+        curDir = nextPath;
+        curSt = st;
+        lastStat = st;
+        consumed += 1;
+        if (st.isSymbolicLink() && realpathOrNull(nextPath) === null) { expandSymlinkAtCur(nextPath); break; }
+        if (consumed === runLen) break;
+        segCur = rem.pop();
+      }
+      if (looped) break;
       continue;
     }
-    curParts.push(seg);
-    lastStat = st;
-    if (st.isSymbolicLink() && realpathOrNull(nextPath) === null) {
-      if (expandSymlinkAtCur(nextPath) === 'loop') break;
+
+    const run = new Array(runLen);
+    run[0] = seg;
+    for (let i = 1; i < runLen; i += 1) run[i] = rem.pop();
+    const firstPath = basePath.endsWith(sep) ? `${basePath}${seg}` : `${basePath}${sep}${seg}`;
+    const firstSt = cachedLstat(basePath, seg, firstPath, baseStat);
+    if (firstSt === null) {
+      for (let i = 0; i < runLen; i += 1) curParts.push(run[i]);
+      lastStat = baseStat;
+      missingDepth = runLen;
+      continue;
+    }
+    const hit = binarySearchRun(basePath, baseStat, run);
+    for (let i = 0; i < hit.depth; i += 1) curParts.push(run[i]);
+    lastStat = hit.stat;
+    if (hit.depth > 0 && hit.stat?.isSymbolicLink() && realpathOrNull(hit.path) === null) {
+      for (let i = runLen - 1; i >= hit.depth; i -= 1) rem.push(run[i]);
+      if (expandSymlinkAtCur(hit.path) === 'loop') break;
+      continue;
+    }
+    if (hit.depth < runLen) {
+      for (let i = hit.depth; i < runLen; i += 1) curParts.push(run[i]);
+      missingDepth = runLen - hit.depth;
     }
   }
 

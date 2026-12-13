@@ -3,39 +3,25 @@
 // workspace-root.mjs — canonical checkout-root, nested linked-worktree, and
 // tool working-directory resolution shared across ADLC packages and harnesses.
 
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
-  SHELL_WORKDIR_KEYS,
-  extractAllToolWorkdirs,
-  extractToolWorkdir,
-  hasConflictingToolWorkdirs,
-  canonicalizePath,
-  isPathInside,
-  lstatSafe,
-  resolveKernelPath,
+  SHELL_WORKDIR_KEYS, extractAllToolWorkdirs, extractToolWorkdir, hasConflictingToolWorkdirs,
+  canonicalizePath, isPathInside, lstatSafe, resolveKernelPath,
 } from './workspace-path.mjs';
 
 export {
-  SHELL_WORKDIR_KEYS,
-  extractAllToolWorkdirs,
-  extractToolWorkdir,
-  hasConflictingToolWorkdirs,
-  canonicalizePath,
-  isPathInside,
+  SHELL_WORKDIR_KEYS, extractAllToolWorkdirs, extractToolWorkdir,
+  hasConflictingToolWorkdirs, canonicalizePath, isPathInside,
 };
 
 const GITDIR_POINTER_MAX_BYTES = 4096;
 
 function readSmallRegularFile(filePath) {
-  try {
-    const st = lstatSync(filePath);
-    if (!st.isFile() || st.size > GITDIR_POINTER_MAX_BYTES) return null;
-    return readFileSync(filePath, 'utf8');
-  } catch {
-    return null;
-  }
+  const st = lstatSafe(filePath);
+  if (!st || !st.isFile() || st.size > GITDIR_POINTER_MAX_BYTES) return null;
+  try { return readFileSync(filePath, 'utf8'); } catch { return null; }
 }
 
 function isCanonInside(childCanon, parentCanon) {
@@ -59,12 +45,8 @@ function isCanonInside(childCanon, parentCanon) {
 export function inspectGitCheckout(dir) {
   if (typeof dir !== 'string' || !dir.trim()) return null;
   const gitEntry = join(dir, '.git');
-  let stats;
-  try {
-    stats = lstatSync(gitEntry);
-  } catch {
-    return null;
-  }
+  const stats = lstatSafe(gitEntry);
+  if (!stats) return null;
   if (stats.isDirectory()) {
     if (!existsSync(join(gitEntry, 'HEAD'))) return null;
     const realGitDir = canonicalizePath(gitEntry);
@@ -72,11 +54,7 @@ export function inspectGitCheckout(dir) {
   }
   if (!stats.isFile() || stats.size > GITDIR_POINTER_MAX_BYTES) return null;
   let content;
-  try {
-    content = readFileSync(gitEntry, 'utf8');
-  } catch {
-    return null;
-  }
+  try { content = readFileSync(gitEntry, 'utf8'); } catch { return null; }
   const trimmed = content.trimStart();
   if (!trimmed.startsWith('gitdir:')) return null;
   const firstLine = trimmed.split(/\r?\n/, 1)[0];
@@ -101,9 +79,6 @@ export function inspectGitCheckout(dir) {
         if (realBackDir === realDir && underWorktrees && existsSync(join(realCommon, 'HEAD'))) {
           return { kind: 'worktree', gitDir: realGitDir, commonGitDir: realCommon };
         }
-      }
-      if (existsSync(join(realGitDir, 'HEAD')) || existsSync(join(realGitDir, 'commondir'))) {
-        return { kind: 'gitfile', gitDir: realGitDir, commonGitDir: null };
       }
     }
     if (existsSync(join(realGitDir, 'HEAD')) || existsSync(join(realGitDir, 'commondir'))) {
@@ -198,20 +173,11 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
     }
     if (!isDir) {
       if (res.missingDepth >= 2) {
-        res = {
-          ...res,
-          lexical: dirname(res.lexical),
-          canonical: dirname(res.canonical),
-          missingDepth: res.missingDepth - 1,
-        };
+        res = { ...res, lexical: dirname(res.lexical), canonical: dirname(res.canonical), missingDepth: res.missingDepth - 1 };
       } else if (res.looped && res.deepestRaw !== res.lexical) {
-        res = {
-          ...res,
-          lexical: dirname(res.lexical),
-          canonical: dirname(res.canonical),
-        };
+        res = { ...res, lexical: dirname(res.lexical), canonical: dirname(res.canonical) };
       } else {
-        const useCanonParent = res.symlinkCrossed || Boolean(res.deepestStat?.isSymbolicLink());
+        const useCanonParent = res.symlinkCrossed || (res.missingDepth === 0 && Boolean(res.deepestStat?.isSymbolicLink()));
         res = resolveKernelPath(dirname(useCanonParent ? res.canonical : res.lexical));
       }
     }
@@ -219,11 +185,7 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
 
   const startLexical = res.lexical;
   const startCanonical = res.canonical;
-  if (
-    typeof pluginDir === 'string' &&
-    pluginDir.trim() &&
-    isCanonInside(startCanonical, canonicalizePath(pluginDir))
-  ) {
+  if (typeof pluginDir === 'string' && pluginDir.trim() && isCanonInside(startCanonical, canonicalizePath(pluginDir))) {
     return null;
   }
 
@@ -232,15 +194,7 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
   const isExternalOverride = trimmedOverride !== null && isAbsolute(trimmedOverride);
   const perDirOverride = trimmedOverride !== null && !isExternalOverride ? trimmedOverride : null;
 
-  /** @type {Array<{
-   *   rawDir: string,
-   *   dir: string,
-   *   atHome: boolean,
-   *   remembered: boolean,
-   *   store: boolean,
-   *   info: ReturnType<typeof inspectGitCheckout>,
-   *   checkout: boolean,
-   * }>} */
+  /** @type {Array<{ rawDir: string, dir: string, atHome: boolean, remembered: boolean, store: boolean, info: ReturnType<typeof inspectGitCheckout>, checkout: boolean }>} */
   const chain = [];
   let rawCur = res.deepestRaw;
   for (let depth = 0; depth < 256; depth += 1) {
@@ -297,21 +251,51 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
   }
 
   let outermost = null;
+  let outermostLink = null;
   let checkoutRoot = null;
+  let checkoutRootLink = null;
   let insideCheckout = true;
   for (let i = 0; i < effectiveChain.length; i += 1) {
     const link = effectiveChain[i];
     const picked = preserveSpelling ? link.rawDir : link.dir;
     if (link.remembered || (insideCheckout && link.store)) {
       outermost = picked;
+      outermostLink = link;
     }
     if (insideCheckout && link.checkout) {
       checkoutRoot = picked;
+      checkoutRootLink = link;
       if (!adlcRepoAbove[i]) insideCheckout = false;
     }
   }
 
-  if (outermost !== null) return outermost;
+  const canonOwner = (dir) =>
+    findInnermostCheckoutRoot(dir, { ...options, allowFileStart: false, preserveSpelling: false });
+
+  if (outermost !== null) {
+    if (preserveSpelling && outermostLink.rawDir !== outermostLink.dir) {
+      const real = canonOwner(outermostLink.dir);
+      if (real !== null && real !== outermostLink.dir) return real;
+    }
+    return outermost;
+  }
+
+  if (preserveSpelling) {
+    if (checkoutRoot !== null && checkoutRootLink.rawDir !== checkoutRootLink.dir) {
+      const real = canonOwner(checkoutRootLink.dir);
+      if (real !== null && real !== checkoutRootLink.dir) return real;
+    }
+    if (!res.looped && res.deepestRaw !== res.deepestReal && (checkoutRoot === null || requireStore)) {
+      const real = canonOwner(res.deepestReal);
+      if (
+        real !== null &&
+        (!externalStoreActive || real !== res.deepestReal) &&
+        (checkoutRoot === null || real !== checkoutRootLink.dir)
+      ) {
+        return real;
+      }
+    }
+  }
 
   if (rememberedRoots && !res.looped && res.missingDepth > 0) {
     const tailOffset = res.deepestReal.endsWith(sep) ? res.deepestReal.length : res.deepestReal.length + sep.length;
@@ -326,14 +310,8 @@ export function findInnermostCheckoutRoot(startPath, options = {}) {
     }
   }
 
-  if (hasExternalAbsoluteStore(storeOverride)) {
-    return checkoutRoot ?? (preserveSpelling ? startLexical : startCanonical);
-  }
-
-  if (!requireStore) {
-    return checkoutRoot;
-  }
-
+  if (externalStoreActive) return checkoutRoot ?? (preserveSpelling ? startLexical : startCanonical);
+  if (!requireStore) return checkoutRoot;
   return null;
 }
 
@@ -362,14 +340,26 @@ export function preferInnermostCheckout(outerRoot, dynamicCandidates = [], optio
   }
 
   const trimmedOuter = outerRoot.trim();
-  const outerInfo = inspectGitCheckout(canonicalizePath(trimmedOuter));
+  const outerLex = resolve(trimmedOuter);
+  const outerCanon = canonicalizePath(trimmedOuter);
+  const rawOuterInfo = inspectGitCheckout(outerCanon);
+  const outerResolved = findInnermostCheckoutRoot(trimmedOuter, { ...options, allowFileStart: false });
+  const outerResolvedCanon = outerResolved ? canonicalizePath(outerResolved) : null;
+  const climbsOuter =
+    outerResolved !== null &&
+    outerResolvedCanon !== outerCanon &&
+    isCanonInside(outerCanon, outerResolvedCanon) &&
+    (rawOuterInfo !== null || !isCanonInside(outerLex, resolve(outerResolved)));
+  const effectiveOuter = climbsOuter ? outerResolved : trimmedOuter;
+  const effectiveOuterCanon = climbsOuter ? outerResolvedCanon : outerCanon;
+  const outerInfo = climbsOuter ? inspectGitCheckout(effectiveOuterCanon) : rawOuterInfo;
   for (const cand of dynamicCandidates) {
     if (typeof cand !== 'string' || !cand.trim()) continue;
-    if (!isPathInside(cand, trimmedOuter)) continue;
+    if (!isPathInside(cand, effectiveOuter)) continue;
     const inner = findInnermostCheckoutRoot(cand, options);
     if (!inner) continue;
-    if (!isPathInside(inner, trimmedOuter)) continue;
-    if (canonicalizePath(inner) === canonicalizePath(trimmedOuter)) continue;
+    if (!isPathInside(inner, effectiveOuter)) continue;
+    if (canonicalizePath(inner) === effectiveOuterCanon) continue;
     const innerInfo = inspectGitCheckout(inner);
     if (
       innerInfo?.kind === 'worktree' &&
@@ -380,5 +370,5 @@ export function preferInnermostCheckout(outerRoot, dynamicCandidates = [], optio
     }
   }
 
-  return options.preserveSpelling ? trimmedOuter : canonicalizePath(trimmedOuter);
+  return options.preserveSpelling ? effectiveOuter : effectiveOuterCanon;
 }

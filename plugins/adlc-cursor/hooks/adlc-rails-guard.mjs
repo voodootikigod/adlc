@@ -31,7 +31,7 @@ import {
   railPreconditions,
 } from '../rails-checker.mjs';
 import { normalizeRootPath } from '../lib/workspace-resolve.mjs';
-import { extractAllToolWorkdirs, findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout } from '@adlc/core';
+import { canonicalizePath, extractAllToolWorkdirs, findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout } from '@adlc/core';
 import {
   checkLinkedWorktreeTarget,
   decodeFileUriOrPath,
@@ -56,16 +56,7 @@ function realOr(p) {
  * checker's resolveRailPath strategy.
  */
 function realpathDeepest(absPath) {
-  if (existsSync(absPath)) return realOr(absPath);
-  const tail = [];
-  let cur = absPath;
-  while (!existsSync(cur)) {
-    const parent = dirname(cur);
-    if (parent === cur) break; // reached filesystem root
-    tail.unshift(basename(cur));
-    cur = parent;
-  }
-  return tail.length ? resolve(realOr(cur), ...tail) : realOr(cur);
+  return canonicalizePath(absPath);
 }
 
 // Field names Cursor (and sibling agents) have used for the tool name, the tool

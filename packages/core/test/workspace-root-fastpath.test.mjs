@@ -424,3 +424,172 @@ test('rememberedRoots stays fail-closed when the remembered root vanishes and st
   assert.ok(rMiss.ms < PERF_BUDGET_MS, `132KB miss with rememberedRoots took ${rMiss.ms.toFixed(1)}ms`);
 });
 
+test('R2-B2: allowFileStart + preserveSpelling keeps symlink spelling across missingDepth 0, 1, 2', (t) => {
+  const { base, repo, laneA } = initRepoWithNestedWorktree(t);
+  const aliasRepo = join(base, 'alias-repo');
+  const aliasLaneA = join(base, 'alias-lane-a');
+  const symInner = join(repo, 'sym_inner');
+  symlinkSync(repo, aliasRepo);
+  symlinkSync(laneA, aliasLaneA);
+  symlinkSync(join(laneA, 'packages'), symInner);
+
+  const opts = { allowFileStart: true, preserveSpelling: true };
+  // aliasRepo: dir (m=0), existing file (m=0), missing child (m=1), missing nested (m=2)
+  assert.equal(findInnermostCheckoutRoot(aliasRepo, opts), aliasRepo);
+  assert.equal(findInnermostCheckoutRoot(join(aliasRepo, 'README.md'), opts), aliasRepo);
+  assert.equal(findInnermostCheckoutRoot(join(aliasRepo, 'new.mjs'), opts), aliasRepo);
+  assert.equal(findInnermostCheckoutRoot(join(aliasRepo, 'sub', 'new.mjs'), opts), aliasRepo);
+
+  // aliasLaneA (verified linked worktree with store): m=0, m=1, m=2
+  assert.equal(findInnermostCheckoutRoot(aliasLaneA, opts), aliasLaneA);
+  assert.equal(findInnermostCheckoutRoot(join(aliasLaneA, 'new.mjs'), opts), aliasLaneA);
+  assert.equal(findInnermostCheckoutRoot(join(aliasLaneA, 'sub', 'new.mjs'), opts), aliasLaneA);
+
+  // sym_inner inside repo: m=0, existing child (m=0), missing child (m=1), missing nested (m=2)
+  assert.equal(findInnermostCheckoutRoot(symInner, opts), repo);
+  assert.equal(findInnermostCheckoutRoot(join(symInner, 'sub', 'item.mjs'), opts), repo);
+  assert.equal(findInnermostCheckoutRoot(join(symInner, 'new.mjs'), opts), repo);
+  assert.equal(findInnermostCheckoutRoot(join(symInner, 'a', 'new.mjs'), opts), repo);
+});
+
+test('W2-C1-01/R2-B1: preserveSpelling=true defeats external forged .git (dir, file, no-store) & symIntoRepo while keeping legitimate aliases', (t) => {
+  const { base, repo, repoReal, outside } = initRepoWithNestedWorktree(t);
+
+  // 1. Forged .git dir WITH empty .adlc/tickets.json inside repo
+  const forgedDir = join(repo, 'packages', 'forged-dir');
+  mkdirSync(join(forgedDir, '.git'), { recursive: true });
+  writeFileSync(join(forgedDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  mkdirSync(join(forgedDir, '.adlc'), { recursive: true });
+  writeFileSync(join(forgedDir, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+  mkdirSync(join(forgedDir, 'src'), { recursive: true });
+  writeFileSync(join(forgedDir, 'src', 'f.mjs'), 'export const forged = true;\n');
+  const extForgedDir = join(outside, 'ext_forged_dir');
+  symlinkSync(forgedDir, extForgedDir);
+
+  // 2. Forged .git gitdir: file WITH empty .adlc/tickets.json inside repo
+  const forgedGitTarget = join(outside, 'fake-gitdir');
+  mkdirSync(forgedGitTarget, { recursive: true });
+  writeFileSync(join(forgedGitTarget, 'HEAD'), 'ref: refs/heads/main\n');
+  const forgedFile = join(repo, 'packages', 'forged-file');
+  mkdirSync(join(forgedFile, '.adlc'), { recursive: true });
+  writeFileSync(join(forgedFile, '.git'), `gitdir: ${forgedGitTarget}\n`);
+  writeFileSync(join(forgedFile, '.adlc', 'tickets.json'), '{"tickets":[]}\n');
+  const extForgedFile = join(outside, 'ext_forged_file');
+  symlinkSync(forgedFile, extForgedFile);
+
+  // 3. Forged .git dir WITHOUT .adlc/tickets store inside repo
+  const forgedNoStore = join(repo, 'packages', 'forged-no-store');
+  mkdirSync(join(forgedNoStore, '.git'), { recursive: true });
+  writeFileSync(join(forgedNoStore, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const extForgedNoStore = join(outside, 'ext_forged_nostore');
+  symlinkSync(forgedNoStore, extForgedNoStore);
+
+  // 4. External symlink straight into repo/src (no forged .git)
+  const symIntoRepo = join(outside, 'sym_into_repo');
+  symlinkSync(join(repo, 'src'), symIntoRepo);
+
+  // 5. External symlink inside a plain (non-ADLC) git repo pointing into repo/src
+  const plainGit = join(outside, 'plain_git');
+  mkdirSync(join(plainGit, '.git'), { recursive: true });
+  writeFileSync(join(plainGit, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const plainGitSymIntoRepo = join(plainGit, 'sym_into_repo');
+  symlinkSync(join(repo, 'src'), plainGitSymIntoRepo);
+
+  // 6. Legitimate standalone plain git repo alias (no enclosing ADLC repo)
+  const standalonePlain = join(outside, 'standalone_plain');
+  mkdirSync(join(standalonePlain, '.git'), { recursive: true });
+  writeFileSync(join(standalonePlain, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const aliasPlainGit = join(base, 'alias-plain-git');
+  symlinkSync(standalonePlain, aliasPlainGit);
+
+  // 7. External absolute store override with aliasRepo and aliasPlainDir
+  const extStorePath = join(outside, 'ext-tickets.json');
+  writeFileSync(extStorePath, '{"tickets":[]}\n');
+  const aliasRepo = join(base, 'alias-repo-ext');
+  symlinkSync(repo, aliasRepo);
+
+  for (const preserveSpelling of [false, true]) {
+    for (const requireStore of [true, false]) {
+      const dirOpts = { allowFileStart: false, preserveSpelling, requireStore };
+      const fileOpts = { allowFileStart: true, preserveSpelling, requireStore };
+      for (const link of [extForgedDir, extForgedFile, extForgedNoStore, symIntoRepo]) {
+        assert.equal(findInnermostCheckoutRoot(link, dirOpts), repoReal, `m=0 ${link} ps=${preserveSpelling} rs=${requireStore}`);
+        assert.equal(findInnermostCheckoutRoot(join(link, 'new.mjs'), fileOpts), repoReal, `m=1 ${link} ps=${preserveSpelling} rs=${requireStore}`);
+        assert.equal(findInnermostCheckoutRoot(join(link, 'sub', 'deep.mjs'), fileOpts), repoReal, `m=2 ${link} ps=${preserveSpelling} rs=${requireStore}`);
+      }
+      assert.equal(findInnermostCheckoutRoot(join(extForgedDir, 'src', 'f.mjs'), fileOpts), repoReal);
+    }
+    assert.equal(
+      findInnermostCheckoutRoot(join(plainGitSymIntoRepo, 'frozen.mjs'), { allowFileStart: true, preserveSpelling, requireStore: true }),
+      repoReal,
+    );
+  }
+
+  // Standalone plain git alias preserves spelling under requireStore: false and returns null under requireStore: true
+  assert.equal(findInnermostCheckoutRoot(aliasPlainGit, { preserveSpelling: true, requireStore: true }), null);
+  assert.equal(findInnermostCheckoutRoot(aliasPlainGit, { preserveSpelling: true, requireStore: false }), aliasPlainGit);
+  // External absolute store preserves aliasRepo spelling and still catches symIntoRepo
+  assert.equal(findInnermostCheckoutRoot(aliasRepo, { preserveSpelling: true, storeOverride: extStorePath }), aliasRepo);
+  assert.equal(findInnermostCheckoutRoot(symIntoRepo, { preserveSpelling: true, storeOverride: extStorePath }), repoReal);
+
+  // preferInnermostCheckout climbs forged/external-symlink outerRoot to repoReal without climbing plain uninit subdir
+  const uninitSub = join(repo, 'uninit-sub');
+  mkdirSync(uninitSub, { recursive: true });
+  assert.equal(preferInnermostCheckout(uninitSub, [uninitSub], { preserveSpelling: true }), uninitSub);
+  assert.equal(preferInnermostCheckout(forgedDir, [join(forgedDir, 'src', 'f.mjs')], { allowFileStart: true, preserveSpelling: true }), repoReal);
+  assert.equal(preferInnermostCheckout(extForgedDir, [join(extForgedDir, 'src', 'f.mjs')], { allowFileStart: true, preserveSpelling: true }), repoReal);
+  assert.equal(preferInnermostCheckout(extForgedNoStore, [join(extForgedNoStore, 'f.mjs')], { allowFileStart: true, preserveSpelling: true }), repoReal);
+  assert.equal(preferInnermostCheckout(symIntoRepo, [join(symIntoRepo, 'app.mjs')], { allowFileStart: true, preserveSpelling: true }), repoReal);
+  assert.equal(preferInnermostCheckout(aliasRepo, [join(aliasRepo, 'src', 'app.mjs')], { allowFileStart: true, preserveSpelling: true }), aliasRepo);
+});
+
+test('W2-C1-02: 132KB multi-segment (/a/b/../.., distinct /aI/bI/../.., existing /src/sub/../..) and file+/aI/.. stay cached & fast', (t) => {
+  const { repo, repoReal } = initRepoWithNestedWorktree(t);
+  mkdirSync(join(repo, 'src', 'sub'), { recursive: true });
+
+  // 1. 132KB repeated nonexistent 2-seg /a/b/../..
+  const rep2 = repo + '/a/b/../..'.repeat(13200) + '/src/frozen.mjs';
+  const r1 = measureMs(() => ({
+    root: findInnermostCheckoutRoot(rep2, { allowFileStart: true }),
+    canon: canonicalizePath(rep2),
+  }));
+  assert.equal(r1.value.root, repoReal);
+  assert.equal(r1.value.canon, join(repoReal, 'src', 'frozen.mjs'));
+  assert.ok(r1.ms < PERF_BUDGET_MS, `132KB /a/b/../.. took ${r1.ms.toFixed(1)}ms`);
+
+  // 2. 132KB distinct nonexistent 2-seg /aI/bI/../..
+  const distParts = [];
+  for (let i = 0; i < 8000; i += 1) distParts.push(`a${i}/b${i}/../..`);
+  const dist2 = `${repo}/${distParts.join('/')}/src/frozen.mjs`;
+  const r2 = measureMs(() => ({
+    root: findInnermostCheckoutRoot(dist2, { allowFileStart: true }),
+    canon: canonicalizePath(dist2),
+  }));
+  assert.equal(r2.value.root, repoReal);
+  assert.equal(r2.value.canon, join(repoReal, 'src', 'frozen.mjs'));
+  assert.ok(r2.ms < PERF_BUDGET_MS, `132KB distinct /aI/bI/../.. took ${r2.ms.toFixed(1)}ms`);
+
+  // 3. 132KB existing 2-seg /src/sub/../..
+  const exist2 = repo + '/src/sub/../..'.repeat(9500) + '/src/app.mjs';
+  const r3 = measureMs(() => ({
+    root: findInnermostCheckoutRoot(exist2, { allowFileStart: true }),
+    canon: canonicalizePath(exist2),
+  }));
+  assert.equal(r3.value.root, repoReal);
+  assert.equal(r3.value.canon, join(repoReal, 'src', 'app.mjs'));
+  assert.ok(r3.ms < PERF_BUDGET_MS, `132KB existing /src/sub/../.. took ${r3.ms.toFixed(1)}ms`);
+
+  // 4. 132KB regular file + distinct /aI/..
+  const fileParts = [];
+  for (let i = 0; i < 15000; i += 1) fileParts.push(`a${i}/..`);
+  const fileOsc = `${join(repo, 'README.md')}/${fileParts.join('/')}/leaf.mjs`;
+  const r4 = measureMs(() => ({
+    root: findInnermostCheckoutRoot(fileOsc, { allowFileStart: true }),
+    canon: canonicalizePath(fileOsc),
+  }));
+  assert.equal(r4.value.root, repoReal);
+  assert.equal(r4.value.canon, join(repoReal, 'README.md', 'leaf.mjs'));
+  assert.ok(r4.ms < PERF_BUDGET_MS, `132KB file+/aI/.. took ${r4.ms.toFixed(1)}ms`);
+});
+
+
