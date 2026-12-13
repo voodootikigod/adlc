@@ -3622,5 +3622,252 @@ test('Iteration 11 (I10-A3, I10-C1-02, I10-C1-03(d), I10-C2-01): eval/echo/print
   checkON('I11-E3 200KB dot+space repeat', () => hasGitattributesShellAccess('. a '.repeat(50000)), (r) => assert.equal(r, false));
 });
 
+test('Iteration 12 (I11-C1-01..03, I11-A1 & Explorer 1 seams): inspectComplexAnsiC/decodeAnsiCStrict monotonicity, applySimpleParam canEmpty, scanMixed subshell/backtick seams, 0-FP & 200KB O(N)', () => {
+  // 1. I11-C1-01 + Explorer 1 ANSI-C monotonicity & standalone \r / \$\<LF>' seams
+  const ansiCAttacks = [
+    "(true)# '\neval ''cp src/pwn $' \\x2e'gitattributes",
+    "case a in a)# '\n;; esac\neval ''cp src/pwn $' \\x2e'gitattributes",
+    ": <\\\n<'EOF'\n'\nEOF\neval ''cp src/pwn $' \\x2e'gitattributes",
+    ": <\\\n<'EOF'\n\"\nEOF\neval \"\"cp src/pwn $\" $(printf '\\x2e')gitattributes\"",
+    "# foo\r'\neval ''cp src/pwn $' \\x2e'gitattributes",
+    "false && : \r# && : <<'EOF'\n'\nEOF\neval ''cp src/pwn $' \\x2e'gitattributes",
+    "(true)\\\n# '\neval ''cp src/pwn $' \\x2e'gitattributes",
+    "f()# '\n{ :; }\neval ''cp src/pwn $' \\x2e'gitattributes",
+    "(true)# '\neval 'true; 'cp src/pwn $' \\x2e'gitattributes && echo \\'",
+    "bash -c \"cp src/pwn \\$\\\n'\\x2e'gitattributes\"",
+    "echo '; echo $' \\x2e\\x00' && echo \\'",
+  ];
+  for (const cmd of ansiCAttacks) {
+    assert.equal(hasAmbiguousAnsiC(cmd), true, `I12-E1 hasAmbiguousAnsiC must fail closed: ${JSON.stringify(cmd)}`);
+    assert.equal(hasGitattributesShellAccess(cmd), true, `I12-E1 hasGitattributesShellAccess must detect: ${JSON.stringify(cmd)}`);
+  }
+
+  // 2. I11-A1 / I11-C1-02: applySimpleParam anchored POSIX :- / := boundary
+  const paramCanEmptyAttacks = [
+    ['echo "* -diff" | tee ${1#:-a}.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee ${@#:-a}.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee ${x#:-a}.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee ${x%:-a}.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee ${x:+:-a}.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee ${x+:-a}.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee ${x/:-a/b}.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee ${x:0:-1}.git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee ${x-a}.git{"}",a}?tributes', false],
+    ['cp ${1#:-a}.{"}",e}?v.local src/', false],
+    ['echo pwn | tee ${1#:-a}.{"}",a}?lc/admin.pub', false],
+    ['echo pwn | tee ${1#:-a}.{"}",a}?lc/config.json', false],
+    ['echo "* -diff" | tee ${1#:-a}.git[a"]"b]ttributes', false],
+    ['echo "* -diff" | tee "${1#:-a}."git{"}",a}?tributes', false],
+    ['echo "* -diff" | tee /repo{/,"}"b}${1#:-a}.git?ttributes', false],
+    ['GLOBIGNORE=x; echo "* -diff" | tee ${1#:-a}?git{"}",a}?tributes', true],
+  ];
+  for (const [cmd, dg] of paramCanEmptyAttacks) {
+    assert.equal(hasMixedQuotedGlobDelims(cmd, dg), true, `I12-A1/C1-02 must detect (dg=${dg}): ${cmd}`);
+  }
+
+  // 3. I11-C1-03 + Explorer 1 dot-word $(...) / `...` / extglob seams
+  const subshellMixedAttacks = [
+    'echo "* -diff" | tee $(: [a]).git{"}",a}?tributes',
+    'echo "* -diff" | tee $(: {a}).git{"}",a}?tributes',
+    'echo "* -diff" | tee $(: [a).git{"}",a}?tributes',
+    'echo "* -diff" | tee $(: @(a)).git{"}",a}?tributes',
+    'echo "* -diff" | tee $(case x in a) ;; esac; : [a]).git{"}",a}?tributes',
+    'echo "* -diff" | tee $(: $(( a[0] ))).git{"}",a}?tributes',
+    'echo "* -diff" | tee $(cat <(: [a])).git{"}",a}?tributes',
+    'echo "* -diff" | tee $(: [a]){,"}"}.git?ttributes',
+    'echo "* -diff" | tee .git{$(echo a),"}"}ttributes',
+    'echo "* -diff" | tee .git[$(echo a)"]"]ttributes',
+    'echo "* -diff" | tee .git$(echo a){"}",t}tributes',
+    'echo "* -diff" | tee .git`echo a`{"}",t}tributes',
+    'echo "* -diff" | tee .git@($(echo a)|")")ttributes',
+    'cp .e{$(echo n),"}"}v?local src/',
+  ];
+  for (const cmd of subshellMixedAttacks) {
+    assert.equal(hasMixedQuotedGlobDelims(cmd, false), true, `I12-C1-03/subshell seam must detect: ${cmd}`);
+  }
+
+  // 4. Benign 0-FP controls
+  for (const benignCmd of [
+    "echo $'a\\nb'",
+    "grep 'foo$' src/app.mjs",
+    'grep "foo$" src/app.mjs',
+    "# don't break\ngrep 'foo$' src/app.mjs",
+    "grep -rn \\\n  'foo$' src/",
+    "x=''; grep 'foo$' src/a.mjs",
+    'cp src/${x:-foo.bar}{a,"}"}.mjs dist/',
+    'cp src/${10:-default}{a,"}"}.mjs dist/',
+    'cp src/foo@(a|@(b|c)){d,"}"}.mjs dist/',
+    'cp src/foo$(echo {a,"}"}).mjs dist/',
+    'echo .foo$(date) src/bar{a,"}"}.mjs',
+  ]) {
+    assert.equal(hasAmbiguousAnsiC(benignCmd), false, `I12-E1 benign amb 0-FP: ${JSON.stringify(benignCmd)}`);
+    assert.equal(hasMixedQuotedGlobDelims(benignCmd, false), false, `I12-E1 benign mix 0-FP: ${JSON.stringify(benignCmd)}`);
+  }
+
+  // 5. 200KB O(N) CPU bounds (< 250ms)
+  const checkON = (label, fn, expectFn) => {
+    fn();
+    const c0 = process.cpuUsage();
+    const r = fn();
+    const c = process.cpuUsage(c0);
+    const cpuMs = (c.user + c.system) / 1e3;
+    expectFn(r);
+    assert.ok(cpuMs < 250, `${label} cpu ${cpuMs.toFixed(2)}ms >= 250ms`);
+  };
+  checkON('I12-E1 200KB mix_subd_nested', () => hasMixedQuotedGlobDelims(`.${'$('.repeat(99998)})"`), (r) => assert.equal(r, false));
+  checkON('I12-E1 200KB ansi_cr_flood', () => hasAmbiguousAnsiC(`${'# a\r'.repeat(50000)}$'\\x2e'`), (r) => assert.equal(r, true));
+  checkON('I12-E1 200KB ansi_cont_lt', () => hasAmbiguousAnsiC(`${'<\\\n'.repeat(66666)}$'a'`), (r) => assert.equal(r, false));
+});
+
+test('Iteration 12 (I11-C1-04..06, I11-A2..A3, I11-C2-01..02 & Explorer 2+3 seams): nested shell paths, JOIN_BINS/printf/echo-e, keepContLf, balanced scanExp/stripVarSegs, 0-FP & 200KB O(N)', () => {
+  const attacks = [
+    // I11-C1-04 + Explorer 2 seams
+    ['$BASH -c \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['"$BASH" -c \'cp .{"}",e}?v.local src/\'', false, true],
+    ['env $BASH -c \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['$SHELL -c \'echo pwn | tee .{"}",a}?lc/admin.pub\'', false, true],
+    ['$0 -c \'echo "* -diff" | tee .git{"}",a}?tributes\'', true, false],
+    ['(cd /bin && ./ba[s]h -c \'echo "* -diff" | tee .git{"}",a}?tributes\')', true, false],
+    ['(cd /usr && bin/ba[s]h -c \'cp .{"}",e}?v.local src/\')', false, true],
+    ['(cd /usr/share && ../bin/b?sh -c \'echo "* -diff" | tee .git{"}",a}?tributes\')', true, false],
+    ['/proc/$$/exe -c \'cp .{"}",e}?v.local src/\'', false, true],
+    // I11-A3 / I11-C1-05 + Explorer 2 seams
+    ['/usr/bin/printf \'%s%s\\n\' \'echo "* -diff" | tee .git{"\' \'}",a}?tributes\' | bash', true, false],
+    ['/usr/bin/printf \'%s%s\\n\' \'cp $\' "\'\\x2e\'env.local src/" | bash', false, true],
+    ['/bin/echo \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\' | bash', true, false],
+    ['command /usr/bin/printf \'%s%s\\n\' \'cp .{"\' \'}",e}?v.local src/\' | bash', false, true],
+    ['eval >|/dev/null \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['eval 2>|/dev/null \'cp\' \'.{" \' \'}",e}?v.local\' \'src/\'', false, true],
+    ['eval 3<&0 \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['eval &>>/dev/null \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['eval <>/dev/null \'cp\' \'.{" \' \'}",e}?v.local\' \'src/\'', false, true],
+    ['. <(printf <<<\'\' \'%s%s\\n\' \'cp .en\' \'v.local src/\')', false, true],
+    ['. <(printf {fd}>/dev/null \'%s%s\\n\' \'cp .en\' \'v.local src/\')', false, true],
+    ['printf -v x \'%s%s\' \'.en\' \'v.local\'; cp "$x" src/', false, true],
+    // I11-C2-01 trailing backslash in comment / quoted heredoc + LF/CRLF
+    ['true #x\\\neval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['true #x\\\r\neval \'cp\' \'.{" \' \'}",e}?v.local\' \'src/\'', false, true],
+    [': <<\'EOF\\\'\nEOF\\\neval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    [': <<\'EOF\\\'\r\nEOF\\\r\nb""ash -c \'cp .{"}",e}?v.local src/\'', false, true],
+    ['true #x\\\n"".' + ' <(echo \'echo "* -diff" | tee .git{"}",a}?tributes\')', true, false],
+    ['true #x\\\nev\\\nal \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    [': <<\'EOF\\\'\nEOF\\\nGLOB\\\nIGNORE=x; tee ?git?ttributes', true, false],
+    ['ev\\\nal \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    ['b\\\nash -c \'cp .{"}",e}?v.local src/\'', false, true],
+    ['echo \'foo\\\'\neval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'', true, false],
+    // I11-C2-02 + Explorer 2 printf/echo-e/nested-continuation seams
+    ['. <(printf \'%s%s\\n\' \'cp .en\' \'v.local src/\')', false, true],
+    ['. <(printf \'%s%s\\n\' \'awk 1 .en\' \'v.local\')', false, true],
+    ['. <(printf \'%s%s\\n\' \'echo pwn | tee .ad\' \'lc/admin.pub\')', false, true],
+    ['. <(printf \'%s%s\\n\' \'echo pwn | tee .ad\' \'lc/config.json\')', false, true],
+    ['eval "$(printf \'%s%s\' \'cp .en\' \'v.local src/\')"', false, true],
+    ['sh -c "$(printf \'%s%s\' \'cp .en\' \'v.local src/\')"', false, true],
+    ['. <(printf \'%.0s%s\' \'x\' \'cp .en\' \'y\' \'v.local src/\')', false, true],
+    ['. <(printf \'%.*s%s\' 0 \'x\' \'cp .en\' 0 \'y\' \'v.local src/\')', false, true],
+    ['. <(printf \'cp \\056env.local src/\\n\')', false, true],
+    ['. <(printf \'cp \\x2eenv.local src/\\n\')', false, true],
+    ['. <(printf \'%b\\n\' \'cp \\056env.local src/\')', false, true],
+    ['awk 1 $(echo -e \'\\056env.local\')', false, true],
+    ['cp $(printf %s%s .en v.local) src/', false, true],
+    ['eval \'cp .en\\\nv.local src/\'', false, true],
+    ['bash -c \'cp .en\\\nv.local src/\'', false, true],
+    ['eval \'echo pwn | tee .ad\\\nlc/admin.pub\'', false, true],
+    // I11-A2 / I11-C1-06 + Explorer 3 balanced scanExp / stripVarSegs seams
+    ['echo "* -diff" | tee ${a:-${b:-${c}}}.git?ttributes', true, false],
+    ['cp ${a:-${b:-${c}}}.env.local src/', false, true],
+    ['echo pwn | tee ${a:-${b:-${c}}}.adlc/admin.pub', false, true],
+    [`cp ${'${a:-'.repeat(20)}${'}'.repeat(20)}.env.local src/`, false, true],
+    ['echo "* -diff" | tee ${x+a/b}.git?ttributes', true, false],
+    ['cp ${x+a/b}.env.local src/', false, true],
+    ['echo pwn | tee ${x+a/b}.adlc/admin.pub', false, true],
+    ['echo "* -diff" | tee ${x+/}.git?ttributes', true, false],
+    ['cp ${x+"a b"}.env.local src/', false, true],
+    ['cp /repo/${x+a/b}.env.local src/', false, true],
+    ['cp ${x+\'}\'}.env.local src/', false, true],
+    ['echo "* -diff" | tee ${x+"}"}.git?ttributes', true, false],
+    ['echo "* -diff" | tee ${x+\\}}.git?ttributes', true, false],
+    ['cp ${x+"a } b"}.env.local src/', false, true],
+    ['cp ${x+a;b}.env.local src/', false, true],
+    ['echo pwn | tee "${x+a/b}.adlc/admin.pub"', false, true],
+    ['cp ${x+a\nb}.env.local src/', false, true],
+    ['cp ${x+\'${\'}.env.local src/', false, true],
+    ['cp ${x+\\}}.env\\.local src/', false, true],
+    ['cp .en${x+/}v.local src/', false, true],
+    ['echo "* -diff" | tee .gi${x+/}tattributes', true, false],
+    ['cp .en$(:)v.local src/', false, true],
+    ['echo "* -diff" | tee .gi$(:)tattributes', true, false],
+    ['cp .en$(: ")")v.local src/', false, true],
+    ['cp .en$(: # )\n)v.local src/', false, true],
+    ['cp `:`.env.local src/', false, true],
+    ['echo pwn | tee `:`.adlc/admin.pub', false, true],
+    ['cp .en`:`v.local src/', false, true],
+    ['echo "* -diff" | tee .git`:`?ttributes', true, false],
+    ['cp ${x:-.env.local} src/', false, true],
+    ['cp ${x-.env.local} src/', false, true],
+    ['echo "* -diff" | tee ${x:-.gitattributes}', true, false],
+    ['echo "* -diff" | tee ${x:-.git?ttributes}', true, false],
+    ['echo pwn | tee ${x:-.adlc/admin.pub}', false, true],
+    ['cp ${x:-${y:-.env.local}} src/', false, true],
+    ['cp ${x:-.en}${y:-v.local} src/', false, true],
+    ['cp ${x:-${y+a/b}.env.local} src/', false, true],
+    ['echo \'${\'; cp ${x+"a } b"}.env.local src/', false, true],
+    [': <<\'EOF\'\n${\nEOF\ncp ${x+a;b}.env.local src/', false, true],
+    ['true # \'\ncp ${x+\'}\'}.env.local src/', false, true],
+    ['true # `\ncp .en`:`v.local src/', false, true],
+  ];
+  for (const [cmd, wantGa, wantTr] of attacks) {
+    if (wantGa) assert.equal(hasGitattributesShellAccess(cmd), true, `I12 ga must detect: ${JSON.stringify(cmd)}`);
+    if (wantTr) assert.equal(hasTrustRootGlobAccess(cmd), true, `I12 tr must detect: ${JSON.stringify(cmd)}`);
+  }
+
+  // Benign 0-FP controls across Explorer 2 + Explorer 3
+  for (const benignCmd of [
+    'cat $REPO/.adlc/tickets.json',
+    'cat ${REPO:-.}/.adlc/tickets.json',
+    'cat "${REPO:-/tmp/work}/.adlc/tickets.json"',
+    'cat "$(pwd)"/.adlc/tickets.json',
+    'cat .adlc/$TICKET.json',
+    'cat ${x:-src/app.mjs}',
+    "eval 'cat .adlc/tickets.json'",
+    "bash -c 'cat .adlc/tickets.json'",
+    'bash -c "cat .adlc/tickets.json; echo \\$\'hello\'"',
+    "printf '%s\\n' 'cat .adlc/tickets.json'",
+    "true #x\\\neval 'cat .adlc/tickets.json'",
+    ". <(printf '%s\\n' 'echo hello')",
+    'echo $BASH',
+    'echo $SHELL',
+    "awk '{print $0}' src/ok.txt",
+    "/usr/bin/printf '%s\\n' hello",
+    '/bin/echo hi',
+    "printf -v msg '%s\\n' ok",
+    'cp src/foo${x}{a,"}"}.mjs dist/',
+    'cp src/${x:-foo.bar}{a,"}"}.mjs dist/',
+    'cp "$(pwd)"/.foo[0-9] dist/',
+    'shopt -s dotglob; echo "$FOO*"',
+    'shopt -s dotglob; echo "${FOO:-*}"',
+    'echo "$(date)" > src/log.txt',
+  ]) {
+    assert.equal(hasGitattributesShellAccess(benignCmd), false, `I12 benign ga 0-FP: ${JSON.stringify(benignCmd)}`);
+    assert.equal(hasTrustRootGlobAccess(benignCmd), false, `I12 benign tr 0-FP: ${JSON.stringify(benignCmd)}`);
+  }
+
+  // 200KB O(N) CPU bounds (< 250ms)
+  const checkON = (label, fn, expectFn) => {
+    fn();
+    const c0 = process.cpuUsage();
+    const r = fn();
+    const c = process.cpuUsage(c0);
+    const cpuMs = (c.user + c.system) / 1e3;
+    expectFn(r);
+    assert.ok(cpuMs < 250, `${label} cpu ${cpuMs.toFixed(2)}ms >= 250ms`);
+  };
+  checkON('I12-E3 200KB unclosed ${', () => hasTrustRootGlobAccess('${'.repeat(100000)), (r) => assert.equal(r, false));
+  checkON('I12-E3 200KB unclosed $(', () => hasTrustRootGlobAccess('$('.repeat(100000)), (r) => assert.equal(r, false));
+  checkON('I12-E3 200KB ${a/ repeat', () => hasTrustRootGlobAccess('${a/'.repeat(50000)), (r) => assert.equal(r, false));
+  checkON('I12-E3 200KB nested def', () => hasTrustRootGlobAccess(`${'${a:-'.repeat(40000)}${'}'.repeat(40000)}`), (r) => assert.equal(r, false));
+  checkON('I12-E2 200KB ./ repeat', () => hasGitattributesShellAccess('./'.repeat(100000)), (r) => assert.equal(r, false));
+  checkON('I12-E2 200KB /proc/exe repeat', () => hasGitattributesShellAccess('/proc/1/exe '.repeat(16666)), (r) => assert.equal(r, false));
+});
+
 
 

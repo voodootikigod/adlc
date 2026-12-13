@@ -3162,16 +3162,16 @@ function verifyChain(nonEmpty, {
     } else if (entry.seq !== prevSeq + 1) {
       return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "seq not contiguous" }, `chain broken at seq ${entry.seq} (line ${lineNo}): seq must be contiguous (+1 from previous)`);
     }
-    const hasAnchor = Object.hasOwn(entry, "anchor");
+    const hasAnchor2 = Object.hasOwn(entry, "anchor");
     if (isFirst) {
-      firstAnchor = hasAnchor ? entry.anchor : void 0;
-      if (anchorOnFirst && !hasAnchor) {
+      firstAnchor = hasAnchor2 ? entry.anchor : void 0;
+      if (anchorOnFirst && !hasAnchor2) {
         return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "segment first entry missing required anchor field" }, `chain broken at seq ${entry.seq} (line ${lineNo}): segment first entry missing required anchor field`);
       }
-      if (!anchorOnFirst && hasAnchor) {
+      if (!anchorOnFirst && hasAnchor2) {
         return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "root entry must not carry an anchor field" }, `chain broken at seq ${entry.seq} (line ${lineNo}): root entry must not carry an anchor field`);
       }
-    } else if (hasAnchor) {
+    } else if (hasAnchor2) {
       return fail3(lineNo - 1, { seq: entry.seq, lineNo, reason: "only a segment's first entry may carry an anchor field" }, `chain broken at seq ${entry.seq} (line ${lineNo}): only a segment's first entry may carry an anchor field`);
     }
     const hasSig = entry.sig !== void 0 && entry.sig !== null;
@@ -12331,6 +12331,8 @@ function decodeAnsiCStrict(s, needDecode) {
   let out = "";
   let inS = false;
   let inD = false;
+  let qOk = false;
+  let desync = false;
   let ambiguous = false;
   const hitAmb = () => {
     ambiguous = true;
@@ -12346,18 +12348,21 @@ function decodeAnsiCStrict(s, needDecode) {
     }
     if (inS) {
       if (c === "'") {
-        if (s[i - 1] === "$" && !isSafePostSep(s[i + 1]) && hitAmb()) return { out: "", desynced: false, ambiguous: true };
+        if (s[i - 1] === "$" && (desync || !qOk || !isSafePostSep(s[i + 1])) && hitAmb()) return { out: "", desynced: false, ambiguous: true };
+        if (!qOk && s[i - 1] !== "'") desync = true;
         inS = false;
-      }
+      } else if (c === "&" || c === "|" || c === ";" && s[i + 1] !== "$") qOk = false;
       if (needDecode) out += c;
       i += 1;
       continue;
     }
     if (inD) {
       if (c === '"') {
-        if (s[i - 1] === "$" && !isSafePostSep(s[i + 1]) && hitAmb()) return { out: "", desynced: false, ambiguous: true };
+        if (s[i - 1] === "$" && (desync || !qOk || !isSafePostSep(s[i + 1])) && hitAmb()) return { out: "", desynced: false, ambiguous: true };
+        if (!qOk && s[i - 1] !== '"') desync = true;
         inD = false;
       } else if (c === "$" && s[i + 1] === "'" && !checkBenignAnsiC(s, i, true) && hitAmb()) return { out: "", desynced: false, ambiguous: true };
+      else if (c === "&" || c === "|" || c === ";" && s[i + 1] !== "$") qOk = false;
       if (needDecode) out += c;
       i += 1;
       continue;
@@ -12371,12 +12376,16 @@ function decodeAnsiCStrict(s, needDecode) {
     }
     if (c === "$" && s[i + 1] === '"') {
       inD = true;
+      qOk = false;
       if (needDecode) out += '"';
       i += 2;
       continue;
     }
-    if (c === "'") inS = true;
-    else if (c === '"') inD = true;
+    if (c === "'" || c === '"') {
+      if (c === "'") inS = true;
+      else inD = true;
+      qOk = (isPreSqBoundary(s[i - 1]) || s[i - 1] === ":") && !isBashWs(s, i + 1) && s[i + 1] !== c;
+    }
     if (needDecode) out += c;
     i += 1;
   }
@@ -12390,13 +12399,27 @@ function inspectComplexAnsiC(s, hasCont, needDecode) {
   let nestD = 0;
   let inCmt = false;
   let qOk = false;
+  let sawDQ = false;
+  let prevCh = "";
   const fail3 = () => ({ decoded: hasCont ? stripLineCont(s) : s, ambiguous: true });
   for (let i = 0; i < s.length; ) {
     const c = s[i];
-    if (c === "\n" || c === "\r") {
+    if (c === "\n") {
       inCmt = false;
-      if (mode === 0) atWord = true;
-      else qOk = false;
+      if (mode === 0) {
+        atWord = true;
+        prevCh = c;
+      } else {
+        qOk = false;
+        desync = true;
+      }
+      if (needDecode) out += c;
+      i += 1;
+      continue;
+    }
+    if (c === "\r") {
+      if (s[i + 1] !== "\n") desync = true;
+      if (mode !== 0) qOk = false;
       if (needDecode) out += c;
       i += 1;
       continue;
@@ -12406,36 +12429,46 @@ function inspectComplexAnsiC(s, hasCont, needDecode) {
         i += s[i + 1] === "\r" ? 3 : 2;
         continue;
       }
-      if (mode === 2 && s[i + 1] === "$" && s[i + 2] === "'") {
-        const b = checkBenignAnsiC(s, i + 1, true);
-        if (!b) return fail3();
-        if (needDecode) out += s.slice(i, b.nextIdx);
-        i = b.nextIdx;
-        atWord = false;
-        continue;
+      if (s[i + 1] === "$") {
+        const k = skipContAt(s, i + 2, hasCont);
+        if (s[k] === "'" || s[k] === '"') {
+          if (k > i + 2) return fail3();
+          if (mode === 2 && s[k] === "'") {
+            const b = checkBenignAnsiC(s, i + 1, true);
+            if (!b) return fail3();
+            if (needDecode) out += s.slice(i, b.nextIdx);
+            i = b.nextIdx;
+            atWord = false;
+            prevCh = "'";
+            continue;
+          }
+        }
       }
       if (i + 1 < s.length) {
         if (needDecode) out += c + s[i + 1];
         i += 2;
         atWord = false;
+        prevCh = "";
         continue;
       }
     }
-    if (!inCmt && mode === 0 && c === "#" && atWord) {
-      if (nestD > 0) desync = true;
-      else inCmt = true;
+    if (!inCmt && mode === 0 && c === "#") {
+      if (atWord && nestD === 0) inCmt = true;
+      else desync = true;
       if (needDecode) out += c;
       i += 1;
       continue;
     }
     if (c === "$") {
-      const k = skipContAt(s, i + 1, hasCont && !inCmt && mode !== 1);
+      const k = skipContAt(s, i + 1, hasCont);
       if (s[k] === "'" || s[k] === '"') {
+        sawDQ = true;
         if (k > i + 1) return fail3();
         if (s[k] === '"') {
           if (inCmt || desync || mode !== 2 || !qOk || !isSafePostSep(s[k + 1])) return fail3();
           mode = 0;
           atWord = false;
+          prevCh = '"';
           if (needDecode) out += '$"';
           i = k + 1;
           continue;
@@ -12443,6 +12476,7 @@ function inspectComplexAnsiC(s, hasCont, needDecode) {
         if (!inCmt && !desync && mode === 1 && qOk && isSafePostSep(s[k + 1])) {
           mode = 0;
           atWord = false;
+          prevCh = "'";
           if (needDecode) out += "$'";
           i = k + 1;
           continue;
@@ -12453,6 +12487,7 @@ function inspectComplexAnsiC(s, hasCont, needDecode) {
         if (needDecode) out += b.nested ? s.slice(i, b.nextIdx) : formatDecodedAnsiC(b.decoded);
         i = b.nextIdx;
         atWord = false;
+        prevCh = "'";
         continue;
       }
       if (!inCmt && mode !== 1 && (s[k] === "(" || s[k] === "{")) {
@@ -12461,39 +12496,49 @@ function inspectComplexAnsiC(s, hasCont, needDecode) {
           if (needDecode) out += s.slice(i, end);
           i = end;
           atWord = false;
+          prevCh = "";
           continue;
         }
         desync = true;
       } else if (!inCmt && mode !== 1 && s[k] === "[") desync = true;
       if (needDecode) out += "$";
-      i = k;
+      i = !inCmt && mode !== 1 ? k : i + 1;
       atWord = false;
+      prevCh = "$";
       continue;
     }
     if (!inCmt) {
       if (mode === 1) {
-        if (c === "'") mode = 0;
-        else if (c === "&" || c === "|" || c === ";" && s[i + 1] !== "$") qOk = false;
+        if (c === "'") {
+          if (!qOk && s[i - 1] !== "'") desync = true;
+          mode = 0;
+        } else if (c === "&" || c === "|" || c === ";" && s[i + 1] !== "$") qOk = false;
       } else if (mode === 2) {
-        if (c === '"') mode = 0;
-        else if (c === "`") desync = true;
+        if (c === '"') {
+          if (!qOk && s[i - 1] !== '"') desync = true;
+          mode = 0;
+        } else if (c === "`") desync = true;
         else if (c === "&" || c === "|" || c === ";" && s[i + 1] !== "$") qOk = false;
       } else {
         if (c === "'" || c === '"') {
           mode = c === "'" ? 1 : 2;
-          qOk = i > 0 && s[i - 1] !== "\n" && s[i - 1] !== "\r" && !isBashWs(s, i + 1);
-        } else if (c === "`" || c === "<" && s[i + 1] === "<" && s[i + 2] !== "<") desync = true;
+          qOk = s[i - 1] !== "\n" && s[i - 1] !== "\r" && (isPreSqBoundary(s[i - 1]) || s[i - 1] === ":") && !isBashWs(s, i + 1) && s[skipContAt(s, i + 1, hasCont)] !== c;
+        } else if (c === "`" || c === "<" && (() => {
+          const k2 = skipContAt(s, i + 1, hasCont);
+          return s[k2] === "<" && (k2 > i + 1 || s[skipContAt(s, k2 + 1, hasCont)] !== "<");
+        })()) desync = true;
         else if (c === "(" || c === "[") {
-          if (c === "(" && s[i + 1] === "(") desync = true;
+          if (s[skipContAt(s, i + 1, hasCont)] === c) desync = true;
           nestD += 1;
         } else if (c === ")" || c === "]") nestD = Math.max(0, nestD - 1);
-        atWord = isBashWs(s, i) || c === ";" || c === "&" || c === "|" || c === "(" || c === "<" || c === ">";
+        atWord = isBashWs(s, i) || c === ";" || c === "(" || c === "&" && prevCh !== ">" && prevCh !== "<" || c === "|" && prevCh !== ">";
+        prevCh = c;
       }
     }
     if (needDecode) out += c;
     i += 1;
   }
-  return { decoded: needDecode ? out : s, ambiguous: false };
+  return { decoded: needDecode ? out : s, ambiguous: sawDQ && mode !== 0 };
 }
 function inspectAnsiC(cmd, needDecode) {
   if (typeof cmd !== "string") return { decoded: cmd, ambiguous: false };
@@ -12740,6 +12785,8 @@ var mkSlot = () => ({
   qExt: false,
   extD: 0,
   braceD: 0,
+  subD: 0,
+  inBt: false,
   paramD: 0,
   paramMask: 0,
   paramOver: false,
@@ -12763,12 +12810,12 @@ var mkSlot = () => ({
   empty: true,
   prev: ""
 });
-var hasUnqGlob = (st) => st.unqBr || st.unqBrc || st.unqExt;
 var hasMixed = (st) => st.unqBr && st.qBr || st.unqBrc && st.qBrc || st.unqExt && st.qExt;
-var hitSlot = (st, dg) => Boolean(st && hasMixed(st) && (st.hasDot || dg && st.hasGlobStart));
+var hasAnchor = (st, dg) => st.hasDot || dg && st.hasGlobStart;
+var hitSlot = (st, dg) => Boolean(st && hasMixed(st) && hasAnchor(st, dg));
 var isAfterGrp = (st) => st.prev === "}" && st.bracePfx || st.prev === ")" && st.extPfx;
 var isAtSeg = (st, q) => st.empty || isDotBoundary(st.prev) || st.dotAfterQ || st.inVar === 2 || isAfterGrp(st) || q === 0 && st.paramD > 0 && ((st.paramMask & 1) !== 0 && isParamOp(st.prev) || isParamSep(st.prev)) || q === 1 && st.dParamD > 0 && (st.dParamMask & 1) !== 0 && isParamOp(st.prev);
-var isSlotSep = (s, i, c, st) => st.paramD === 0 && (isBashWs(s, i) || c === ";" || c === "&" || c === "<" || c === ">" || c === "`" || c === "|" && st.extD === 0 || c === "(" && st.extD === 0 && !isExtglobOp(st.prev) || c === ")" && st.extD === 0 && !hasUnqGlob(st));
+var isSlotSep = (s, i, c, st, dg) => st.paramD === 0 && st.subD === 0 && !st.inBt && (isBashWs(s, i) || c === ";" || c === "&" || c === "<" || c === ">" || c === "`" && !hasAnchor(st, dg) || c === "|" && st.extD === 0 || c === "(" && st.extD === 0 && !isExtglobOp(st.prev) && !(st.prev === "$" && hasAnchor(st, dg)) || c === ")" && st.extD === 0);
 function mergeSlot(d, s) {
   d.unqBr ||= s.unqBr;
   d.unqBrc ||= s.unqBrc;
@@ -12778,6 +12825,8 @@ function mergeSlot(d, s) {
   d.qExt ||= s.qExt;
   d.extD = Math.max(d.extD, s.extD);
   d.braceD = Math.max(d.braceD, s.braceD);
+  d.subD = Math.max(d.subD, s.subD);
+  d.inBt ||= s.inBt;
   d.paramD = Math.max(d.paramD, s.paramD);
   d.paramMask |= s.paramMask;
   d.paramOver ||= s.paramOver;
@@ -12809,7 +12858,7 @@ function feedWordChar(st, ch, qMode, dg) {
   }
   if (qMode === 0) {
     if (dg && (ch === "*" || ch === "?" || ch === "[") && atSeg) st.hasGlobStart = true;
-    if (ch === "(" && isExtglobOp(st.prev) && st.prevSegStart) {
+    if (ch === "(" && isExtglobOp(st.prev) && st.prevSegStart && st.extD === 0) {
       st.extPfx = true;
       if (dg) st.hasGlobStart = true;
     }
@@ -12866,10 +12915,15 @@ function feedWordChar(st, ch, qMode, dg) {
       st.unqBrc = true;
       st.braceD += 1;
     } else if (ch === "}" && st.braceD > 0) st.braceD -= 1;
+    else if (ch === "`") st.inBt = !st.inBt;
+    else if (ch === "(" && (st.subD > 0 || st.prev === "$" && hasAnchor(st, dg)) && !isExtglobOp(st.prev)) st.subD += 1;
     else if (ch === "(" && (st.extD > 0 || isExtglobOp(st.prev))) {
       st.unqExt = true;
       st.extD += 1;
-    } else if (ch === ")" && st.extD > 0) st.extD -= 1;
+    } else if (ch === ")") {
+      if (st.subD > 0) st.subD -= 1;
+      else if (st.extD > 0) st.extD -= 1;
+    }
   }
   st.prev = ch;
   st.empty = false;
@@ -12897,7 +12951,7 @@ var enterQ = (st) => {
 function applySimpleParam(st, s, i, end, dg, inD) {
   const seg = isAtSeg(st, inD ? 1 : 0);
   const b = s.slice(i + 2, end - 1);
-  const canEmpty = !b.includes(":-") || b.endsWith(":-");
+  const canEmpty = !/^(?:[A-Za-z_]\w*|[0-9]+|[@*?!#-]):[-=]./.test(b);
   if (b.includes("/.") || b.includes("\\.") || seg && /[-+?=]\./.test(b)) st.hasDot = true;
   if (dg && !inD && (b.includes("/*") || b.includes("/?") || seg && /[-+?=][*?]/.test(b))) st.hasGlobStart = true;
   st.dotAfterQ = seg && canEmpty || b.endsWith("/") || b.endsWith("\\");
@@ -13003,11 +13057,14 @@ function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
             amb = true;
           }
         }
-        if (isSlotSep(s, i, c, slotU)) {
+        if (isSlotSep(s, i, c, slotU, dg)) {
           if (c === "`") amb = true;
           if (hitSlot(slotU, dg)) return hitRes;
           slotU = mkSlot();
-        } else if (feedWordChar(slotU, c, 0, dg)) return hitRes;
+        } else {
+          if (c === "`") amb = true;
+          if (feedWordChar(slotU, c, 0, dg)) return hitRes;
+        }
       }
     }
     if (enteringS) slotS = enteringS;
@@ -13069,14 +13126,183 @@ var TOTAL_GLOB_STEP_LIMIT = 32768;
 var BARE_DOT_WILDCARDS = /* @__PURE__ */ new Set([".*", ".?", ".?*", ".??*"]);
 var SAFE_QUOTED_BARE_DOT_BINS = /* @__PURE__ */ new Set(["echo", "printf", "grep", "rg", "node"]);
 var SAFE_NODE_TEST_FLAG_RE = /^--test-(?:(?:skip|name)-pattern=|(?:concurrency|timeout)=\d+$|(?:only|force-exit)$)/;
-var NESTED_SH_RE = /(?:^|[\s;&|()/`$\\])(?:(?:r?ba|z|da|k|a)?sh|eval|source)\b|(?:^|[\s;&|()`])\.(?=\s)|\/(?:(?:usr\/(?:local\/)?)?b[i*?[\]{}]|[*?[\]{}])[^\s;&|()/]*\/[^\s;&|()/]*[*?[\]{}@+!]/;
+var NESTED_SH_RE = /(?:^|[\s;&|()/`$\\])(?:(?:r?ba|z|da|k|a)?sh|eval|source)\b|\bprintf[ \t]+-[^-=\s]*v|\$\{?(?:BASH|SHELL|0)\b|(?:^|[\s;&|()`])\.(?=\s)|(?:^|[\s;&|()`])\.\.?\/[^\s;&|()`/]*[*?[\]{}@+!]|(?:^|[\s;&|()`/])(?:(?:usr\/(?:local\/)?)?b[i*?[\]{}]|[*?[\]{}])[^\s;&|()`/]*\/[^\s;&|()`/]*[*?[\]{}@+!]|\/proc\/[^\s;&|()`/]+\/exe\b/;
 var DOTGLOB_RE = /\b(?:dotglob|GLOBIGNORE)\b/;
 var JOIN_BINS = /* @__PURE__ */ new Set(["eval", "echo", "printf"]);
-var STRIP_VAR_SEG_RE = /\$(?:\{[^}\s/\\$]+\}|[A-Za-z_]\w*|[0-9@*?!#-])/g;
-var stripVarSegs = (x) => {
-  const r = x.replace(STRIP_VAR_SEG_RE, "");
-  return r.includes("$") ? r.replace(STRIP_VAR_SEG_RE, "") : r;
-};
+var JOIN_EXEC_RE = /(?:^|[\s;&|()/`$\\])(?:printf|echo)\b/;
+var isId0 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95;
+var isId = (c) => isId0(c) || c >= 48 && c <= 57;
+var isSpV = (c) => c >= 48 && c <= 57 || c === 64 || c === 42 || c === 63 || c === 33 || c === 35 || c === 45;
+var isSep0 = (c) => c === 32 || c === 9 || c === 10 || c === 13 || c === 59 || c === 38 || c === 60 || c === 62;
+var isExtC = (c) => c === 64 || c === 63 || c === 42 || c === 43 || c === 33;
+function scanExp(x, mode = 0, resetNl = 0) {
+  const n = x.length;
+  const out = [];
+  const parts = mode >= 2 ? [] : null;
+  const sM = [];
+  const sL = [];
+  let topQ = 0;
+  let inCmt = false;
+  let seg = 0;
+  let extD = 0;
+  let hit = false;
+  const hasRb = x.includes("}");
+  const hasRp = x.includes(")");
+  const hasBt = x.indexOf("`") !== x.lastIndexOf("`");
+  const flush = (end) => {
+    if (!parts && end > seg) out.push(seg, end);
+  };
+  for (let i = 0; i < n; i += 1) {
+    const cc = x.charCodeAt(i);
+    const sp = sM.length - 1;
+    const nl = cc === 10 || cc === 13;
+    if (resetNl === 2 && nl && parts) {
+      sM.length = 0;
+      sL.length = 0;
+      topQ = 0;
+      extD = 0;
+      inCmt = false;
+      if (i > seg) parts.push(x.slice(seg, i));
+      seg = i + 1;
+      continue;
+    }
+    if (inCmt) {
+      if (nl) inCmt = false;
+      continue;
+    }
+    if (sp >= 0 && (sM[sp] & 3) === 2) {
+      if (resetNl && nl) {
+        sM.pop();
+        sL.pop();
+        if (parts) {
+          if (i > seg) parts.push(x.slice(seg, i));
+          seg = i + 1;
+        }
+      } else if (cc === 92 && i + 1 < n) i += 1;
+      else if (cc === 96) {
+        if (!parts) {
+          out.length = sL[sp];
+          seg = i + 1;
+          hit = true;
+        }
+        sM.pop();
+        sL.pop();
+      }
+      continue;
+    }
+    if (sp < 0) {
+      if (parts && (mode === 2 ? topQ === 0 && (isSep0(cc) || extD === 0 && (cc === 124 || cc === 41 || cc === 40 && !(i > 0 && isExtC(x.charCodeAt(i - 1))))) : cc === 47 || mode === 4 && cc === 92)) {
+        if (i > seg) parts.push(x.slice(seg, i));
+        seg = i + 1;
+        if (resetNl && nl) {
+          topQ = 0;
+          extD = 0;
+        }
+        continue;
+      }
+      if (mode === 2 && topQ === 0) {
+        if (cc === 40 && (extD > 0 || i > 0 && isExtC(x.charCodeAt(i - 1)))) extD += 1;
+        else if (cc === 41 && extD > 0) extD -= 1;
+      }
+      if (resetNl && nl) {
+        topQ = 0;
+        extD = 0;
+        continue;
+      }
+    }
+    const q = sp >= 0 ? sM[sp] >> 2 & 3 : topQ;
+    if (q === 1) {
+      if (cc === 39) {
+        if (sp >= 0) sM[sp] &= ~12;
+        else topQ = 0;
+      }
+      continue;
+    }
+    if (cc === 92 && i + 1 < n && (sp >= 0 || !(resetNl && (x.charCodeAt(i + 1) === 10 || x.charCodeAt(i + 1) === 13)))) {
+      if (sp >= 0) sM[sp] &= 15;
+      i += 1;
+      continue;
+    }
+    if (sp >= 0 && sM[sp] >= 16) {
+      const st = sM[sp] >> 4;
+      if (st === 1 && cc !== 125) {
+        sM[sp] = sM[sp] & 15 | (isSpV(cc) ? 2 : isId0(cc) ? 3 : 0) << 4;
+        continue;
+      }
+      if (st === 3 && isId(cc)) continue;
+      sM[sp] &= 15;
+      if (cc === 58 && (x.charCodeAt(i + 1) === 45 || x.charCodeAt(i + 1) === 61) || cc === 45 || cc === 61) {
+        out.length = sL[sp];
+        sL[sp] = -1;
+        if (cc === 58) i += 1;
+        seg = i + 1;
+        hit = true;
+        continue;
+      }
+    }
+    if (sp >= 0 && q === 0 && cc === 35 && (sM[sp] & 3) === 1 && (i === 0 || isSep0(x.charCodeAt(i - 1)) || x.charCodeAt(i - 1) === 124 || x.charCodeAt(i - 1) === 40 || x.charCodeAt(i - 1) === 41)) {
+      inCmt = true;
+      continue;
+    }
+    if (cc === 39 && q === 0 || cc === 34) {
+      const nq = cc === 39 ? 1 : q === 2 ? 0 : 2;
+      if (sp >= 0) sM[sp] = sM[sp] & ~12 | nq << 2;
+      else topQ = nq;
+      continue;
+    }
+    if (cc === 96 && hasBt) {
+      flush(i);
+      sM.push(2);
+      sL.push(out.length);
+      if (!parts) seg = i;
+      continue;
+    }
+    if (cc === 36) {
+      const nc = x.charCodeAt(i + 1);
+      if (nc === 123 && hasRb || nc === 40 && hasRp) {
+        flush(i);
+        sM.push((nc === 123 ? 0 : 1) | (mode === 1 && nc === 123 ? 16 : 0));
+        sL.push(out.length);
+        if (!parts) seg = i;
+        i += 1;
+        continue;
+      }
+      if (sp < 0 && !parts && (isId0(nc) || isSpV(nc))) {
+        flush(i);
+        i += 1;
+        if (isId0(nc)) while (i + 1 < n && isId(x.charCodeAt(i + 1))) i += 1;
+        seg = i + 1;
+        hit = true;
+        continue;
+      }
+    }
+    if (sp >= 0 && q === 0) {
+      const cl = sM[sp] & 3;
+      if (cl === 1 && cc === 40) {
+        sM.push(1);
+        sL.push(-1);
+      } else if (cl === 0 && cc === 125 || cl === 1 && cc === 41) {
+        if (!parts) {
+          if (sL[sp] >= 0) out.length = sL[sp];
+          else flush(i);
+          seg = i + 1;
+          hit = true;
+        }
+        sM.pop();
+        sL.pop();
+      }
+    }
+  }
+  if (parts) {
+    if (seg < n) parts.push(x.slice(seg));
+    return parts;
+  }
+  if (!hit) return x;
+  let r = "";
+  for (let k = 0; k < out.length; k += 2) r += x.slice(out[k], out[k + 1]);
+  return seg < n ? r + x.slice(seg) : r;
+}
+var stripVarSegs = (x, def = false) => !x.includes("$") && !x.includes("`") ? x : scanExp(x, def ? 1 : 0);
 var isBareDotWord = (s) => {
   if (BARE_DOT_WILDCARDS.has(s.replace(/\*+/g, "*"))) return true;
   const eq = s.indexOf("=");
@@ -13377,18 +13603,49 @@ function matchesGlobTargets(targets, rawBase, { allowBareWildcard = false, dotgl
 }
 var isCmdEnd = (c) => c === "\n" || c === "\r" || c === ";" || c === "&" || c === "|" || c === "(" || c === ")" || c === "`";
 var isMonoSep = (c) => c === " " || c === "	" || c === "<" || c === ">" || isCmdEnd(c);
-function monotoneShellWords(s, joins = null) {
+var decodePrintEsc = (t) => t.replace(/\\(\\|[nrt]|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|(0[0-7]{1,3}|[1-7][0-7]{0,2}))/g, (_, a, x, u, U, o) => a === "\\" ? "\\" : a === "n" ? "\n" : a === "r" ? "\r" : a === "t" ? "	" : ((cp) => cp > 0 && cp <= 1114111 ? String.fromCodePoint(cp) : "")(parseInt(x || u || U || o, o ? 8 : 16)));
+function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = null) {
   const words = [];
-  const mk = () => ({ w: "", changed: false, unqGlob: false, esc: false, skipLf: false, ev: null, evCh: false, evK: "", evSkip: false });
+  const mk = () => ({ w: "", changed: false, unqGlob: false, cont: false, esc: false, skipLf: false, ev: null, evCh: false, evK: "", evSkip: false });
   const emitEv = (st) => {
     if (!joins || !st?.ev) return;
-    if (st.evCh && st.ev.length) {
-      joins.push(st.ev.join(" "));
-      if (st.evK === "printf" && st.ev.length > 1) {
-        let ai = 1;
-        const f = st.ev[0].replace(/%(?:%|[^a-zA-Z%]*[a-zA-Z])/g, (m) => m === "%%" ? "%" : st.ev[ai++] ?? "");
-        joins.push(ai < st.ev.length ? f + st.ev.slice(ai).join("") : f);
+    if (st.evCh && st.ev.length && (st.evK !== "printf" || st.ev.length < 256)) {
+      const j = st.ev.join(" ");
+      joins.push(j);
+      if (st.evK === "echo" && j.includes("\\") && st.ev.some((a) => /^-[^-]*e/.test(a))) (synthJoins ?? joins).push(decodePrintEsc(j));
+    }
+    if (st.evK === "printf" && st.ev.length) {
+      const ps = st.ev[0].split(/(%(?:%|[^a-zA-Z%]*[a-zA-Z]))/);
+      const sp = [];
+      for (let k = 1; k < ps.length; k += 2) {
+        const m = ps[k];
+        sp.push({ p: m === "%%", z: /\.0+[a-zA-Z]$/.test(m), st: m.includes("*") ? m.split("*").length - 1 : 0, ds: m.includes(".*") });
       }
+      let ai = 1;
+      let out = "";
+      let sc = 0;
+      const cap = Math.max(4096, s.length * 2);
+      do {
+        const prev = ai;
+        sc += st.ev[0].length;
+        out += ps[0];
+        for (let k = 0; k < sp.length; k += 1) {
+          const d = sp[k];
+          if (d.p) out += "%";
+          else {
+            let z = d.z;
+            for (let j = 0; j < d.st; j += 1) {
+              if (j === d.st - 1 && d.ds && /^0+$/.test(st.ev[ai] ?? "")) z = true;
+              ai += 1;
+            }
+            const v = st.ev[ai++] ?? "";
+            if (!z) out += v;
+          }
+          out += ps[k * 2 + 2];
+        }
+        if (ai === prev) break;
+      } while (ai < st.ev.length && sc <= cap);
+      (synthJoins ?? joins).push(out.includes("\\") ? decodePrintEsc(out) : out);
     }
     st.ev = null;
     st.evCh = false;
@@ -13397,25 +13654,32 @@ function monotoneShellWords(s, joins = null) {
   };
   const finWord = (st, sep3 = "") => {
     if (!st) return;
-    if (st.w) {
-      words.push({ w: st.w, changed: st.changed, unqGlob: st.unqGlob });
-      const isFd = joins && (sep3 === "<" || sep3 === ">") && /^\d+$/.test(st.w);
+    if (st.w || st.changed) {
+      if (st.w) words.push({ w: st.w, changed: st.changed, unqGlob: st.unqGlob });
+      const isFd = joins && (sep3 === "<" || sep3 === ">") && /^(?:\d+|\{[A-Za-z_]\w*\})$/.test(st.w);
       if (joins && st.evSkip) st.evSkip = false;
       else if (joins && st.ev) {
-        if (!isFd && !(st.ev.length === 0 && st.w === "--" && (st.evK === "eval" || st.evK === "printf"))) {
-          st.ev.push(st.w);
-          if (st.changed) st.evCh = true;
+        if (!isFd) {
+          if (st.ev.length === 0 && st.evK === "printf" && /^-v(?:$|[A-Za-z_]\w*$)/.test(st.w)) {
+            if (st.w === "-v") st.evSkip = true;
+          } else if (!(st.ev.length === 0 && st.w === "--" && (st.evK === "eval" || st.evK === "printf")) && (st.w || st.evK === "printf")) {
+            st.ev.push(st.w);
+            if (st.changed) st.evCh = true;
+          }
         }
-      } else if (joins && !isFd) {
+      } else if (joins && !isFd && st.w) {
         const bw = st.w.includes("$") ? stripVarSegs(st.w) : st.w;
-        if (JOIN_BINS.has(bw)) {
+        const bn = bw.slice(Math.max(bw.lastIndexOf("/"), bw.lastIndexOf("\\")) + 1);
+        const jb = JOIN_BINS.has(bn) ? bn : st.cont ? /(?:eval|echo|printf)$/.exec(bn)?.[0] : "";
+        if (jb) {
           st.ev = [];
-          st.evK = bw;
+          st.evK = jb;
         }
       }
       st.w = "";
       st.changed = false;
       st.unqGlob = false;
+      st.cont = false;
     }
     if (sep3 === "<" || sep3 === ">") {
       if (st.ev) st.evSkip = true;
@@ -13454,8 +13718,14 @@ function monotoneShellWords(s, joins = null) {
       if (u.esc) {
         u.esc = false;
         u.changed = true;
-        if (c === "\r" && s[i + 1] === "\n") u.skipLf = true;
-        else if (c !== "\n") u.w += c;
+        if (keepContLf && (c === "\n" || c === "\r")) {
+          finWord(u, c);
+          if (!u.ev) u = mk();
+        } else if (c === "\r" && s[i + 1] === "\n") {
+          u.skipLf = true;
+          u.cont = true;
+        } else if (c === "\n") u.cont = true;
+        else u.w += c;
       } else if (u.skipLf && c === "\n") u.skipLf = false;
       else if (c === "\\") u.esc = true;
       else if (c === "'") {
@@ -13467,7 +13737,7 @@ function monotoneShellWords(s, joins = null) {
         enD.changed = true;
         u = null;
       } else if (isMonoSep(c)) {
-        finWord(u, c === "&" && (s[i - 1] === ">" || s[i + 1] === ">") ? ">" : c);
+        finWord(u, c === "&" && (s[i - 1] === ">" || s[i - 1] === "<" || s[i + 1] === ">") || c === "|" && s[i - 1] === ">" ? ">" : c);
         if (!u.ev) u = mk();
       } else {
         if (c === "#" && !u.w) emitEv(u);
@@ -13480,7 +13750,7 @@ function monotoneShellWords(s, joins = null) {
     const ex = exS || exD;
     if (ex) {
       if (!u) u = ex;
-      else if (ex.ev && (!u.ev || ex.evK === "eval" && u.evK !== "eval")) {
+      else if (ex.ev && (!u.ev || ex.evK !== "echo" && u.evK === "echo" || ex.evK === "eval" && u.evK !== "eval")) {
         finWord(u);
         u = ex;
       } else finWord(ex);
@@ -13519,10 +13789,12 @@ function unescapeNestedAnsiC(s) {
   return hit ? out : s;
 }
 var stripShellEsc = (s) => s.replace(/\\\r?\n|\\([\s\S])/g, "$1").replace(/["']/g, "");
-var matchShellRe = (re, s) => {
+var testEscView = (re, e) => re.test(e) || e.includes("$") && re.test(stripVarSegs(e));
+var matchShellRe = (re, s, contRe = null) => {
   if (re.test(s)) return true;
   const e = stripShellEsc(s);
-  return re.test(e) || e.includes("$") && re.test(stripVarSegs(e));
+  if (testEscView(re, e)) return true;
+  return (s.includes("\\\n") || s.includes("\\\r\n")) && (contRe && contRe.test(e) || testEscView(re, s.replace(/\\([\s\S])/g, "$1").replace(/["']/g, "")));
 };
 var hasDotOrPosix = (s) => s.includes(".") || /\[[:.=]/.test(s);
 var isOverflowDotThreat = (cand, dotglob) => hasDotOrPosix(cand) || dotglob && /[*?[@+!]/.test(cand);
@@ -13568,10 +13840,14 @@ function prepareShellSources(cmd) {
   for (let qi = 0; qi < queue.length; qi += 1) {
     const entry = queue[qi];
     const { s, depth, fromAnsiC } = entry;
-    if (depth >= 3 || !matchShellRe(NESTED_SH_RE, s)) continue;
+    if (depth >= 3 || !((s.includes("$(") || s.includes("`")) && matchShellRe(JOIN_EXEC_RE, s, /(?:printf|echo)\b/)) && !matchShellRe(NESTED_SH_RE, s, /(?:(?:r?ba|z|da|k|a)?sh|eval|source|printf[ \t]+-[^-=\s]*v)\b|\.\.?\/[^\s;&|()`/]*[*?[\]{}@+!]/)) continue;
     const joins = [];
-    entry.mwords = monotoneShellWords(s, joins);
+    const synthJoins = [];
+    entry.mwords = monotoneShellWords(s, joins, false, synthJoins);
     const nextToks = /* @__PURE__ */ new Set();
+    if (s.includes("\\\n") || s.includes("\\\r\n")) {
+      for (const { w, changed } of monotoneShellWords(s, joins, true, synthJoins)) if (changed && w.length < s.length) nextToks.add(w);
+    }
     if (s.includes("$(") || s.includes("${")) {
       entry.toks = shellTokens(s);
       for (const t of entry.toks) if (t && t.length < s.length) nextToks.add(t);
@@ -13579,38 +13855,73 @@ function prepareShellSources(cmd) {
     for (const { w, changed } of entry.mwords) if (changed && w.length < s.length) nextToks.add(w);
     for (const j of joins) if (j && j !== s) nextToks.add(j);
     if (s.includes("\\$'") && /[#`]|<<|\$[({]/.test(s)) tryDecode(s, depth + 1);
+    const effA = fromAnsiC || [...nextToks].some((t) => t.includes("\\\n") || t.includes("\\\r\n"));
+    if (effA) entry.fromAnsiC = true;
     for (const t of nextToks) {
       if (/[\s;&|<>'"\\$[\]{}()*?]/.test(t)) {
-        enqueue(t, depth + 1, fromAnsiC);
+        enqueue(t, depth + 1, effA);
         tryDecode(t, depth + 1);
       }
     }
+    for (const j of synthJoins) if (j && j !== s) {
+      enqueue(j, depth + 1, true);
+      tryDecode(j, depth + 1);
+    }
   }
-  return { srcs, nestOverflow, dotglob: srcs.some(({ s }) => matchShellRe(DOTGLOB_RE, s)) };
+  return { srcs, nestOverflow, dotglob: srcs.some(({ s }) => matchShellRe(DOTGLOB_RE, s, /(?:dotglob|GLOBIGNORE)\b/)) };
 }
 function collectShellWords(srcs, dotglob = false) {
   const rawCands = /* @__PURE__ */ new Set();
   const decCands = /* @__PURE__ */ new Set();
+  const varCands = /* @__PURE__ */ new Set();
+  const seenW = /* @__PURE__ */ new Set();
+  const unq = (z) => z.replace(/["']/g, "");
   const addWord = (set, w, allowBareGlob = true) => {
-    if (typeof w !== "string" || !w) return;
-    const stripped = w.replace(/^[0-9]*[<>]+/, "").replace(/["']/g, "");
-    if (!stripped) return;
+    const raw = typeof w === "string" ? w.replace(/^[0-9]*[<>]+/, "") : "";
+    const wk = `${set === decCands ? 1 : 0}${allowBareGlob ? 1 : 0}\0${raw}`;
+    if (!raw || seenW.has(wk)) return;
+    seenW.add(wk);
     const ok2 = (z) => z && (allowBareGlob || !/^[*?]+$/.test(z));
-    const addOne = (x) => {
-      if (!ok2(x)) return;
-      set.add(x);
-      const nv = x.includes("$") ? stripVarSegs(x) : "";
-      if (!nv || nv === x) return;
-      if (!x.includes("/") && !x.includes("\\")) {
-        if (ok2(nv)) decCands.add(nv);
+    const addDec = (z) => {
+      const q = unq(z);
+      if (ok2(q)) {
+        decCands.add(q);
+        varCands.add(q);
+      }
+      if (q.includes("\\")) {
+        const u = q.replace(/\\(.)/g, "$1");
+        if (ok2(u)) {
+          decCands.add(u);
+          varCands.add(u);
+        }
+      }
+    };
+    const addVar = (x, def) => {
+      const nv = unq(stripVarSegs(x, def));
+      const nu = nv.includes("\\") ? nv.replace(/\\(.)/g, "$1") : nv;
+      if (!nv || nv === unq(x)) return;
+      if (!nu.includes("/") && !nu.includes("\\")) {
+        addDec(nv);
         return;
       }
       if (ok2(nv)) set.add(nv);
-      if (nv.includes(".")) {
-        for (const seg of x.split(/[/\\]+/)) if (seg.includes("$")) {
-          const ns = stripVarSegs(seg);
-          if (ns !== seg && ok2(ns)) decCands.add(ns);
+      if (ok2(nu)) set.add(nu);
+      if (dotglob || nv.includes(".")) {
+        const segs = scanExp(x, 3);
+        if (x.includes("\\")) segs.push(...scanExp(x, 4));
+        for (const seg of segs) if (seg.includes("$") || seg.includes("`")) {
+          const ns = unq(stripVarSegs(seg, def));
+          if (ns !== unq(seg)) addDec(ns);
         }
+      }
+    };
+    const addOne = (x) => {
+      const q = unq(x);
+      if (!ok2(q)) return;
+      set.add(q);
+      if (x.includes("$") || x.includes("`")) {
+        addVar(x, false);
+        if (x.includes("${") && (x.includes("-") || x.includes("="))) addVar(x, true);
       }
     };
     const push = (v) => {
@@ -13620,9 +13931,9 @@ function collectShellWords(srcs, dotglob = false) {
         addOne(v.replace(/\\+/g, ""));
       }
     };
-    push(stripped);
-    const eq = stripped.indexOf("=");
-    if (eq > 0 && eq < stripped.length - 1) push(stripped.slice(eq + 1));
+    push(raw);
+    const eq = raw.indexOf("=");
+    if (eq > 0 && eq < raw.length - 1) push(raw.slice(eq + 1));
   };
   for (const entry of srcs) {
     if (!dotglob && !hasDotOrPosix(entry.s)) continue;
@@ -13630,7 +13941,15 @@ function collectShellWords(srcs, dotglob = false) {
     if (entry.toks || entry.s.includes("$(") || entry.s.includes("${")) for (const tok of entry.toks ?? shellTokens(entry.s)) addWord(dst, tok, !dotglob);
     for (const { w, unqGlob } of entry.mwords ?? monotoneShellWords(entry.s)) addWord(dst, w, !dotglob || unqGlob);
     for (const rawWord of splitRawShellWords(entry.s)) addWord(dst, rawWord, !dotglob);
+    if (entry.s.includes("${") && entry.s.includes("}") || entry.s.includes("$(") && entry.s.includes(")") || entry.s.indexOf("`") !== entry.s.lastIndexOf("`")) {
+      for (const ew of scanExp(entry.s, 2)) addWord(dst, ew, !dotglob);
+      if (entry.s.includes("\n") || entry.s.includes("\r")) {
+        for (const ew of scanExp(entry.s, 2, 1)) addWord(dst, ew, !dotglob);
+        for (const ew of scanExp(entry.s, 2, 2)) addWord(dst, ew, !dotglob);
+      }
+    }
   }
+  for (const c of varCands) rawCands.delete(c);
   return { rawCands, decCands };
 }
 function hasGitattributesShellAccess(cmd) {

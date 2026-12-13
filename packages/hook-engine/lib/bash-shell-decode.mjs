@@ -65,59 +65,60 @@ function checkBenignAnsiC(s, i, inD = false) {
 }
 
 function decodeAnsiCStrict(s, needDecode) {
-  let out = ''; let inS = false; let inD = false; let ambiguous = false; const hitAmb = () => { ambiguous = true; return !needDecode; };
+  let out = ''; let inS = false; let inD = false; let qOk = false; let desync = false; let ambiguous = false; const hitAmb = () => { ambiguous = true; return !needDecode; };
   for (let i = 0; i < s.length; ) {
     const c = s[i];
     if (!inS && c === '\\' && i + 1 < s.length) { if (inD && s[i + 1] === '$' && s[i + 2] === "'" && !checkBenignAnsiC(s, i + 1, true) && hitAmb()) return { out: '', desynced: false, ambiguous: true }; if (needDecode) out += c + s[i + 1]; i += 2; continue; }
-    if (inS) { if (c === "'") { if (s[i - 1] === '$' && !isSafePostSep(s[i + 1]) && hitAmb()) return { out: '', desynced: false, ambiguous: true }; inS = false; } if (needDecode) out += c; i += 1; continue; }
-    if (inD) { if (c === '"') { if (s[i - 1] === '$' && !isSafePostSep(s[i + 1]) && hitAmb()) return { out: '', desynced: false, ambiguous: true }; inD = false; } else if (c === '$' && s[i + 1] === "'" && !checkBenignAnsiC(s, i, true) && hitAmb()) return { out: '', desynced: false, ambiguous: true }; if (needDecode) out += c; i += 1; continue; }
+    if (inS) { if (c === "'") { if (s[i - 1] === '$' && (desync || !qOk || !isSafePostSep(s[i + 1])) && hitAmb()) return { out: '', desynced: false, ambiguous: true }; if (!qOk && s[i - 1] !== "'") desync = true; inS = false; } else if (c === '&' || c === '|' || (c === ';' && s[i + 1] !== '$')) qOk = false; if (needDecode) out += c; i += 1; continue; }
+    if (inD) { if (c === '"') { if (s[i - 1] === '$' && (desync || !qOk || !isSafePostSep(s[i + 1])) && hitAmb()) return { out: '', desynced: false, ambiguous: true }; if (!qOk && s[i - 1] !== '"') desync = true; inD = false; } else if (c === '$' && s[i + 1] === "'" && !checkBenignAnsiC(s, i, true) && hitAmb()) return { out: '', desynced: false, ambiguous: true }; else if (c === '&' || c === '|' || (c === ';' && s[i + 1] !== '$')) qOk = false; if (needDecode) out += c; i += 1; continue; }
     if (c === '$' && s[i + 1] === "'") { const r = readAnsiCBody(s, i + 2); if (r.amb && hitAmb()) return { out: '', desynced: false, ambiguous: true }; if (needDecode) out += formatDecodedAnsiC(r.value); i = r.nextIdx; continue; }
-    if (c === '$' && s[i + 1] === '"') { inD = true; if (needDecode) out += '"'; i += 2; continue; }
-    if (c === "'") inS = true; else if (c === '"') inD = true; if (needDecode) out += c; i += 1;
+    if (c === '$' && s[i + 1] === '"') { inD = true; qOk = false; if (needDecode) out += '"'; i += 2; continue; }
+    if (c === "'" || c === '"') { if (c === "'") inS = true; else inD = true; qOk = (isPreSqBoundary(s[i - 1]) || s[i - 1] === ':') && !isBashWs(s, i + 1) && s[i + 1] !== c; } if (needDecode) out += c; i += 1;
   }
   return { out, desynced: inS || inD, ambiguous };
 }
 
 function inspectComplexAnsiC(s, hasCont, needDecode) {
-  let out = ''; let mode = 0; let desync = false; let atWord = true; let nestD = 0; let inCmt = false; let qOk = false;
+  let out = ''; let mode = 0; let desync = false; let atWord = true; let nestD = 0; let inCmt = false; let qOk = false; let sawDQ = false; let prevCh = '';
   const fail = () => ({ decoded: hasCont ? stripLineCont(s) : s, ambiguous: true });
   for (let i = 0; i < s.length; ) {
     const c = s[i];
-    if (c === '\n' || c === '\r') { inCmt = false; if (mode === 0) atWord = true; else qOk = false; if (needDecode) out += c; i += 1; continue; }
+    if (c === '\n') { inCmt = false; if (mode === 0) { atWord = true; prevCh = c; } else { qOk = false; desync = true; } if (needDecode) out += c; i += 1; continue; }
+    if (c === '\r') { if (s[i + 1] !== '\n') desync = true; if (mode !== 0) qOk = false; if (needDecode) out += c; i += 1; continue; }
     if (!inCmt && mode !== 1 && c === '\\') {
       if (hasCont && (s[i + 1] === '\n' || (s[i + 1] === '\r' && s[i + 2] === '\n'))) { i += s[i + 1] === '\r' ? 3 : 2; continue; }
-      if (mode === 2 && s[i + 1] === '$' && s[i + 2] === "'") { const b = checkBenignAnsiC(s, i + 1, true); if (!b) return fail(); if (needDecode) out += s.slice(i, b.nextIdx); i = b.nextIdx; atWord = false; continue; }
-      if (i + 1 < s.length) { if (needDecode) out += c + s[i + 1]; i += 2; atWord = false; continue; }
+      if (s[i + 1] === '$') { const k = skipContAt(s, i + 2, hasCont); if (s[k] === "'" || s[k] === '"') { if (k > i + 2) return fail(); if (mode === 2 && s[k] === "'") { const b = checkBenignAnsiC(s, i + 1, true); if (!b) return fail(); if (needDecode) out += s.slice(i, b.nextIdx); i = b.nextIdx; atWord = false; prevCh = "'"; continue; } } }
+      if (i + 1 < s.length) { if (needDecode) out += c + s[i + 1]; i += 2; atWord = false; prevCh = ''; continue; }
     }
-    if (!inCmt && mode === 0 && c === '#' && atWord) { if (nestD > 0) desync = true; else inCmt = true; if (needDecode) out += c; i += 1; continue; }
+    if (!inCmt && mode === 0 && c === '#') { if (atWord && nestD === 0) inCmt = true; else desync = true; if (needDecode) out += c; i += 1; continue; }
     if (c === '$') {
-      const k = skipContAt(s, i + 1, hasCont && !inCmt && mode !== 1);
+      const k = skipContAt(s, i + 1, hasCont);
       if (s[k] === "'" || s[k] === '"') {
-        if (k > i + 1) return fail();
-        if (s[k] === '"') { if (inCmt || desync || mode !== 2 || !qOk || !isSafePostSep(s[k + 1])) return fail(); mode = 0; atWord = false; if (needDecode) out += '$"'; i = k + 1; continue; }
-        if (!inCmt && !desync && mode === 1 && qOk && isSafePostSep(s[k + 1])) { mode = 0; atWord = false; if (needDecode) out += "$'"; i = k + 1; continue; }
+        sawDQ = true; if (k > i + 1) return fail();
+        if (s[k] === '"') { if (inCmt || desync || mode !== 2 || !qOk || !isSafePostSep(s[k + 1])) return fail(); mode = 0; atWord = false; prevCh = '"'; if (needDecode) out += '$"'; i = k + 1; continue; }
+        if (!inCmt && !desync && mode === 1 && qOk && isSafePostSep(s[k + 1])) { mode = 0; atWord = false; prevCh = "'"; if (needDecode) out += "$'"; i = k + 1; continue; }
         if (mode === 1) return fail();
         const b = checkBenignAnsiC(s, i, mode === 2); if (!b) return fail();
         if (needDecode) out += b.nested ? s.slice(i, b.nextIdx) : formatDecodedAnsiC(b.decoded);
-        i = b.nextIdx; atWord = false; continue;
+        i = b.nextIdx; atWord = false; prevCh = "'"; continue;
       }
-      if (!inCmt && mode !== 1 && (s[k] === '(' || s[k] === '{')) { const end = !desync && k === i + 1 ? skipSimpleExp(s, k, s[k] === '(' ? ')' : '}') : -1; if (end >= 0) { if (needDecode) out += s.slice(i, end); i = end; atWord = false; continue; } desync = true; }
+      if (!inCmt && mode !== 1 && (s[k] === '(' || s[k] === '{')) { const end = !desync && k === i + 1 ? skipSimpleExp(s, k, s[k] === '(' ? ')' : '}') : -1; if (end >= 0) { if (needDecode) out += s.slice(i, end); i = end; atWord = false; prevCh = ''; continue; } desync = true; }
       else if (!inCmt && mode !== 1 && s[k] === '[') desync = true;
-      if (needDecode) out += '$'; i = k; atWord = false; continue;
+      if (needDecode) out += '$'; i = !inCmt && mode !== 1 ? k : i + 1; atWord = false; prevCh = '$'; continue;
     }
     if (!inCmt) {
-      if (mode === 1) { if (c === "'") mode = 0; else if (c === '&' || c === '|' || (c === ';' && s[i + 1] !== '$')) qOk = false; }
-      else if (mode === 2) { if (c === '"') mode = 0; else if (c === '`') desync = true; else if (c === '&' || c === '|' || (c === ';' && s[i + 1] !== '$')) qOk = false; }
+      if (mode === 1) { if (c === "'") { if (!qOk && s[i - 1] !== "'") desync = true; mode = 0; } else if (c === '&' || c === '|' || (c === ';' && s[i + 1] !== '$')) qOk = false; }
+      else if (mode === 2) { if (c === '"') { if (!qOk && s[i - 1] !== '"') desync = true; mode = 0; } else if (c === '`') desync = true; else if (c === '&' || c === '|' || (c === ';' && s[i + 1] !== '$')) qOk = false; }
       else {
-        if (c === "'" || c === '"') { mode = c === "'" ? 1 : 2; qOk = i > 0 && s[i - 1] !== '\n' && s[i - 1] !== '\r' && !isBashWs(s, i + 1); }
-        else if (c === '`' || (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<')) desync = true;
-        else if (c === '(' || c === '[') { if (c === '(' && s[i + 1] === '(') desync = true; nestD += 1; } else if (c === ')' || c === ']') nestD = Math.max(0, nestD - 1);
-        atWord = isBashWs(s, i) || c === ';' || c === '&' || c === '|' || c === '(' || c === '<' || c === '>';
+        if (c === "'" || c === '"') { mode = c === "'" ? 1 : 2; qOk = s[i - 1] !== '\n' && s[i - 1] !== '\r' && (isPreSqBoundary(s[i - 1]) || s[i - 1] === ':') && !isBashWs(s, i + 1) && s[skipContAt(s, i + 1, hasCont)] !== c; }
+        else if (c === '`' || (c === '<' && (() => { const k2 = skipContAt(s, i + 1, hasCont); return s[k2] === '<' && (k2 > i + 1 || s[skipContAt(s, k2 + 1, hasCont)] !== '<'); })())) desync = true;
+        else if (c === '(' || c === '[') { if (s[skipContAt(s, i + 1, hasCont)] === c) desync = true; nestD += 1; } else if (c === ')' || c === ']') nestD = Math.max(0, nestD - 1);
+        atWord = isBashWs(s, i) || c === ';' || c === '(' || (c === '&' && prevCh !== '>' && prevCh !== '<') || (c === '|' && prevCh !== '>'); prevCh = c;
       }
     }
     if (needDecode) out += c; i += 1;
   }
-  return { decoded: needDecode ? out : s, ambiguous: false };
+  return { decoded: needDecode ? out : s, ambiguous: sawDQ && mode !== 0 };
 }
 
 function inspectAnsiC(cmd, needDecode) {
@@ -244,21 +245,21 @@ export function expandSlashBraces(cand, budget = null) {
 const isSpecVar = (c) => c === '@' || c === '*' || c === '?' || c === '-' || c === '$' || c === '!' || c === '#' || (c >= '0' && c <= '9');
 const isParamOp = (c) => c === '-' || c === '+' || c === '?'; const isParamSep = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ';' || c === '&' || c === '<' || c === '>' || c === '`' || c === ')';
 const mkSlot = () => ({
-  unqBr: false, unqBrc: false, unqExt: false, qBr: false, qBrc: false, qExt: false, extD: 0, braceD: 0,
+  unqBr: false, unqBrc: false, unqExt: false, qBr: false, qBrc: false, qExt: false, extD: 0, braceD: 0, subD: 0, inBt: false,
   paramD: 0, paramMask: 0, paramOver: false, dParamD: 0, dParamMask: 0, dParamOver: false, bracePfx: false, extPfx: false,
   hasDot: false, hasGlobStart: false, prevSegStart: false, dotAfterQ: false, grpAfter: false, qSeg: false, qGrp: false, qEmpty: false, sawDollar: false, inVar: 0, esc: false, skipLf: false, empty: true, prev: '',
 });
-const hasUnqGlob = (st) => st.unqBr || st.unqBrc || st.unqExt; const hasMixed = (st) => (st.unqBr && st.qBr) || (st.unqBrc && st.qBrc) || (st.unqExt && st.qExt);
-const hitSlot = (st, dg) => Boolean(st && hasMixed(st) && (st.hasDot || (dg && st.hasGlobStart))); const isAfterGrp = (st) => (st.prev === '}' && st.bracePfx) || (st.prev === ')' && st.extPfx);
+const hasMixed = (st) => (st.unqBr && st.qBr) || (st.unqBrc && st.qBrc) || (st.unqExt && st.qExt); const hasAnchor = (st, dg) => st.hasDot || (dg && st.hasGlobStart);
+const hitSlot = (st, dg) => Boolean(st && hasMixed(st) && hasAnchor(st, dg)); const isAfterGrp = (st) => (st.prev === '}' && st.bracePfx) || (st.prev === ')' && st.extPfx);
 const isAtSeg = (st, q) => st.empty || isDotBoundary(st.prev) || st.dotAfterQ || st.inVar === 2 || isAfterGrp(st) ||
   (q === 0 && st.paramD > 0 && (((st.paramMask & 1) !== 0 && isParamOp(st.prev)) || isParamSep(st.prev))) ||
   (q === 1 && st.dParamD > 0 && (st.dParamMask & 1) !== 0 && isParamOp(st.prev));
-const isSlotSep = (s, i, c, st) => st.paramD === 0 && (isBashWs(s, i) || c === ';' || c === '&' || c === '<' || c === '>' || c === '`' ||
-  (c === '|' && st.extD === 0) || (c === '(' && st.extD === 0 && !isExtglobOp(st.prev)) || (c === ')' && st.extD === 0 && !hasUnqGlob(st)));
+const isSlotSep = (s, i, c, st, dg) => st.paramD === 0 && st.subD === 0 && !st.inBt && (isBashWs(s, i) || c === ';' || c === '&' || c === '<' || c === '>' || (c === '`' && !hasAnchor(st, dg)) ||
+  (c === '|' && st.extD === 0) || (c === '(' && st.extD === 0 && !isExtglobOp(st.prev) && !(st.prev === '$' && hasAnchor(st, dg))) || (c === ')' && st.extD === 0));
 
 function mergeSlot(d, s) {
   d.unqBr ||= s.unqBr; d.unqBrc ||= s.unqBrc; d.unqExt ||= s.unqExt; d.qBr ||= s.qBr; d.qBrc ||= s.qBrc; d.qExt ||= s.qExt;
-  d.extD = Math.max(d.extD, s.extD); d.braceD = Math.max(d.braceD, s.braceD); d.paramD = Math.max(d.paramD, s.paramD); d.paramMask |= s.paramMask; d.paramOver ||= s.paramOver;
+  d.extD = Math.max(d.extD, s.extD); d.braceD = Math.max(d.braceD, s.braceD); d.subD = Math.max(d.subD, s.subD); d.inBt ||= s.inBt; d.paramD = Math.max(d.paramD, s.paramD); d.paramMask |= s.paramMask; d.paramOver ||= s.paramOver;
   d.dParamD = Math.max(d.dParamD, s.dParamD); d.dParamMask |= s.dParamMask; d.dParamOver ||= s.dParamOver; d.bracePfx ||= s.bracePfx; d.extPfx ||= s.extPfx;
   d.hasDot ||= s.hasDot; d.hasGlobStart ||= s.hasGlobStart; d.prevSegStart ||= s.prevSegStart; d.dotAfterQ ||= s.dotAfterQ || s.prev === '/' || s.prev === '\\';
   d.grpAfter ||= s.grpAfter; d.qSeg ||= s.qSeg; d.qGrp ||= s.qGrp; d.qEmpty ||= s.qEmpty; d.sawDollar ||= s.sawDollar; d.inVar = Math.max(d.inVar, s.inVar); d.empty &&= s.empty;
@@ -271,7 +272,7 @@ function feedWordChar(st, ch, qMode, dg) {
   if (ch === '/' || ch === '\\') { if (st.braceD > 0) st.bracePfx = true; if (st.extD > 0) st.extPfx = true; }
   if (qMode === 0) {
     if (dg && (ch === '*' || ch === '?' || ch === '[') && atSeg) st.hasGlobStart = true;
-    if (ch === '(' && isExtglobOp(st.prev) && st.prevSegStart) { st.extPfx = true; if (dg) st.hasGlobStart = true; }
+    if (ch === '(' && isExtglobOp(st.prev) && st.prevSegStart && st.extD === 0) { st.extPfx = true; if (dg) st.hasGlobStart = true; }
     st.prevSegStart = isExtglobOp(ch) && atSeg;
   }
   let closedParam = false; let nextGrp = false; let isParamBr = false;
@@ -291,7 +292,10 @@ function feedWordChar(st, ch, qMode, dg) {
     else if (ch === '{' || ch === '}') st.qBrc = true; else if (ch === '(' || ch === ')' || ch === '|') st.qExt = true;
   } else if (!isParamBr) {
     if (ch === '[') st.unqBr = true; else if (ch === '{') { st.unqBrc = true; st.braceD += 1; } else if (ch === '}' && st.braceD > 0) st.braceD -= 1;
-    else if (ch === '(' && (st.extD > 0 || isExtglobOp(st.prev))) { st.unqExt = true; st.extD += 1; } else if (ch === ')' && st.extD > 0) st.extD -= 1;
+    else if (ch === '`') st.inBt = !st.inBt;
+    else if (ch === '(' && (st.subD > 0 || (st.prev === '$' && hasAnchor(st, dg))) && !isExtglobOp(st.prev)) st.subD += 1;
+    else if (ch === '(' && (st.extD > 0 || isExtglobOp(st.prev))) { st.unqExt = true; st.extD += 1; }
+    else if (ch === ')') { if (st.subD > 0) st.subD -= 1; else if (st.extD > 0) st.extD -= 1; }
   }
   st.prev = ch; st.empty = false; st.dotAfterQ = closedParam; st.grpAfter = nextGrp; return hitSlot(st, dg);
 }
@@ -299,7 +303,7 @@ function feedWordChar(st, ch, qMode, dg) {
 const markNestedInD = (st, i, lastBd, lastBg, dg) => { if (st.unqBr) st.qBr = true; if (st.unqBrc) st.qBrc = true; if (st.unqExt) st.qExt = true; return hitSlot(st, dg) || (st.unqBrc && st.bracePfx && (i < lastBd || (dg && i < lastBg))); };
 const enterQ = (st) => { const seg = isAtSeg(st, 0); st.qSeg = seg; st.qGrp = isAfterGrp(st) || st.grpAfter; st.qEmpty = true; st.dotAfterQ = seg; st.grpAfter = st.qGrp; st.inVar = 0; st.sawDollar = false; return st; };
 function applySimpleParam(st, s, i, end, dg, inD) {
-  const seg = isAtSeg(st, inD ? 1 : 0); const b = s.slice(i + 2, end - 1); const canEmpty = !b.includes(':-') || b.endsWith(':-');
+  const seg = isAtSeg(st, inD ? 1 : 0); const b = s.slice(i + 2, end - 1); const canEmpty = !/^(?:[A-Za-z_]\w*|[0-9]+|[@*?!#-]):[-=]./.test(b);
   if (b.includes('/.') || b.includes('\\.') || (seg && /[-+?=]\./.test(b))) st.hasDot = true;
   if (dg && !inD && (b.includes('/*') || b.includes('/?') || (seg && /[-+?=][*?]/.test(b)))) st.hasGlobStart = true;
   st.dotAfterQ = (seg && canEmpty) || b.endsWith('/') || b.endsWith('\\'); st.grpAfter = seg && canEmpty && (st.bracePfx || st.extPfx);
@@ -344,8 +348,8 @@ function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
           if (c === '#' || (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') || (c === '$' && (s[i + 1] === "'" || s[i + 1] === '('))) amb = true;
           else if (c === '$' && s[i + 1] === '{') { const end = skipSimpleParam(s, i + 1); if (end >= 0) { if (applySimpleParam(slotU, s, i, end, dg, false)) return hitRes; i = end - 1; continue; } amb = true; }
         }
-        if (isSlotSep(s, i, c, slotU)) { if (c === '`') amb = true; if (hitSlot(slotU, dg)) return hitRes; slotU = mkSlot(); }
-        else if (feedWordChar(slotU, c, 0, dg)) return hitRes;
+        if (isSlotSep(s, i, c, slotU, dg)) { if (c === '`') amb = true; if (hitSlot(slotU, dg)) return hitRes; slotU = mkSlot(); }
+        else { if (c === '`') amb = true; if (feedWordChar(slotU, c, 0, dg)) return hitRes; }
       }
     }
     if (enteringS) slotS = enteringS; if (enteringD) slotD = enteringD;

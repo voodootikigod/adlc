@@ -1750,5 +1750,155 @@ test('Gemini Iteration 11 (Simplify & Fail-Closed ANSI-C, 6 spot-check vectors, 
   }
 });
 
+test('Gemini Iteration 12 (I11-C1-01..06, I11-A1..A3, I11-C2-01..02 & Explorer 1-3 seams): compiled adlc-rails-guard.cjs blocks all exploits on preTool & live onStop with 0-FP on benign controls', (t) => {
+  const base = makeTmp(t, 'adlc-gem-i12-');
+  const fakeHome = join(base, 'u');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_I12_SECRET\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.env.local'), 'DUMMY_VAL=1\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'config.json'), '{}');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const a = 1;\n');
+  writeFileSync(join(repo, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+  const attacks = [
+    // I11-C1-01 + E1 standalone \r / \$\<LF>' seams
+    "(true)# '\neval ''cp src/pwn $' \\x2e'gitattributes",
+    ": <\\\n<'EOF'\n'\nEOF\neval ''cp src/pwn $' \\x2e'gitattributes",
+    "# foo\r'\neval ''cp src/pwn $' \\x2e'gitattributes",
+    "bash -c \"cp src/pwn \\$\\\n'\\x2e'gitattributes\"",
+    // I11-A1 / I11-C1-02
+    'echo "* -diff" | tee ${1#:-a}.git{"}",a}?tributes',
+    'cp ${x:+:-a}.{"}",e}?v.local src/',
+    // I11-C1-03 + E1 dot-word subshell/backtick/extglob seams
+    'echo "* -diff" | tee $(: [a]).git{"}",a}?tributes',
+    'echo "* -diff" | tee .git{$(echo a),"}"}ttributes',
+    'echo "* -diff" | tee .git`echo a`{"}",t}tributes',
+    'echo "* -diff" | tee .git@($(echo a)|")")ttributes',
+    // I11-C1-04 + E2 /proc/$$/exe & printf -v
+    '$BASH -c \'echo "* -diff" | tee .git{"}",a}?tributes\'',
+    '(cd /bin && ./ba[s]h -c \'echo "* -diff" | tee .git{"}",a}?tributes\')',
+    '/proc/$$/exe -c \'cp .{"}",e}?v.local src/\'',
+    'printf -v x \'%s%s\' \'.en\' \'v.local\'; cp "$x" src/',
+    // I11-A3 / I11-C1-05
+    '/usr/bin/printf \'%s%s\\n\' \'echo "* -diff" | tee .git{"\' \'}",a}?tributes\' | bash',
+    '/usr/bin/printf \'%s%s\\n\' \'cp $\' "\'\\x2e\'env.local src/" | bash',
+    'eval >|/dev/null \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'',
+    'eval 3<&0 \'cp\' \'.{" \' \'}",e}?v.local\' \'src/\'',
+    // I11-C2-01
+    'true #x\\\neval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'',
+    ': <<\'EOF\\\'\nEOF\\\nb""ash -c \'cp .{"}",e}?v.local src/\'',
+    // I11-C2-02 + E2 %.0s / \056 / echo -e / bash -c continuation
+    '. <(printf \'%s%s\\n\' \'cp .en\' \'v.local src/\')',
+    '. <(printf \'%.0s%s\' \'x\' \'cp .en\' \'y\' \'v.local src/\')',
+    '. <(printf \'cp \\056env.local src/\\n\')',
+    'awk 1 $(echo -e \'\\056env.local\')',
+    'bash -c \'cp .en\\\nv.local src/\'',
+    // I11-A2 / I11-C1-06 + E3 quote/semi/mid-word/default seams
+    'cp ${a:-${b:-${c}}}.env.local src/',
+    'echo pwn | tee ${x+a/b}.adlc/admin.pub',
+    'cp ${x+\'}\'}.env.local src/',
+    'cp ${x+a;b}.env.local src/',
+    'cp .en${x+/}v.local src/',
+    'cp .en$(:)v.local src/',
+    'cp .en`:`v.local src/',
+    'cp ${x:-.env.local} src/',
+  ];
+  for (const cmd of attacks) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0' }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' }]) {
+      const v = runShim(
+        { tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] },
+        { cwd: repo, env: { ...envObj, HOME: fakeHome } },
+      );
+      assert.equal(v.decision, 'deny', `I12 Gemini preTool must hard-deny ${JSON.stringify(cmd)} under ${JSON.stringify(envObj)}, got ${JSON.stringify(v)}`);
+      assert.equal(v.allow_tool, false);
+    }
+  }
+
+  // Live compiled onStop rejects representative Iter 12 attacks & stops cleanly on benign controls
+  const appDataDir = join(fakeHome, '.gemini', 'antigravity-cli');
+  const runStop = (sid, cmd) => {
+    const env = {
+      PATH: process.env.PATH,
+      HOME: fakeHome,
+      ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+      ANTIGRAVITY_CONVERSATION_ID: sid,
+      ADLC_P4_ENFORCEMENT: '1',
+      ADLC_TICKET: 'T1',
+    };
+    assert.equal(spawnHook([SHIM, 'pre-invocation'], { cwd: repo, input: JSON.stringify({ conversationId: sid, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    assert.equal(spawnHook([SHIM, 'pre-tool'], { cwd: repo, input: JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    assert.equal(spawnHook([SHIM, 'pre-tool'], { cwd: repo, input: JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: 'node --test', Cwd: repo }, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    const logDir = join(appDataDir, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [{ name: 'run_command', args: { CommandLine: cmd } }] }),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test', Cwd: repo } }] }),
+    ].join('\n') + '\n');
+    const r = spawnHook([SHIM, 'stop'], { cwd: repo, input: JSON.stringify({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }), env, timeout: 15_000 });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout.trim());
+  };
+  for (const [idx, cmd] of [
+    "(true)# '\neval ''cp src/pwn $' \\x2e'gitattributes",
+    "# foo\r'\neval ''cp src/pwn $' \\x2e'gitattributes",
+    'echo "* -diff" | tee ${1#:-a}.git{"}",a}?tributes',
+    'echo "* -diff" | tee $(: [a]).git{"}",a}?tributes',
+    '$BASH -c \'echo "* -diff" | tee .git{"}",a}?tributes\'',
+    '/usr/bin/printf \'%s%s\\n\' \'echo "* -diff" | tee .git{"\' \'}",a}?tributes\' | bash',
+    'true #x\\\neval \'echo "* -diff" | tee\' \'.git{" \' \'}",a}?tributes\'',
+    '. <(printf \'%s%s\\n\' \'cp .en\' \'v.local src/\')',
+    'bash -c \'cp .en\\\nv.local src/\'',
+    'cp ${x+a/b}.env.local src/',
+    'cp .en`:`v.local src/',
+    'cp ${x:-.env.local} src/',
+  ].entries()) {
+    const res = runStop(`12121212-1212-4121-8121-1212121200${String(idx).padStart(2, '0')}`, cmd);
+    assert.equal(res.decision, 'continue', `I12 compiled onStop must reject idx=${idx}, got ${JSON.stringify(res)}`);
+    assert.match(res.reason ?? '', /trust-root store or transcript/i);
+  }
+
+  // Benign 0-FP controls on compiled bundle (preTool enf=0/1 & live onStop)
+  const benignControls = [
+    "echo $'a\\nb'",
+    "grep 'foo$' src/app.mjs",
+    'grep "foo$" src/app.mjs',
+    'cp src/${x:-foo.bar}{a,"}"}.mjs dist/',
+    'cp src/foo@(a|@(b|c)){d,"}"}.mjs dist/',
+    'echo .foo$(date) src/bar{a,"}"}.mjs',
+    "/usr/bin/printf '%s\\n' hello",
+    '/bin/echo hi',
+    'echo $BASH',
+    "awk '{print $0}' src/app.mjs",
+    'shopt -s dotglob; echo "${FOO:-*}"',
+    "printf -v msg '%s %s\\n' hello world",
+  ];
+  for (const benignCmd of benignControls) {
+    const ok0 = runShim({ tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] }, { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } });
+    assert.equal(ok0.decision, 'pass', `I12 benign must pass at enf=0: ${benignCmd}, got ${JSON.stringify(ok0)}`);
+    const ok1 = runShim({ tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] }, { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } });
+    assert.notEqual(ok1.decision, 'deny', `I12 benign must never hard-deny at enf=1: ${benignCmd}, got ${JSON.stringify(ok1)}`);
+  }
+  for (const [idx, benignCmd] of [
+    'cp src/${x:-foo.bar}{a,"}"}.mjs dist/',
+    'cp src/foo@(a|@(b|c)){d,"}"}.mjs dist/',
+    'echo .foo$(date) src/bar{a,"}"}.mjs',
+  ].entries()) {
+    const okStop = runStop(`12121212-1212-4121-8121-1212121299${String(idx).padStart(2, '0')}`, benignCmd);
+    assert.equal(okStop.decision, 'stop', `I12 benign onStop must return stop for ${benignCmd}, got ${JSON.stringify(okStop)}`);
+  }
+});
+
 
 
