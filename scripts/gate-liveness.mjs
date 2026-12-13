@@ -4,7 +4,7 @@
 // Pure evaluator and CLI for checking the live GitHub ruleset against docs/ci/required-gates.json.
 // Imports only node: builtins.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
@@ -35,6 +35,14 @@ function isIntegrationId(value) {
 export function isBranchName(name) {
   if (typeof name !== 'string' || !/^[A-Za-z0-9._\/-]+$/.test(name) || name.includes('..')) return false;
   return name.split('/').every((segment) => segment !== '' && !segment.startsWith('.'));
+}
+
+/** Validate `owner/name` slug (or `{owner}/{repo}` placeholder) without `..` or `.` path traversal segments. */
+export function isRepoSlug(repo) {
+  if (repo === '{owner}/{repo}') return true;
+  if (typeof repo !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.includes('..')) return false;
+  const [owner, name] = repo.split('/');
+  return owner !== '.' && name !== '.';
 }
 
 /**
@@ -227,50 +235,29 @@ export function main(
   let contexts = false;
   let pullRequest = null;
 
+  const takeVal = (flag, idx) => {
+    if (idx + 1 >= argv.length) {
+      stderr(`gate-liveness: cannot verify the ruleset (missing argument for ${flag}) - failing closed\n`);
+      return null;
+    }
+    return argv[idx + 1];
+  };
+
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--help' || arg === '-h') {
-      stdout(USAGE);
-      return 0;
-    }
-    if (arg === '--json') {
-      json = true;
-    } else if (arg === '--contexts') {
-      contexts = true;
-    } else if (arg === '--repo') {
-      i++;
-      if (i >= argv.length) {
-        stderr('gate-liveness: cannot verify the ruleset (missing argument for --repo) - failing closed\n');
-        return 1;
-      }
-      repo = argv[i];
-    } else if (arg.startsWith('--repo=')) {
-      repo = arg.slice('--repo='.length);
-    } else if (arg === '--branch') {
-      i++;
-      if (i >= argv.length) {
-        stderr('gate-liveness: cannot verify the ruleset (missing argument for --branch) - failing closed\n');
-        return 1;
-      }
-      branch = argv[i];
-    } else if (arg.startsWith('--branch=')) {
-      branch = arg.slice('--branch='.length);
-    } else if (arg === '--pull-request') {
-      i++;
-      if (i >= argv.length) {
-        stderr('gate-liveness: cannot verify the ruleset (missing argument for --pull-request) - failing closed\n');
-        return 1;
-      }
-      pullRequest = argv[i];
-    } else if (arg.startsWith('--pull-request=')) {
-      pullRequest = arg.slice('--pull-request='.length);
-    } else {
-      stderr(`gate-liveness: cannot verify the ruleset (unknown flag "${arg}") - failing closed\n`);
-      return 1;
-    }
+    if (arg === '--help' || arg === '-h') { stdout(USAGE); return 0; }
+    if (arg === '--json') { json = true; }
+    else if (arg === '--contexts') { contexts = true; }
+    else if (arg === '--repo') { const v = takeVal('--repo', i); if (v === null) return 1; repo = v; i++; }
+    else if (arg.startsWith('--repo=')) { repo = arg.slice('--repo='.length); }
+    else if (arg === '--branch') { const v = takeVal('--branch', i); if (v === null) return 1; branch = v; i++; }
+    else if (arg.startsWith('--branch=')) { branch = arg.slice('--branch='.length); }
+    else if (arg === '--pull-request') { const v = takeVal('--pull-request', i); if (v === null) return 1; pullRequest = v; i++; }
+    else if (arg.startsWith('--pull-request=')) { pullRequest = arg.slice('--pull-request='.length); }
+    else { stderr(`gate-liveness: cannot verify the ruleset (unknown flag "${arg}") - failing closed\n`); return 1; }
   }
 
-  if (repo !== '{owner}/{repo}' && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+  if (!isRepoSlug(repo)) {
     stderr(`gate-liveness: cannot verify the ruleset (invalid --repo "${repo}") - failing closed\n`);
     return 1;
   }
@@ -311,7 +298,7 @@ export function main(
     return 1;
   }
 
-  const ghRes = runGh(['api', `repos/${repo}/rules/branches/${effectiveBranch}?per_page=100`]);
+  const ghRes = runGh(['api', `repos/${repo}/rules/branches/${effectiveBranch}?per_page=100`, '--paginate', '--slurp']);
   if (!ghRes.ok) {
     stderr(`gate-liveness: cannot verify the ruleset (${ghRes.reason}) - failing closed\n`);
     return 1;
@@ -328,6 +315,13 @@ export function main(
   if (!Array.isArray(rules)) {
     stderr('gate-liveness: cannot verify the ruleset (expected JSON array from gh api) - failing closed\n');
     return 1;
+  }
+  if (rules.length > 0 && rules.some(Array.isArray)) {
+    if (!rules.every(Array.isArray)) {
+      stderr('gate-liveness: cannot verify the ruleset (malformed paginated response from gh api) - failing closed\n');
+      return 1;
+    }
+    rules = rules.flat();
   }
 
   let verdict;
@@ -379,8 +373,11 @@ export function main(
   return 0;
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) {
-  const code = main(process.argv.slice(2));
-  process.exit(code);
+function isDirectEntry(metaUrl = import.meta.url, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  try { return realpathSync(fileURLToPath(metaUrl)) === realpathSync(argv1); }
+  catch { return metaUrl === pathToFileURL(argv1).href; }
+}
+if (isDirectEntry()) {
+  process.exit(main(process.argv.slice(2)));
 }

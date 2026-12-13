@@ -488,3 +488,73 @@ test('narrowing the run does not change how an ambiguous issue routes', async ()
   // precisely why collectMain must route against every discovered unit.
   assert.equal(routeIssue(issue, narrowed).via, 'path-mention');
 });
+
+test('discoverUnits forwards injected stat and discovers flat plugin.json and *-plugin.toml manifests', async (t) => {
+  const { discoverUnits } = await import('../release-audit-collect.mjs');
+  const { tmp } = await import('@adlc/core/test-kit');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const root = tmp(t, 'adlc-collect-manifests-');
+  mkdirSync(join(root, 'plugins/flat-ver'), { recursive: true });
+  writeFileSync(join(root, 'plugins/flat-ver/plugin.json'), JSON.stringify({ name: 'flat-ver', version: '2.0.0' }));
+  writeFileSync(join(root, 'plugins/flat-ver/index.mjs'), 'export const a = 1;\n');
+
+  mkdirSync(join(root, 'plugins/flat-nover'), { recursive: true });
+  writeFileSync(join(root, 'plugins/flat-nover/plugin.json'), JSON.stringify({ name: 'flat-nover' }));
+
+  mkdirSync(join(root, 'plugins/toml-host'), { recursive: true });
+  writeFileSync(join(root, 'plugins/toml-host/herdr-plugin.toml'), 'name = "adlc"\nversion = "3.1.0"\n');
+  writeFileSync(join(root, 'plugins/toml-host/index.mjs'), 'export const b = 2;\n');
+
+  let statCalls = 0;
+  const units = discoverUnits({
+    root,
+    stat: () => { statCalls += 1; return { size: 77 }; },
+  });
+  assert.ok(statCalls >= 2, 'injected stat must be called for inventory files');
+  const byId = new Map(units.map((u) => [u.id, u]));
+  assert.equal(byId.has('plugin:flat-nover'), false, 'unversioned flat plugin.json must be ignored');
+  assert.equal(byId.get('plugin:flat-ver')?.manifest, 'plugins/flat-ver/plugin.json');
+  assert.equal(byId.get('plugin:flat-ver')?.version, '2.0.0');
+  assert.equal(byId.get('plugin:flat-ver')?.bytes, 154);
+  assert.equal(byId.get('plugin:toml-host')?.manifest, 'plugins/toml-host/herdr-plugin.toml');
+  assert.equal(byId.get('plugin:toml-host')?.version, '3.1.0');
+});
+
+test('newestVersionTag, churnFor, fetchIssues, and probes propagate custom root as cwd and release dirs', async () => {
+  const { newestVersionTag, churnFor, fetchIssues, probes } = await import('../release-audit-collect.mjs');
+  const { join } = await import('node:path');
+  const customRoot = '/tmp/custom-release-audit-root';
+  const cwds = [];
+  const run = (_cmd, _args, opts) => {
+    cwds.push(opts.cwd);
+    if (_cmd === 'gh') return '[]';
+    return 'v1.2.3';
+  };
+
+  assert.equal(newestVersionTag({ run, root: customRoot }), 'v1.2.3');
+  churnFor('packages/core', 'v1.2.3', { run, root: customRoot });
+  fetchIssues({ run, root: customRoot });
+
+  const relCalls = [];
+  await probes('1.2.3', {
+    root: customRoot,
+    run,
+    loadRelease: async () => ({
+      findVersionDrift: (_v, opts) => { relCalls.push(['findVersionDrift', opts]); return []; },
+      findPublishMetadataProblems: (opts) => { relCalls.push(['findPublishMetadataProblems', opts]); return []; },
+      hostDiscoveryNearMisses: (opts) => { relCalls.push(['hostDiscoveryNearMisses', opts]); return []; },
+      publishTargets: (opts) => { relCalls.push(['publishTargets', opts]); return []; },
+    }),
+  });
+
+  assert.ok(cwds.length >= 8, 'expected git and gh probe calls');
+  assert.ok(cwds.every((c) => c === customRoot), `all subprocesses must run with cwd=${customRoot}, got ${JSON.stringify(cwds)}`);
+  assert.deepEqual(relCalls, [
+    ['findVersionDrift', { root: customRoot, packagesDir: join(customRoot, 'packages'), pluginsDir: join(customRoot, 'plugins') }],
+    ['findPublishMetadataProblems', { packagesDir: join(customRoot, 'packages'), pluginsDir: join(customRoot, 'plugins') }],
+    ['hostDiscoveryNearMisses', { root: customRoot, pluginsDir: join(customRoot, 'plugins') }],
+    ['publishTargets', { packagesDir: join(customRoot, 'packages'), pluginsDir: join(customRoot, 'plugins') }],
+  ]);
+});
+

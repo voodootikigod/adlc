@@ -74,7 +74,7 @@ function makeRepo(t, { drift }) {
 }
 
 /** Run the reporter in `repo` with a fake `gh` first on PATH. Returns the gh call log too. */
-function runWith(t, ghScript, { repo, env = {} } = {}) {
+function runWith(t, ghScript, { repo, env = {}, args = ['--write'] } = {}) {
   const binDir = tmp(t, 'adlc-drift-bin-');
   const log = join(binDir, 'calls.txt');
   const ghPath = join(binDir, 'gh');
@@ -84,7 +84,7 @@ function runWith(t, ghScript, { repo, env = {} } = {}) {
   // Node 18/20 surfaced it, so this passed locally and failed in CI.
   writeFileSync(ghPath, `#!/bin/sh\ncat >/dev/null 2>&1\necho "$*" >> ${log}\n${ghScript}\n`);
   chmodSync(ghPath, 0o755);
-  const r = spawnSync(process.execPath, [SCRIPT], {
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: repo,
     encoding: 'utf8',
     env: {
@@ -129,10 +129,10 @@ test('a `gh` returning unparseable JSON exits non-zero', (t) => {
   assert.notEqual(runWith(t, 'printf "%s" "not json"', { repo }).status, 0);
 });
 
-test('a missing `gh` binary exits non-zero', (t) => {
+test('a missing `gh` binary exits non-zero when --write is passed', (t) => {
   const repo = makeRepo(t, { drift: true });
   const empty = tmp(t, 'adlc-drift-nogh-');
-  const r = spawnSync(process.execPath, [SCRIPT], {
+  const r = spawnSync(process.execPath, [SCRIPT, '--write'], {
     cwd: repo, encoding: 'utf8',
     env: { ...process.env, ADLC_RAILS_BYPASS: undefined, BASE_REF: 'HEAD', PATH: empty },
   });
@@ -154,6 +154,25 @@ test('DRY_RUN reports drift and exits 0 without touching `gh`', (t) => {
   const r = runWith(t, 'exit 1', { repo, env: { DRY_RUN: '1' } });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /DRY_RUN=1, no issue changes/);
+  assert.equal(r.calls, '');
+});
+
+test('bare invocation defaults to dry-run without calling gh, --dry-run overrides --write, and --apply mutates', (t) => {
+  const repo = makeRepo(t, { drift: true });
+
+  const bare = runWith(t, 'exit 1', { repo, args: [] });
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.match(bare.stdout, /default dry-run.*no issue changes/);
+  assert.equal(bare.calls, '');
+
+  const explicitDry = runWith(t, 'exit 1', { repo, args: ['--write', '--dry-run'] });
+  assert.equal(explicitDry.status, 0, explicitDry.stderr);
+  assert.match(explicitDry.stdout, /--dry-run, no issue changes/);
+  assert.equal(explicitDry.calls, '');
+
+  const applied = runWith(t, stubListing('[]'), { repo, args: ['--apply'] });
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.match(applied.calls, /issue create/);
 });
 
 // ---- close-on-clear, end to end ----

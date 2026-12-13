@@ -10,8 +10,11 @@
   ],
   "scripts": {
     "build:cursor-mcp": "node scripts/build-cursor-mcp.mjs",
+    "build:hooks": "node scripts/build-hooks.mjs",
     "test": "node scripts/run-tests.mjs",
     "preflight": "node scripts/preflight.mjs",
+    "preflight:fast": "node scripts/preflight-fast.mjs",
+    "check:doc-cli-truth": "node scripts/check-doc-cli-truth.mjs",
     "release": "node scripts/release.mjs"
   },
   "engines": {

@@ -175,7 +175,7 @@ jobs:
           node-version: 20
 
       - name: Install
-        run: npm install
+        run: npm ci --ignore-scripts
 
       - name: OpenCode live proofs vs latest
         run: |
@@ -207,7 +207,7 @@ jobs:
           node-version: 22
 
       - name: Install
-        run: npm install
+        run: npm ci --ignore-scripts
 
       - name: Codex native plugin live install proof vs latest
         run: |
@@ -230,42 +230,6 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 20
-
-      # Forest cutover follow-up (T-01KZPYF2ERZ9XSGB313NHTRRAX): when the
-      # segmented-manifest marker exists in the checked-out tree, the IN-TREE
-      # toolkit must meet the floor pinned in scripts/toolkit-floor.json.
-      # Belt-and-suspenders against an in-tree downgrade of the gate packages
-      # (a pre-forest toolkit appends evidence to the frozen manifest root):
-      # a pull_request run judges the MERGE-ref tree, so a branch carrying a
-      # downgrade fails here; a push-to-main run re-asserts the floor on what
-      # actually landed. This workflow has no branch-push or dispatch
-      # triggers — a workflow that gains one must run this step too. MUST run
-      # BEFORE Install: the checker is dependency-free, and running it first
-      # keeps candidate lifecycle scripts (npm install) from mutating the
-      # checker, the floor file, or the judged package manifest in the
-      # working tree before the verdict.
-      - name: Toolkit floor gate
-        run: node scripts/toolkit-floor-check.mjs in-tree
-
-      - name: Install
-        # #489: `npm ci --ignore-scripts` — the lockfile is the trust anchor and
-        # no candidate lifecycle script runs in a job that later holds GH_TOKEN.
-        # The gate scripts are zero-dependency; the workspace links they need are
-        # created without scripts, so no selective rebuild is required here.
-        run: npm ci --ignore-scripts
-
-      # #489: nothing between checkout and here may have mutated tracked files —
-      # a lifecycle script rewriting a gate script in the working tree would
-      # otherwise run as the gate. Diffed against HEAD so a mutation that was
-      # also STAGED (working tree == index != HEAD) is caught too. `npm ci`
-      # does not rewrite the lockfile, so a clean tree stays clean; any diff at
-      # all is grounds to stop.
-      - name: Tracked tree is unmodified before privileged gates
-        run: |
-          dirty=$(git diff --name-only HEAD --)
-          if [ -n "$dirty" ]; then
-            echo "tracked files were modified between checkout and the gates:"; echo "$dirty"; exit 1
-          fi
 
       - name: Resolve diff base
         id: diff-base
@@ -295,6 +259,69 @@ jobs:
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
 
+      # Materialize the trusted diff base outside $GITHUB_WORKSPACE so every
+      # privileged gate below executes BASE-branch code and BASE-branch
+      # lockfile links against the checked-out PR tree as data — zero bytes of
+      # PR-authored scripts or lockfile code run inside this job.
+      - name: Materialize trusted-base gate runner
+        id: trusted-base
+        env:
+          DIFF_BASE: ${{ steps.diff-base.outputs.base }}
+        run: |
+          set -euo pipefail
+          trusted_dir="${RUNNER_TEMP:-/tmp}/adlc-trusted-base"
+          rm -rf "$trusted_dir"
+          git worktree prune
+          git worktree add --detach "$trusted_dir" "$DIFF_BASE"
+          trusted_dir="$(cd "$trusted_dir" && pwd -P)"
+          echo "dir=$trusted_dir" >> "$GITHUB_OUTPUT"
+
+      # Forest cutover follow-up (T-01KZPYF2ERZ9XSGB313NHTRRAX): when the
+      # segmented-manifest marker exists in the checked-out tree, the IN-TREE
+      # toolkit must meet the floor pinned in scripts/toolkit-floor.json.
+      # Belt-and-suspenders against an in-tree downgrade of the gate packages
+      # (a pre-forest toolkit appends evidence to the frozen manifest root):
+      # a pull_request run judges the MERGE-ref tree, so a branch carrying a
+      # downgrade fails here; a push-to-main run re-asserts the floor on what
+      # actually landed. This workflow has no branch-push or dispatch
+      # triggers — a workflow that gains one must run this step too. MUST run
+      # BEFORE Install: the checker is dependency-free, and running it first
+      # keeps candidate lifecycle scripts (npm install) from mutating the
+      # checker, the floor file, or the judged package manifest in the
+      # working tree before the verdict.
+      - name: Toolkit floor gate
+        env:
+          TRUSTED_BASE_DIR: ${{ steps.trusted-base.outputs.dir }}
+        run: node "$TRUSTED_BASE_DIR"/scripts/toolkit-floor-check.mjs in-tree
+
+      - name: Install
+        # #489: `npm ci --ignore-scripts` inside the trusted-base worktree — the
+        # base lockfile is the trust anchor and no candidate lifecycle script runs
+        # in a job that later holds GH_TOKEN. The gate scripts are zero-dependency;
+        # the workspace links they need are created without scripts, so no
+        # selective rebuild is required here.
+        working-directory: ${{ steps.trusted-base.outputs.dir }}
+        run: npm ci --ignore-scripts
+
+      # #489: nothing between checkout and here may have mutated tracked files —
+      # a lifecycle script rewriting a gate script in the working tree would
+      # otherwise run as the gate. Diffed against HEAD so a mutation that was
+      # also STAGED (working tree == index != HEAD) is caught too. `npm ci`
+      # does not rewrite the lockfile, so a clean tree stays clean; any diff at
+      # all is grounds to stop.
+      - name: Tracked tree is unmodified before privileged gates
+        env:
+          TRUSTED_BASE_DIR: ${{ steps.trusted-base.outputs.dir }}
+        run: |
+          dirty=$(git diff --name-only HEAD --)
+          if [ -n "$dirty" ]; then
+            echo "tracked files were modified between checkout and the gates:"; echo "$dirty"; exit 1
+          fi
+          trusted_dirty=$(git -C "$TRUSTED_BASE_DIR" diff --name-only HEAD --)
+          if [ -n "$trusted_dirty" ]; then
+            echo "trusted-base files were modified between materialization and the gates:"; echo "$trusted_dirty"; exit 1
+          fi
+
       - name: Rail-freeze gate
         # #141 trust-root change ceremony: on a PR, fetch the review state so the
         # gate can recognize an AUTHORIZED trust-root change (trust-root-change
@@ -303,6 +330,7 @@ jobs:
         # un-forgeable merge gate remains branch-protection CODEOWNERS review.
         env:
           DIFF_BASE: ${{ steps.diff-base.outputs.base }}
+          TRUSTED_BASE_DIR: ${{ steps.trusted-base.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
@@ -311,7 +339,7 @@ jobs:
             ADLC_PR_REVIEWS="$(gh api "repos/$REPO/pulls/$PR_NUMBER/reviews" --paginate 2>/dev/null || echo '[]')"
             export ADLC_PR_REVIEWS
           fi
-          node scripts/rails-guard-ci.mjs "$DIFF_BASE"
+          node "$TRUSTED_BASE_DIR"/scripts/rails-guard-ci.mjs "$DIFF_BASE"
 
       # The durable findings ledger (.adlc/findings.jsonl, ADR 0014) is append-only P5->P7
       # memory. The single-tree secret scanner cannot see a DELETION (nothing left to scan),
@@ -319,7 +347,8 @@ jobs:
       - name: Findings-ledger append-only gate
         env:
           DIFF_BASE: ${{ steps.diff-base.outputs.base }}
-        run: node scripts/guard-findings-ledger-append-only.mjs "$DIFF_BASE"
+          TRUSTED_BASE_DIR: ${{ steps.trusted-base.outputs.dir }}
+        run: node "$TRUSTED_BASE_DIR"/scripts/guard-findings-ledger-append-only.mjs "$DIFF_BASE"
 
       # Repository content (a comment) must never instruct a future reviewer — human
       # or model — how to classify a finding. Recurred three times before this gate
@@ -327,7 +356,8 @@ jobs:
       - name: Reviewer-directed-comment gate
         env:
           DIFF_BASE: ${{ steps.diff-base.outputs.base }}
-        run: node scripts/check-reviewer-directed-comments.mjs "$DIFF_BASE"
+          TRUSTED_BASE_DIR: ${{ steps.trusted-base.outputs.dir }}
+        run: node "$TRUSTED_BASE_DIR"/scripts/check-reviewer-directed-comments.mjs "$DIFF_BASE"
 
   mutation-gate:
     # C4 hollow-test, diff-scoped. Catches a guard added without a test that
@@ -362,11 +392,12 @@ jobs:
           node-version: 20
 
       - name: Install
-        # `npm ci` installs from the lockfile WITHOUT rewriting it. `npm install`
-        # can update package-lock.json, and hollow-test refuses to run on a dirty
-        # tree (it mutates files in place and restores them), so a rewritten
-        # lockfile would fail the gate on an unrelated change.
-        run: npm ci
+        # `npm ci --ignore-scripts` installs from the lockfile WITHOUT rewriting it
+        # and without executing candidate lifecycle scripts; selective `npm rebuild`
+        # restores only the allowlisted native deps without dirtying tracked files.
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild esbuild sharp msgpackr-extract protobufjs @google/genai
 
       - name: Fetch base ref
         env:

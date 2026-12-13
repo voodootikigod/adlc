@@ -51,16 +51,21 @@ function test(...args) {
 }
 Object.assign(test, nodeTest);
 import {
+  DEFAULT_WIN_PATHEXT,
   FLOOR_FILE,
   MARKER_FILE,
+  adlcSpawnSpec,
   checkGlobal,
   checkInTree,
   compareVersions,
+  lookupOnPath,
   meetsFloor,
+  parsePathExts,
   parseVersion,
   readFloor,
   scrubNpmPath,
 } from '../toolkit-floor-check.mjs';
+import { REPO_TRUST_ROOTS } from '../rails-guard-ci.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT = join(REPO, 'scripts', 'toolkit-floor-check.mjs');
@@ -143,7 +148,7 @@ test('the floor file is the single source of truth and its readers never restate
   const checker = readFileSync(SCRIPT, 'utf8');
 
   assert.ok(preflight.includes('toolkit-floor-check.mjs'), 'preflight reads the floor via the check module');
-  assert.match(ci, /node scripts\/toolkit-floor-check\.mjs in-tree/, 'CI reads the floor via the check script');
+  assert.match(ci, /node (?:"\$TRUSTED_BASE_DIR"\/)?scripts\/toolkit-floor-check\.mjs in-tree/, 'CI reads the floor via the check script');
 
   for (const [name, src] of [['preflight.mjs', preflight], ['ci.yml', ci], ['toolkit-floor-check.mjs', checker]]) {
     assert.ok(!src.includes(floor.minToolkit), `${name} must read the floor file at runtime, not hardcode ${floor.minToolkit}`);
@@ -156,7 +161,7 @@ test('the CI floor step lives in the rails-guard job, BEFORE npm install', () =>
   assert.notEqual(jobStart, -1, 'the rails-guard job exists');
   const jobEnd = ci.indexOf('\n  mutation-gate:', jobStart);
   const job = ci.slice(jobStart, jobEnd === -1 ? undefined : jobEnd);
-  const floorAt = job.search(/node scripts\/toolkit-floor-check\.mjs in-tree/);
+  const floorAt = job.search(/node (?:"\$TRUSTED_BASE_DIR"\/)?scripts\/toolkit-floor-check\.mjs in-tree/);
   assert.notEqual(floorAt, -1, 'the floor step is present');
   const installAt = job.indexOf('run: npm ci --ignore-scripts');
   assert.notEqual(installAt, -1, 'the install step is present');
@@ -472,9 +477,10 @@ test('the floor inputs are declared in REPO_TRUST_ROOTS, CODEOWNERS, and the tie
     'scripts/test/preflight.test.mjs',
   ];
   const wrapper = readFileSync(join(REPO, 'scripts', 'rails-guard-ci.mjs'), 'utf8');
+  assert.ok(wrapper.includes('TRUST_ROOTS.repoTrustRoots'), 'rails-guard-ci wrapper must source REPO_TRUST_ROOTS from canonical TRUST_ROOTS');
   const codeowners = readFileSync(join(REPO, 'CODEOWNERS'), 'utf8');
   for (const path of FLOOR_INPUTS) {
-    assert.ok(wrapper.includes(`'${path}'`), `REPO_TRUST_ROOTS must carry ${path}`);
+    assert.ok(REPO_TRUST_ROOTS.includes(path), `REPO_TRUST_ROOTS must carry ${path}`);
     assert.match(codeowners, new RegExp(`^/${path.replaceAll('.', '\\.').replaceAll('/', '\\/')}\\s+@`, 'm'), `CODEOWNERS must own ${path}`);
   }
 });
@@ -597,3 +603,82 @@ test('checkInTree returns a failing verdict object below the floor', (t) => {
   assert.equal(verdict.ok, false);
   assert.match(verdict.message, /below the minimum/);
 });
+
+// ── Windows PATHEXT / .cmd shim resolution ───────────────────────────────
+
+test('parsePathExts normalizes PATHEXT with lowercase variants and default fallback', () => {
+  assert.ok(parsePathExts('').includes('.cmd'));
+  assert.ok(parsePathExts(DEFAULT_WIN_PATHEXT).includes('.exe'));
+  assert.deepEqual(parsePathExts('EXE; .CMD ; '), ['.EXE', '.exe', '.CMD', '.cmd']);
+});
+
+test('lookupOnPath resolves Windows .cmd shims and respects PATHEXT precedence', (t) => {
+  const dir = tmp(t, 'toolkit-floor-win-');
+  const cmdShim = join(dir, 'gate-manifest.cmd');
+  writeFileSync(cmdShim, '@echo off\r\n', { mode: 0o644 });
+  assert.equal(
+    lookupOnPath('gate-manifest', `"${dir}"`, { platform: 'win32', pathExt: '.COM;.EXE;.BAT;.CMD' }),
+    cmdShim
+  );
+
+  // .exe listed ahead of .cmd in PATHEXT wins precedence.
+  const exeShim = join(dir, 'gate-manifest.exe');
+  writeFileSync(exeShim, 'MZ', { mode: 0o644 });
+  assert.equal(
+    lookupOnPath('gate-manifest', dir, { platform: 'win32', pathExt: '.EXE;.CMD' }),
+    exeShim
+  );
+  // Empty PATH entries are skipped on win32.
+  assert.equal(lookupOnPath('nonexistent-bin', `;${dir};`, { platform: 'win32', pathExt: '.CMD' }), null);
+});
+
+test('checkGlobal resolves Windows .cmd standalone writer beside node_modules without executing it', (t) => {
+  const root = makeFixture(t, { floor: '2.3.4' });
+  const winPrefix = tmp(t, 'toolkit-floor-win-prefix-');
+  writeFileSync(join(winPrefix, 'gate-manifest.cmd'), '@echo off\r\nexit /b 99\r\n', { mode: 0o644 });
+  const pkgDir = join(winPrefix, 'node_modules', '@adlc', 'gate-manifest');
+  mkdirSync(pkgDir, { recursive: true });
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@adlc/gate-manifest', version: '1.9.0' }));
+
+  const enoentRun = () => ({ error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) });
+  const below = checkGlobal(root, {
+    run: enoentRun,
+    pathValue: winPrefix,
+    platform: 'win32',
+    pathExt: '.COM;.EXE;.BAT;.CMD',
+  });
+  assert.equal(below.ok, false);
+  assert.match(below.message, /gate-manifest CLI.*1\.9\.0/);
+
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@adlc/gate-manifest', version: '2.3.4' }));
+  const atFloor = checkGlobal(root, {
+    run: enoentRun,
+    pathValue: winPrefix,
+    platform: 'win32',
+    pathExt: '.COM;.EXE;.BAT;.CMD',
+  });
+  assert.equal(atFloor.ok, true, atFloor.message);
+  assert.match(atFloor.message, /gate-manifest 2\.3\.4/);
+});
+
+test('adlcSpawnSpec wraps Windows .cmd/.bat shims via ComSpec and runs .exe directly', (t) => {
+  assert.deepEqual(adlcSpawnSpec('/usr/bin', { platform: 'linux' }), { cmd: 'adlc', args: ['--version'] });
+
+  const dir = tmp(t, 'toolkit-floor-win-adlc-');
+  assert.equal(adlcSpawnSpec(dir, { platform: 'win32', pathExt: '.EXE;.CMD' }), null);
+
+  const cmdShim = join(dir, 'adlc.cmd');
+  writeFileSync(cmdShim, '@echo off\r\n', { mode: 0o644 });
+  assert.deepEqual(
+    adlcSpawnSpec(dir, { platform: 'win32', pathExt: '.EXE;.CMD', comspec: 'C:\\Windows\\System32\\cmd.exe' }),
+    { cmd: 'C:\\Windows\\System32\\cmd.exe', args: ['/d', '/c', cmdShim, '--version'] }
+  );
+
+  const exeBin = join(dir, 'adlc.exe');
+  writeFileSync(exeBin, 'MZ', { mode: 0o644 });
+  assert.deepEqual(
+    adlcSpawnSpec(dir, { platform: 'win32', pathExt: '.EXE;.CMD' }),
+    { cmd: exeBin, args: ['--version'] }
+  );
+});
+

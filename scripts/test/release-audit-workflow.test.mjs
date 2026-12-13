@@ -103,6 +103,19 @@ test('an embedded document round-trips back to the original value', () => {
   assert.equal(JSON.stringify(ctx.RESULT), JSON.stringify(doc), 'escaping must not alter the data the agents see');
 });
 
+test('buildScript preserves replacement-pattern sequences ($&, $\', $`, $1, $$) verbatim', () => {
+  const doc = {
+    version: '1.11.0',
+    units: [{ id: 'pkg:x', title: "cost $& $' $` $1 $$ end" }],
+  };
+  const out = buildScript(doc, `export const meta = {}\n${INPUT_MARKER}\nRESULT = INPUT_DOC`);
+  assert.doesNotThrow(compiles(out));
+  const ctx = { RESULT: null };
+  vm.createContext(ctx);
+  new vm.Script(out.replace('export const meta', 'const meta')).runInContext(ctx);
+  assert.equal(JSON.stringify(ctx.RESULT), JSON.stringify(doc));
+});
+
 test('the committed workflow reference builds into a script that compiles', () => {
   const script = extractScript(readFileSync(join(ROOT, WORKFLOW_MD), 'utf8'));
   const built = buildScript({ version: '1.11.0', units: [], issues: { sweepBatches: [[]] }, probes: {} }, script);

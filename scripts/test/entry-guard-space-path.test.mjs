@@ -49,6 +49,10 @@ function spacedCheckout(t) {
   mkdirSync(spaced);
   symlinkSync(findNodeModules(ROOT), join(spaced, 'node_modules'), 'junction');
   symlinkSync(join(ROOT, 'packages'), join(spaced, 'packages'), 'junction');
+  if (existsSync(join(ROOT, 'scripts', 'lib'))) {
+    mkdirSync(join(spaced, 'scripts'), { recursive: true });
+    symlinkSync(join(ROOT, 'scripts', 'lib'), join(spaced, 'scripts', 'lib'), 'junction');
+  }
   const work = join(real, 'work');
   mkdirSync(work);
   return { spaced, work };
