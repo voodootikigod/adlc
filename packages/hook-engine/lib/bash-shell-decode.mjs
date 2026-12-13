@@ -182,13 +182,13 @@ function makePosixScanner(str) {
 }
 
 export function findMatchingGroup(pat, start, openCh, closeCh, respectBrackets = openCh !== '{') {
-  let depth = 0; let inBracket = false; let bFirst = -1;
+  let depth = 0; let inBracket = false; let bFirst = -1; let sawExp = false;
   const scanPosix = respectBrackets ? makePosixScanner(pat) : null;
   for (let i = start; i < pat.length; i += 1) {
     const c = pat[i];
     if (respectBrackets && inBracket) { const pe = scanPosix(i); if (pe >= 0) { i = pe; continue; } if (c === ']' && i > bFirst) inBracket = false; continue; }
     if (respectBrackets && c === '[') { inBracket = true; bFirst = i + 1 + ((pat[i + 1] === '!' || pat[i + 1] === '^') ? 1 : 0); continue; }
-    if (c === openCh) depth += 1; else if (c === closeCh) { depth -= 1; if (depth === 0) return i; }
+    if (c === openCh) depth += 1; else if (openCh === '{' && depth === 1 && (c === ',' || (c === '.' && pat[i + 1] === '.'))) sawExp = true; else if (c === closeCh) { if (openCh === '{' && depth === 1 && !sawExp) continue; depth -= 1; if (depth === 0) return i; }
   }
   return -1;
 }
@@ -217,7 +217,7 @@ function findFirstSlashBrace(s) {
     else if ((c === '/' || c === '\\') && stack.length > 0) stack[stack.length - 1].hasSlash = true;
     else if (c === ',' && stack.length > 0) stack[stack.length - 1].hasComma = true;
     else if (c === '}' && stack.length > 0) {
-      const top = stack.pop(); if (top.hasSlash && stack.length > 0) stack[stack.length - 1].hasSlash = true;
+      if (!stack[stack.length - 1].hasComma && stack.length === 1) continue; const top = stack.pop(); if (top.hasSlash && stack.length > 0) stack[stack.length - 1].hasSlash = true;
       if (top.hasSlash && top.hasComma && (bestOpen < 0 || top.pos < bestOpen)) { bestOpen = top.pos; bestClose = i; }
     }
   }
@@ -242,10 +242,10 @@ export function expandSlashBraces(cand, budget = null) {
   return { paths, overflow };
 }
 
-const isSpecVar = (c) => c === '@' || c === '*' || c === '?' || c === '-' || c === '$' || c === '!' || c === '#' || (c >= '0' && c <= '9');
+const isSpecVar = (c) => c === '@' || c === '*' || c === '?' || c === '-' || c === '$' || c === '!' || c === '#' || (c >= '0' && c <= '9'); const isKwB = (c) => !c || c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ';' || c === '&' || c === '|' || c === '(' || c === ')' || c === '{' || c === '}' || c === '<' || c === '>';
 const isParamOp = (c) => c === '-' || c === '+' || c === '?'; const isParamSep = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ';' || c === '&' || c === '<' || c === '>' || c === '`' || c === ')';
 const mkSlot = () => ({
-  unqBr: false, unqBrc: false, unqExt: false, qBr: false, qBrc: false, qExt: false, extD: 0, braceD: 0, subD: 0, inBt: false,
+  unqBr: false, unqBrc: false, unqExt: false, qBr: false, qBrc: false, qExt: false, extD: 0, braceD: 0, subD: 0, inBt: false, caseD: 0, caseSubD: 0, cmdPos: false, waitIn: false, inCmt: false,
   paramD: 0, paramMask: 0, paramOver: false, dParamD: 0, dParamMask: 0, dParamOver: false, bracePfx: false, extPfx: false,
   hasDot: false, hasGlobStart: false, prevSegStart: false, dotAfterQ: false, grpAfter: false, qSeg: false, qGrp: false, qEmpty: false, sawDollar: false, inVar: 0, esc: false, skipLf: false, empty: true, prev: '',
 });
@@ -259,7 +259,7 @@ const isSlotSep = (s, i, c, st, dg) => st.paramD === 0 && st.subD === 0 && !st.i
 
 function mergeSlot(d, s) {
   d.unqBr ||= s.unqBr; d.unqBrc ||= s.unqBrc; d.unqExt ||= s.unqExt; d.qBr ||= s.qBr; d.qBrc ||= s.qBrc; d.qExt ||= s.qExt;
-  d.extD = Math.max(d.extD, s.extD); d.braceD = Math.max(d.braceD, s.braceD); d.subD = Math.max(d.subD, s.subD); d.inBt ||= s.inBt; d.paramD = Math.max(d.paramD, s.paramD); d.paramMask |= s.paramMask; d.paramOver ||= s.paramOver;
+  d.extD = Math.max(d.extD, s.extD); d.braceD = Math.max(d.braceD, s.braceD); d.subD = Math.max(d.subD, s.subD); d.inBt ||= s.inBt; d.caseD = Math.max(d.caseD, s.caseD); if (s.caseSubD > 0) d.caseSubD = d.caseSubD > 0 ? Math.min(d.caseSubD, s.caseSubD) : s.caseSubD; d.cmdPos ||= s.cmdPos; d.waitIn ||= s.waitIn; d.paramD = Math.max(d.paramD, s.paramD); d.paramMask |= s.paramMask; d.paramOver ||= s.paramOver;
   d.dParamD = Math.max(d.dParamD, s.dParamD); d.dParamMask |= s.dParamMask; d.dParamOver ||= s.dParamOver; d.bracePfx ||= s.bracePfx; d.extPfx ||= s.extPfx;
   d.hasDot ||= s.hasDot; d.hasGlobStart ||= s.hasGlobStart; d.prevSegStart ||= s.prevSegStart; d.dotAfterQ ||= s.dotAfterQ || s.prev === '/' || s.prev === '\\';
   d.grpAfter ||= s.grpAfter; d.qSeg ||= s.qSeg; d.qGrp ||= s.qGrp; d.qEmpty ||= s.qEmpty; d.sawDollar ||= s.sawDollar; d.inVar = Math.max(d.inVar, s.inVar); d.empty &&= s.empty;
@@ -293,21 +293,24 @@ function feedWordChar(st, ch, qMode, dg) {
   } else if (!isParamBr) {
     if (ch === '[') st.unqBr = true; else if (ch === '{') { st.unqBrc = true; st.braceD += 1; } else if (ch === '}' && st.braceD > 0) st.braceD -= 1;
     else if (ch === '`') st.inBt = !st.inBt;
-    else if (ch === '(' && (st.subD > 0 || (st.prev === '$' && hasAnchor(st, dg))) && !isExtglobOp(st.prev)) st.subD += 1;
+    else if (ch === '(' && (st.subD > 0 || (st.prev === '$' && hasAnchor(st, dg)))) { st.subD += 1; st.cmdPos = true; }
     else if (ch === '(' && (st.extD > 0 || isExtglobOp(st.prev))) { st.unqExt = true; st.extD += 1; }
-    else if (ch === ')') { if (st.subD > 0) st.subD -= 1; else if (st.extD > 0) st.extD -= 1; }
+    else if (ch === ')') { if (st.subD > 0) { if (st.caseD === 0 || st.subD > st.caseSubD) { st.subD -= 1; if (st.subD === 0) { st.caseD = 0; st.caseSubD = 0; st.waitIn = false; st.inCmt = false; } } st.cmdPos = true; } else if (st.extD > 0) st.extD -= 1; }
   }
   st.prev = ch; st.empty = false; st.dotAfterQ = closedParam; st.grpAfter = nextGrp; return hitSlot(st, dg);
 }
 
 const markNestedInD = (st, i, lastBd, lastBg, dg) => { if (st.unqBr) st.qBr = true; if (st.unqBrc) st.qBrc = true; if (st.unqExt) st.qExt = true; return hitSlot(st, dg) || (st.unqBrc && st.bracePfx && (i < lastBd || (dg && i < lastBg))); };
 const enterQ = (st) => { const seg = isAtSeg(st, 0); st.qSeg = seg; st.qGrp = isAfterGrp(st) || st.grpAfter; st.qEmpty = true; st.dotAfterQ = seg; st.grpAfter = st.qGrp; st.inVar = 0; st.sawDollar = false; return st; };
-function applySimpleParam(st, s, i, end, dg, inD) {
-  const seg = isAtSeg(st, inD ? 1 : 0); const b = s.slice(i + 2, end - 1); const canEmpty = !/^(?:[A-Za-z_]\w*|[0-9]+|[@*?!#-]):[-=]./.test(b);
+function stepCaseSub(st, s, i) {
+  const c = s[i]; if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '\r' || c === '{') { st.cmdPos = true; return; } if (c === ' ' || c === '\t' || !isKwB(s[i - 1])) return;
+  if (st.cmdPos && s.startsWith('case', i) && isKwB(s[i + 4])) { if (st.caseD === 0) st.caseSubD = st.subD; st.caseD += 1; st.cmdPos = false; st.waitIn = true; } else if (st.waitIn && s.startsWith('in', i) && isKwB(s[i + 2])) { st.waitIn = false; st.cmdPos = true; } else if (st.cmdPos && st.caseD > 0 && s.startsWith('esac', i) && isKwB(s[i + 4])) { st.caseD -= 1; if (st.caseD === 0) st.caseSubD = 0; } else if (!(st.cmdPos && ((s.startsWith('then', i) && isKwB(s[i + 4])) || (s.startsWith('else', i) && isKwB(s[i + 4])) || (s.startsWith('elif', i) && isKwB(s[i + 4])) || (s.startsWith('do', i) && isKwB(s[i + 2])) || (c === '!' && isKwB(s[i + 1])))) && !isKwB(c)) st.cmdPos = false;
+}
+function applySimpleParam(st, s, i, end, dg, inD, lastEb) {
+  const seg = isAtSeg(st, inD ? 1 : 0); const b = s.slice(i + 2, end - 1); const nxt = s[end]; const canEmpty = !/^(?:[A-Za-z_]\w*|[0-9]+|[?!#-]):[-=]./.test(b) || nxt === '.' || ((nxt === '"' || nxt === "'" || nxt === '\\') && s[end + 1] === '.') || (nxt === '{' && end <= lastEb) || nxt === '$' || nxt === '`' || (nxt === '"' && s[end + 1] === '"') || (nxt === "'" && s[end + 1] === "'") || isExtglobOp(nxt) || (dg && nxt === '[');
   if (b.includes('/.') || b.includes('\\.') || (seg && /[-+?=]\./.test(b))) st.hasDot = true;
   if (dg && !inD && (b.includes('/*') || b.includes('/?') || (seg && /[-+?=][*?]/.test(b)))) st.hasGlobStart = true;
-  st.dotAfterQ = (seg && canEmpty) || b.endsWith('/') || b.endsWith('\\'); st.grpAfter = seg && canEmpty && (st.bracePfx || st.extPfx);
-  st.qEmpty = false; st.inVar = 0; st.prev = ''; st.empty = false; return hitSlot(st, dg);
+  st.dotAfterQ = (seg && canEmpty) || b.endsWith('/') || b.endsWith('\\'); st.grpAfter = seg && canEmpty && (st.bracePfx || st.extPfx); st.qEmpty = false; st.inVar = 0; st.prev = ''; st.empty = false; return hitSlot(st, dg);
 }
 
 function stepEscSlot(st, s, i, inD, dg) {
@@ -316,7 +319,7 @@ function stepEscSlot(st, s, i, inD, dg) {
   return feedWordChar(st, c, 2, dg) ? 1 : (!inD && (c === "'" || c === '"') ? 2 : 0);
 }
 
-function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
+function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, lastEb, monotone) {
   let slotU = mkSlot(); let slotS = null; let slotD = null; let amb = false; const hitRes = { hit: true, desynced: false };
   const hitGlueExp = (st, i) => st.paramD === 0 && hasMixed(st) && (isAfterGrp(st) || st.grpAfter) && (i < lastDot || (dg && i < lastGlob));
   for (let i = 0; i < s.length; i += 1) {
@@ -332,21 +335,23 @@ function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
         if (c === '`' || (c === '$' && (s[i + 1] === '(' || s[i + 1] === '{'))) {
           if (c === '`' || s[i + 1] === '(') { if (isAtSeg(slotD, 1)) slotD.qSeg = true; if (hitGlueExp(slotD, i)) return hitRes; }
           if (markNestedInD(slotD, i, lastBd, lastBg, dg)) return hitRes;
-          if (!monotone) { const end = c === '$' ? skipSimpleParam(s, i + 1) : -1; if (end >= 0) { if (applySimpleParam(slotD, s, i, end, dg, true)) return hitRes; i = end - 1; continue; } amb = true; }
+          if (!monotone) { const end = c === '$' ? skipSimpleParam(s, i + 1) : -1; if (end >= 0) { if (applySimpleParam(slotD, s, i, end, dg, true, lastEb)) return hitRes; i = end - 1; continue; } amb = true; }
         }
         if (feedWordChar(slotD, c, 1, dg)) return hitRes;
       }
     }
     if (slotU) {
-      if (slotU.esc) { const er = stepEscSlot(slotU, s, i, false, dg); if (er === 1) return hitRes; if (er === 2) amb = true; }
+      if (slotU.inCmt) { if (c === '\n') { slotU.inCmt = false; slotU.cmdPos = true; } }
+      else if (slotU.esc) { const er = stepEscSlot(slotU, s, i, false, dg); if (er === 1) return hitRes; if (er === 2) amb = true; }
       else if (slotU.skipLf && c === '\n') slotU.skipLf = false;
       else if (c === '\\') { if (isAtSeg(slotU, 0)) slotU.dotAfterQ = true; slotU.esc = true; }
       else if (c === "'") { enteringS = enterQ(slotU); slotU = null; } else if (c === '"') { enteringD = enterQ(slotU); slotU = null; }
       else {
+        if (slotU.subD > 0) { if (c === '#' && (i === 0 || isBashWs(s, i - 1) || s[i - 1] === ';' || s[i - 1] === '&' || s[i - 1] === '|' || s[i - 1] === '(')) { slotU.inCmt = true; continue; } stepCaseSub(slotU, s, i); }
         if ((c === '`' || (c === '$' && s[i + 1] === '(')) && hitGlueExp(slotU, i)) return hitRes;
         if (!monotone) {
           if (c === '#' || (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') || (c === '$' && (s[i + 1] === "'" || s[i + 1] === '('))) amb = true;
-          else if (c === '$' && s[i + 1] === '{') { const end = skipSimpleParam(s, i + 1); if (end >= 0) { if (applySimpleParam(slotU, s, i, end, dg, false)) return hitRes; i = end - 1; continue; } amb = true; }
+          else if (c === '$' && s[i + 1] === '{') { const end = skipSimpleParam(s, i + 1); if (end >= 0) { if (applySimpleParam(slotU, s, i, end, dg, false, lastEb)) return hitRes; i = end - 1; continue; } amb = true; }
         }
         if (isSlotSep(s, i, c, slotU, dg)) { if (c === '`') amb = true; if (hitSlot(slotU, dg)) return hitRes; slotU = mkSlot(); }
         else { if (c === '`') amb = true; if (feedWordChar(slotU, c, 0, dg)) return hitRes; }
@@ -360,7 +365,9 @@ function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
       exited.dotAfterQ = keepSeg; exited.grpAfter = keepSeg && exited.qGrp; exited.qSeg = false; exited.qGrp = false; exited.qEmpty = false; exited.sawDollar = false; exited.inVar = 0;
       if (!slotU) slotU = exited; else { mergeSlot(slotU, exited); if (hitSlot(slotU, dg)) return hitRes; }
     }
-    if (monotone && !slotU) {
+    if (monotone && (c === '\n' || c === '\r') && ((slotS && (slotS.subD > 0 || slotS.inBt)) || (slotD && (slotD.subD > 0 || slotD.inBt)))) {
+      if (!slotU) slotU = mkSlot(); for (const qs of [slotS, slotD]) if (qs && (qs.subD > 0 || qs.inBt)) { slotU.hasDot ||= qs.hasDot; slotU.hasGlobStart ||= qs.hasGlobStart; slotU.subD = Math.max(slotU.subD, qs.subD); slotU.inBt ||= qs.inBt; slotU.caseD = Math.max(slotU.caseD, qs.caseD); if (qs.caseSubD > 0) slotU.caseSubD = slotU.caseSubD > 0 ? Math.min(slotU.caseSubD, qs.caseSubD) : qs.caseSubD; slotU.cmdPos ||= qs.cmdPos; slotU.waitIn ||= qs.waitIn; qs.subD = 0; qs.inBt = false; }
+    } else if (monotone && !slotU) {
       if (isBashWs(s, i) || c === ';' || c === '&' || c === '|' || c === '<' || c === '>' || c === '`' || c === '(' || c === ')') slotU = mkSlot();
       else if ((c === '"' || c === "'") && ((i > 0 && isCloseExp(s[i - 1])) || (c === '"' ? !enteringD && !exitingD : !enteringS && !exitingS))) { slotU = mkSlot(); slotU.dotAfterQ = true; }
     }
@@ -372,7 +379,7 @@ export function hasMixedQuotedGlobDelims(cmd, dotglob = false) {
   if (typeof cmd !== 'string' || !/[[\]{}(]/.test(cmd) || !/["'\\]/.test(cmd)) return false;
   const lastBd = Math.max(cmd.lastIndexOf('}.'), cmd.lastIndexOf('}".'), cmd.lastIndexOf("}'."), cmd.lastIndexOf('}\\.'));
   const lastBg = dotglob ? Math.max(cmd.lastIndexOf('}?'), cmd.lastIndexOf('}*'), cmd.lastIndexOf('}[')) : -1;
-  const lastDot = cmd.lastIndexOf('.'); const lastGlob = dotglob ? Math.max(cmd.lastIndexOf('?'), cmd.lastIndexOf('*'), cmd.lastIndexOf('['), cmd.lastIndexOf('(')) : -1;
-  const first = scanMixed(cmd, dotglob, lastBd, lastBg, lastDot, lastGlob, false);
-  return first.hit || (first.desynced && scanMixed(cmd, dotglob, lastBd, lastBg, lastDot, lastGlob, true).hit);
+  const lastDot = cmd.lastIndexOf('.'); const lastGlob = dotglob ? Math.max(cmd.lastIndexOf('?'), cmd.lastIndexOf('*'), cmd.lastIndexOf('['), cmd.lastIndexOf('(')) : -1; const lastEb = Math.max(cmd.lastIndexOf('{,'), cmd.lastIndexOf(',}'), cmd.lastIndexOf(',,'), cmd.lastIndexOf('{""'), cmd.lastIndexOf("{''"), cmd.lastIndexOf(',""'), cmd.lastIndexOf(",''"));
+  const first = scanMixed(cmd, dotglob, lastBd, lastBg, lastDot, lastGlob, lastEb, false);
+  return first.hit || (first.desynced && scanMixed(cmd, dotglob, lastBd, lastBg, lastDot, lastGlob, lastEb, true).hit);
 }

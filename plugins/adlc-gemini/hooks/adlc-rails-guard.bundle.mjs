@@ -12661,6 +12661,7 @@ function findMatchingGroup(pat, start, openCh, closeCh, respectBrackets = openCh
   let depth = 0;
   let inBracket = false;
   let bFirst = -1;
+  let sawExp = false;
   const scanPosix = respectBrackets ? makePosixScanner(pat) : null;
   for (let i = start; i < pat.length; i += 1) {
     const c = pat[i];
@@ -12679,7 +12680,9 @@ function findMatchingGroup(pat, start, openCh, closeCh, respectBrackets = openCh
       continue;
     }
     if (c === openCh) depth += 1;
+    else if (openCh === "{" && depth === 1 && (c === "," || c === "." && pat[i + 1] === ".")) sawExp = true;
     else if (c === closeCh) {
+      if (openCh === "{" && depth === 1 && !sawExp) continue;
       depth -= 1;
       if (depth === 0) return i;
     }
@@ -12733,6 +12736,7 @@ function findFirstSlashBrace(s) {
     else if ((c === "/" || c === "\\") && stack.length > 0) stack[stack.length - 1].hasSlash = true;
     else if (c === "," && stack.length > 0) stack[stack.length - 1].hasComma = true;
     else if (c === "}" && stack.length > 0) {
+      if (!stack[stack.length - 1].hasComma && stack.length === 1) continue;
       const top = stack.pop();
       if (top.hasSlash && stack.length > 0) stack[stack.length - 1].hasSlash = true;
       if (top.hasSlash && top.hasComma && (bestOpen < 0 || top.pos < bestOpen)) {
@@ -12774,6 +12778,7 @@ function expandSlashBraces(cand, budget = null) {
   return { paths, overflow };
 }
 var isSpecVar = (c) => c === "@" || c === "*" || c === "?" || c === "-" || c === "$" || c === "!" || c === "#" || c >= "0" && c <= "9";
+var isKwB = (c) => !c || c === " " || c === "	" || c === "\n" || c === "\r" || c === ";" || c === "&" || c === "|" || c === "(" || c === ")" || c === "{" || c === "}" || c === "<" || c === ">";
 var isParamOp = (c) => c === "-" || c === "+" || c === "?";
 var isParamSep = (c) => c === " " || c === "	" || c === "\n" || c === "\r" || c === ";" || c === "&" || c === "<" || c === ">" || c === "`" || c === ")";
 var mkSlot = () => ({
@@ -12787,6 +12792,11 @@ var mkSlot = () => ({
   braceD: 0,
   subD: 0,
   inBt: false,
+  caseD: 0,
+  caseSubD: 0,
+  cmdPos: false,
+  waitIn: false,
+  inCmt: false,
   paramD: 0,
   paramMask: 0,
   paramOver: false,
@@ -12827,6 +12837,10 @@ function mergeSlot(d, s) {
   d.braceD = Math.max(d.braceD, s.braceD);
   d.subD = Math.max(d.subD, s.subD);
   d.inBt ||= s.inBt;
+  d.caseD = Math.max(d.caseD, s.caseD);
+  if (s.caseSubD > 0) d.caseSubD = d.caseSubD > 0 ? Math.min(d.caseSubD, s.caseSubD) : s.caseSubD;
+  d.cmdPos ||= s.cmdPos;
+  d.waitIn ||= s.waitIn;
   d.paramD = Math.max(d.paramD, s.paramD);
   d.paramMask |= s.paramMask;
   d.paramOver ||= s.paramOver;
@@ -12916,13 +12930,25 @@ function feedWordChar(st, ch, qMode, dg) {
       st.braceD += 1;
     } else if (ch === "}" && st.braceD > 0) st.braceD -= 1;
     else if (ch === "`") st.inBt = !st.inBt;
-    else if (ch === "(" && (st.subD > 0 || st.prev === "$" && hasAnchor(st, dg)) && !isExtglobOp(st.prev)) st.subD += 1;
-    else if (ch === "(" && (st.extD > 0 || isExtglobOp(st.prev))) {
+    else if (ch === "(" && (st.subD > 0 || st.prev === "$" && hasAnchor(st, dg))) {
+      st.subD += 1;
+      st.cmdPos = true;
+    } else if (ch === "(" && (st.extD > 0 || isExtglobOp(st.prev))) {
       st.unqExt = true;
       st.extD += 1;
     } else if (ch === ")") {
-      if (st.subD > 0) st.subD -= 1;
-      else if (st.extD > 0) st.extD -= 1;
+      if (st.subD > 0) {
+        if (st.caseD === 0 || st.subD > st.caseSubD) {
+          st.subD -= 1;
+          if (st.subD === 0) {
+            st.caseD = 0;
+            st.caseSubD = 0;
+            st.waitIn = false;
+            st.inCmt = false;
+          }
+        }
+        st.cmdPos = true;
+      } else if (st.extD > 0) st.extD -= 1;
     }
   }
   st.prev = ch;
@@ -12948,10 +12974,31 @@ var enterQ = (st) => {
   st.sawDollar = false;
   return st;
 };
-function applySimpleParam(st, s, i, end, dg, inD) {
+function stepCaseSub(st, s, i) {
+  const c = s[i];
+  if (c === ";" || c === "&" || c === "|" || c === "\n" || c === "\r" || c === "{") {
+    st.cmdPos = true;
+    return;
+  }
+  if (c === " " || c === "	" || !isKwB(s[i - 1])) return;
+  if (st.cmdPos && s.startsWith("case", i) && isKwB(s[i + 4])) {
+    if (st.caseD === 0) st.caseSubD = st.subD;
+    st.caseD += 1;
+    st.cmdPos = false;
+    st.waitIn = true;
+  } else if (st.waitIn && s.startsWith("in", i) && isKwB(s[i + 2])) {
+    st.waitIn = false;
+    st.cmdPos = true;
+  } else if (st.cmdPos && st.caseD > 0 && s.startsWith("esac", i) && isKwB(s[i + 4])) {
+    st.caseD -= 1;
+    if (st.caseD === 0) st.caseSubD = 0;
+  } else if (!(st.cmdPos && (s.startsWith("then", i) && isKwB(s[i + 4]) || s.startsWith("else", i) && isKwB(s[i + 4]) || s.startsWith("elif", i) && isKwB(s[i + 4]) || s.startsWith("do", i) && isKwB(s[i + 2]) || c === "!" && isKwB(s[i + 1]))) && !isKwB(c)) st.cmdPos = false;
+}
+function applySimpleParam(st, s, i, end, dg, inD, lastEb) {
   const seg = isAtSeg(st, inD ? 1 : 0);
   const b = s.slice(i + 2, end - 1);
-  const canEmpty = !/^(?:[A-Za-z_]\w*|[0-9]+|[@*?!#-]):[-=]./.test(b);
+  const nxt = s[end];
+  const canEmpty = !/^(?:[A-Za-z_]\w*|[0-9]+|[?!#-]):[-=]./.test(b) || nxt === "." || (nxt === '"' || nxt === "'" || nxt === "\\") && s[end + 1] === "." || nxt === "{" && end <= lastEb || nxt === "$" || nxt === "`" || nxt === '"' && s[end + 1] === '"' || nxt === "'" && s[end + 1] === "'" || isExtglobOp(nxt) || dg && nxt === "[";
   if (b.includes("/.") || b.includes("\\.") || seg && /[-+?=]\./.test(b)) st.hasDot = true;
   if (dg && !inD && (b.includes("/*") || b.includes("/?") || seg && /[-+?=][*?]/.test(b))) st.hasGlobStart = true;
   st.dotAfterQ = seg && canEmpty || b.endsWith("/") || b.endsWith("\\");
@@ -12973,7 +13020,7 @@ function stepEscSlot(st, s, i, inD, dg) {
   if (inD && c !== '"' && c !== "\\" && c !== "$" && c !== "`" && feedWordChar(st, "\\", 2, dg)) return 1;
   return feedWordChar(st, c, 2, dg) ? 1 : !inD && (c === "'" || c === '"') ? 2 : 0;
 }
-function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
+function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, lastEb, monotone) {
   let slotU = mkSlot();
   let slotS = null;
   let slotD = null;
@@ -13018,7 +13065,7 @@ function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
           if (!monotone) {
             const end = c === "$" ? skipSimpleParam(s, i + 1) : -1;
             if (end >= 0) {
-              if (applySimpleParam(slotD, s, i, end, dg, true)) return hitRes;
+              if (applySimpleParam(slotD, s, i, end, dg, true, lastEb)) return hitRes;
               i = end - 1;
               continue;
             }
@@ -13029,7 +13076,12 @@ function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
       }
     }
     if (slotU) {
-      if (slotU.esc) {
+      if (slotU.inCmt) {
+        if (c === "\n") {
+          slotU.inCmt = false;
+          slotU.cmdPos = true;
+        }
+      } else if (slotU.esc) {
         const er = stepEscSlot(slotU, s, i, false, dg);
         if (er === 1) return hitRes;
         if (er === 2) amb = true;
@@ -13044,13 +13096,20 @@ function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
         enteringD = enterQ(slotU);
         slotU = null;
       } else {
+        if (slotU.subD > 0) {
+          if (c === "#" && (i === 0 || isBashWs(s, i - 1) || s[i - 1] === ";" || s[i - 1] === "&" || s[i - 1] === "|" || s[i - 1] === "(")) {
+            slotU.inCmt = true;
+            continue;
+          }
+          stepCaseSub(slotU, s, i);
+        }
         if ((c === "`" || c === "$" && s[i + 1] === "(") && hitGlueExp(slotU, i)) return hitRes;
         if (!monotone) {
           if (c === "#" || c === "<" && s[i + 1] === "<" && s[i + 2] !== "<" || c === "$" && (s[i + 1] === "'" || s[i + 1] === "(")) amb = true;
           else if (c === "$" && s[i + 1] === "{") {
             const end = skipSimpleParam(s, i + 1);
             if (end >= 0) {
-              if (applySimpleParam(slotU, s, i, end, dg, false)) return hitRes;
+              if (applySimpleParam(slotU, s, i, end, dg, false, lastEb)) return hitRes;
               i = end - 1;
               continue;
             }
@@ -13086,7 +13145,21 @@ function scanMixed(s, dg, lastBd, lastBg, lastDot, lastGlob, monotone) {
         if (hitSlot(slotU, dg)) return hitRes;
       }
     }
-    if (monotone && !slotU) {
+    if (monotone && (c === "\n" || c === "\r") && (slotS && (slotS.subD > 0 || slotS.inBt) || slotD && (slotD.subD > 0 || slotD.inBt))) {
+      if (!slotU) slotU = mkSlot();
+      for (const qs of [slotS, slotD]) if (qs && (qs.subD > 0 || qs.inBt)) {
+        slotU.hasDot ||= qs.hasDot;
+        slotU.hasGlobStart ||= qs.hasGlobStart;
+        slotU.subD = Math.max(slotU.subD, qs.subD);
+        slotU.inBt ||= qs.inBt;
+        slotU.caseD = Math.max(slotU.caseD, qs.caseD);
+        if (qs.caseSubD > 0) slotU.caseSubD = slotU.caseSubD > 0 ? Math.min(slotU.caseSubD, qs.caseSubD) : qs.caseSubD;
+        slotU.cmdPos ||= qs.cmdPos;
+        slotU.waitIn ||= qs.waitIn;
+        qs.subD = 0;
+        qs.inBt = false;
+      }
+    } else if (monotone && !slotU) {
       if (isBashWs(s, i) || c === ";" || c === "&" || c === "|" || c === "<" || c === ">" || c === "`" || c === "(" || c === ")") slotU = mkSlot();
       else if ((c === '"' || c === "'") && (i > 0 && isCloseExp(s[i - 1]) || (c === '"' ? !enteringD && !exitingD : !enteringS && !exitingS))) {
         slotU = mkSlot();
@@ -13102,8 +13175,9 @@ function hasMixedQuotedGlobDelims(cmd, dotglob = false) {
   const lastBg = dotglob ? Math.max(cmd.lastIndexOf("}?"), cmd.lastIndexOf("}*"), cmd.lastIndexOf("}[")) : -1;
   const lastDot = cmd.lastIndexOf(".");
   const lastGlob = dotglob ? Math.max(cmd.lastIndexOf("?"), cmd.lastIndexOf("*"), cmd.lastIndexOf("["), cmd.lastIndexOf("(")) : -1;
-  const first = scanMixed(cmd, dotglob, lastBd, lastBg, lastDot, lastGlob, false);
-  return first.hit || first.desynced && scanMixed(cmd, dotglob, lastBd, lastBg, lastDot, lastGlob, true).hit;
+  const lastEb = Math.max(cmd.lastIndexOf("{,"), cmd.lastIndexOf(",}"), cmd.lastIndexOf(",,"), cmd.lastIndexOf('{""'), cmd.lastIndexOf("{''"), cmd.lastIndexOf(',""'), cmd.lastIndexOf(",''"));
+  const first = scanMixed(cmd, dotglob, lastBd, lastBg, lastDot, lastGlob, lastEb, false);
+  return first.hit || first.desynced && scanMixed(cmd, dotglob, lastBd, lastBg, lastDot, lastGlob, lastEb, true).hit;
 }
 
 // packages/hook-engine/lib/gitattributes-glob.mjs
@@ -13132,9 +13206,10 @@ var JOIN_BINS = /* @__PURE__ */ new Set(["eval", "echo", "printf"]);
 var JOIN_EXEC_RE = /(?:^|[\s;&|()/`$\\])(?:printf|echo)\b/;
 var isId0 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95;
 var isId = (c) => isId0(c) || c >= 48 && c <= 57;
-var isSpV = (c) => c >= 48 && c <= 57 || c === 64 || c === 42 || c === 63 || c === 33 || c === 35 || c === 45;
+var isSpV = (c) => c >= 48 && c <= 57 || c === 64 || c === 42 || c === 63 || c === 33 || c === 35 || c === 45 || c === 36;
 var isSep0 = (c) => c === 32 || c === 9 || c === 10 || c === 13 || c === 59 || c === 38 || c === 60 || c === 62;
 var isExtC = (c) => c === 64 || c === 63 || c === 42 || c === 43 || c === 33;
+var isKwE = (c) => !c || isSep0(c) || c === 124 || c === 40 || c === 41 || c === 123 || c === 125;
 function scanExp(x, mode = 0, resetNl = 0) {
   const n = x.length;
   const out = [];
@@ -13219,25 +13294,58 @@ function scanExp(x, mode = 0, resetNl = 0) {
       continue;
     }
     if (cc === 92 && i + 1 < n && (sp >= 0 || !(resetNl && (x.charCodeAt(i + 1) === 10 || x.charCodeAt(i + 1) === 13)))) {
-      if (sp >= 0) sM[sp] &= 15;
+      if (sp >= 0 && (sM[sp] & 3) === 0 && sM[sp] < 64) sM[sp] &= 15;
       i += 1;
       continue;
     }
-    if (sp >= 0 && sM[sp] >= 16) {
+    if (sp >= 0 && (sM[sp] & 3) === 0 && sM[sp] >= 16) {
       const st = sM[sp] >> 4;
       if (st === 1 && cc !== 125) {
-        sM[sp] = sM[sp] & 15 | (isSpV(cc) ? 2 : isId0(cc) ? 3 : 0) << 4;
+        sM[sp] = sM[sp] & 15 | (isId(cc) ? 3 : isSpV(cc) ? 2 : 0) << 4;
         continue;
       }
       if (st === 3 && isId(cc)) continue;
-      sM[sp] &= 15;
-      if (cc === 58 && (x.charCodeAt(i + 1) === 45 || x.charCodeAt(i + 1) === 61) || cc === 45 || cc === 61) {
-        out.length = sL[sp];
-        sL[sp] = -1;
-        if (cc === 58) i += 1;
-        seg = i + 1;
-        hit = true;
+      if (st === 3 && cc === 91) {
+        sM[sp] = sM[sp] & 15 | 80;
         continue;
+      }
+      if (st >= 5) {
+        if (q === 0) {
+          if (cc === 91 && st < 1024) {
+            sM[sp] += 16;
+            continue;
+          }
+          if (cc === 93) {
+            sM[sp] = sM[sp] & 15 | (st > 5 ? st - 1 : 2) << 4;
+            continue;
+          }
+        }
+      } else if (st === 4) {
+        if (q === 0 && cc === 47) {
+          sM[sp] &= 15;
+          out.length = sL[sp];
+          sL[sp] = -1;
+          seg = i + 1;
+          hit = true;
+          continue;
+        }
+      } else {
+        sM[sp] &= 15;
+        const ex = mode < 0;
+        if (ex && cc === 47) {
+          sM[sp] |= 64;
+          if (x.charCodeAt(i + 1) === 47) i += 1;
+          continue;
+        }
+        const nc = x.charCodeAt(i + 1);
+        if (cc === 58 && (nc === 45 || nc === 61 || ex && nc === 43) || cc === 45 || cc === 61 || ex && cc === 43) {
+          out.length = sL[sp];
+          sL[sp] = -1;
+          if (cc === 58) i += 1;
+          seg = i + 1;
+          hit = true;
+          continue;
+        }
       }
     }
     if (sp >= 0 && q === 0 && cc === 35 && (sM[sp] & 3) === 1 && (i === 0 || isSep0(x.charCodeAt(i - 1)) || x.charCodeAt(i - 1) === 124 || x.charCodeAt(i - 1) === 40 || x.charCodeAt(i - 1) === 41)) {
@@ -13261,7 +13369,7 @@ function scanExp(x, mode = 0, resetNl = 0) {
       const nc = x.charCodeAt(i + 1);
       if (nc === 123 && hasRb || nc === 40 && hasRp) {
         flush(i);
-        sM.push((nc === 123 ? 0 : 1) | (mode === 1 && nc === 123 ? 16 : 0));
+        sM.push(nc === 123 ? mode === 1 || mode < 0 ? 16 : 0 : 17);
         sL.push(out.length);
         if (!parts) seg = i;
         i += 1;
@@ -13279,9 +13387,10 @@ function scanExp(x, mode = 0, resetNl = 0) {
     if (sp >= 0 && q === 0) {
       const cl = sM[sp] & 3;
       if (cl === 1 && cc === 40) {
-        sM.push(1);
+        sM.push(17);
         sL.push(-1);
-      } else if (cl === 0 && cc === 125 || cl === 1 && cc === 41) {
+      } else if (cl === 1 && cc === 41 && sM[sp] >= 64) sM[sp] |= 16;
+      else if (cl === 0 && cc === 125 || cl === 1 && cc === 41) {
         if (!parts) {
           if (sL[sp] >= 0) out.length = sL[sp];
           else flush(i);
@@ -13290,6 +13399,14 @@ function scanExp(x, mode = 0, resetNl = 0) {
         }
         sM.pop();
         sL.pop();
+      } else if (cl === 1) {
+        if (cc === 59 || cc === 38 || cc === 124 || nl || cc === 123) sM[sp] |= 16;
+        else if (cc !== 32 && cc !== 9 && isKwE(x.charCodeAt(i - 1))) {
+          if (sM[sp] & 16 && x.startsWith("case", i) && isKwE(x.charCodeAt(i + 4))) sM[sp] = sM[sp] + 64 & ~16 | 32;
+          else if (sM[sp] & 32 && x.startsWith("in", i) && isKwE(x.charCodeAt(i + 2))) sM[sp] = sM[sp] & ~32 | 16;
+          else if (sM[sp] & 16 && sM[sp] >= 64 && x.startsWith("esac", i) && isKwE(x.charCodeAt(i + 4))) sM[sp] -= 64;
+          else if (!(sM[sp] & 16 && (x.startsWith("then", i) && isKwE(x.charCodeAt(i + 4)) || x.startsWith("else", i) && isKwE(x.charCodeAt(i + 4)) || x.startsWith("elif", i) && isKwE(x.charCodeAt(i + 4)) || x.startsWith("do", i) && isKwE(x.charCodeAt(i + 2)) || cc === 33 && isKwE(x.charCodeAt(i + 1)))) && !isKwE(cc)) sM[sp] &= ~16;
+        }
       }
     }
   }
@@ -13302,7 +13419,7 @@ function scanExp(x, mode = 0, resetNl = 0) {
   for (let k = 0; k < out.length; k += 2) r += x.slice(out[k], out[k + 1]);
   return seg < n ? r + x.slice(seg) : r;
 }
-var stripVarSegs = (x, def = false) => !x.includes("$") && !x.includes("`") ? x : scanExp(x, def ? 1 : 0);
+var stripVarSegs = (x, def = 0) => !x.includes("$") && !x.includes("`") ? x : scanExp(x, def);
 var isBareDotWord = (s) => {
   if (BARE_DOT_WILDCARDS.has(s.replace(/\*+/g, "*"))) return true;
   const eq = s.indexOf("=");
@@ -13511,7 +13628,7 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
       const close = findMatchingGroup(pat, i, "{", "}", false);
       if (close > i) {
         const inner = pat.slice(i + 1, close);
-        if (/[[\]()]/.test(inner) && (inner.includes(",") || inner.includes(".."))) {
+        if (/[[\]()]/.test(inner) && (inner.includes(",") || inner.includes("..")) || inner.includes("{") && pat.indexOf("}", close + 1) >= 0) {
           budget.exhausted = true;
           return fullMask;
         }
@@ -13545,6 +13662,10 @@ function stepGlobPattern(target, pat, initMask, depth, memo, budget) {
           i = close + 1;
           continue;
         }
+      }
+      if (hasExpandableBrace(pat.slice(i))) {
+        budget.exhausted = true;
+        return fullMask;
       }
     }
     if (ch === "*") {
@@ -13603,49 +13724,86 @@ function matchesGlobTargets(targets, rawBase, { allowBareWildcard = false, dotgl
 }
 var isCmdEnd = (c) => c === "\n" || c === "\r" || c === ";" || c === "&" || c === "|" || c === "(" || c === ")" || c === "`";
 var isMonoSep = (c) => c === " " || c === "	" || c === "<" || c === ">" || isCmdEnd(c);
-var decodePrintEsc = (t) => t.replace(/\\(\\|[nrt]|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|(0[0-7]{1,3}|[1-7][0-7]{0,2}))/g, (_, a, x, u, U, o) => a === "\\" ? "\\" : a === "n" ? "\n" : a === "r" ? "\r" : a === "t" ? "	" : ((cp) => cp > 0 && cp <= 1114111 ? String.fromCodePoint(cp) : "")(parseInt(x || u || U || o, o ? 8 : 16)));
-function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = null) {
+var matchGlobBin = (bn) => {
+  if (bn.length < 2 || bn.length >= 64 || !/[*?[\]{}@+!]/.test(bn) || /^[*?]+$/.test(bn)) return "";
+  for (const t of ["printf", "echo"]) {
+    const b = { steps: 0, limit: 256, exhausted: false };
+    if ((stepGlobPattern(t, bn, 1, 0, /* @__PURE__ */ new Map(), b) & 1 << t.length) !== 0 || b.exhausted) return t;
+  }
+  return "";
+};
+var decodePrintEsc = (t, cutC = false) => (cutC && t.includes("\\c") ? t.replace(/(\\\\)|\\c[\s\S]*$/g, (_, b) => b || "") : t).replace(/\\(\\|[nrt]|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|(0[0-7]{0,3}|[1-7][0-7]{0,2}))/g, (_, a, x, u, U, o) => a === "\\" ? "\\" : a === "n" ? "\n" : a === "r" ? "\r" : a === "t" ? "	" : ((cp) => cp > 0 && cp <= 1114111 ? String.fromCodePoint(cp) : "")(parseInt(x || u || U || o, o ? 8 : 16)));
+function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = null, pBud = null, hasXpg = false) {
   const words = [];
+  const sThreat = joins ? hasDotOrPosix(s) || /\\(?:[0-7]|x|u|U|c)/i.test(s) || DOTGLOB_RE.test(s) : false;
   const mk = () => ({ w: "", changed: false, unqGlob: false, cont: false, esc: false, skipLf: false, ev: null, evCh: false, evK: "", evSkip: false });
   const emitEv = (st) => {
     if (!joins || !st?.ev) return;
     if (st.evCh && st.ev.length && (st.evK !== "printf" || st.ev.length < 256)) {
       const j = st.ev.join(" ");
       joins.push(j);
-      if (st.evK === "echo" && j.includes("\\") && st.ev.some((a) => /^-[^-]*e/.test(a))) (synthJoins ?? joins).push(decodePrintEsc(j));
+      if (st.evK === "echo" && j.includes("\\") && (hasXpg || st.ev.some((a) => /^-[^-]*e/.test(a)))) (synthJoins ?? joins).push(decodePrintEsc(j, true));
     }
     if (st.evK === "printf" && st.ev.length) {
-      const ps = st.ev[0].split(/(%(?:%|[^a-zA-Z%]*[a-zA-Z]))/);
-      const sp = [];
-      for (let k = 1; k < ps.length; k += 2) {
-        const m = ps[k];
-        sp.push({ p: m === "%%", z: /\.0+[a-zA-Z]$/.test(m), st: m.includes("*") ? m.split("*").length - 1 : 0, ds: m.includes(".*") });
-      }
-      let ai = 1;
-      let out = "";
-      let sc = 0;
-      const cap = Math.max(4096, s.length * 2);
-      do {
-        const prev = ai;
-        sc += st.ev[0].length;
-        out += ps[0];
-        for (let k = 0; k < sp.length; k += 1) {
-          const d = sp[k];
-          if (d.p) out += "%";
-          else {
-            let z = d.z;
-            for (let j = 0; j < d.st; j += 1) {
-              if (j === d.st - 1 && d.ds && /^0+$/.test(st.ev[ai] ?? "")) z = true;
-              ai += 1;
-            }
-            const v = st.ev[ai++] ?? "";
-            if (!z) out += v;
-          }
-          out += ps[k * 2 + 2];
+      const fmt = st.ev[0];
+      if (pBud && (fmt.includes("%(") && sThreat || /\\(?:[0-7]{0,3}|[xuU])%/.test(fmt))) pBud.ovf = true;
+      else {
+        const ps = fmt.split(/(%(?:%|[^a-zA-Z%]*[a-zA-Z]))/);
+        const sp = [];
+        for (let k = 1; k < ps.length; k += 2) {
+          const m = ps[k];
+          const pm = /\.(\d*)[sbq]$/.exec(m);
+          sp.push({ p: m === "%%", pr: pm ? Number(pm[1] || "0") : -1, st: m.includes("*") ? m.split("*").length - 1 : 0, ds: m.includes(".*"), c: m.endsWith("c"), b: m.endsWith("b") });
         }
-        if (ai === prev) break;
-      } while (ai < st.ev.length && sc <= cap);
-      (synthJoins ?? joins).push(out.includes("\\") ? decodePrintEsc(out) : out);
+        let ai = 1;
+        let out = "";
+        let pass2 = 0;
+        let stop = false;
+        do {
+          const prev = ai;
+          if (pass2 > 0 && pBud) {
+            pBud.rem -= fmt.length + 1;
+            if (pBud.rem < 0) {
+              if (sThreat) pBud.ovf = true;
+              else out += st.ev.slice(ai).join("");
+              break;
+            }
+          }
+          pass2 += 1;
+          out += ps[0];
+          for (let k = 0; k < sp.length; k += 1) {
+            const d = sp[k];
+            if (d.p) out += "%";
+            else {
+              let pr = d.pr;
+              for (let j = 0; j < d.st; j += 1) {
+                if (j === d.st - 1 && d.ds) {
+                  const pv = parseInt(String(st.ev[ai] ?? "").trim() || "0", 0);
+                  if (Number.isNaN(pv)) {
+                    if (pBud && sThreat) pBud.ovf = true;
+                    pr = -1;
+                  } else pr = pv;
+                }
+                ai += 1;
+              }
+              let v = st.ev[ai++] ?? "";
+              if (d.b) {
+                const dv = decodePrintEsc(v, true);
+                if (v.includes("\\c") && dv !== decodePrintEsc(v, false)) {
+                  out += pr >= 0 ? dv.slice(0, pr) : dv;
+                  stop = true;
+                  break;
+                }
+                v = dv;
+              }
+              out += d.c ? v.slice(0, 1) : pr >= 0 ? v.slice(0, pr) : v;
+            }
+            out += ps[k * 2 + 2];
+          }
+          if (stop || ai === prev) break;
+        } while (ai < st.ev.length);
+        (synthJoins ?? joins).push(out.includes("\\") ? decodePrintEsc(out) : out);
+      }
     }
     st.ev = null;
     st.evCh = false;
@@ -13660,7 +13818,7 @@ function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = nu
       if (joins && st.evSkip) st.evSkip = false;
       else if (joins && st.ev) {
         if (!isFd) {
-          if (st.ev.length === 0 && st.evK === "printf" && /^-v(?:$|[A-Za-z_]\w*$)/.test(st.w)) {
+          if (st.ev.length === 0 && st.evK === "printf" && st.w.startsWith("-v")) {
             if (st.w === "-v") st.evSkip = true;
           } else if (!(st.ev.length === 0 && st.w === "--" && (st.evK === "eval" || st.evK === "printf")) && (st.w || st.evK === "printf")) {
             st.ev.push(st.w);
@@ -13670,7 +13828,7 @@ function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = nu
       } else if (joins && !isFd && st.w) {
         const bw = st.w.includes("$") ? stripVarSegs(st.w) : st.w;
         const bn = bw.slice(Math.max(bw.lastIndexOf("/"), bw.lastIndexOf("\\")) + 1);
-        const jb = JOIN_BINS.has(bn) ? bn : st.cont ? /(?:eval|echo|printf)$/.exec(bn)?.[0] : "";
+        const jb = JOIN_BINS.has(bn) ? bn : (st.cont ? /(?:eval|echo|printf)$/.exec(bn)?.[0] : "") || matchGlobBin(bn);
         if (jb) {
           st.ev = [];
           st.evK = jb;
@@ -13685,7 +13843,7 @@ function monotoneShellWords(s, joins = null, keepContLf = false, synthJoins = nu
       if (st.ev) st.evSkip = true;
     } else if (!sep3 || isCmdEnd(sep3)) emitEv(st);
   };
-  const mono = /[#`]|<<|\$[({']/.test(s);
+  const mono = /[#`]|<<|\\[\r\n]|\$[({"']/.test(s);
   let u = mk();
   let sq = null;
   let dq = null;
@@ -13806,17 +13964,20 @@ function prepareShellSources(cmd) {
   const queue = [];
   let charBudget = Math.min(2097152, Math.max(16384, cmd.length * 8));
   let nestOverflow = false;
+  const pBud = { rem: Math.min(131072, Math.max(8192, cmd.length)), ovf: false };
+  let xpg = matchShellRe(/\bxpg_echo\b/, cmd, /xpg_echo\b/);
   const enqueue = (s, depth, fromAnsiC) => {
-    if (!s || seenSrc.has(s)) return;
+    if (!s || seenSrc.has(s)) return false;
     if (depth > 0 && s.length > charBudget) {
       if (hasDotOrPosix(s) || s.includes("$'") || s.includes("\\$'") || DOTGLOB_RE.test(s)) nestOverflow = true;
-      return;
+      return false;
     }
     seenSrc.add(s);
     if (depth > 0) charBudget -= s.length;
     const entry = { s, depth, fromAnsiC, toks: null, mwords: null };
     srcs.push(entry);
     queue.push(entry);
+    return true;
   };
   const tryDecode = (t, depth) => {
     if (hasAmbiguousAnsiC(t)) {
@@ -13840,13 +14001,22 @@ function prepareShellSources(cmd) {
   for (let qi = 0; qi < queue.length; qi += 1) {
     const entry = queue[qi];
     const { s, depth, fromAnsiC } = entry;
-    if (depth >= 3 || !((s.includes("$(") || s.includes("`")) && matchShellRe(JOIN_EXEC_RE, s, /(?:printf|echo)\b/)) && !matchShellRe(NESTED_SH_RE, s, /(?:(?:r?ba|z|da|k|a)?sh|eval|source|printf[ \t]+-[^-=\s]*v)\b|\.\.?\/[^\s;&|()`/]*[*?[\]{}@+!]/)) continue;
+    if (depth >= 3 || !((s.includes("$(") || s.includes("`")) && (matchShellRe(JOIN_EXEC_RE, s, /(?:printf|echo)\b/) || /[*?[\]{}]/.test(s) && /\bcd\b/.test(s))) && !(matchShellRe(/\bprintf\b/, s, /printf\b/) && /(?:^|[\s;&|()<>`])-[^-=\s]*v/.test(stripShellEsc(s))) && !matchShellRe(NESTED_SH_RE, s, /(?:(?:r?ba|z|da|k|a)?sh|eval|source|printf[ \t]+-[^-=\s]*v)\b|\.\.?\/[^\s;&|()`/]*[*?[\]{}@+!]/)) continue;
+    xpg ||= matchShellRe(/\bxpg_echo\b/, s, /xpg_echo\b/);
     const joins = [];
     const synthJoins = [];
-    entry.mwords = monotoneShellWords(s, joins, false, synthJoins);
+    entry.mwords = monotoneShellWords(s, joins, false, synthJoins, pBud, xpg);
+    if (pBud.ovf) {
+      nestOverflow = true;
+      break;
+    }
     const nextToks = /* @__PURE__ */ new Set();
     if (s.includes("\\\n") || s.includes("\\\r\n")) {
-      for (const { w, changed } of monotoneShellWords(s, joins, true, synthJoins)) if (changed && w.length < s.length) nextToks.add(w);
+      for (const { w, changed } of monotoneShellWords(s, joins, true, synthJoins, pBud, xpg)) if (changed && w.length < s.length) nextToks.add(w);
+      if (pBud.ovf) {
+        nestOverflow = true;
+        break;
+      }
     }
     if (s.includes("$(") || s.includes("${")) {
       entry.toks = shellTokens(s);
@@ -13858,15 +14028,17 @@ function prepareShellSources(cmd) {
     const effA = fromAnsiC || [...nextToks].some((t) => t.includes("\\\n") || t.includes("\\\r\n"));
     if (effA) entry.fromAnsiC = true;
     for (const t of nextToks) {
-      if (/[\s;&|<>'"\\$[\]{}()*?]/.test(t)) {
-        enqueue(t, depth + 1, effA);
+      if (/[\s;&|<>'"\\$[\]{}()*?]/.test(t) && enqueue(t, depth + 1, effA)) {
         tryDecode(t, depth + 1);
+        if (nestOverflow) break;
       }
     }
-    for (const j of synthJoins) if (j && j !== s) {
-      enqueue(j, depth + 1, true);
+    if (nestOverflow) break;
+    for (const j of synthJoins) if (j && j !== s && enqueue(j, depth + 1, true)) {
       tryDecode(j, depth + 1);
+      if (nestOverflow) break;
     }
+    if (nestOverflow) break;
   }
   return { srcs, nestOverflow, dotglob: srcs.some(({ s }) => matchShellRe(DOTGLOB_RE, s, /(?:dotglob|GLOBIGNORE)\b/)) };
 }
@@ -13920,8 +14092,11 @@ function collectShellWords(srcs, dotglob = false) {
       if (!ok2(q)) return;
       set.add(q);
       if (x.includes("$") || x.includes("`")) {
-        addVar(x, false);
-        if (x.includes("${") && (x.includes("-") || x.includes("="))) addVar(x, true);
+        addVar(x, 0);
+        if (x.includes("${")) {
+          if (x.includes("-") || x.includes("=")) addVar(x, 1);
+          if (x.includes("+") || x.includes("/")) addVar(x, -1);
+        }
       }
     };
     const push = (v) => {

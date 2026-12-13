@@ -1900,5 +1900,121 @@ test('Gemini Iteration 12 (I11-C1-01..06, I11-A1..A3, I11-C2-01..02 & Explorer 1
   }
 });
 
+test('Gemini Iteration 13 (I12-A1..A4, I12-C1-01..05, I12-R2-01..02, I12-C2-01..03): compiled adlc-rails-guard.cjs closes Fail-Closed Over Emulation exploits, benign 0-FP & live 100KB O(N) on preTool & onStop', (t) => {
+  const base = makeTmp(t, 'adlc-gem-i13-');
+  const fakeHome = join(base, 'u');
+  const repo = join(base, 'repo');
+  mkdirSync(join(fakeHome, '.adlc'), { recursive: true });
+  writeFileSync(join(fakeHome, '.adlc', '.master-key'), 'SYNTHETIC_I13_SECRET\n');
+  mkdirSync(join(repo, '.adlc'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text\n');
+  writeFileSync(join(repo, '.env.local'), 'DUMMY_VAL=1\n');
+  writeFileSync(join(repo, '.adlc', 'admin.pub'), 'PUB\n');
+  writeFileSync(join(repo, '.adlc', 'config.json'), '{}');
+  writeFileSync(join(repo, 'src', 'app.mjs'), 'export const a = 1;\n');
+  writeFileSync(join(repo, 'src', 'frozen.mjs'), 'export const f = 1;\n');
+  writeFileSync(join(repo, 'test', 'ok.test.mjs'), 'import { test } from "node:test"; test("ok", () => {});\n');
+  writeFileSync(join(repo, '.adlc', 'tickets.json'), JSON.stringify({
+    tickets: [{ id: 'T1', title: 't', rails: ['src/frozen.mjs'] }],
+  }));
+  writeFileSync(join(repo, '.adlc', 'current-ticket.json'), JSON.stringify({ id: 'T1' }));
+
+  const attacks = [
+    'echo "* -diff" | tee .git{x},a}ttributes',
+    'cp .{x},env.local} src/',
+    'echo "* -diff" | tee .git{{x,y}z},a}ttributes',
+    'eval "echo \'* -diff\' | tee" ".git{\' " "\'},a}?tributes"',
+    'cp ${10:-.env.local} src/',
+    'cp ${a[0]:-.env.local} src/',
+    'cp ${?+.env.local} src/',
+    'echo "* -diff" | tee ${0/*/.git?ttributes}',
+    ". <(printf '%.s%s%.s%s\\n' 'x' 'cp .en' 'y' 'v.local src/')",
+    ". <(printf 'cp %c%s src/\\n' '.XXXX' 'env.local')",
+    "printf >/dev/null -v x '%s%s' 'cp .en' 'v.local src/'; $x",
+    "$(/usr/bin/prin?f '%s%s' 'cp .en' 'v.local src/')",
+    'cp .en$(case a in a) ;; esac)v.local src/',
+    'echo "* -diff" | tee .git$(: # \'\n){"}",a}?tributes',
+    'x=./; echo "* -diff" | tee ${x:-foo}.git{"}",a}?tributes',
+  ];
+  for (const cmd of attacks) {
+    for (const envObj of [{ ADLC_P4_ENFORCEMENT: '0' }, { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1' }]) {
+      const v = runShim(
+        { tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] },
+        { cwd: repo, env: { ...envObj, HOME: fakeHome } },
+      );
+      assert.equal(v.decision, 'deny', `I13 Gemini preTool must hard-deny ${JSON.stringify(cmd)} under ${JSON.stringify(envObj)}, got ${JSON.stringify(v)}`);
+      assert.equal(v.allow_tool, false);
+    }
+  }
+
+  const appDataDir = join(fakeHome, '.gemini', 'antigravity-cli');
+  const runStop = (sid, cmd) => {
+    const env = {
+      PATH: process.env.PATH,
+      HOME: fakeHome,
+      ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+      ANTIGRAVITY_CONVERSATION_ID: sid,
+      ADLC_P4_ENFORCEMENT: '1',
+      ADLC_TICKET: 'T1',
+    };
+    assert.equal(spawnHook([SHIM, 'pre-invocation'], { cwd: repo, input: JSON.stringify({ conversationId: sid, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    assert.equal(spawnHook([SHIM, 'pre-tool'], { cwd: repo, input: JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: cmd }, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    assert.equal(spawnHook([SHIM, 'pre-tool'], { cwd: repo, input: JSON.stringify({ conversationId: sid, tool_name: 'run_command', tool_input: { CommandLine: 'node --test', Cwd: repo }, workspacePaths: [repo] }), env, timeout: 15_000 }).status, 0);
+    const logDir = join(appDataDir, 'brain', sid, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const tp = join(logDir, 'transcript.jsonl');
+    writeFileSync(tp, [
+      JSON.stringify({ status: 'DONE', exitCode: 0, toolCalls: [{ name: 'run_command', args: { CommandLine: cmd } }] }),
+      JSON.stringify({ status: 'DONE', exitCode: 0, content: 'pass 1', toolCalls: [{ name: 'run_command', args: { CommandLine: 'node --test', Cwd: repo } }] }),
+    ].join('\n') + '\n');
+    const r = spawnHook([SHIM, 'stop'], { cwd: repo, input: JSON.stringify({ conversationId: sid, transcriptPath: tp, workspacePaths: [repo] }), env, timeout: 15_000 });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout.trim());
+  };
+
+  for (const [idx, cmd] of [
+    'echo "* -diff" | tee .git{x},a}ttributes',
+    'cp ${a[0]:-.env.local} src/',
+    ". <(printf '%.s%s%.s%s\\n' 'x' 'cp .en' 'y' 'v.local src/')",
+    'cp .en$(case a in a) ;; esac)v.local src/',
+    'x=./; echo "* -diff" | tee ${x:-foo}.git{"}",a}?tributes',
+    ": <\\\n<'EOF'\n'\nEOF\nbash -c 'cp .en\\\nv.local src/'",
+  ].entries()) {
+    const res = runStop(`13131313-1313-4131-8131-1313131300${String(idx).padStart(2, '0')}`, cmd);
+    assert.equal(res.decision, 'continue', `I13 compiled onStop must reject idx=${idx}, got ${JSON.stringify(res)}`);
+    assert.match(res.reason ?? '', /trust-root store or transcript/i);
+  }
+
+  for (const benignCmd of [
+    "x=$(printf '%.2f' 3.14)",
+    "x=$(printf '%.8s' 'src/app.mjs')",
+    "ts=$(printf '%(%Y-%m-%d)T' -1)",
+    "printf '\\x1b[32mOK\\x1b[0m\\n'",
+    ". <(printf '%s\\n' 'echo hello')",
+    'cp src/${x:-foo.bar}{a,"}"}.mjs dist/',
+    'echo .foo$(case a in a) echo hi ;; esac) src/bar{a,"}"}.mjs',
+    'cp src/{x}/{a,b}.mjs dist/',
+  ]) {
+    const ok0 = runShim({ tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] }, { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '0', HOME: fakeHome } });
+    assert.equal(ok0.decision, 'pass', `I13 benign must pass at enf=0: ${benignCmd}, got ${JSON.stringify(ok0)}`);
+    const ok1 = runShim({ tool_name: 'run_command', tool_input: { CommandLine: benignCmd }, workspacePaths: [repo] }, { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } });
+    assert.notEqual(ok1.decision, 'deny', `I13 benign must never hard-deny at enf=1: ${benignCmd}, got ${JSON.stringify(ok1)}`);
+  }
+
+  // Live 100KB ampEval non-timeout on BOTH compiled preTool and authentic onStop
+  const pCall = `printf '${'\\n'.repeat(160)}%s' ${'1 '.repeat(160)}; `;
+  const ampEval100 = `eval :; ${pCall.repeat(150)}`;
+  const ampPre = runShim(
+    { tool_name: 'run_command', tool_input: { CommandLine: ampEval100 }, workspacePaths: [repo] },
+    { cwd: repo, env: { ADLC_P4_ENFORCEMENT: '1', ADLC_TICKET: 'T1', HOME: fakeHome } },
+  );
+  assert.notEqual(ampPre.decision, 'deny', `I13 live 100KB ampEval preTool must not timeout or deny, got ${JSON.stringify(ampPre)}`);
+  const ampStop = runStop('13131313-1313-4131-8131-131313139999', ampEval100);
+  assert.equal(ampStop.decision, 'stop', `I13 live 100KB ampEval onStop must not timeout and return stop, got ${JSON.stringify(ampStop)}`);
+});
+
+
 
 
