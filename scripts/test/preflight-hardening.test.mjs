@@ -4,24 +4,25 @@ import { mkdirSync, readFileSync, symlinkSync, copyFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from '@adlc/core/test-kit';
-import { buildGates, buildLessonGates, isDirectEntry, refreshBase, runGateList } from '../preflight.mjs';
+import { buildGates, isDirectEntry, refreshBase, runGateList } from '../preflight.mjs';
 import { gateOrderFromPreflight, checkGateOrder, r13Present } from '../../packages/autopilot/lib/gates.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const PREFLIGHT = join(ROOT, 'scripts/preflight.mjs');
 
-test('buildLessonGates wires scripts/run-lesson-checks.mjs while preserving buildGates 6-gate CI order', () => {
-  const ciGates = buildGates('main');
-  assert.equal(ciGates.length, 6);
+test('buildGates wires scripts/run-lesson-checks.mjs as 7th gate once and matches autopilot gate order', () => {
+  const gates = buildGates('main');
+  assert.equal(gates.length, 7);
+  assert.equal(gates.filter((g) => g.name === 'lesson-checks').length, 1);
+  assert.equal(gates[6].name, 'lesson-checks');
+  assert.deepEqual(gates[6].argv, ['node', ['scripts/run-lesson-checks.mjs']]);
+  assert.deepEqual(buildGates('release-2')[6].argv, ['node', ['scripts/run-lesson-checks.mjs']]);
+
   const src = readFileSync(PREFLIGHT, 'utf8');
+  assert.equal((src.match(/scripts\/run-lesson-checks\.mjs/g) ?? []).length, 1);
   const parsed = gateOrderFromPreflight(src);
   assert.equal(checkGateOrder(parsed).ok, true);
   assert.equal(r13Present(src), false);
-
-  const lessonGates = buildLessonGates();
-  assert.equal(lessonGates.length, 1);
-  assert.equal(lessonGates[0].name, 'lesson-checks');
-  assert.deepEqual(lessonGates[0].argv, ['node', ['scripts/run-lesson-checks.mjs']]);
 });
 
 test('runGateList fails closed with exit 1 on signal-killed children (status === null or status === 0)', () => {

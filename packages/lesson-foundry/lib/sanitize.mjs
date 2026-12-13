@@ -74,3 +74,44 @@ export function sanitizeMarkdownBlockLine(text) {
   }
   return clean;
 }
+
+const MAX_REFERENCED_PATH_LEN = 512;
+const MAX_REFERENCED_FILES = 3;
+
+/**
+ * Validate a repo-relative finding file path suitable for emission as a
+ * verifiable skill-rot path claim (no traversal, whitespace, backticks,
+ * control/BiDi chars, URL schemes, or Markdown metacharacters).
+ */
+export function safeReferencedPath(file) {
+  if (typeof file !== 'string' || file.length > MAX_REFERENCED_PATH_LEN) return null;
+  if (/[^A-Za-z0-9_./-]/.test(file)) return null;
+  const hasDotSlash = file.startsWith('./');
+  const normalized = hasDotSlash ? file.slice(2) : file;
+  const segments = normalized.split('/');
+  if (!hasDotSlash && segments.length < 2) return null;
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+  const last = segments[segments.length - 1];
+  if (!/\.[A-Za-z0-9]{1,10}$/.test(last)) return null;
+  if (last.indexOf('.', 1) === -1) return null;
+  return file;
+}
+
+/**
+ * Collect up to MAX_REFERENCED_FILES unique, strictly validated repo-relative
+ * file paths from findings so skill-rot can detect when anchored files rot
+ * without trusting free-text finding descriptions or LLM-authored rules.
+ */
+export function collectSafeReferencedPaths(findings) {
+  const paths = [];
+  const seen = new Set();
+  for (const f of findings ?? []) {
+    const safePath = safeReferencedPath(f?.file);
+    if (safePath && !seen.has(safePath)) {
+      seen.add(safePath);
+      paths.push(safePath);
+      if (paths.length >= MAX_REFERENCED_FILES) break;
+    }
+  }
+  return paths;
+}

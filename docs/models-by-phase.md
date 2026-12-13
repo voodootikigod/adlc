@@ -92,7 +92,7 @@ and SWE-bench Pro are different benchmarks with non-comparable scores.**
 | Tier | Model | Price (in/out) | Context | Notes |
 | --- | --- | --- | --- | --- |
 | cheap | Claude Haiku 4.5 (`claude-haiku-4-5`) | $1 / $5 | 200K | The reference cheap tier; 200K context reinforces the E3 rule that cheap-tier tickets must be small |
-| mid | Claude Sonnet 5 (`claude-sonnet-5`) | $3 / $15 (intro $2 / $10 through 2026-08-31) | 1M | Near-Opus on coding/agentic work; the default build and prosecution model |
+| mid | Claude Sonnet 4.6 (`claude-sonnet-4-6`) | $3 / $15 | 1M | Matches `@adlc/core` built-in `mid` default; near-Opus on coding/agentic work; default build and prosecution model |
 | frontier | Claude Opus 4.8 (`claude-opus-4-8`) | $5 / $25 | 1M | The doctrine's design-center ceiling; specs, contracts, verdicts |
 | above ceiling | Claude Fable 5 (`claude-fable-5`) | $10 / $50 | 1M | Optional headroom for the hardest long-horizon P1/P2 work; the lifecycle must not *require* it |
 
@@ -190,9 +190,9 @@ Pairs that work at this snapshot:
 
 | Primary stack | Cross-family second | Budget alternative |
 | --- | --- | --- |
-| Claude Sonnet 5 / Opus 4.8 | GPT-5.4 | GLM-5.2 or Kimi K2.6 |
+| Claude Sonnet 4.6 / Opus 4.8 | GPT-5.4 | GLM-5.2 or Kimi K2.6 |
 | GPT-5.4 | Claude Opus 4.8 | Gemini 3.5 Flash |
-| Open-weight (Qwen/DeepSeek) | Claude Sonnet 5 or Gemini 3.5 Flash | Grok 4.3 |
+| Open-weight (Qwen/DeepSeek) | Claude Sonnet 4.6 or Gemini 3.5 Flash | Grok 4.3 |
 
 A single provider's clean approve on high-blast-radius paths is advisory, not a
 gate-pass — this repo's own history includes ~17 deny-path bypasses found only by the

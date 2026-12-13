@@ -5,6 +5,7 @@ import { extname } from 'node:path';
 import { fence } from '@adlc/core';
 import { clusterName, clusterId, clusterMembers, extractLiteralPattern, escapeRegex } from './route.mjs';
 import {
+  collectSafeReferencedPaths,
   oneLine,
   safeArtifactStem,
   safeFrontmatterScalar,
@@ -234,6 +235,11 @@ export function buildSkillStub(name, findings, llmRefinement) {
       ].join('\n')
     : '- (no specific file evidence recorded)';
 
+  const referencedFiles = collectSafeReferencedPaths(findings);
+  const referencedSection = referencedFiles.length
+    ? `Referenced files:\n${referencedFiles.map((p) => `- \`${p}\``).join('\n')}\n\n`
+    : '';
+
   const content = `---
 name: ${displayName}
 description: ${desc}
@@ -257,7 +263,7 @@ ${rule}
 
 Mined from ${count} finding${count === 1 ? '' : 's'}:
 
-${evidenceSection}
+${referencedSection}${evidenceSection}
 
 ## Rationale
 

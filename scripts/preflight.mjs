@@ -76,16 +76,6 @@ export function buildGates(base) {
       why: 'no added comment instructs a future reviewer how to classify a finding (round-reference + classification phrase)',
       argv: ['node', ['scripts/check-reviewer-directed-comments.mjs', `origin/${base}`]],
     },
-  ];
-}
-
-/**
- * Committed P7 compounding lesson guards (.adlc/lessons/check-*.mjs).
- * Kept separate from buildGates(base) so CI gate-order introspection stays
- * pinned to the 6 required CI gates while local preflight enforces both.
- */
-export function buildLessonGates() {
-  return [
     {
       name: 'lesson-checks',
       why: 'committed P7 lesson checks (.adlc/lessons/check-*.mjs) pass',
@@ -171,8 +161,7 @@ if (isDirectEntry()) {
 }
 
 function main() {
-  const allGates = [...GATES, ...buildLessonGates()];
-  console.log(`preflight: running the ${allGates.length} gates that block a PR (base: origin/${BASE})\n`);
+  console.log(`preflight: running the ${GATES.length} gates that block a PR (base: origin/${BASE})\n`);
 
   // Precondition, not a gate: with the repo in segmented-manifest (forest) mode,
   // a stale GLOBAL adlc CLI predates the forest contract — the oldest write
@@ -188,8 +177,8 @@ function main() {
   if (!refreshBase()) process.exit(1);
 
   const started = Date.now();
-  const code = runGateList(allGates);
+  const code = runGateList(GATES);
   if (code !== 0) process.exit(code);
 
-  console.log(`✔ preflight: all ${allGates.length} PR-blocking gates passed in ${Math.round((Date.now() - started) / 1000)}s`);
+  console.log(`✔ preflight: all ${GATES.length} PR-blocking gates passed in ${Math.round((Date.now() - started) / 1000)}s`);
 }
