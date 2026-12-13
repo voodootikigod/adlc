@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, symlinkSync, copyFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, symlinkSync, copyFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from '@adlc/core/test-kit';
@@ -102,3 +103,64 @@ test('refreshBase rejects empty or leading-dash branch refs without invoking fet
   assert.deepEqual(calls, ['main']);
 });
 
+test('direct CLI invocation runs all 7 gates in order and propagates lesson-checks failure exit code', (t) => {
+  const dir = tmp(t, 'adlc-preflight-cli-');
+  const bare = join(dir, 'origin.git');
+  const repo = join(dir, 'repo');
+  const logFile = join(dir, 'gates.log');
+  mkdirSync(bare, { recursive: true });
+  mkdirSync(join(repo, 'scripts'), { recursive: true });
+
+  const gitEnv = {
+    PATH: process.env.PATH,
+    HOME: dir,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  };
+  const git = (cwd, args) => execFileSync('git', args, { cwd, env: gitEnv, stdio: 'pipe' });
+
+  git(bare, ['init', '--bare', '-q', '-b', 'main']);
+  git(repo, ['init', '-q', '-b', 'main']);
+  git(repo, ['commit', '-q', '--allow-empty', '-m', 'init']);
+  git(repo, ['remote', 'add', 'origin', bare]);
+  git(repo, ['push', '-q', 'origin', 'main']);
+
+  const scripts = [
+    'run-tests.mjs',
+    'rails-guard-ci.mjs',
+    'mutation-gate.mjs',
+    'scan-findings-ledger.mjs',
+    'guard-findings-ledger-append-only.mjs',
+    'check-reviewer-directed-comments.mjs',
+    'run-lesson-checks.mjs',
+  ];
+  const makeStub = (name, exitCode = 0) =>
+    `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(logFile)}, ${JSON.stringify(`${name}\n`)});\nprocess.exit(${exitCode});\n`;
+
+  for (const name of scripts) {
+    writeFileSync(join(repo, 'scripts', name), makeStub(name, 0));
+  }
+
+  const passRes = spawnSync(process.execPath, [PREFLIGHT], {
+    cwd: repo,
+    env: gitEnv,
+    encoding: 'utf8',
+  });
+  assert.equal(passRes.status, 0, `${passRes.stderr}\n${passRes.stdout}`);
+  assert.match(passRes.stdout, /all 7 PR-blocking gates passed/);
+  assert.deepEqual(readFileSync(logFile, 'utf8').trim().split('\n'), scripts);
+
+  writeFileSync(join(repo, 'scripts', 'run-lesson-checks.mjs'), makeStub('run-lesson-checks.mjs', 2));
+  const failRes = spawnSync(process.execPath, [PREFLIGHT], {
+    cwd: repo,
+    env: gitEnv,
+    encoding: 'utf8',
+  });
+  assert.equal(failRes.status, 2, `${failRes.stderr}\n${failRes.stdout}`);
+  assert.match(failRes.stderr, /lesson-checks FAILED \(exit 2\)/);
+});
