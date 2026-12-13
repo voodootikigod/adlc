@@ -988,6 +988,7 @@ test('recordRecoveryUnderBand forwards only the env allowlist — an unresolvabl
   // plausible third-party credential var is stripped, while an allowlisted
   // var (PATH) still reaches the child.
   const { recordRecoveryUnderBand } = await import('../adlc-hook.mjs');
+  const { sanitizeTrustedPath } = await import('@adlc/hook-engine/entry');
   const dir = mkdtempSync(join(tmpdir(), 'cc-record-recovery-allowlist-'));
   const cwdBefore = process.cwd();
   try {
@@ -1011,7 +1012,12 @@ test('recordRecoveryUnderBand forwards only the env allowlist — an unresolvabl
 
     const dumped = JSON.parse(readFileSync(envDumpPath, 'utf8'));
     assert.equal(dumped.AWS_SECRET_ACCESS_KEY, undefined, 'a non-allowlisted credential var must never reach the spawned recorder');
-    assert.equal(dumped.PATH, process.env.PATH, 'an allowlisted var (PATH) must still reach the spawned recorder');
+    const expectedPath = sanitizeTrustedPath(process.env.PATH);
+    assert.equal(
+      dumped.PATH,
+      expectedPath.length > 0 ? expectedPath : undefined,
+      'an allowlisted var (PATH) must reach the spawned recorder with untrusted entries sanitized',
+    );
   } finally {
     process.chdir(cwdBefore);
     rmSync(dir, { recursive: true, force: true });

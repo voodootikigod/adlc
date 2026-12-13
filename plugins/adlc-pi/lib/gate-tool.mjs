@@ -14,7 +14,14 @@
 // loader in ./prosecute-tool.mjs; registration is async and swallowed under a
 // plain `node --test` exactly like adlc_prosecute.
 
-import { join } from 'node:path';
+import { binaryCandidates, resolveTrustedBinary } from '@adlc/core';
+import {
+  buildTrustedChildEnv,
+  resolveTrustedAdlcCommand,
+  resolveTrustedBin,
+  resolveTrustedNodeInvocation,
+  sanitizeTrustedPath,
+} from '@adlc/hook-engine';
 import { loadTypebox } from './prosecute-tool.mjs';
 import { checkGateArgv, GATE_NAMES } from './gate-policy.mjs';
 
@@ -135,7 +142,16 @@ function renderGateResult({ gate, code, parsed, stdout, stderr }) {
  * @param {(evt: {type: string, detail: object}) => void} [deps.note]  evidence hook
  * @param {number} [deps.timeoutMs]
  */
-export function makeGateExecute({ pi, getActive, getCwd, exec, note, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export function makeGateExecute({
+  pi,
+  getActive,
+  getCwd,
+  env,
+  exec,
+  note,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  resolveTrustedBinaryImpl = resolveTrustedBinary,
+} = {}) {
   const run = exec ?? ((cmd, args, opts) => pi.exec(cmd, args, opts));
   const record = (detail) => {
     try { note?.({ type: 'adlc-gate-run', detail }); } catch { /* evidence is best-effort */ }
@@ -169,9 +185,67 @@ export function makeGateExecute({ pi, getActive, getCwd, exec, note, timeoutMs =
 
     if (signal?.aborted) throw new Error('adlc_gate aborted before it started');
 
+    const effectiveEnv = env ?? process.env;
+    const resolveAdlcBin = () => {
+      const hasCustomExec = typeof exec === 'function';
+      const hasExplicitOverride =
+        typeof effectiveEnv?.ADLC_CLI_COMMAND === 'string' &&
+        effectiveEnv.ADLC_CLI_COMMAND.trim().length > 0;
+      if (hasExplicitOverride) return effectiveEnv.ADLC_CLI_COMMAND.trim();
+
+      // Production path (pi.exec) or explicit resolver override:
+      // strictly require a trusted binary (never bare 'adlc').
+      if (!hasCustomExec || resolveTrustedBinaryImpl !== resolveTrustedBinary) {
+        return resolveTrustedAdlcCommand({
+          env: effectiveEnv,
+          resolveTrustedBinaryImpl,
+        });
+      }
+
+      // Explicit env with custom exec:
+      // - String PATH (including '' or hostile dirs) -> strict trusted resolution.
+      // - Omitted PATH (hermetic mock-exec unit test passing `env: {}`) -> bare 'adlc',
+      //   matching commands.mjs (keeps mock tests green under `npm test` where
+      //   scripts/run-tests.mjs prepends `<repo>/node_modules/.bin` to process.env.PATH).
+      if (env !== undefined) {
+        if (typeof env?.PATH === 'string') {
+          return resolveTrustedAdlcCommand({
+            env: effectiveEnv,
+            resolveTrustedBinaryImpl,
+          });
+        }
+        return 'adlc';
+      }
+
+      // Legacy mock-exec seam with omitted `env`: pre-check raw effectiveEnv.PATH
+      // BEFORE ever falling back to bare 'adlc' (closes CWD mismatch and POSIX empty
+      // PATH segment `:` vectors that binaryCandidates() alone misses).
+      const pathStr = effectiveEnv?.PATH;
+      const sanitizedPath = sanitizeTrustedPath(pathStr);
+      const hasUntrustedPathDir =
+        typeof pathStr !== 'string' ||
+        pathStr.length === 0 ||
+        sanitizedPath !== pathStr;
+      const candidates = binaryCandidates('adlc', pathStr);
+      if (hasUntrustedPathDir || candidates.some((c) => c.rejection !== null)) {
+        return resolveTrustedBin('adlc', pathStr, resolveTrustedBinaryImpl);
+      }
+      return 'adlc';
+    };
+
+    const adlcBin = resolveAdlcBin();
+    if (!adlcBin) {
+      throw new Error(`adlc_gate(${gate}) failed to execute: trusted adlc binary not found on PATH`);
+    }
+
+    const inv = resolveTrustedNodeInvocation(adlcBin, [gate, ...argv, '--json']);
     let res;
     try {
-      res = await run('adlc', [gate, ...argv, '--json'], { cwd: root, timeout: timeoutMs });
+      res = await run(inv.command, inv.args, {
+        cwd: root,
+        timeout: timeoutMs,
+        env: buildTrustedChildEnv(effectiveEnv),
+      });
     } catch (err) {
       // An exec failure or timeout is a real tool error (throw), NOT a gate
       // result — the model must not read a hang/crash as a passing/failing gate.

@@ -14,6 +14,8 @@
 // text (the gate prompts already specify their own output shape).
 
 import { spawnSync } from 'node:child_process';
+import { resolveTrustedBinary } from '@adlc/core';
+import { gateSpawnEnv, resolveGateBin, resolveTrustedNodeInvocation } from '../gate-bins.mjs';
 
 const PROMPT_SPLIT = /^---\s*prompt\s+\d+\s+of\s+\d+\s*---\s*$/im;
 const PROMPT_SPLIT_G = /^---\s*prompt\s+\d+\s+of\s+\d+\s*---\s*$/gim;
@@ -48,10 +50,27 @@ export const MAX_PROMPTS = 12;
 // the same budget a plain CLI gate run gets. SIGKILL: not ignorable.
 const PROMPT_ONLY_TIMEOUT_MS = 120_000;
 
-export async function runGateKeyless({ bin, args = [], ask, spawnImpl = spawnSync, cwd = process.cwd(), maxPrompts = MAX_PROMPTS }) {
+export async function runGateKeyless({
+  bin,
+  args = [],
+  ask,
+  spawnImpl = spawnSync,
+  cwd = process.cwd(),
+  env = process.env,
+  resolveTrustedBinaryImpl = resolveTrustedBinary,
+  maxPrompts = MAX_PROMPTS,
+}) {
   if (typeof ask !== 'function') throw new Error('runGateKeyless: an ask(prompt) function is required');
-  const res = spawnImpl(bin, [...args, '--prompt-only'], {
-    cwd, encoding: 'utf8', timeout: PROMPT_ONLY_TIMEOUT_MS, killSignal: 'SIGKILL',
+  const resolvedBin =
+    bin === 'adlc'
+      ? resolveGateBin('adlc', { env, spawnImpl, defaultSpawnImpl: spawnSync, resolveTrustedBinaryImpl })
+      : bin;
+  if (!resolvedBin) {
+    throw new Error('gate adlc --prompt-only could not run: trusted adlc binary not found on PATH');
+  }
+  const inv = resolveTrustedNodeInvocation(resolvedBin, [...args, '--prompt-only']);
+  const res = spawnImpl(inv.command, inv.args, {
+    cwd, encoding: 'utf8', env: gateSpawnEnv(env), timeout: PROMPT_ONLY_TIMEOUT_MS, killSignal: 'SIGKILL',
   });
   if (res.status !== 0) {
     const stderr = (res.stderr || '').trim();

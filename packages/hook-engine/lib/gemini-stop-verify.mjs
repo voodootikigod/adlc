@@ -2,19 +2,21 @@
 // and PreInvocation metadata sanitization (strictly < 400 lines).
 
 import { existsSync, lstatSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { canonicalizePath as canonPath, extractToolWorkdir, isPathInside, preferInnermostCheckout } from '@adlc/core';
 import { detectTicketStore } from '@adlc/tickets';
 import { recordSessionUsage } from '@adlc/gate-manifest/lib/session-usage.mjs';
 import { resolveKeyFromEnv } from '@adlc/tickets/lib/key-contract.mjs';
 import { resolveActiveTicketId } from './pretool.mjs';
+import { resolveKernelDir, resolveTargetPathCandidates } from './rail-policy.mjs';
 import { resolveTranscriptPath, parseTranscriptRecords } from './flail-transcript.mjs';
 import {
   classifyTool, isNonFsUiTool, isShellTool, extractCommandString, isTrustRootOrSecretPath,
   isTrustRootSecretAccess, hasShellTrustRootSecretAccess, hasShellSymlinkOrSecretEscape,
   isReadonlyCommand, isVerificationCommand, resolveUserHome,
 } from './command-verify.mjs';
+import { decodeBashAnsiCQuotes, GITATTRIBUTES_PATH_RE, hasGitattributesShellAccess } from './command-flags.mjs';
 import {
   createPersistentTracker, resolveSessionId, computePrefixHash, hasDiscoverableTests,
   getOrCreateSessionSecret, getMasterKeyRaw, rotateMasterKey, verifyPreExistingTestFiles,
@@ -216,15 +218,14 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
         const unboundUi = !fps.length && isNonFsUiTool(name, args) && !initialActiveId && !initialActive.conflict;
         const isMut = !isShell && !unboundUi && classifyTool(name, args) !== 'readonly';
         const rawWd = extractToolWorkdir(args);
-        const effAnchor = rawWd && typeof rawWd === 'string' && rawWd.trim()
-          ? (isAbsolute(rawWd.trim()) ? rawWd.trim() : resolve(fileAnchorBase, rawWd.trim()))
-          : fileAnchorBase;
+        const effAnchor = rawWd && typeof rawWd === 'string' && rawWd.trim() ? resolveKernelDir(rawWd, fileAnchorBase) : fileAnchorBase;
 
         let callTargetsOuterOnly = false;
         if (isNested) {
           const fpRoots = fps
             .filter((p) => typeof p === 'string' && p.trim())
-            .map((p) => (isAbsolute(p.trim()) ? p.trim() : resolve(effAnchor, p.trim())))
+            .map((p) => resolveTargetPathCandidates(p.trim(), effAnchor).kernelAbs)
+            .filter(Boolean)
             .map((ap) => findAdlcRoot(canonicalizeExisting(ap), env) ?? findAdlcRoot(ap, env))
             .filter(Boolean);
           const wdRoot = rawWd && typeof rawWd === 'string' && rawWd.trim()
@@ -239,27 +240,24 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
         if (isMut && !callTargetsOuterOnly) mutatingCallSeq++;
 
         if (isMut) {
-          if (fps.some((p) => /(^|[/\\])\.(adlc|booster)([/\\]|$)/i.test(p)) || (overrideEscaped && fps.some((p) => overrideEscaped.test(p)))) {
+          const fpCands = fps.flatMap((p) => [p, ...resolveTargetPathCandidates(p, effAnchor).candidates]);
+          if (fpCands.some((p) => GITATTRIBUTES_PATH_RE.test(p)) || (overrideEscaped && fpCands.some((p) => overrideEscaped.test(p)))) {
             return cont('Trust-root store or secret was modified during session.');
           }
-          if (fps.some((p) => isTrustRootOrSecretPath(p, env))) {
+          if (fpCands.some((p) => isTrustRootOrSecretPath(p, env))) {
             return cont('Tampering with trust-root secret or executable is strictly prohibited.');
           }
-          if (fps.some((p) => /(^|[/\\]|\.system_generated[/\\]logs[/\\])transcript.*\.jsonl$/i.test(p))) {
+          if (fpCands.some((p) => { const nl = Math.max(p.lastIndexOf('\n'), p.lastIndexOf('\r'), p.lastIndexOf('\u2028'), p.lastIndexOf('\u2029')); const t = nl < 0 ? p : p.slice(nl + 1); return /\.jsonl$/i.test(t) && (nl < 0 ? /(^|[/\\])transcript/i : /[/\\]transcript/i).test(t.slice(0, -6)); })) {
             return cont('Tampering with session transcript files is strictly prohibited.');
           }
-          if (!callTargetsOuterOnly && fps.some((p) => {
-            const abs = isAbsolute(p) ? p : resolve(effAnchor, p);
-            const rel = relative(root, abs);
-            return rel.startsWith('..') || isAbsolute(rel);
-          })) {
+          if (!callTargetsOuterOnly && fps.some((p) => { const r = resolveTargetPathCandidates(p, effAnchor); return !isPathInside(r.kernelAbs || r.abs, root); })) {
             return cont('File modification outside repository workspace detected.');
           }
           lastMut = callSeq;
           if (fps.length === 0) {
             pkgMut = true;
             const argsStr = JSON.stringify(args ?? {});
-            if (/(^|[=\s"';,/])(\.adlc|\.adlc-secrets|\.adlc-runtime-secrets|\.system_generated|transcript.*\.jsonl)/i.test(argsStr)) {
+            if (/(^|[=\s"';,/])(\.adlc|\.adlc-secrets|\.adlc-runtime-secrets|\.system_generated)/i.test(argsStr) || argsStr.split(/[\r\n\u2028\u2029]/).some((ln) => { const m = /(^|[=\s"';,/])transcript/i.exec(ln); return Boolean(m && /\.jsonl/i.test(ln.slice(m.index + m[0].length))); })) {
               return cont('Trust-root store or secret was modified during session.');
             }
           }
@@ -268,18 +266,16 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
           }
         } else if (isShell) {
           const cmd = extractCommandString(args);
-          const normCmd = String(cmd ?? '').replace(/\\/g, '/');
+          const normCmd = decodeBashAnsiCQuotes(String(cmd ?? '')).replace(/\\/g, '/');
           const shellAnchorBase = isNested ? outerWs : root;
-          const actualCwd = rawWd && typeof rawWd === 'string' && rawWd.trim()
-            ? (isAbsolute(rawWd.trim()) ? rawWd.trim() : resolve(shellAnchorBase, rawWd.trim()))
-            : root;
+          const actualCwd = rawWd && typeof rawWd === 'string' && rawWd.trim() ? resolveKernelDir(rawWd, shellAnchorBase) : root;
           const allowImplicit = hasUnambiguousWorkspaceCwd(payload, env, root);
           const ro = isReadonlyCommand(cmd, { root: callTargetsOuterOnly ? outerWs : root, cwd: actualCwd, env });
           if (
-            (!ro && isTrustRootSecretAccess(cmd, overrideEscaped)) ||
+            (!ro && (isTrustRootSecretAccess(cmd, overrideEscaped) || hasGitattributesShellAccess(cmd))) ||
             hasShellTrustRootSecretAccess(cmd, { root, cwd: actualCwd, env }) ||
             hasShellSymlinkOrSecretEscape(cmd, { root, cwd: actualCwd, env }) ||
-            (!ro && /(^|[\s=;,"'/$.()[\]])transcript.*\.jsonl/i.test(normCmd))
+            (!ro && normCmd.split(/[\r\n\u2028\u2029]/).some((ln) => { const m = /(^|[\s=;,"'/$.()[\]])transcript/i.exec(ln); return Boolean(m && /\.jsonl/i.test(ln.slice(m.index + m[0].length))); }))
           ) {
             return cont('Shell modification of trust-root store or transcript is strictly prohibited.');
           }

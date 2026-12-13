@@ -10,13 +10,23 @@
 import { readdirSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import {
+  canonicalizePath as canonicalizeWorkspacePath,
   classifyShellCommand,
   extractAllToolWorkdirs,
   hasConflictingToolWorkdirs,
 } from '@adlc/core';
 import {
+  buildTrustedChildEnv,
+  checkLinkedWorktreeTarget,
+  discoverLinkedWorktrees,
+  envForLinkedWorktree,
+  resolveKernelDir,
+  resolveTargetPathCandidates,
+} from '@adlc/hook-engine';
+import {
   resolveActiveTicket,
   resolveOwningCheckoutRoot,
+  collectLinkedActiveWorktrees,
   envForSecondaryCheckout,
   extractToolPaths,
   checkStructuredWrite,
@@ -267,14 +277,20 @@ export function createExtension({ env = process.env } = {}) {
       return `${cwdEnv.ADLC_TICKET ?? ''}|${mtime('.adlc/current-ticket.json')}|${storeStamp}`;
     }
 
+    const kernelizeCwd = (c, fb) =>
+      typeof c === 'string' && c.trim() !== ''
+        ? (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(c) ? resolveKernelDir(c, fb) : c)
+        : fb;
+
     function resolveEffectiveRoot(cwd) {
       if (!cwd) return activeCwd;
+      const eff = kernelizeCwd(cwd, activeCwd);
       return (
         resolveAdlcRoot(
-          cwd,
+          eff,
           env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null,
           handoffAdlcRoots
-        ) ?? cwd
+        ) ?? eff
       );
     }
 
@@ -300,8 +316,8 @@ export function createExtension({ env = process.env } = {}) {
       snapshots.set(toolCallId, snap);
     }
 
-    async function git(args) {
-      const { stdout } = await pi.exec('git', args);
+    async function git(args, cwd = activeCwd) {
+      const { stdout } = await pi.exec('git', args, { cwd, env: buildTrustedChildEnv(env) });
       return stdout;
     }
 
@@ -340,6 +356,7 @@ export function createExtension({ env = process.env } = {}) {
     // shutdown; the session-side write is best-effort as the file may be closing.
     const shutdown = makeShutdownListener({
       key: manifestKey,
+      env,
       pi,
       getActive: () => active,
       getCwd: () => activeCwd,
@@ -484,27 +501,31 @@ export function createExtension({ env = process.env } = {}) {
       let effectiveRoot = activeCwd;
       let effectiveActive = active;
       let secondaryShellTicketId = null;
+      const probedRoots = [];
       if (!effectiveActive.ticket) {
-        const baseCallCwd = ctx?.cwd ?? activeCwd;
-        const explicitWorkdirs = extractAllToolWorkdirs(event.input).map((w) => resolve(baseCallCwd, w));
+        const baseCallCwd = kernelizeCwd(ctx?.cwd, activeCwd);
+        const explicitWorkdirs = extractAllToolWorkdirs(event.input).map(
+          (w) => resolveKernelDir(w, baseCallCwd)
+        );
         const probeBase = explicitWorkdirs[0] ?? baseCallCwd;
         const rawProbes = [];
         if (typeof event.input?.path === 'string' && event.input.path.trim()) {
-          rawProbes.push(resolve(probeBase, event.input.path.trim()));
+          rawProbes.push(...resolveTargetPathCandidates(event.input.path.trim(), probeBase).candidates);
         }
         rawProbes.push(...explicitWorkdirs);
         if (event.toolName === 'bash' && typeof event.input?.command === 'string') {
           for (const p of classifyShellCommand(event.input.command).paths) {
-            rawProbes.push(resolve(probeBase, p));
+            rawProbes.push(...resolveTargetPathCandidates(p, probeBase).candidates);
           }
         } else if (event.toolName !== 'write' && event.toolName !== 'edit' && event.toolName !== 'bash') {
           for (const p of extractToolPaths(event.input, probeBase)) {
-            rawProbes.push(resolve(probeBase, p));
+            rawProbes.push(...resolveTargetPathCandidates(p, probeBase).candidates);
           }
         }
+        const canonActiveCwd = canonicalizeWorkspacePath(resolve(activeCwd));
         for (const rawProbe of rawProbes) {
           const owning = resolveOwningCheckoutRoot(rawProbe, activeCwd, env);
-          if (!owning || owning === activeCwd) continue;
+          if (!owning || canonicalizeWorkspacePath(resolve(owning)) === canonActiveCwd) continue;
           const owningActive = resolveActiveTicket(
             owning,
             envForSecondaryCheckout(owning, activeCwd, env)
@@ -516,6 +537,7 @@ export function createExtension({ env = process.env } = {}) {
             };
           }
           if (owningActive.ticket) {
+            probedRoots.push({ root: owning, ticket: owningActive.ticket, ticketId: owningActive.ticketId });
             if (event.toolName === 'bash' && explicitWorkdirs.length === 0) {
               secondaryShellTicketId = owningActive.ticketId;
             } else {
@@ -523,6 +545,46 @@ export function createExtension({ env = process.env } = {}) {
               effectiveActive = owningActive;
             }
             break;
+          }
+        }
+        if (!effectiveActive.ticket && !secondaryShellTicketId && event.toolName === 'bash') {
+          const wtEnv = envForLinkedWorktree(env);
+          for (const wt of discoverLinkedWorktrees(activeCwd)) {
+            const wtActive = resolveActiveTicket(wt, wtEnv);
+            if (wtActive.ticketId && (wtActive.error || !wtActive.ticket)) {
+              return {
+                block: true,
+                reason: `ADLC Locked: enforcement context failed to load for "${wtActive.ticketId}" in linked worktree. ${wtActive.error ?? ''}`,
+              };
+            }
+            if (wtActive.ticket) {
+              secondaryShellTicketId = wtActive.ticketId;
+              break;
+            }
+          }
+        }
+        if (
+          !effectiveActive.ticket &&
+          !secondaryShellTicketId &&
+          event.toolName !== 'write' &&
+          event.toolName !== 'edit' &&
+          event.toolName !== 'bash' &&
+          rawProbes.length > 0
+        ) {
+          const linkedActive = collectLinkedActiveWorktrees(activeCwd, env);
+          if (linkedActive.length > 0) {
+            for (const rawProbe of rawProbes) {
+              const wtHit = checkLinkedWorktreeTarget(rawProbe, {
+                baseDir: probeBase,
+                currentRoot: activeCwd,
+                checkAncestorDir: true,
+                linkedActiveRoots: linkedActive,
+              });
+              if (wtHit.hit) {
+                secondaryShellTicketId = wtHit.ticketId ?? 'linked-worktree';
+                break;
+              }
+            }
           }
         }
       }
@@ -534,13 +596,27 @@ export function createExtension({ env = process.env } = {}) {
           // A mutating tool whose target cannot be extracted fails CLOSED.
           return { block: true, reason: `Blocked ${event.toolName}: no extractable target path (ticket ${effectiveActive.ticketId})` };
         }
-        const resolvedFilePath = isAbsolute(filePath) ? filePath : resolve(ctx.cwd ?? effectiveRoot, filePath);
-        const verdict = checkStructuredWrite(resolvedFilePath, effectiveActive.ticket, effectiveRoot, { env });
+        const baseWriteCwd = kernelizeCwd(ctx.cwd, activeCwd);
+        const explicitWriteWds = extractAllToolWorkdirs(event.input).map((w) => resolveKernelDir(w, baseWriteCwd));
+        if (hasConflictingToolWorkdirs(event.input, baseWriteCwd) || new Set(explicitWriteWds).size > 1) {
+          const reason = `Blocked ${event.toolName}: conflicting working directories (ticket ${effectiveActive.ticketId})`;
+          ctx.ui.notify(reason, 'error');
+          noteGate({ ctx, type: 'rail-deny', detail: { tool: event.toolName, path: filePath, reason } });
+          return { block: true, reason };
+        }
+        const writeBaseDir = explicitWriteWds[0] ?? baseWriteCwd;
+        const verdict = checkStructuredWrite(filePath, effectiveActive.ticket, effectiveRoot, {
+          baseDir: writeBaseDir,
+          env,
+        });
         if (verdict.decision === 'deny') {
           ctx.ui.notify(`Blocked ${event.toolName}: ${verdict.reason}`, 'error');
           noteGate({ ctx, type: 'rail-deny', detail: { tool: event.toolName, path: filePath, reason: verdict.reason } });
           return { block: true, reason: `Blocked ${event.toolName}: ${verdict.reason} (ticket ${effectiveActive.ticketId})` };
         }
+        const resolvedFilePath =
+          resolveTargetPathCandidates(filePath, writeBaseDir).kernelAbs ||
+          (isAbsolute(filePath) ? filePath : resolve(writeBaseDir, filePath));
         const owningForBg = resolveOwningCheckoutRoot(resolvedFilePath, effectiveRoot, env);
         const bgRoot = owningForBg ?? effectiveRoot;
         const bgEnv = envForSecondaryCheckout(bgRoot, activeCwd, env);
@@ -566,7 +642,12 @@ export function createExtension({ env = process.env } = {}) {
         steerFlailAdvisories(filePath, ctx);
         // Snapshot the target so a post-write violation restores exactly this
         // state — never HEAD, never any other file.
-        rememberSnapshot(event.toolCallId, { kind: 'file', snap: snapshotFile(bgRoot, resolvedFilePath) });
+        rememberSnapshot(event.toolCallId, {
+          kind: 'file',
+          root: bgRoot,
+          ticket: bgTicket,
+          snap: snapshotFile(bgRoot, resolvedFilePath),
+        });
         return undefined;
       }
 
@@ -575,14 +656,16 @@ export function createExtension({ env = process.env } = {}) {
         if (typeof command !== 'string') {
           return { block: true, reason: `Blocked bash: no extractable command (ticket ${effectiveActive.ticketId})` };
         }
-        const baseCallCwd = ctx.cwd ?? effectiveRoot;
-        if (hasConflictingToolWorkdirs(event.input, baseCallCwd)) {
+        const baseCallCwd = kernelizeCwd(ctx.cwd, effectiveRoot);
+        const explicitWds = extractAllToolWorkdirs(event.input).map(
+          (w) => resolveKernelDir(w, baseCallCwd)
+        );
+        if (hasConflictingToolWorkdirs(event.input, baseCallCwd) || new Set(explicitWds).size > 1) {
           const conflictReason = 'mutating shell command specifies conflicting working directories; target paths cannot be verified against the frozen rails';
           ctx.ui.notify(`Blocked shell command: ${conflictReason}`, 'error');
           noteGate({ ctx, type: 'shell-deny', detail: { reason: conflictReason } });
           return { block: true, reason: `Blocked command: ${conflictReason} (ticket ${effectiveActive.ticketId})` };
         }
-        const explicitWds = extractAllToolWorkdirs(event.input).map((w) => resolve(baseCallCwd, w));
         const candidateWorkdirs =
           effectiveRoot !== activeCwd && explicitWds.length > 0
             ? explicitWds
@@ -598,16 +681,53 @@ export function createExtension({ env = process.env } = {}) {
           noteGate({ ctx, type: 'shell-deny', detail: { reason: verdict.reason } });
           return { block: true, reason: `Blocked command: ${verdict.reason} (ticket ${reportingTicketId})` };
         }
-        if (verdict.mutating && effectiveActive.ticket) {
-          // Allowed transparent mutation: snapshot the rail set + dirty-file
-          // stamps so the result gate inspects only what THIS call changed.
-          try {
-            const lsFiles = await git(['ls-files']);
-            const status = await git(['status', '--porcelain']);
-            rememberSnapshot(event.toolCallId, snapshotForBash(effectiveRoot, effectiveActive.ticket, lsFiles, status));
-          } catch {
-            // Snapshot failure must not fail open silently at result time.
-            rememberSnapshot(event.toolCallId, { kind: 'bash', railFiles: new Map(), preStamps: new Map(), degraded: true });
+        if (!verdict.readOnly) {
+          // Snapshot every active root (primary + effectiveRoot + active linked
+          // worktrees + probed secondary checkouts) so the result gate verifies
+          // & restores rails in whichever checkout the command touched.
+          const targetsByCanon = new Map();
+          const addTarget = (tRoot, tTicket, tTicketId) => {
+            if (!tRoot || !tTicket) return;
+            const key = canonicalizeWorkspacePath(resolve(tRoot));
+            if (!targetsByCanon.has(key)) {
+              targetsByCanon.set(key, { root: tRoot, ticket: tTicket, ticketId: tTicketId ?? tTicket.id ?? null });
+            }
+          };
+          addTarget(effectiveRoot, effectiveActive.ticket, effectiveActive.ticketId);
+          addTarget(activeCwd, active.ticket, active.ticketId);
+          for (const pr of probedRoots) addTarget(pr.root, pr.ticket, pr.ticketId);
+          const wtEnv = envForLinkedWorktree(env);
+          for (const wt of discoverLinkedWorktrees(activeCwd)) {
+            const wtActive = resolveActiveTicket(wt, wtEnv);
+            if (wtActive.ticket) addTarget(wt, wtActive.ticket, wtActive.ticketId);
+          }
+
+          const targetSnapshots = [];
+          for (const target of targetsByCanon.values()) {
+            try {
+              const lsFiles = await git(['ls-files'], target.root);
+              const status = await git(['status', '--porcelain', '-uall'], target.root);
+              targetSnapshots.push({
+                ...snapshotForBash(target.root, target.ticket, lsFiles, status),
+                root: target.root,
+                ticket: target.ticket,
+                ticketId: target.ticketId,
+              });
+            } catch {
+              // Snapshot failure must not fail open silently at result time.
+              targetSnapshots.push({
+                kind: 'bash',
+                root: target.root,
+                ticket: target.ticket,
+                ticketId: target.ticketId,
+                railFiles: new Map(),
+                preStamps: new Map(),
+                degraded: true,
+              });
+            }
+          }
+          if (targetSnapshots.length > 0) {
+            rememberSnapshot(event.toolCallId, { kind: 'bash', targets: targetSnapshots });
           }
         }
         return undefined;
@@ -616,7 +736,7 @@ export function createExtension({ env = process.env } = {}) {
       // Third-party (custom) tool coverage (spec 2.5): rail-check extractable
       // targets; record no-target unknown tools as unvetted.
       const custom = checkCustomTool(event.toolName, event.input, effectiveActive.ticket, effectiveRoot, {
-        cwd: ctx.cwd ?? effectiveRoot,
+        cwd: kernelizeCwd(ctx.cwd, effectiveRoot),
         env,
       });
       if (custom.decision === 'deny') {
@@ -656,21 +776,24 @@ export function createExtension({ env = process.env } = {}) {
 
     async function verifyStructuredWrite(entry, ctx) {
       const { snap } = entry;
+      const snapRoot = entry.root ?? activeCwd;
+      const snapTicket = entry.ticket ?? active.ticket;
+      if (!snapTicket) return undefined;
       const path = snap.path;
-      const current = snapshotFile(activeCwd, path);
+      const current = snapshotFile(snapRoot, path);
       const newContent = current.existed ? current.content ?? '' : '';
       const oldContent = snap.existed ? snap.content ?? '' : '';
       const added = diffAddedLines(oldContent, newContent, path);
-      const allowed = getAllowedSuppressions(active.ticket);
+      const allowed = getAllowedSuppressions(snapTicket);
       const violations = mergeViolations(
-        scanAddedLines(added, new Map([[path, newContent]]), allowed, active.ticket.body),
+        scanAddedLines(added, new Map([[path, newContent]]), allowed, snapTicket.body),
         // Position-aware delta: catches a pre-existing marker line relocated
         // from an inert to an operative position (multiset-invisible).
-        scanOperativeDelta(oldContent, newContent, path, allowed, active.ticket.body)
+        scanOperativeDelta(oldContent, newContent, path, allowed, snapTicket.body)
       );
       if (violations.length === 0) return undefined;
 
-      const restored = restoreSnapshot(activeCwd, snap);
+      const restored = restoreSnapshot(snapRoot, snap);
       ctx.ui.notify(`Blocked unallowed suppression marker: ${violations[0].marker}`, 'error');
       noteGate({ ctx, type: 'suppression-revert', detail: { path, markers: violations.map((v) => v.marker), restored } });
       return {
@@ -689,40 +812,47 @@ export function createExtension({ env = process.env } = {}) {
     }
 
     async function verifyBash(entry, ctx) {
-      // Rail integrity: compare every snapshotted rail file against its
-      // pre-call state; restore exactly that state on any change.
+      // Rail integrity: compare every snapshotted rail file across all active
+      // roots against its pre-call state; restore exactly that state on any change.
+      const targetSnaps = Array.isArray(entry.targets) ? entry.targets : [entry];
       const railViolations = [];
       const unrestorable = [];
-      for (const [path, snap] of entry.railFiles) {
-        const now = snapshotFile(activeCwd, path);
-        const changed = now.existed !== snap.existed || (now.content ?? '') !== (snap.content ?? '');
-        if (!changed) continue;
-        railViolations.push(path);
-        if (!restoreSnapshot(activeCwd, snap)) unrestorable.push(path);
-      }
+      let anyDegraded = false;
+      const perTargetTouched = [];
 
-      // New files created by THIS call that land on a rail glob (not in the
-      // pre-call rail set) are removed — they did not exist before. On a
-      // DEGRADED snapshot we cannot know whether the file pre-existed, so
-      // deleting would destroy a rail that was merely modified; report it as
-      // unrestorable instead (P5 finding: degraded-bash rail deletion).
-      const postStatus = await git(['status', '--porcelain']);
-      const touched = touchedSince(activeCwd, entry.preStamps, postStatus);
-      for (const path of touched) {
-        if (entry.railFiles.has(path)) continue;
-        if (railHit(path, active.ticket, activeCwd)) {
+      for (const snapEntry of targetSnaps) {
+        const snapRoot = snapEntry.root ?? activeCwd;
+        const snapTicket = snapEntry.ticket ?? active.ticket;
+        if (!snapTicket) continue;
+        if (snapEntry.degraded === true) anyDegraded = true;
+
+        for (const [path, snap] of snapEntry.railFiles) {
+          const now = snapshotFile(snapRoot, path);
+          const changed = now.existed !== snap.existed || (now.content ?? '') !== (snap.content ?? '');
+          if (!changed) continue;
           railViolations.push(path);
-          if (entry.degraded) {
-            unrestorable.push(path);
-          } else if (!restoreSnapshot(activeCwd, { path, existed: false })) {
-            unrestorable.push(path);
+          if (!restoreSnapshot(snapRoot, snap)) unrestorable.push(path);
+        }
+
+        const postStatus = await git(['status', '--porcelain', '-uall'], snapRoot);
+        const touched = touchedSince(snapRoot, snapEntry.preStamps, postStatus);
+        for (const path of touched) {
+          if (snapEntry.railFiles.has(path)) continue;
+          if (railHit(path, snapTicket, snapRoot)) {
+            railViolations.push(path);
+            if (snapEntry.degraded) {
+              unrestorable.push(path);
+            } else if (!restoreSnapshot(snapRoot, { path, existed: false })) {
+              unrestorable.push(path);
+            }
           }
         }
+        perTargetTouched.push({ snapRoot, snapTicket, snapEntry, touched });
       }
 
       if (railViolations.length > 0) {
         ctx.ui.notify(`Blocked modifications to frozen rails: ${railViolations.join(', ')}`, 'error');
-        noteGate({ ctx, type: 'bash-rail-revert', detail: { paths: railViolations, unrestorable, degraded: entry.degraded === true } });
+        noteGate({ ctx, type: 'bash-rail-revert', detail: { paths: railViolations, unrestorable, degraded: anyDegraded } });
         return {
           isError: true,
           content: [
@@ -732,7 +862,7 @@ export function createExtension({ env = process.env } = {}) {
                 unrestorable.length
                   ? `Restored to pre-command state except: ${unrestorable.join(', ')} — restore these manually.`
                   : 'They have been restored to their pre-command state (other changes are untouched).'
-              }${entry.degraded ? ' (rail snapshot was degraded — verify the rail set manually)' : ''}`,
+              }${anyDegraded ? ' (rail snapshot was degraded — verify the rail set manually)' : ''}`,
             },
           ],
         };
@@ -741,35 +871,36 @@ export function createExtension({ env = process.env } = {}) {
       // Suppression scan over the files THIS call touched (bounded). A cap
       // trip is surfaced loudly — silent truncation would read as "scanned
       // everything" (P5 finding: silent suppression truncation).
-      const nonRailTouched = touched.filter((p) => !railHit(p, active.ticket, activeCwd));
-      const scanFiles = nonRailTouched.slice(0, BASH_SCAN_FILE_CAP);
-      if (nonRailTouched.length > scanFiles.length) {
+      const allNonRail = [];
+      for (const { snapRoot, snapTicket, snapEntry, touched } of perTargetTouched) {
+        for (const path of touched) {
+          if (!railHit(path, snapTicket, snapRoot)) {
+            allNonRail.push({ snapRoot, snapTicket, snapEntry, path });
+          }
+        }
+      }
+      const scanItems = allNonRail.slice(0, BASH_SCAN_FILE_CAP);
+      if (allNonRail.length > scanItems.length) {
         ctx.ui.notify(
-          `ADLC: suppression scan truncated to ${scanFiles.length} of ${nonRailTouched.length} touched files — the CI rails-guard gate remains the backstop`,
+          `ADLC: suppression scan truncated to ${scanItems.length} of ${allNonRail.length} touched files — the CI rails-guard gate remains the backstop`,
           'warning'
         );
       }
       const allViolations = [];
-      const contents = new Map();
-      for (const path of scanFiles) {
-        const current = snapshotFile(activeCwd, path);
+      for (const { snapRoot, snapTicket, snapEntry, path } of scanItems) {
+        const current = snapshotFile(snapRoot, path);
         const newContent = current.existed ? current.content ?? '' : '';
-        contents.set(path, newContent);
+        const contents = new Map([[path, newContent]]);
         let added;
-        if (entry.preStamps.has(path)) {
-          // Was already dirty before the call: attribute via git (scoped to
-          // this file; imperfect only if user and agent edited the same file).
-          const diff = await git(['diff', 'HEAD', '--unified=0', '--', path]);
+        if (snapEntry.preStamps.has(path)) {
+          const diff = await git(['diff', 'HEAD', '--unified=0', '--', path], snapRoot);
           added = parseAddedLines(diff);
         } else {
-          // Created (or first dirtied) by this call: everything vs HEAD-state
-          // is unattributable, so diff against nothing only for untracked
-          // creations; tracked files fall back to the scoped git diff too.
-          const diff = await git(['diff', 'HEAD', '--unified=0', '--', path]);
+          const diff = await git(['diff', 'HEAD', '--unified=0', '--', path], snapRoot);
           added = diff.trim() ? parseAddedLines(diff) : diffAddedLines('', newContent, path);
         }
         allViolations.push(
-          ...scanAddedLines(added, contents, getAllowedSuppressions(active.ticket), active.ticket.body)
+          ...scanAddedLines(added, contents, getAllowedSuppressions(snapTicket), snapTicket.body)
         );
       }
 
@@ -798,11 +929,12 @@ export function createExtension({ env = process.env } = {}) {
           content: [{ type: 'text', text: 'ADLC Locked: enforcement context failed to load. Tool changes rejected.' }],
         };
       }
-      if (!active.ticket) return undefined;
-
       const entry = snapshots.get(event.toolCallId);
       if (!entry) return undefined;
       snapshots.delete(event.toolCallId);
+      if (!active.ticket && !entry.ticket && !(Array.isArray(entry.targets) && entry.targets.length > 0)) {
+        return undefined;
+      }
 
       try {
         if (entry.kind === 'file') return await verifyStructuredWrite(entry, ctx);
@@ -885,6 +1017,7 @@ export function createExtension({ env = process.env } = {}) {
       pi,
       getActive: () => active,
       getCwd: () => activeCwd,
+      env,
       note: noteFromTool,
     }).catch(() => {
       // Best-effort at load — see above.

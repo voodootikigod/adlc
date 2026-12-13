@@ -203,13 +203,20 @@ test('risk-gated change but adlc unreachable (no manifest file at all) → still
 
 // ---- already satisfied → silent ----
 
-test('risk-gated change + adversarial-review recorded (no ticket scoping) → silent', () => {
+test('risk-gated change + completely unscoped adversarial-review record → still warns (scoped ticket record silences)', () => {
   const dir = initRepo({ manifestLines: `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ts: '2026-07-01T00:00:00.000Z' })}\n` });
   try {
     mkdirSync(join(dir, 'src', 'auth'), { recursive: true });
     writeFileSync(join(dir, 'src', 'auth', 'login.mjs'), 'export function login() {}\n');
-    const r = runReview(dir, { env: { PATH: WITH_ADLC } });
-    assert.equal(r.hasNotice, false);
+    const unscoped = runReview(dir, { env: { PATH: WITH_ADLC } });
+    assert.equal(unscoped.hasNotice, true, 'completely unscoped record must not silence adversarial-review notice');
+
+    writeFileSync(
+      join(dir, '.adlc', 'manifest.jsonl'),
+      `${JSON.stringify({ seq: 1, gate: 'adversarial-review', ticket: 'T9', ts: '2026-07-01T00:00:00.000Z' })}\n`,
+    );
+    const scoped = runReview(dir, { env: { PATH: WITH_ADLC } });
+    assert.equal(scoped.hasNotice, false, 'ticket-scoped record silences notice when no active ticket is set');
   } finally {
     cleanup(dir);
   }

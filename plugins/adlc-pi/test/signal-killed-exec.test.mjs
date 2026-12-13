@@ -35,6 +35,7 @@ function gateExecute(root, result) {
   const execute = makeGateExecute({
     getActive: () => ({ ticketId: 'T1', ticket: TICKET, error: null }),
     getCwd: () => root,
+    env: {},
     exec: async () => result,
     note: (evt) => { notes.push(evt); },
   });

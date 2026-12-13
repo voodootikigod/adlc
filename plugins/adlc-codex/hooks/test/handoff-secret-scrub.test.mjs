@@ -117,18 +117,22 @@ test('the scrub bites: without it the key WOULD be readable', () => {
   assert.deepEqual(scrubHookSecrets({}), [], 'absent variables are not reported as removed');
 });
 
-test('the hook\'s inlined secret list matches the package definition', () => {
+test('the hook\'s inlined secret list matches @adlc/core and covers @adlc/context-handoff', async () => {
   // The hook cannot IMPORT the list — the scrub must run before the package is
   // loaded — so the copy is pinned here instead.
+  const { HOOK_SECRET_ENV_VARS: CORE_HOOK_SECRET_ENV_VARS } = await import('@adlc/core');
   const source = readFileSync(join(HOOKS_DIR, 'src', 'adlc-handoff-gate.mjs'), 'utf8');
   const match = source.match(/const HOOK_SECRET_ENV_VARS = \[([^\]]*)\]/);
   assert.ok(match, 'the hook must declare HOOK_SECRET_ENV_VARS');
   const inlined = [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
   assert.deepEqual(
     inlined.sort(),
-    [...HOOK_SECRET_ENV_VARS].sort(),
-    'hook copy has drifted from packages/context-handoff/lib/secret-scrub.mjs',
+    [...CORE_HOOK_SECRET_ENV_VARS].sort(),
+    'hook copy must match @adlc/core HOOK_SECRET_ENV_VARS (including ADLC_MANIFEST_PRIVATE_KEY)',
   );
+  for (const name of HOOK_SECRET_ENV_VARS) {
+    assert.ok(inlined.includes(name), `hook copy missing ${name} from @adlc/context-handoff`);
+  }
 });
 
 test('the scrub runs before the resolver, not after', () => {

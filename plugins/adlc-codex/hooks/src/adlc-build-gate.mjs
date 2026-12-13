@@ -23,10 +23,14 @@ import { spawnSync } from 'node:child_process';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
 import {
+  buildAllowlistedChildEnv,
+  isDirectEntry as checkDirectEntry,
+  resolveTrustedBin,
+} from '../../../../packages/hook-engine/lib/entry.mjs';
+import {
   isRecoveryEligibleToolName,
   isBareInspectionPwd,
   matchRecoveryCommand,
-  resolveTrustedBinary,
   recordRecoveryUnderBand,
   collectCommandText,
   toolNameOf,
@@ -231,7 +235,7 @@ export function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { 
   // signed one corrupts the chain, so a signed chain leaves the bypass
   // unrecorded and the gate denies.
   if (repoManifestChainIsSigned(cwd ?? process.cwd())) return false;
-  const adlcBinPath = resolveTrustedBinary('adlc', process.env.PATH);
+  const adlcBinPath = resolveTrustedBin('adlc', process.env.PATH);
   if (!adlcBinPath) return false;
   // A real global install (`npm i -g @adlc/cli`) links an EXTENSIONLESS bin name
   // to a `.mjs` target — Node's module-type detection for a `node <path>` entry
@@ -243,10 +247,7 @@ export function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { 
   // happened in resolveTrustedBinary above).
   let resolvedBinPath = adlcBinPath;
   try { resolvedBinPath = realpathSync(adlcBinPath); } catch { /* fall back to the candidate as-is */ }
-  const env = {};
-  for (const name of RECOVERY_AUDIT_ENV_ALLOWLIST) {
-    if (process.env[name] !== undefined) env[name] = process.env[name];
-  }
+  const env = buildAllowlistedChildEnv(process.env, RECOVERY_AUDIT_ENV_ALLOWLIST);
   const args = [
     resolvedBinPath,
     'gate-manifest', 'record', 'build-gate-bypass',
@@ -583,7 +584,7 @@ async function main() {
             subcommand: recoveryMatch.subcommand,
             sessionId,
             trustedEnv: process.env,
-            adlcBinPath: resolveTrustedBinary('adlc', process.env.PATH),
+            adlcBinPath: resolveTrustedBin('adlc', process.env.PATH),
             cwd: projectRoot,
           });
           process.exit(0); // allow — never gated on the audit record above succeeding
@@ -629,12 +630,7 @@ async function main() {
 // regardless of ticket risk or session degradation (Round-5 review).
 function isDirectEntry() {
   if (typeof __ADLC_HOOK_ENTRY__ !== 'undefined' && __ADLC_HOOK_ENTRY__ !== 'adlc-codex-build-gate') return false;
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
-  } catch {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  }
+  return checkDirectEntry(import.meta.url, process.argv[1]);
 }
 const isMain = isDirectEntry();
 if (isMain) {

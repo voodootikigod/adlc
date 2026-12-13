@@ -137,6 +137,8 @@ test('package ships LICENSE matching root MIT license in files allowlist and npm
   assert.equal(readFileSync(licensePath, 'utf8'), rootLicense);
   const pack = spawnSync('npm', ['pack', '--dry-run', '--json'], { cwd: pluginRoot, encoding: 'utf8' });
   assert.equal(pack.status, 0, pack.stderr);
-  const packedFiles = JSON.parse(pack.stdout)[0].files.map((f) => f.path);
+  const packed = JSON.parse(pack.stdout);
+  const packedEntry = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
+  const packedFiles = packedEntry.files.map((f) => f.path);
   assert.ok(packedFiles.includes('LICENSE'), 'npm tarball must include LICENSE');
 });

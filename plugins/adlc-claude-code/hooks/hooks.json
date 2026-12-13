@@ -6,12 +6,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs rails",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs rails",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs buildgate",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs buildgate",
             "timeout": 15
           }
         ]
@@ -21,7 +21,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs rails",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs rails",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs buildgate",
             "timeout": 15
           }
         ]
@@ -32,12 +37,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs preflight",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs preflight",
             "timeout": 60
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs context",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs context",
             "timeout": 15
           }
         ]
@@ -48,7 +53,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs context",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs context",
             "timeout": 15
           }
         ]
@@ -59,7 +64,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs context",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs context",
             "timeout": 15
           }
         ]
@@ -70,7 +75,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs context",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs context",
             "timeout": 15
           }
         ]
@@ -81,7 +86,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs context",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs context",
             "timeout": 15
           }
         ]
@@ -93,7 +98,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs flail",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs flail",
             "timeout": 30
           }
         ]
@@ -104,12 +109,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs manifest",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs manifest",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/adlc-hook-run.mjs review",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/hooks/adlc-hook-run.mjs review",
             "timeout": 30
           }
         ]

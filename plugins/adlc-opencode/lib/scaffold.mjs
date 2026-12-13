@@ -124,7 +124,7 @@ export function isOwnPluginEntry(entry, pkgName = PLUGIN_PKG_NAME) {
   const name = entryPackage(entry);
   if (typeof name !== 'string' || !name) return false;
   if (name === pkgName) return true;
-  const norm = name.replace(/\\/g, '/').replace(/\/+$/, '');
+  const norm = name.replace(/\\/g, '/').replace(/(?<!\/)\/+$/, '');
   // npm specifiers: bare names have no '/', scoped ones start with '@'.
   // Neither is a filesystem path — exact-equality (above) was their only shot.
   if (norm.startsWith('@') || !norm.includes('/')) return false;

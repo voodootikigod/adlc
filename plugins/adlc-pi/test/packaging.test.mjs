@@ -103,7 +103,8 @@ test('AC1: npm pack --dry-run ships the runtime surface and NO test files', () =
   });
   assert.equal(res.status, 0, `npm pack failed:\n${res.stderr}`);
   const manifest = JSON.parse(res.stdout);
-  const paths = manifest[0].files.map((f) => f.path.replace(/^\.\//, ''));
+  const entry = Array.isArray(manifest) ? manifest[0] : Object.values(manifest)[0];
+  const paths = entry.files.map((f) => f.path.replace(/^\.\//, ''));
 
   assert.ok(paths.includes('index.ts'), 'pack must include index.ts');
   assert.ok(paths.includes('README.md'), 'pack must include README.md');

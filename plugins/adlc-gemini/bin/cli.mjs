@@ -158,7 +158,7 @@ function resolveAgentBins(targets) {
 
   for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
     if (!isAbsolute(dir)) continue;
-    const normalized = dir.replace(/[\\/]+$/, '').replace(/\\/g, '/');
+    const normalized = dir.replace(/(?<![\\/])[\\/]+$/, '').replace(/\\/g, '/');
     if (normalized.endsWith('node_modules/.bin') || normalized.endsWith('node-gyp-bin')) continue;
     for (const name of targets) {
       if (seenNames.has(name)) continue;

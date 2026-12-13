@@ -5,6 +5,7 @@
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { filterVerifiedPassingEntries } from '@adlc/hook-engine';
 import { resolveActiveTicketId } from '../rails-checker.mjs';
 
 /**
@@ -79,9 +80,13 @@ export function checkCommandOrder(command, root, env = process.env) {
   if (!prereq) return { warn: null };
   const active = resolveActiveTicketId(root, env);
   if (active.conflict || !active.id) return { warn: null };
-  const entries = manifestEntries(root);
-  const present = new Set(entries.filter((e) => e?.ticket === active.id).map(entryEvidence));
-  const satisfied = prereq.gates.every((gate) => present.has(gate));
+  const entries = manifestEntries(root)
+    .filter((e) => e && typeof e === 'object')
+    .map((e) => ({ ...e, gate: entryEvidence(e) }));
+  const satisfied = prereq.gates.every((gate) => {
+    const { passingEntries } = filterVerifiedPassingEntries(entries, { gate, ticketId: active.id });
+    return passingEntries.length > 0;
+  });
   if (satisfied) return { warn: null };
   return { warn: `ADLC lifecycle: /${name} — ${prereq.hint}. (advisory; not blocked)` };
 }

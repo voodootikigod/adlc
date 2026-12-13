@@ -110,7 +110,8 @@ test('AC2: npm pack --dry-run ships the runtime surface, plugin.json, and NO tes
   const res = spawnSync('npm', ['pack', '--dry-run', '--json'], { cwd: pkgDir, encoding: 'utf8', timeout: 120_000 });
   assert.equal(res.status, 0, `npm pack failed:\n${res.stderr}`);
   const manifest = JSON.parse(res.stdout);
-  const paths = manifest[0].files.map((f) => f.path.replace(/^\.\//, ''));
+  const entry = Array.isArray(manifest) ? manifest[0] : Object.values(manifest)[0];
+  const paths = entry.files.map((f) => f.path.replace(/^\.\//, ''));
 
   for (const dir of ['agents/', 'bin/', 'commands/', 'hooks/', 'skills/']) {
     assert.ok(paths.some((p) => p.startsWith(dir)), `pack must include ${dir}`);

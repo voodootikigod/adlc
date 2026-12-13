@@ -42,6 +42,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTicketStoreReadOnly, ticketStoreExists } from '../../../../scripts/ticket-readers/read-only-loader.mjs';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '../../../../packages/tickets/lib/pointer.mjs';
 import {
+  buildAllowlistedChildEnv,
+  isDirectEntry as checkDirectEntry,
+  resolveTrustedBin,
+} from '../../../../packages/hook-engine/lib/entry.mjs';
+import {
   canonicalizePath,
   extractAllToolWorkdirs,
   findInnermostCheckoutRoot,
@@ -308,9 +313,7 @@ export const BYPASS_RECORD_ENV_ALLOWLIST = Object.freeze([
 const BYPASS_RECORD_TIMEOUT_MS = 5000;
 
 function allowlistedEnv(env) {
-  return Object.fromEntries(
-    BYPASS_RECORD_ENV_ALLOWLIST.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]),
-  );
+  return buildAllowlistedChildEnv(env, BYPASS_RECORD_ENV_ALLOWLIST);
 }
 
 const MANIFEST_SCAN_MAX_FILES = 500;
@@ -358,7 +361,7 @@ export function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { 
   // signed one corrupts the chain, so a signed chain leaves the bypass
   // unrecorded and the gate denies.
   if (manifestChainIsSigned(cwd ?? process.cwd())) return false;
-  const adlcBinPath = resolveTrustedBinary('adlc', process.env.PATH);
+  const adlcBinPath = resolveTrustedBin('adlc', process.env.PATH);
   if (!adlcBinPath) return false;
   // A global install links an extensionless `adlc` to a `.mjs` target, and Node
   // decides an extensionless entry point's module type differently across
@@ -727,12 +730,7 @@ async function main() {
 // silently never ran and the hook exited 0 (allow) unconditionally,
 // regardless of ticket risk or session degradation (Round-5 review).
 function isDirectEntry() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
-  } catch {
-    return import.meta.url === pathToFileURL(process.argv[1]).href;
-  }
+  return checkDirectEntry(import.meta.url, process.argv[1]);
 }
 const isMain = isDirectEntry();
 if (isMain) {

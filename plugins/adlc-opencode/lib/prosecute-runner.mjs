@@ -50,7 +50,7 @@ export function lensPermissions() {
  */
 export function parseFenced(text) {
   if (typeof text !== 'string') return null;
-  const m = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const m = text.match(/```(?:json)?\s*(?!\s)([\s\S]*?)```/i);
   const body = (m ? m[1] : text).trim();
   if (!body) return null;
   try { return JSON.parse(body); } catch { return null; }

@@ -61,10 +61,11 @@ test('adlc-lifecycle.mjs still runs main() when its OWN install path contains a 
   // the fix, main() silently never ran from a space-containing install
   // path and stdout was completely empty.
   assert.equal(status, 0, `expected the advisory hook to exit 0, got status=${status} stderr=${stderr}`);
-  assert.notEqual(stdout.trim(), '', 'expected main() to have run and printed a systemMessage — stdout was empty');
+  assert.notEqual(stdout.trim(), '', 'expected main() to have run and printed an additionalContext message — stdout was empty');
   const parsed = JSON.parse(stdout.trim());
+  assert.equal(parsed.systemMessage, undefined, 'Copilot lifecycle hook must emit additionalContext, not systemMessage');
   assert.match(
-    parsed.systemMessage ?? '',
+    parsed.additionalContext ?? '',
     /unknown lifecycle mode: bogus-mode-xyz/,
     `expected the caught unknown-mode error, got: ${JSON.stringify(parsed)}`
   );
@@ -120,6 +121,6 @@ test('adlc-lifecycle.mjs still runs main() with NO mode argument (default contex
 test('isMain uses pathToFileURL, matching adlc-build-gate.mjs\'s already-correct pattern', () => {
   const lifecycle = readFileSync(join(HOOKS_DIR, 'adlc-lifecycle.mjs'), 'utf8');
   const buildGate = readFileSync(join(HOOKS_DIR, 'adlc-build-gate.mjs'), 'utf8');
-  assert.match(lifecycle, /pathToFileURL\(process\.argv\[1\]\)\.href/, 'adlc-lifecycle.mjs must use pathToFileURL, not a hand-built file:// string');
-  assert.match(buildGate, /pathToFileURL\(process\.argv\[1\]\)\.href/, 'adlc-build-gate.mjs (the reference pattern) must still be correct — regression guard');
+  assert.match(lifecycle, /pathToFileURL\(/, 'adlc-lifecycle.mjs must use pathToFileURL, not a hand-built file:// string');
+  assert.match(buildGate, /pathToFileURL\(/, 'adlc-build-gate.mjs (the reference pattern) must still be correct — regression guard');
 });

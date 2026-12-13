@@ -9,7 +9,11 @@
 // stdin/stdout) lives in hooks/adlc-rails-guard.mjs; this file is editor-agnostic.
 
 import { isAbsolute, join, relative } from 'node:path';
-import { globMatch, resolveRailPath, TICKET_TRUST_ROOT_RAILS } from '@adlc/core';
+import { extractAllToolWorkdirs, isRailMatch, resolveRailPath } from '@adlc/core';
+import {
+  CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  resolveTargetPathCandidates,
+} from './lib/hook-engine-bridge.mjs';
 import {
   detectTicketStore,
   resolveActiveTicketAgainst,
@@ -18,10 +22,9 @@ import {
 
 export { resolveRailPath };
 
-// The ticket file and the active-ticket pointer are the rail trust root: they are
-// frozen whenever enforcement is active, even if no ticket declares them, so the
-// rail set cannot be quietly edited away. Mirrors adlc-opencode/rails-checker.mjs.
-export const TRUST_ROOT_RAILS = [...TICKET_TRUST_ROOT_RAILS];
+// The ticket file, manifest, config, .gitattributes, and active-ticket pointer
+// are canonical in-session trust roots: frozen whenever enforcement is active.
+export const TRUST_ROOT_RAILS = [...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS];
 
 // Cursor's structured file-mutation tools (normalized to lowercase, non-alpha
 // stripped). Cursor exposes Write/Edit/MultiEdit/search_replace/delete_file-style
@@ -98,8 +101,76 @@ export function isShellTool(name) {
 // mutator whose name happens to contain "todo" or "diagram". Checked in
 // classifyTool() BEFORE the substring hints, the same ordering discipline
 // isShellTool() already uses relative to the opaque-mutator branch in decide().
-const NON_MUTATING_STRUCTURED_TOOL_NAMES = new Set(['todowrite', 'creatediagram']);
+export const NON_MUTATING_STRUCTURED_TOOL_NAMES = new Set(['todowrite', 'creatediagram']);
 export const NON_FS_UI_TOOL_NAMES = new Set(['updatesteps', 'todowrite', 'taskboundary', 'enterplanmode', 'exitplanmode']);
+
+export function isSmuggleCheckedUiTool(name) {
+  const n = normalizeToolName(name);
+  return NON_FS_UI_TOOL_NAMES.has(n) || NON_MUTATING_STRUCTURED_TOOL_NAMES.has(n);
+}
+
+const DELETE_OR_MOVE_TOOL_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
+
+const UI_CMD_OR_CODE_KEY_RE = /^(?:command|cmd|commandline|command_line|exec|shell|terminal|script|code|eval|program|patch|diff|edits|changes|operations)$/i;
+const UI_WORKDIR_KEY_RE = /^(?:cwd|dir_?path|working_?dir(?:ectory)?|work_?dir|root|directory)$/i;
+const CURSOR_ENVELOPE_ROOT_KEYS = new Set([
+  'cwd', 'root', 'workspace_roots', 'workspaceRoots',
+  'workspace_root', 'workspaceRoot', 'project_root', 'projectRoot',
+]);
+const CURSOR_INPUT_BAG_KEYS = ['tool_input', 'toolInput', 'input', 'args', 'arguments', 'params', 'parameters'];
+const CURSOR_INPUT_BAG_KEY_SET = new Set(CURSOR_INPUT_BAG_KEYS);
+
+function hasDisqualifyingUiArg(obj, { checkWorkdirs = true, skipTopKeys = null, depth = 0, active = new Set() } = {}) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (depth > 5 || active.has(obj)) return true;
+  active.add(obj);
+  try {
+    if (Array.isArray(obj)) {
+      return obj.some((el) => hasDisqualifyingUiArg(el, { checkWorkdirs, depth: depth + 1, active }));
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      if (depth === 0 && skipTopKeys?.has(k)) continue;
+      const nonEmpty =
+        (typeof v === 'string' && v.trim().length > 0) ||
+        (Array.isArray(v) && v.length > 0) ||
+        (v && typeof v === 'object' && Object.keys(v).length > 0);
+      if (nonEmpty && (UI_CMD_OR_CODE_KEY_RE.test(k) || (checkWorkdirs && UI_WORKDIR_KEY_RE.test(k)))) {
+        return true;
+      }
+      if (v && typeof v === 'object' && hasDisqualifyingUiArg(v, { checkWorkdirs, depth: depth + 1, active })) {
+        return true;
+      }
+    }
+    return false;
+  } finally {
+    active.delete(obj);
+  }
+}
+
+/**
+ * True iff `name` is an exact non-FS UI tool in `NON_FS_UI_TOOL_NAMES` AND
+ * its payload carries no explicit tool workdir and no shell/code execution args.
+ */
+export function isNonFsUiTool(name, payload = null) {
+  if (!isSmuggleCheckedUiTool(name)) return false;
+  if (!payload || typeof payload !== 'object') return true;
+  for (const bagKey of CURSOR_INPUT_BAG_KEYS) {
+    const bag = payload[bagKey];
+    if (!bag || typeof bag !== 'object') continue;
+    if (extractAllToolWorkdirs(bag).length > 0) return false;
+    if (hasDisqualifyingUiArg(bag, { checkWorkdirs: true })) return false;
+  }
+  const topStripped = { ...payload };
+  delete topStripped.cwd;
+  if (extractAllToolWorkdirs(topStripped).length > 0) return false;
+  const skipTop = new Set([...CURSOR_ENVELOPE_ROOT_KEYS, ...CURSOR_INPUT_BAG_KEY_SET]);
+  if (hasDisqualifyingUiArg(payload, { checkWorkdirs: true, skipTopKeys: skipTop })) return false;
+  return true;
+}
+
+export function isDeleteOrMoveTool(name) {
+  return DELETE_OR_MOVE_TOOL_RE.test(normalizeToolName(name));
+}
 
 /**
  * Classify a Cursor tool name: 'mutating' | 'readonly' | 'other'.
@@ -207,19 +278,24 @@ export function railPreconditions({ root = process.cwd(), env = process.env } = 
  * denied. Pure and fail-safe: returns { decision: 'allow' | 'deny', reason }.
  * Preconditions are delegated to railPreconditions (single source of truth).
  */
-export function checkRail({ filePath, tool, root = process.cwd(), env = process.env }) {
-  if (classifyTool(tool) === 'readonly') {
+export function checkRail({ filePath, tool, root = process.cwd(), baseDir = root, env = process.env, checkAncestorDir = undefined }) {
+  if (classifyTool(tool) === 'readonly' && !isSmuggleCheckedUiTool(tool)) {
     return { decision: 'allow', reason: `tool "${tool}" is read-only` };
   }
   const pre = railPreconditions({ root, env });
   if (pre.state === 'inactive') return { decision: 'allow', reason: pre.reason };
   if (pre.state === 'deny') return { decision: 'deny', reason: pre.reason };
 
-  // Enforcing: match BOTH the lexical path and the symlink-resolved real path (so a
-  // symlink alias whose target is a frozen rail can't slip past a name check).
+  const ancestorCheck = checkAncestorDir !== undefined ? Boolean(checkAncestorDir) : isDeleteOrMoveTool(tool);
+  // Enforcing: match lexical, symlink-resolved, AND kernel-order symlink/.. candidates.
   const candidates = new Set([canonicalizePath(filePath, root), resolveRailPath(filePath, root)]);
+  if (filePath) {
+    for (const cand of resolveTargetPathCandidates(filePath, baseDir ?? root).candidates) {
+      candidates.add(resolveRailPath(cand, root));
+    }
+  }
   for (const path of candidates) {
-    const hit = pre.rails.find((rail) => rail === path || globMatch(rail, path));
+    const hit = pre.rails.find((rail) => isRailMatch(rail, path, { checkAncestorDir: ancestorCheck }));
     if (hit) {
       return { decision: 'deny', reason: `frozen rail "${hit}" (active ticket ${pre.activeId})` };
     }

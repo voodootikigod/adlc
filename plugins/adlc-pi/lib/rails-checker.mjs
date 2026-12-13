@@ -12,11 +12,10 @@ import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   loadTickets,
-  globMatch,
   inScope,
   classifyShellCommand,
+  isRailMatch,
   resolveRailPath,
-  TICKET_TRUST_ROOT_RAILS,
   canonicalizePath as canonicalizeWorkspacePath,
   extractAllToolWorkdirs,
   findInnermostCheckoutRoot,
@@ -26,11 +25,22 @@ import {
   preferInnermostCheckout,
 } from '@adlc/core';
 import { resolveActiveTicketId as resolveActiveTicketIdCanonical } from '@adlc/tickets';
+import {
+  CANONICAL_IN_SESSION_TRUST_ROOT_RAILS,
+  checkLinkedWorktreeTarget,
+  discoverLinkedWorktrees,
+  envForLinkedWorktree,
+  isDirectoryDeletionCommand,
+  isUnsafeShellClassification,
+  resolveKernelDir,
+  resolveTargetPathCandidates,
+} from '@adlc/hook-engine';
 
-// The ticket file and the active-ticket pointer are the rail trust root: frozen
-// whenever a ticket is active, even if the ticket declares no rails, so the
-// rail set cannot be quietly edited away.
-export const TRUST_ROOT_RAILS = [...TICKET_TRUST_ROOT_RAILS];
+// Canonical in-session trust roots (ticket store, pointers, manifest root +
+// segments, admin.pub, config.json, .gitattributes, session state, .booster,
+// .env.local*), excluding blanket `.adlc/**` so `.adlc/notes.json` and
+// `.adlc/tmp/preflight-test` remain writable.
+export const TRUST_ROOT_RAILS = [...CANONICAL_IN_SESSION_TRUST_ROOT_RAILS];
 
 // Directories the framework itself writes evidence into; always in scope
 // (except the trust roots, which are never writable by the agent).
@@ -95,30 +105,27 @@ export function resolveActiveTicket(root, rawEnv = process.env) {
   return { ticketId, ticket, error: null };
 }
 
-function railMatchesCandidate(rail, candidate) {
+function railMatchesCandidate(rail, candidate, { checkAncestorDir = false } = {}) {
   if (candidate === '' || candidate === '.') return true;
-  if (globMatch(rail, candidate)) return true;
-  if (candidate === rail || rail.startsWith(`${candidate}/`)) return true;
-  const railSegs = rail.split('/');
-  for (let i = 1; i < railSegs.length; i += 1) {
-    if (globMatch(railSegs.slice(0, i).join('/'), candidate)) return true;
-  }
-  return false;
+  return isRailMatch(rail, candidate, { checkAncestorDir });
 }
 
 /**
  * Does a target path hit the frozen rail set (trust roots + the active
  * ticket's rails)? Checks both the lexical path and the symlink-resolved path
- * so an alias can't slip past, and matches ancestor directories so deleting a
- * parent directory of a frozen rail is also blocked. Returns the matched rail
- * (string) or null.
+ * so an alias can't slip past. `checkAncestorDir` defaults to `true` for
+ * directory-affecting callers (and direct unit tests); single-file writers
+ * (`checkStructuredWrite`) pass `{ checkAncestorDir: false }` so `**` rails
+ * never over-block unrelated files.
  */
-export function railHit(filePath, ticket, root) {
+export function railHit(filePath, ticket, root, { checkAncestorDir = true, trustRoots = TRUST_ROOT_RAILS } = {}) {
   const candidates = new Set([canonicalizePath(filePath, root), resolveRailPath(filePath, root)]);
   for (const candidate of candidates) {
-    for (const trustRoot of TRUST_ROOT_RAILS) if (railMatchesCandidate(trustRoot, candidate)) return trustRoot;
+    for (const trustRoot of trustRoots) {
+      if (railMatchesCandidate(trustRoot, candidate, { checkAncestorDir })) return trustRoot;
+    }
     for (const rail of ticket?.rails ?? []) {
-      if (railMatchesCandidate(rail, candidate)) return rail;
+      if (railMatchesCandidate(rail, candidate, { checkAncestorDir })) return rail;
     }
   }
   return null;
@@ -275,7 +282,7 @@ export function envForSecondaryCheckout(checkoutRoot, primaryRoot, env = process
   return next;
 }
 
-export function resolveOwningCheckoutRoot(absTarget, primaryRoot, env = process.env) {
+function resolveOwningCheckoutForPath(absTarget, primaryRoot, env = process.env) {
   const storeOverride = env?.ADLC_TICKET_STORE ?? env?.ADLC_TICKETS ?? null;
   if (isPathInside(absTarget, primaryRoot)) {
     const innerOverride =
@@ -306,6 +313,40 @@ export function resolveOwningCheckoutRoot(absTarget, primaryRoot, env = process.
   });
 }
 
+export function resolveOwningCheckoutRoot(absTarget, primaryRoot, env = process.env) {
+  const lexical = resolveOwningCheckoutForPath(absTarget, primaryRoot, env);
+  const canonPrimary = canonicalizeWorkspacePath(resolve(primaryRoot));
+  if (lexical && canonicalizeWorkspacePath(resolve(lexical)) !== canonPrimary) {
+    return lexical;
+  }
+  const resolvedTarget = resolve(absTarget);
+  const canonTarget = canonicalizeWorkspacePath(resolvedTarget);
+  if (canonTarget && canonTarget !== resolvedTarget) {
+    const canonical = resolveOwningCheckoutForPath(canonTarget, primaryRoot, env);
+    if (canonical && canonicalizeWorkspacePath(resolve(canonical)) !== canonPrimary) {
+      return canonical;
+    }
+  }
+  return lexical;
+}
+
+export function collectLinkedActiveWorktrees(root, env = process.env) {
+  const wtEnv = envForLinkedWorktree(env);
+  const out = [];
+  for (const wt of discoverLinkedWorktrees(root)) {
+    const wtActive = resolveActiveTicket(wt, wtEnv);
+    if (wtActive.error) {
+      out.push({ root: wt, error: wtActive.error, ticketId: wtActive.ticketId ?? null, rails: [] });
+      continue;
+    }
+    if (wtActive.ticket) {
+      const rails = [...new Set([...(wtActive.ticket.rails ?? []), ...TRUST_ROOT_RAILS])];
+      out.push({ root: wt, error: null, ticketId: wtActive.ticketId ?? wtActive.ticket.id ?? null, rails });
+    }
+  }
+  return out;
+}
+
 /** Is a path within the ticket's declared scope? Empty scope = unrestricted within root. */
 export function pathInScope(filePath, ticket, root) {
   const absTarget = isAbsolute(filePath) ? resolve(filePath) : resolve(root, filePath);
@@ -314,7 +355,7 @@ export function pathInScope(filePath, ticket, root) {
   for (const candidate of candidates) {
     if (candidate === '..' || candidate.startsWith('../') || isAbsolute(candidate)) return false;
     // The trust roots are NEVER in scope for agent modification.
-    if (TRUST_ROOT_RAILS.some((trustRoot) => railMatchesCandidate(trustRoot, candidate))) return false;
+    if (TRUST_ROOT_RAILS.some((trustRoot) => railMatchesCandidate(trustRoot, candidate, { checkAncestorDir: false }))) return false;
     if (ticket?.scope && ticket.scope.length > 0) {
       // Framework evidence dirs stay writable under any scope.
       const inFrameworkDir = FRAMEWORK_DIRS.some((dir) => candidate.startsWith(dir));
@@ -328,39 +369,82 @@ export function pathInScope(filePath, ticket, root) {
  * Decision for a structured file mutation (pi `write`/`edit` — input.path per
  * the pinned v0.80.3 tool schemas). Rails first (symlink-aware), then scope.
  */
-export function checkStructuredWrite(filePath, ticket, root, { env = process.env } = {}) {
-  const absTarget = isAbsolute(filePath) ? resolve(filePath) : resolve(root, filePath);
-  const owning = resolveOwningCheckoutRoot(absTarget, root, env);
-  if (
-    owning &&
-    canonicalizeWorkspacePath(resolve(owning)) !== canonicalizeWorkspacePath(resolve(root))
-  ) {
-    const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
-    if (owningActive.error) {
-      return { decision: 'deny', reason: owningActive.error };
-    }
-    if (owningActive.ticket) {
-      const foreignHit = railHit(absTarget, owningActive.ticket, owning);
-      if (foreignHit) {
-        return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${foreignHit}"` };
-      }
-      if (!pathInScope(absTarget, owningActive.ticket, owning)) {
-        return { decision: 'deny', reason: `"${filePath}" is out of the ticket's declared scope` };
-      }
-      if (isPathInside(owning, root) || !ticket) {
-        return { decision: 'allow', reason: 'target is neither a frozen rail nor out of scope' };
-      }
+export function checkStructuredWrite(filePath, ticket, root, { baseDir = root, env = process.env } = {}) {
+  const effectiveBase = typeof baseDir === 'string' && baseDir.trim() !== ''
+    ? (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(baseDir) ? resolveKernelDir(baseDir, root) : baseDir)
+    : root;
+  const { candidates } = resolveTargetPathCandidates(filePath, effectiveBase);
+  const canonPrimary = canonicalizeWorkspacePath(resolve(root));
+  const linkedActiveWorktrees = collectLinkedActiveWorktrees(root, env);
+  if (linkedActiveWorktrees.length > 0) {
+    const wtHit = checkLinkedWorktreeTarget(filePath, {
+      baseDir: effectiveBase,
+      currentRoot: root,
+      checkAncestorDir: false,
+      linkedActiveRoots: linkedActiveWorktrees,
+    });
+    if (wtHit.hit) {
+      return {
+        decision: 'deny',
+        reason: wtHit.error ?? `"${filePath}" matches frozen rail "${wtHit.rail}"`,
+      };
     }
   }
-  if (!ticket) {
+  const checkedOwning = new Set();
+  const foreignHandledCands = new Set();
+  for (const cand of candidates) {
+    const owning = resolveOwningCheckoutRoot(cand, root, env);
+    if (!owning) continue;
+    const canonOwning = canonicalizeWorkspacePath(resolve(owning));
+    if (canonOwning === canonPrimary) continue;
+    const lexRel = relative(owning, cand);
+    const targetForOwning =
+      lexRel === '..' || lexRel.startsWith('../') || lexRel.startsWith('..\\') || isAbsolute(lexRel)
+        ? canonicalizeWorkspacePath(cand)
+        : cand;
+    const key = `${canonOwning}\0${targetForOwning}`;
+    if (!checkedOwning.has(key)) {
+      checkedOwning.add(key);
+      const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
+      if (owningActive.error) {
+        return { decision: 'deny', reason: owningActive.error };
+      }
+      if (owningActive.ticket) {
+        const foreignHit = railHit(targetForOwning, owningActive.ticket, owning, { checkAncestorDir: false });
+        if (foreignHit) {
+          return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${foreignHit}"` };
+        }
+        if (!pathInScope(targetForOwning, owningActive.ticket, owning)) {
+          return { decision: 'deny', reason: `"${filePath}" is out of the ticket's declared scope` };
+        }
+        if (isPathInside(owning, root) || !ticket) {
+          foreignHandledCands.add(cand);
+        }
+      }
+    } else if (isPathInside(owning, root) || !ticket) {
+      foreignHandledCands.add(cand);
+    }
+  }
+  if ((candidates.length > 0 && foreignHandledCands.size === candidates.length) || !ticket) {
     return { decision: 'allow', reason: 'target is neither a frozen rail nor out of scope' };
   }
-  const hit = railHit(filePath, ticket, root);
-  if (hit) {
-    return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${hit}"` };
+  const primaryCands = candidates.filter((c) => !foreignHandledCands.has(c));
+  if (effectiveBase === root) {
+    const rawHit = railHit(filePath, ticket, root, { checkAncestorDir: false });
+    if (rawHit) {
+      return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${rawHit}"` };
+    }
   }
-  if (!pathInScope(filePath, ticket, root)) {
-    return { decision: 'deny', reason: `"${filePath}" is out of the ticket's declared scope` };
+  for (const cand of primaryCands) {
+    const hit = railHit(cand, ticket, root, { checkAncestorDir: false });
+    if (hit) {
+      return { decision: 'deny', reason: `"${filePath}" matches frozen rail "${hit}"` };
+    }
+  }
+  for (const cand of primaryCands) {
+    if (!pathInScope(cand, ticket, root)) {
+      return { decision: 'deny', reason: `"${filePath}" is out of the ticket's declared scope` };
+    }
   }
   return { decision: 'allow', reason: 'target is neither a frozen rail nor out of scope' };
 }
@@ -391,23 +475,9 @@ export function isSafeBranchCreation(command) {
  */
 export function checkShellCommand(command, ticket, root, { workdir = null, workdirs = null, env = process.env } = {}) {
   if (isSafeBranchCreation(command)) {
-    return { decision: 'allow', mutating: false, reason: 'pure branch creation cannot touch a rail' };
+    return { decision: 'allow', mutating: false, readOnly: false, reason: 'pure branch creation cannot touch a rail' };
   }
   const c = classifyShellCommand(command);
-  // Every verdict carries `mutating` so advisory consumers (user_bash) can key
-  // on the mutation CLASS instead of parsing reason strings (P5 finding F2).
-  if (c.readOnly) {
-    if (c.writeOption) {
-      return { decision: 'deny', mutating: true, reason: 'read-only shell command uses an output option; use a structured edit tool or a literal path-transparent mutation' };
-    }
-    return { decision: 'allow', mutating: false, reason: 'shell command is positively read-only' };
-  }
-  if (!c.mutating) {
-    return { decision: 'deny', mutating: false, reason: 'shell command is neither positively read-only nor a path-transparent mutation — unverifiable while a ticket is active (the CI diff gate remains the backstop)' };
-  }
-  if (c.opaque) {
-    return { decision: 'deny', mutating: true, reason: 'mutating shell command uses an opaque form (git apply/checkout/patch/tar…); use a structured edit tool or a literal path-transparent mutation' };
-  }
   const canonicalRoot = canonicalizeWorkspacePath(resolve(root));
   const candidateDirs = Array.isArray(workdirs)
     ? workdirs
@@ -418,52 +488,105 @@ export function checkShellCommand(command, ticket, root, { workdir = null, workd
     (w) =>
       typeof w === 'string' &&
       w.trim() !== '' &&
-      canonicalizeWorkspacePath(resolve(root, w.trim())) !== canonicalRoot
+      resolveTargetPathCandidates(w.trim(), root).candidates.some(
+        (cand) => canonicalizeWorkspacePath(cand) !== canonicalRoot
+      )
   );
-  if (c.changesCwd || movesWorkdir) {
-    return { decision: 'deny', mutating: true, reason: 'mutating shell command changes cwd; target paths cannot be verified against the frozen rails' };
+  // Strict fail-closed ladder: unsafe flags (`opaque || expands || changesCwd ||
+  // writeOption || unterminated`) are checked BEFORE `readOnly` and `!mutating`.
+  if (isUnsafeShellClassification(c)) {
+    if (c.opaque || c.unterminated) {
+      return { decision: 'deny', mutating: true, readOnly: false, reason: 'mutating shell command uses an opaque form (git apply/checkout/patch/tar…); use a structured edit tool or a literal path-transparent mutation' };
+    }
+    if (c.changesCwd) {
+      return { decision: 'deny', mutating: true, readOnly: false, reason: 'mutating shell command changes cwd; target paths cannot be verified against the frozen rails' };
+    }
+    if (c.expands) {
+      return { decision: 'deny', mutating: true, readOnly: false, reason: 'mutating shell command uses shell expansion ($VAR, $(…), backticks, globs); target paths cannot be verified against the frozen rails' };
+    }
+    return { decision: 'deny', mutating: true, readOnly: false, reason: 'read-only shell command uses an output option; use a structured edit tool or a literal path-transparent mutation' };
   }
-  if (c.expands) {
-    return { decision: 'deny', mutating: true, reason: 'mutating shell command uses shell expansion ($VAR, $(…), backticks, globs); target paths cannot be verified against the frozen rails' };
+  if (c.readOnly && !c.mutating) {
+    return { decision: 'allow', mutating: false, readOnly: true, reason: 'shell command is positively read-only' };
+  }
+  if (!c.mutating) {
+    return { decision: 'deny', mutating: false, readOnly: false, reason: 'shell command is neither positively read-only nor a path-transparent mutation — unverifiable while a ticket is active (the CI diff gate remains the backstop)' };
+  }
+  if (movesWorkdir) {
+    return { decision: 'deny', mutating: true, readOnly: false, reason: 'mutating shell command changes cwd; target paths cannot be verified against the frozen rails' };
   }
   if (c.paths.length === 0) {
-    return { decision: 'deny', mutating: true, reason: 'mutating shell command carries no literal target paths — failing closed while a ticket is active' };
+    return { decision: 'deny', mutating: true, readOnly: false, reason: 'mutating shell command carries no literal target paths — failing closed while a ticket is active' };
   }
+  const checkAncestorDir = isDirectoryDeletionCommand(command);
+  const linkedActiveWorktrees = collectLinkedActiveWorktrees(root, env);
   for (const target of c.paths) {
     const absTarget = isAbsolute(target) ? resolve(target) : resolve(root, target);
     if (absTarget !== '/dev/null') {
-      const owning = resolveOwningCheckoutRoot(absTarget, root, env);
-      if (owning && canonicalizeWorkspacePath(resolve(owning)) !== canonicalRoot) {
-        const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
-        if (owningActive.error) {
-          return { decision: 'deny', mutating: true, reason: owningActive.error };
+      if (linkedActiveWorktrees.length > 0) {
+        const wtHit = checkLinkedWorktreeTarget(target, {
+          baseDir: root,
+          currentRoot: root,
+          checkAncestorDir,
+          linkedActiveRoots: linkedActiveWorktrees,
+        });
+        if (wtHit.hit) {
+          return {
+            decision: 'deny',
+            mutating: true,
+            readOnly: false,
+            reason: wtHit.error ?? (wtHit.worktreeAncestor
+              ? `shell mutation targets ancestor directory of linked worktree with active ticket "${wtHit.ticketId ?? 'unknown'}"`
+              : `shell mutation targets frozen rail "${wtHit.rail}"`),
+          };
         }
-        if (owningActive.ticket) {
-          const secondaryHit = railHit(absTarget, owningActive.ticket, owning);
-          if (secondaryHit) {
-            return { decision: 'deny', mutating: true, reason: `shell mutation targets frozen rail "${secondaryHit}"` };
+      }
+      const { candidates: targetCandidates } = resolveTargetPathCandidates(target, root);
+      const secondaryHandledCands = new Set();
+      for (const cand of targetCandidates) {
+        const owning = resolveOwningCheckoutRoot(cand, root, env);
+        if (owning && canonicalizeWorkspacePath(resolve(owning)) !== canonicalRoot) {
+          const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
+          if (owningActive.error) {
+            return { decision: 'deny', mutating: true, readOnly: false, reason: owningActive.error };
           }
-          if (isPathInside(owning, root) || !ticket) {
-            continue;
+          if (owningActive.ticket) {
+            const secondaryHit = railHit(cand, owningActive.ticket, owning, { checkAncestorDir });
+            if (secondaryHit) {
+              return { decision: 'deny', mutating: true, readOnly: false, reason: `shell mutation targets frozen rail "${secondaryHit}"` };
+            }
+            if (isPathInside(owning, root) || !ticket) {
+              secondaryHandledCands.add(cand);
+            }
           }
         }
       }
-      if (ticket && !isPathInside(absTarget, root)) {
-        return {
-          decision: 'deny',
-          mutating: true,
-          reason: `shell mutation target "${target}" resolves outside the repository root; target paths cannot be verified against the frozen rails`,
-        };
-      }
-    }
-    if (ticket) {
-      const hit = railHit(target, ticket, root);
-      if (hit) {
-        return { decision: 'deny', mutating: true, reason: `shell mutation targets frozen rail "${hit}"` };
+      if (targetCandidates.length > 0 && secondaryHandledCands.size === targetCandidates.length) continue;
+      if (ticket) {
+        const primaryCands = targetCandidates.filter((c) => !secondaryHandledCands.has(c));
+        const rawHit = railHit(target, ticket, root, { checkAncestorDir });
+        if (rawHit) {
+          return { decision: 'deny', mutating: true, readOnly: false, reason: `shell mutation targets frozen rail "${rawHit}"` };
+        }
+        for (const cand of primaryCands) {
+          if (!isPathInside(cand, root)) continue;
+          const hit = railHit(cand, ticket, root, { checkAncestorDir });
+          if (hit) {
+            return { decision: 'deny', mutating: true, readOnly: false, reason: `shell mutation targets frozen rail "${hit}"` };
+          }
+        }
+        if (!isPathInside(absTarget, root) || primaryCands.some((c) => !isPathInside(c, root))) {
+          return {
+            decision: 'deny',
+            mutating: true,
+            readOnly: false,
+            reason: `shell mutation target "${target}" resolves outside the repository root; target paths cannot be verified against the frozen rails`,
+          };
+        }
       }
     }
   }
-  return { decision: 'allow', mutating: true, reason: 'shell mutation targets no frozen rail' };
+  return { decision: 'allow', mutating: true, readOnly: false, reason: 'shell mutation targets no frozen rail' };
 }
 
 // pi built-in tools that carry paths but never mutate them (they arrive as
@@ -529,14 +652,17 @@ export function checkCustomTool(toolName, input, ticket, root, { cwd = root, env
   if (READONLY_TOOLS.includes(name)) {
     return { decision: 'allow', reason: 'known read-only tool' };
   }
-  const baseCwd = typeof cwd === 'string' && cwd.trim() !== '' ? cwd : root;
-  if (hasConflictingToolWorkdirs(input, baseCwd)) {
+  const baseCwd = typeof cwd === 'string' && cwd.trim() !== ''
+    ? (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(cwd) ? resolveKernelDir(cwd, root) : cwd)
+    : root;
+  const explicitWorkdirs = extractAllToolWorkdirs(input);
+  const resolvedWorkdirs = explicitWorkdirs.map((w) => resolveKernelDir(w, baseCwd));
+  if (hasConflictingToolWorkdirs(input, baseCwd) || new Set(resolvedWorkdirs).size > 1) {
     return {
       decision: 'deny',
       reason: `custom tool "${toolName}" specifies conflicting working directories`,
     };
   }
-  const explicitWorkdirs = extractAllToolWorkdirs(input);
   if (NON_FS_UI_TOOLS.has(name) && !hasExplicitPathKey(input) && explicitWorkdirs.length === 0) {
     if (!ticket) {
       return { decision: 'allow', reason: 'unbound non-fs ui tool' };
@@ -549,39 +675,70 @@ export function checkCustomTool(toolName, input, ticket, root, { cwd = root, env
       };
     }
   }
-  const effectiveCwd = explicitWorkdirs.length > 0 ? resolve(baseCwd, explicitWorkdirs[0]) : baseCwd;
+  const effectiveCwd = resolvedWorkdirs.length > 0 ? resolvedWorkdirs[0] : baseCwd;
   const paths = new Set([
     ...extractToolPaths(input, root),
-    ...(effectiveCwd !== root
-      ? extractToolPaths(input, effectiveCwd).map((p) => (isAbsolute(p) ? p : resolve(effectiveCwd, p)))
-      : []),
+    ...(effectiveCwd !== root ? extractToolPaths(input, effectiveCwd) : []),
   ]);
+  const linkedActiveWorktrees = collectLinkedActiveWorktrees(root, env);
+  const canonRoot = canonicalizeWorkspacePath(resolve(root));
   for (const path of paths) {
     const absPath = isAbsolute(path) ? resolve(path) : resolve(effectiveCwd, path);
-    const owning = resolveOwningCheckoutRoot(absPath, root, env);
-    if (
-      owning &&
-      canonicalizeWorkspacePath(resolve(owning)) !== canonicalizeWorkspacePath(resolve(root))
-    ) {
-      const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
-      if (owningActive.error) return { decision: 'deny', reason: owningActive.error };
-      if (owningActive.ticket) {
-        const foreignHit = railHit(absPath, owningActive.ticket, owning);
-        if (foreignHit) {
-          return { decision: 'deny', reason: `custom tool "${toolName}" targets frozen rail "${foreignHit}" via "${path}"` };
+    if (linkedActiveWorktrees.length > 0) {
+      const wtHit = checkLinkedWorktreeTarget(path, {
+        baseDir: effectiveCwd,
+        currentRoot: root,
+        checkAncestorDir: true,
+        linkedActiveRoots: linkedActiveWorktrees,
+      });
+      if (wtHit.hit) {
+        return {
+          decision: 'deny',
+          reason: wtHit.error ?? (wtHit.worktreeAncestor
+            ? `custom tool "${toolName}" targets ancestor directory of linked worktree with active ticket "${wtHit.ticketId ?? 'unknown'}" via "${path}"`
+            : `custom tool "${toolName}" targets frozen rail "${wtHit.rail}" via "${path}"`),
+        };
+      }
+    }
+    const { candidates } = resolveTargetPathCandidates(path, effectiveCwd);
+    const secondaryHandledCands = new Set();
+    for (const cand of candidates) {
+      const owning = resolveOwningCheckoutRoot(cand, root, env);
+      if (owning && canonicalizeWorkspacePath(resolve(owning)) !== canonRoot) {
+        const owningActive = resolveActiveTicket(owning, envForSecondaryCheckout(owning, root, env));
+        if (owningActive.error) return { decision: 'deny', reason: owningActive.error };
+        if (owningActive.ticket) {
+          const foreignHit = railHit(cand, owningActive.ticket, owning);
+          if (foreignHit) {
+            return { decision: 'deny', reason: `custom tool "${toolName}" targets frozen rail "${foreignHit}" via "${path}"` };
+          }
+          if (isPathInside(owning, root) || !ticket) {
+            secondaryHandledCands.add(cand);
+          }
         }
       }
     }
+    if (candidates.length > 0 && secondaryHandledCands.size === candidates.length) continue;
     if (ticket) {
-      if (!isPathInside(absPath, root)) {
+      const primaryCands = candidates.filter((c) => !secondaryHandledCands.has(c));
+      if (effectiveCwd === root) {
+        const rawHit = railHit(path, ticket, root);
+        if (rawHit) {
+          return { decision: 'deny', reason: `custom tool "${toolName}" targets frozen rail "${rawHit}" via "${path}"` };
+        }
+      }
+      for (const cand of primaryCands) {
+        if (!isPathInside(cand, root)) continue;
+        const hit = railHit(cand, ticket, root);
+        if (hit) {
+          return { decision: 'deny', reason: `custom tool "${toolName}" targets frozen rail "${hit}" via "${path}"` };
+        }
+      }
+      if (!isPathInside(absPath, root) || primaryCands.some((c) => !isPathInside(c, root))) {
         return {
           decision: 'deny',
           reason: `custom tool "${toolName}" targets path outside repository root via "${path}"`,
         };
-      }
-      const hit = railHit(path, ticket, root) ?? railHit(absPath, ticket, root);
-      if (hit) {
-        return { decision: 'deny', reason: `custom tool "${toolName}" targets frozen rail "${hit}" via "${path}"` };
       }
     }
   }

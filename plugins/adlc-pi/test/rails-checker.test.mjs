@@ -112,10 +112,11 @@ test('checkStructuredWrite: denies frozen rails and trust roots, allows scope', 
   assert.equal(checkStructuredWrite('packages/core/x.mjs', TICKET, root).decision, 'allow');
 });
 
-test('checkStructuredWrite: denies out-of-scope, allows evidence dirs', (t) => {
+test('checkStructuredWrite: denies out-of-scope and manifest trust root, allows non-trust framework dirs', (t) => {
   const root = makeRepo(t);
   assert.equal(checkStructuredWrite('docs/readme.md', TICKET, root).decision, 'deny');
-  assert.equal(checkStructuredWrite('.adlc/manifest.jsonl', TICKET, root).decision, 'allow');
+  assert.equal(checkStructuredWrite('.adlc/manifest.jsonl', TICKET, root).decision, 'deny');
+  assert.equal(checkStructuredWrite('.adlc/notes.json', TICKET, root).decision, 'allow');
   assert.equal(checkStructuredWrite('.omo/evidence/x.txt', TICKET, root).decision, 'allow');
 });
 

@@ -1,15 +1,626 @@
 #!/usr/bin/env node
 
-// plugins/adlc-cursor/hooks/adlc-precompact.mjs
-import { fileURLToPath as fileURLToPath2 } from "node:url";
+// packages/hook-engine/lib/entry.mjs
+import { closeSync as closeSync9, lstatSync as lstatSync11, openSync as openSync9, readSync as readSync5, realpathSync, statSync } from "node:fs";
+import { delimiter, isAbsolute as isAbsolute5, resolve as resolve6 } from "node:path";
+import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
-// plugins/adlc-cursor/lib/workspace-resolve.mjs
-import { existsSync as existsSync13, mkdirSync as mkdirSync6, readFileSync as readFileSync11, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
-import { dirname as dirname11, isAbsolute as isAbsolute5, join as join16, normalize as normalize2, resolve as pathResolve } from "node:path";
+// packages/core/lib/cli-providers.mjs
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
+
+// packages/core/lib/model-defaults.mjs
+var DEFAULT_ANTHROPIC_MODELS = Object.freeze({
+  cheap: "claude-haiku-4-5",
+  mid: "claude-sonnet-4-6",
+  frontier: "claude-opus-4-8"
+});
+var DEFAULT_OPENAI_MODELS = Object.freeze({
+  cheap: "gpt-5-mini",
+  mid: "gpt-5.1",
+  frontier: "gpt-5.1"
+});
+var DEFAULT_GEMINI_MODELS = Object.freeze({
+  cheap: "gemini-2.5-flash",
+  mid: "gemini-2.5-pro",
+  frontier: "gemini-2.5-pro"
+});
+var DEFAULT_AGY_MODELS = Object.freeze({
+  cheap: "Gemini 3.5 Flash (Medium)",
+  mid: "Claude Sonnet 4.6 (Thinking)",
+  frontier: "Claude Opus 4.6 (Thinking)"
+});
+var DEFAULT_PROVIDER_MODELS = Object.freeze({
+  anthropic: DEFAULT_ANTHROPIC_MODELS,
+  "claude-cli": DEFAULT_ANTHROPIC_MODELS,
+  openai: DEFAULT_OPENAI_MODELS,
+  "codex-cli": DEFAULT_OPENAI_MODELS,
+  gemini: DEFAULT_GEMINI_MODELS,
+  agy: DEFAULT_AGY_MODELS
+});
+
+// packages/core/lib/cli-providers.mjs
+var CLAUDE_CLI_MODELS = DEFAULT_ANTHROPIC_MODELS;
+var CODEX_CLI_MODELS = DEFAULT_OPENAI_MODELS;
+function normalizeCliAnthropicUsage(u) {
+  if (!u || typeof u !== "object" || Array.isArray(u)) return null;
+  return {
+    inputTokens: Number(u.input_tokens ?? u.inputTokens ?? 0),
+    outputTokens: Number(u.output_tokens ?? u.outputTokens ?? 0),
+    cachedTokens: Number((u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cachedTokens ?? 0))
+  };
+}
+var MAX_TIMER_MS = 2147483647;
+function sanitizeProviderEnv(envSource = process.env) {
+  const env = {};
+  for (const [k, v] of Object.entries(envSource ?? {})) {
+    if (k === "__adlcCliSpawn" || typeof v !== "string" || k === "ADLC_MANIFEST_KEY" || k === "ADLC_MANIFEST_PRIVATE_KEY" || k === "ADLC_SIGNING_KEY" || k.startsWith("ADLC_ADMIN_")) {
+      continue;
+    }
+    env[k] = v;
+  }
+  if (!env.HOME && process.env.HOME) env.HOME = process.env.HOME;
+  if (!env.PATH && process.env.PATH) env.PATH = process.env.PATH;
+  return env;
+}
+function runCliCommand(bin, args, input, opts = {}) {
+  const envSource = opts.env ?? process.env;
+  const effectiveNodeEnv = Object.prototype.hasOwnProperty.call(envSource, "NODE_ENV") ? envSource.NODE_ENV : process.env.NODE_ENV;
+  const isTest = effectiveNodeEnv === "test";
+  const spawnFn = isTest && typeof envSource.__adlcCliSpawn === "function" ? envSource.__adlcCliSpawn : spawn;
+  const env = sanitizeProviderEnv(envSource);
+  const rawTimeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 12e4;
+  const timeoutMs = Math.min(rawTimeoutMs, MAX_TIMER_MS);
+  const isolatedCwd = mkdtempSync(join(tmpdir(), "adlc-cli-cwd-"));
+  const cleanupCwd = () => {
+    try {
+      rmSync(isolatedCwd, { recursive: true, force: true });
+    } catch {
+    }
+  };
+  return new Promise((resolve8, reject) => {
+    let child;
+    try {
+      child = spawnFn(bin, args, {
+        shell: false,
+        cwd: isolatedCwd,
+        stdio: ["pipe", "pipe", "pipe"],
+        env
+      });
+    } catch (err) {
+      cleanupCwd();
+      return reject(err);
+    }
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+      }
+      cleanupCwd();
+      reject(new Error(`Process timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    const outDecoder = new StringDecoder("utf8");
+    const errDecoder = new StringDecoder("utf8");
+    try {
+      child.stdout.on("data", (d) => {
+        stdout += outDecoder.write(d);
+      });
+      child.stderr.on("data", (d) => {
+        stderr += errDecoder.write(d);
+      });
+      child.stdin.on("error", () => {
+      });
+      child.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanupCwd();
+        reject(err);
+      });
+      child.on("close", (code, signal) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanupCwd();
+        stdout += outDecoder.end();
+        stderr += errDecoder.end();
+        if (code !== 0) {
+          return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
+        }
+        resolve8(stdout);
+      });
+      child.stdin.end(input);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        try {
+          child.kill("SIGKILL");
+        } catch {
+        }
+        cleanupCwd();
+        reject(err);
+      }
+    }
+  });
+}
+async function claudeCliSend(apiKey, model, system, prompt, opts = {}) {
+  const bin = apiKey === "1" || apiKey === "true" ? "claude" : apiKey;
+  const args = ["--print", "--output-format", "json", "--tools", "", "--model", model];
+  const input = system ? `${system}
+
+---
+
+${prompt}` : prompt;
+  const stdout = await runCliCommand(bin, args, input, opts);
+  try {
+    const data = JSON.parse(stdout);
+    if (data && typeof data === "object" && !Array.isArray(data) && typeof data.result === "string") {
+      return {
+        text: data.result,
+        usage: normalizeCliAnthropicUsage(data.usage)
+      };
+    }
+  } catch {
+  }
+  return { text: stdout, usage: null };
+}
+async function codexCliSend(apiKey, model, system, prompt, opts = {}) {
+  const bin = apiKey === "1" || apiKey === "true" ? "codex" : apiKey;
+  const args = ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-m", model, "-"];
+  const input = system ? `${system}
+
+---
+
+${prompt}` : prompt;
+  const stdout = await runCliCommand(bin, args, input, opts);
+  return { text: stdout, usage: null };
+}
+
+// packages/core/lib/llm-agy.mjs
+import { spawn as spawn2 } from "node:child_process";
+import { StringDecoder as StringDecoder2 } from "node:string_decoder";
+var DEFAULT_HTTP_TIMEOUT_MS = 3e5;
+var MAX_TIMEOUT_MS = 2147483647;
+function isAgyTimeout(out) {
+  const lines = out.split("\n").map((l) => l.trim()).filter(Boolean);
+  const last = lines.at(-1) ?? "";
+  return /^Error: timed out waiting for response\.?$/.test(last) && out.length < 200;
+}
+function parseAgyTimeoutMs(spec = "300s") {
+  const m = String(spec).trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s|m)?$/i);
+  if (!m) return DEFAULT_HTTP_TIMEOUT_MS;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val)) return MAX_TIMEOUT_MS;
+  const unit = (m[2] ?? "s").toLowerCase();
+  const mult = unit === "ms" ? 1 : unit === "m" ? 6e4 : 1e3;
+  const ms = Math.round(val * mult);
+  if (!Number.isFinite(ms)) return MAX_TIMEOUT_MS;
+  return Math.min(Math.max(1, ms), MAX_TIMEOUT_MS);
+}
+function agySend({ apiKey, model, system, prompt, timeoutMs }, env = process.env) {
+  const bin = apiKey === "1" || apiKey === "true" ? "agy" : apiKey;
+  const timeoutSpec = env.ADLC_AGY_TIMEOUT ?? "300s";
+  const args = ["--print", "--print-timeout", timeoutSpec, "--model", model];
+  if (env.ADLC_AGY_SANDBOX === "1") args.push("--sandbox");
+  const input = system ? `${system}
+
+---
+
+${prompt}` : prompt;
+  const rawHostTimeoutMs = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : parseAgyTimeoutMs(timeoutSpec) + 5e3;
+  const hostTimeoutMs = Math.min(Math.max(1, Math.round(rawHostTimeoutMs)), MAX_TIMEOUT_MS);
+  const effectiveNodeEnv = env && Object.prototype.hasOwnProperty.call(env, "NODE_ENV") ? env.NODE_ENV : process.env.NODE_ENV;
+  const isTest = effectiveNodeEnv === "test";
+  const spawnFn = isTest && typeof env?.__adlcCliSpawn === "function" ? env.__adlcCliSpawn : spawn2;
+  return new Promise((resolve8, reject) => {
+    let p;
+    try {
+      p = spawnFn(bin, args, { stdio: "pipe", env: sanitizeProviderEnv(env) });
+    } catch (e) {
+      return reject(new Error(`agy spawn failed: ${e.message}`));
+    }
+    let out = "";
+    let err = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        p.kill("SIGKILL");
+      } catch {
+      }
+      reject(new Error("agy: timed out waiting for response"));
+    }, hostTimeoutMs);
+    const outDecoder = new StringDecoder2("utf8");
+    const errDecoder = new StringDecoder2("utf8");
+    try {
+      p.stdout.on("data", (d) => out += outDecoder.write(d));
+      p.stderr.on("data", (d) => err += errDecoder.write(d));
+      p.on("error", (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`agy spawn failed: ${e.message}`));
+      });
+      let stdinError = null;
+      p.stdin.on("error", (e) => {
+        stdinError = e;
+      });
+      p.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        out += outDecoder.end();
+        err += errDecoder.end();
+        if (code !== 0) return reject(new Error(`agy exit ${code}: ${(err || out).slice(-400)}`));
+        if (stdinError) return reject(new Error(`agy did not read the full prompt: ${stdinError.message}`));
+        if (isAgyTimeout(out)) {
+          return reject(new Error("agy: timed out waiting for response"));
+        }
+        resolve8({ text: out.trimEnd(), usage: null });
+      });
+      p.stdin.end(input);
+    } catch (e) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        try {
+          p.kill("SIGKILL");
+        } catch {
+        }
+        reject(e);
+      }
+    }
+  });
+}
+
+// packages/core/lib/model-family.mjs
+var AMBIGUOUS_ROUTERS = /* @__PURE__ */ new Set(["agy", "antigravity", "jetski"]);
+var MAX_AMBIGUOUS_ROUTER_LEN = 0;
+for (const r of AMBIGUOUS_ROUTERS) {
+  if (r.length + 4 > MAX_AMBIGUOUS_ROUTER_LEN) MAX_AMBIGUOUS_ROUTER_LEN = r.length + 4;
+}
+
+// packages/core/lib/llm.mjs
+var MAX_HTTP_TIMEOUT_MS = 2147483647;
+function resolveHttpTimeoutMs(timeoutMs, env = process.env) {
+  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    return Math.min(Math.max(1, Math.round(timeoutMs)), MAX_HTTP_TIMEOUT_MS);
+  }
+  const fromEnv = Number(env?.ADLC_HTTP_TIMEOUT_MS);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) {
+    return Math.min(Math.max(1, Math.round(fromEnv)), MAX_HTTP_TIMEOUT_MS);
+  }
+  return DEFAULT_HTTP_TIMEOUT_MS;
+}
+function usageFromAnthropic(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    inputTokens: raw.input_tokens ?? 0,
+    outputTokens: raw.output_tokens ?? 0,
+    cachedTokens: (raw.cache_read_input_tokens ?? 0) + (raw.cache_creation_input_tokens ?? 0)
+  };
+}
+function usageFromOpenAI(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    inputTokens: raw.prompt_tokens ?? 0,
+    outputTokens: raw.completion_tokens ?? 0,
+    cachedTokens: raw.prompt_tokens_details?.cached_tokens ?? 0
+  };
+}
+function usageFromGemini(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    inputTokens: raw.promptTokenCount ?? 0,
+    outputTokens: (raw.candidatesTokenCount ?? 0) + (raw.thoughtsTokenCount ?? 0),
+    cachedTokens: raw.cachedContentTokenCount ?? 0
+  };
+}
+var PROVIDERS = [
+  {
+    name: "anthropic",
+    envKey: "ANTHROPIC_API_KEY",
+    models: DEFAULT_PROVIDER_MODELS.anthropic,
+    async send({ apiKey, model, system, prompt, maxTokens, cacheable, timeoutMs }, env = process.env) {
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        signal: AbortSignal.timeout(resolveHttpTimeoutMs(timeoutMs, env)),
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01"
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: maxTokens,
+          ...system ? { system: cacheable ? [{ type: "text", text: system, cache_control: { type: "ephemeral" } }] : system } : {},
+          messages: [{
+            role: "user",
+            content: cacheable ? [{ type: "text", text: prompt, cache_control: { type: "ephemeral" } }] : prompt
+          }]
+        })
+      });
+      if (!res.ok) throw new Error(`anthropic ${res.status}: ${await res.text()}`);
+      const data = await res.json();
+      const text = (data.content ?? []).map((b) => b.text ?? "").join("");
+      return { text, usage: usageFromAnthropic(data.usage) };
+    }
+  },
+  {
+    name: "openai",
+    envKey: "OPENAI_API_KEY",
+    models: DEFAULT_PROVIDER_MODELS.openai,
+    async send({ apiKey, model, system, prompt, maxTokens, timeoutMs }, env = process.env) {
+      const res = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        signal: AbortSignal.timeout(resolveHttpTimeoutMs(timeoutMs, env)),
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          max_completion_tokens: maxTokens,
+          messages: [
+            ...system ? [{ role: "system", content: system }] : [],
+            { role: "user", content: prompt }
+          ]
+        })
+      });
+      if (!res.ok) throw new Error(`openai ${res.status}: ${await res.text()}`);
+      const data = await res.json();
+      const text = data.choices?.[0]?.message?.content ?? "";
+      return { text, usage: usageFromOpenAI(data.usage) };
+    }
+  },
+  {
+    name: "gemini",
+    envKey: "GEMINI_API_KEY",
+    models: DEFAULT_PROVIDER_MODELS.gemini,
+    async send({ apiKey, model, system, prompt, maxTokens, timeoutMs }, env = process.env) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      const res = await fetch(url, {
+        method: "POST",
+        signal: AbortSignal.timeout(resolveHttpTimeoutMs(timeoutMs, env)),
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": apiKey
+        },
+        body: JSON.stringify({
+          ...system ? { systemInstruction: { parts: [{ text: system }] } } : {},
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { maxOutputTokens: maxTokens }
+        })
+      });
+      if (!res.ok) throw new Error(`gemini ${res.status}: ${await res.text()}`);
+      const data = await res.json();
+      const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
+      return { text, usage: usageFromGemini(data.usageMetadata) };
+    }
+  },
+  {
+    name: "agy",
+    envKey: "ADLC_AGY",
+    isCli: true,
+    models: DEFAULT_PROVIDER_MODELS.agy,
+    send: agySend
+  }
+];
+var CLI_PROVIDERS = [
+  {
+    name: "claude-cli",
+    envKey: "ADLC_CLAUDE_CLI",
+    isCli: true,
+    models: CLAUDE_CLI_MODELS,
+    send: ({ apiKey, model, system, prompt, timeoutMs }, env = process.env) => claudeCliSend(apiKey, model, system, prompt, { timeoutMs, env })
+  },
+  {
+    name: "codex-cli",
+    envKey: "ADLC_CODEX_CLI",
+    isCli: true,
+    models: CODEX_CLI_MODELS,
+    send: ({ apiKey, model, system, prompt, timeoutMs }, env = process.env) => codexCliSend(apiKey, model, system, prompt, { timeoutMs, env })
+  }
+];
+var ALL_PROVIDERS = [...PROVIDERS, ...CLI_PROVIDERS];
+var PROVIDER_NAMES = PROVIDERS.map((p) => p.name);
+var CLI_PROVIDER_NAMES = Object.freeze(ALL_PROVIDERS.filter((p) => p.isCli).map((p) => p.name));
+
+// packages/core/lib/trust-roots.mjs
+var TRUST_ROOT_CATEGORIES = Object.freeze([
+  "immutableDefaults",
+  "repoTrustRoots",
+  "inSessionTrustRoots",
+  "crossModelFiles",
+  "crossModelPrefixes",
+  "ciControlPrefixes",
+  "policyPrefixes",
+  "producerPrefixes"
+]);
+var TRUST_ROOTS = Object.freeze({
+  immutableDefaults: Object.freeze([
+    ".adlc/config.json",
+    ".adlc/admin.pub",
+    ".adlc/tickets/.store.json",
+    ".gitattributes",
+    ".github/workflows/adlc-rails-guard.yml",
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    "docs/CODEOWNERS",
+    "docs/ci/rails-guard.yml",
+    "scripts/rails-guard-ci.mjs",
+    "packages/core/trust-roots.json",
+    "packages/core/lib/trust-roots.mjs",
+    "packages/rails-guard/lib/ci/**",
+    "packages/rails-guard/lib/**",
+    "packages/rails-guard/bin/rails-guard-ci.mjs",
+    "packages/rails-guard/lib/trust-root-authorization.mjs",
+    "packages/rails-guard/bin/rails-guard.mjs"
+  ]),
+  repoTrustRoots: Object.freeze([
+    ".github/workflows/ci.yml",
+    ".github/workflows/cross-model-gate.yml",
+    "scripts/check-reviewer-directed-comments.mjs",
+    "scripts/test/check-reviewer-directed-comments.test.mjs",
+    "scripts/toolkit-floor.json",
+    "scripts/toolkit-floor-check.mjs",
+    "scripts/test/toolkit-floor.test.mjs",
+    "scripts/preflight.mjs",
+    "scripts/test/preflight.test.mjs",
+    "package.json",
+    ".npmrc",
+    "scripts/test/tmp-fixture-boundary.test.mjs"
+  ]),
+  inSessionTrustRoots: Object.freeze([
+    ".adlc",
+    ".adlc/**",
+    ".adlc/tickets",
+    ".adlc/tickets.json",
+    ".adlc/tickets/.store.json",
+    ".adlc/tickets/**",
+    ".adlc/current-ticket.json",
+    ".adlc/manifest.jsonl",
+    ".adlc/manifest.d",
+    ".adlc/manifest.d/**",
+    ".adlc/admin.pub",
+    ".adlc/config.json",
+    ".adlc/sessions.json",
+    ".adlc/sessions.lock",
+    ".adlc/sessions.lock/**",
+    ".adlc/session-ledger.jsonl",
+    ".adlc/session-ledger.jsonl*",
+    ".adlc/.session-secret",
+    ".adlc/.session-secret*",
+    ".gitattributes",
+    ".booster",
+    ".booster/**",
+    ".env.local",
+    ".env.local*"
+  ]),
+  crossModelFiles: Object.freeze([
+    "scripts/rails-guard-ci.mjs",
+    "docs/ci/rails-guard.yml",
+    "scripts/test/rails-guard-workflow-hashes.json",
+    "package.json",
+    ".npmrc",
+    "package-lock.json",
+    ".gitignore",
+    ".gitattributes",
+    ".adlc/admin.pub",
+    ".adlc/config.json",
+    "scripts/check-reviewer-directed-comments.mjs",
+    "scripts/test/check-reviewer-directed-comments.test.mjs",
+    "scripts/toolkit-floor.json",
+    "scripts/toolkit-floor-check.mjs",
+    "scripts/test/toolkit-floor.test.mjs",
+    "scripts/preflight.mjs",
+    "scripts/test/preflight.test.mjs",
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    "docs/CODEOWNERS",
+    "scripts/test/tmp-fixture-boundary.test.mjs",
+    "plugins/adlc-cursor/rails-checker.mjs",
+    "plugins/adlc-cursor/constants.mjs",
+    "plugins/adlc-cursor/hooks.json",
+    "plugins/adlc-opencode/rails-checker.mjs",
+    "plugins/adlc-opencode/index.mjs",
+    "plugins/adlc-opencode/gate-bins.mjs",
+    "plugins/adlc-pi/index.ts",
+    "plugins/adlc-gemini/constants.mjs",
+    "plugins/adlc-gemini/hooks.json",
+    "scripts/mutation-gate.mjs",
+    "scripts/run-tests.mjs",
+    "scripts/preflight-fast.mjs",
+    "scripts/build-hooks.mjs",
+    "scripts/build-cursor-mcp.mjs",
+    "scripts/scan-findings-ledger.mjs",
+    "scripts/guard-findings-ledger-append-only.mjs",
+    "scripts/run-lesson-checks.mjs",
+    "packages/lesson-foundry/bin/ledger-guard.mjs",
+    "packages/lesson-foundry/lib/ledger-guard.mjs",
+    "scripts/gate-liveness.mjs",
+    "docs/ci/required-gates.json"
+  ]),
+  crossModelPrefixes: Object.freeze([
+    "packages/rails-guard/",
+    "packages/prosecute/",
+    "packages/gate-manifest/",
+    "packages/build-gate/",
+    "packages/core/",
+    "packages/tickets/",
+    "packages/hollow-test/",
+    "packages/hook-engine/",
+    "plugins/adlc-pi/lib/",
+    "plugins/adlc-opencode/lib/",
+    "plugins/adlc-claude-code/hooks/",
+    "plugins/adlc-claude-code/lib/",
+    "plugins/adlc-claude-code/mcp/",
+    "plugins/adlc-codex/hooks/",
+    "plugins/adlc-codex/lib/",
+    "plugins/adlc-codex/mcp/",
+    "plugins/adlc-copilot/hooks/",
+    "plugins/adlc-copilot/lib/",
+    "plugins/adlc-copilot/mcp/",
+    "plugins/adlc-cursor/hooks/",
+    "plugins/adlc-cursor/lib/",
+    "plugins/adlc-cursor/bin/",
+    "plugins/adlc-gemini/hooks/",
+    "plugins/adlc-gemini/bin/",
+    "plugins/adlc-herdr/lib/",
+    "plugins/adlc-herdr/bin/"
+  ]),
+  ciControlPrefixes: Object.freeze([
+    ".github/workflows/",
+    ".github/actions/"
+  ]),
+  policyPrefixes: Object.freeze([
+    ".adlc/lessons/",
+    ".adlc/lenses/",
+    "docs/review-lenses/",
+    "skills/"
+  ]),
+  producerPrefixes: Object.freeze([
+    "packages/ticket-prune/",
+    "packages/ticket-sync/",
+    "packages/fleet/lib/ticket-prune/",
+    "packages/fleet/lib/ticket-sync/",
+    "packages/fleet/bin/ticket-prune.mjs",
+    "packages/fleet/bin/ticket-sync.mjs"
+  ])
+});
+var TRUST_ROOT_CATEGORY_SET = new Set(TRUST_ROOT_CATEGORIES);
+
+// packages/tickets/lib/canonical.mjs
+import { createHash } from "node:crypto";
+
+// packages/tickets/lib/errors.mjs
+var TicketStoreError = class extends Error {
+  constructor(kind, code, message, details) {
+    super(message);
+    this.name = "TicketStoreError";
+    this.kind = kind;
+    this.code = code;
+    if (details !== void 0) this.details = details;
+  }
+};
+var invalid = (code, message, details) => new TicketStoreError("invalid", code, message, details);
+var conflict = (code, message, details) => new TicketStoreError("conflict", code, message, details);
+var policy = (code, message, details) => new TicketStoreError("policy", code, message, details);
+var operational = (code, message, details) => new TicketStoreError("operational", code, message, details);
 
 // packages/tickets/lib/pointer.mjs
 import { lstatSync, openSync, fstatSync, readSync, closeSync, constants as fsConstants } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join as join2 } from "node:path";
 var CURRENT_TICKET_FILE = ".adlc/current-ticket.json";
 var MAX_POINTER_BYTES = 64 * 1024;
 var ABSENT = /* @__PURE__ */ Symbol("pointer-absent");
@@ -60,15 +671,15 @@ var CANONICAL_ID_KEY = "id";
 var DEPRECATED_ID_KEYS = Object.freeze(["ticket", "ticketId"]);
 var ok = (value) => ({ ok: true, value });
 var fail = (kind, code, message) => ({ ok: false, kind, code, message });
-var invalid = (code, message) => fail("invalid", code, message);
-var conflict = (code, message) => fail("conflict", code, message);
+var invalid2 = (code, message) => fail("invalid", code, message);
+var conflict2 = (code, message) => fail("conflict", code, message);
 var isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 var trimmed = (value) => typeof value === "string" ? value.trim() : "";
 function conflictMessage(envId, fileId) {
   return `ADLC_TICKET ("${envId}") conflicts with ${CURRENT_TICKET_FILE} ("${fileId}"): they name different tickets. The active ticket is per-worktree state \u2014 ADLC supports exactly one active ticket per worktree, and parallel work on a second ticket needs its own worktree (git worktree add <path> -b <branch>), not a second pointer in this one. Failing closed: which ticket governs this build cannot be determined.`;
 }
 function readActiveTicketPointer(root = ".") {
-  const path = join(root, CURRENT_TICKET_FILE);
+  const path = join2(root, CURRENT_TICKET_FILE);
   const raw = readPointerFileBounded(path);
   if (raw === ABSENT) return ok({ present: false });
   if (raw === null) {
@@ -78,15 +689,15 @@ function readActiveTicketPointer(root = ".") {
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    return invalid("INVALID_CURRENT_TICKET", `cannot parse ${CURRENT_TICKET_FILE}: ${error.message}`);
+    return invalid2("INVALID_CURRENT_TICKET", `cannot parse ${CURRENT_TICKET_FILE}: ${error.message}`);
   }
   if (typeof parsed === "string") {
     const id2 = parsed.trim();
-    if (!id2) return invalid("INVALID_CURRENT_TICKET", `${CURRENT_TICKET_FILE} is an empty string pointer`);
+    if (!id2) return invalid2("INVALID_CURRENT_TICKET", `${CURRENT_TICKET_FILE} is an empty string pointer`);
     return ok({ present: true, id: id2, ticketHash: null, legacyString: true });
   }
   if (!isPlainObject(parsed)) {
-    return invalid(
+    return invalid2(
       "INVALID_CURRENT_TICKET",
       `${CURRENT_TICKET_FILE} must be an object like {"id":"T1","ticketHash":"<64 hex>"} (got ${Array.isArray(parsed) ? "an array" : JSON.stringify(parsed)}). To deactivate, delete the file.`
     );
@@ -100,14 +711,14 @@ function readActiveTicketPointer(root = ".") {
   }
   if (usedKey === null) {
     const found = Object.keys(parsed);
-    return invalid(
+    return invalid2(
       "INVALID_CURRENT_TICKET",
       `${CURRENT_TICKET_FILE} declares no ticket id: expected "${CANONICAL_ID_KEY}" (or deprecated ${DEPRECATED_ID_KEYS.map((k) => `"${k}"`).join("/")}), found ${found.length ? found.map((k) => `"${k}"`).join(", ") : "no keys"}. Failing closed rather than treating an unrecognized pointer as "no active ticket". To deactivate, delete the file.`
     );
   }
   const id = trimmed(parsed[usedKey]);
   if (!id) {
-    return invalid(
+    return invalid2(
       "INVALID_CURRENT_TICKET",
       `${CURRENT_TICKET_FILE} has a "${usedKey}" that is not a non-empty string`
     );
@@ -122,7 +733,7 @@ function resolveActiveTicketId({ root = ".", env = process.env } = {}) {
   const envId = trimmed(env.ADLC_TICKET) || null;
   const file = pointer.value;
   const fileId = file.present ? file.id : null;
-  if (envId && fileId && envId !== fileId) return conflict("ACTIVE_TICKET_CONFLICT", conflictMessage(envId, fileId));
+  if (envId && fileId && envId !== fileId) return conflict2("ACTIVE_TICKET_CONFLICT", conflictMessage(envId, fileId));
   const id = envId ?? fileId;
   if (!id) return ok(null);
   return ok({
@@ -140,7 +751,7 @@ function resolveActiveTicketAgainst(snapshot, { root = ".", env = process.env, a
   const { id, pointerPresent, ticketHash: ticketHash2, legacyString, deprecatedAlias } = resolved.value;
   const ticket = snapshot.get(id);
   if (!ticket) {
-    return invalid("ACTIVE_TICKET_MISSING", `active ticket "${id}" is not in the ticket store`);
+    return invalid2("ACTIVE_TICKET_MISSING", `active ticket "${id}" is not in the ticket store`);
   }
   const expected = snapshot.ticketHashes[id];
   const warnings = [];
@@ -153,14 +764,14 @@ function resolveActiveTicketAgainst(snapshot, { root = ".", env = process.env, a
     if (!ticketHash2) {
       const detail = legacyString ? "a legacy bare-string pointer pins no ticketHash" : `${CURRENT_TICKET_FILE} pins no ticketHash`;
       if (!allowLegacyPointer) {
-        return invalid(
+        return invalid2(
           "ACTIVE_TICKET_HASH_MISSING",
           `${detail}; it must pin ticketHash so a ticket changing after selection is detectable. Expected {"id":"${id}","ticketHash":"${expected}"}.`
         );
       }
       warnings.push(`${detail}; a ticket changing after selection cannot be detected. Expected ticketHash "${expected}". Strict in 2.0.`);
     } else if (ticketHash2 !== expected) {
-      return conflict(
+      return conflict2(
         "ACTIVE_TICKET_STALE",
         `active ticket "${id}" changed after selection (pointer pins ${ticketHash2}, store has ${expected}). Re-select the ticket to confirm you intend to build against the new contract.`
       );
@@ -188,23 +799,7 @@ var TRANSACTION_DIRECTORY = ".adlc/ticket-transactions";
 var TICKET_HASH_DOMAIN = "adlc:ticket:v1\0";
 var STORE_HASH_DOMAIN = "adlc:active-store:v1\0";
 
-// packages/tickets/lib/errors.mjs
-var TicketStoreError = class extends Error {
-  constructor(kind, code, message, details) {
-    super(message);
-    this.name = "TicketStoreError";
-    this.kind = kind;
-    this.code = code;
-    if (details !== void 0) this.details = details;
-  }
-};
-var invalid2 = (code, message, details) => new TicketStoreError("invalid", code, message, details);
-var conflict2 = (code, message, details) => new TicketStoreError("conflict", code, message, details);
-var policy = (code, message, details) => new TicketStoreError("policy", code, message, details);
-var operational = (code, message, details) => new TicketStoreError("operational", code, message, details);
-
 // packages/tickets/lib/canonical.mjs
-import { createHash } from "node:crypto";
 function compareTicketIds(left, right) {
   const a = Buffer.from(left, "utf8");
   const b = Buffer.from(right, "utf8");
@@ -213,16 +808,16 @@ function compareTicketIds(left, right) {
 function normalize(value, path = "$") {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw invalid2("NON_JSON_VALUE", `${path} contains a non-finite number`);
+    if (!Number.isFinite(value)) throw invalid("NON_JSON_VALUE", `${path} contains a non-finite number`);
     return value;
   }
   if (Array.isArray(value)) return value.map((item, index) => normalize(item, `${path}[${index}]`));
-  if (typeof value !== "object") throw invalid2("NON_JSON_VALUE", `${path} contains ${typeof value}`);
+  if (typeof value !== "object") throw invalid("NON_JSON_VALUE", `${path} contains ${typeof value}`);
   const output = {};
   for (const key of Object.keys(value).sort(compareTicketIds)) {
     const item = value[key];
     if (item === void 0 || typeof item === "function" || typeof item === "symbol") {
-      throw invalid2("NON_JSON_VALUE", `${path}.${key} is not JSON`);
+      throw invalid("NON_JSON_VALUE", `${path}.${key} is not JSON`);
     }
     Object.defineProperty(output, key, {
       value: normalize(item, `${path}.${key}`),
@@ -245,6 +840,485 @@ function storeHashFromPairs(pairs) {
 function storeHash(tickets) {
   return storeHashFromPairs(tickets.map((ticket) => [ticket.id, ticketHash(ticket)]));
 }
+
+// packages/core/lib/secret-shapes.mjs
+var INLINE_ASSIGNMENT = /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^\s"'\\]{8,}/i;
+var SECRET_PATTERNS = [
+  [/\bAKIA[0-9A-Z]{16}\b/, "an AWS access key id"],
+  [/\bASIA[0-9A-Z]{16}\b/, "an AWS temporary access key id"],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/, "a GitHub token"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/, "a GitHub fine-grained token"],
+  [/\bglpat-[A-Za-z0-9_-]{20,}\b/, "a GitLab token"],
+  [/\bsk-ant-[A-Za-z0-9_-]{20,}\b/, "an Anthropic API key"],
+  [/\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/, "an OpenAI API key"],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}\b/, "a Slack token"],
+  [/\bAIza[0-9A-Za-z_-]{35}\b/, "a Google API key"],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key block"],
+  [/\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/i, "a bearer token"],
+  [INLINE_ASSIGNMENT, "an inline credential assignment"],
+  [/\beyJ[A-Za-z0-9_-]{10,256}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, "a JWT"]
+];
+
+// packages/core/lib/js-lexer.mjs
+var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
+  "return",
+  "case",
+  "throw",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "instanceof",
+  "yield",
+  "await",
+  "new",
+  "else",
+  "do",
+  "default"
+]);
+var CONTROL_FLOW_PAREN_KEYWORDS = /* @__PURE__ */ new Set(["if", "while", "for", "with"]);
+function blankPreservingNewlines(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    out += code === 10 || code === 13 ? text[i] : " ";
+  }
+  return out;
+}
+function advancePos(src, from, to, pos) {
+  for (let k = from; k < to; k += 1) {
+    if (src.charCodeAt(k) === 10) {
+      pos.line += 1;
+      pos.col = 1;
+    } else pos.col += 1;
+  }
+}
+function isWhitespace(ch) {
+  return ch !== "" && (/\s/.test(ch) || ch === "\uFEFF");
+}
+function isIdentStart(ch) {
+  if (!ch || isWhitespace(ch)) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code >= 128;
+}
+function isIdentPart(ch) {
+  if (!ch || isWhitespace(ch)) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code >= 128;
+}
+function isDigit(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57;
+}
+function scanRegexEnd(src, start, cache) {
+  if (cache.lineEnd !== -1 && start >= cache.lineEnd) {
+    cache.failedOut.clear();
+    cache.failedIn.clear();
+    cache.lineEnd = -1;
+  }
+  let j = start + 1;
+  let inClass = false;
+  let stopAt = -1;
+  while (j < src.length) {
+    if (cache.lineEnd !== -1 && (inClass ? cache.failedIn : cache.failedOut).has(j)) {
+      stopAt = j;
+      break;
+    }
+    const ch = src[j];
+    if (ch === "\n" || ch === "\r") {
+      stopAt = j;
+      break;
+    }
+    if (ch === "\\") {
+      if (j + 1 >= src.length || src[j + 1] === "\n" || src[j + 1] === "\r") {
+        stopAt = Math.min(j + 1, src.length);
+        break;
+      }
+      j += 2;
+      continue;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      j += 1;
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+      j += 1;
+      continue;
+    }
+    if (ch === "/") {
+      const bodyEnd = j;
+      j += 1;
+      while (j < src.length && /[A-Za-z]/.test(src[j])) j += 1;
+      return { bodyEnd, end: j };
+    }
+    j += 1;
+  }
+  if (stopAt === -1) stopAt = src.length;
+  if (cache.lineEnd === -1) {
+    if (!cache.failedOut) {
+      cache.failedOut = /* @__PURE__ */ new Set();
+      cache.failedIn = /* @__PURE__ */ new Set();
+    }
+    cache.lineEnd = stopAt;
+  }
+  let k = start + 1;
+  let kInClass = false;
+  while (k < stopAt) {
+    const set = kInClass ? cache.failedIn : cache.failedOut;
+    if (set.has(k)) break;
+    set.add(k);
+    const ch = src[k];
+    if (ch === "\\") {
+      k += 2;
+      continue;
+    }
+    if (kInClass) {
+      if (ch === "]") kInClass = false;
+      k += 1;
+      continue;
+    }
+    if (ch === "[") {
+      kInClass = true;
+      k += 1;
+      continue;
+    }
+    k += 1;
+  }
+  return null;
+}
+function scanJsLexemes(source) {
+  const src = String(source ?? "");
+  const len = src.length;
+  const spans = [];
+  const comments = [];
+  const codeParts = [];
+  const commentFreeParts = [];
+  const pos = { line: 1, col: 1 };
+  let unterminated = false;
+  let codeStart = -1;
+  let canStartRegex = true;
+  let lastSig = "";
+  let afterDot = false;
+  let sawNewline = false;
+  let lastWord = "";
+  const parenStack = [];
+  const templateBraceStack = [];
+  const regexCache = { lineEnd: -1, failedOut: null, failedIn: null };
+  const setToken = (regex, sig, dot = false, word = "") => {
+    canStartRegex = regex;
+    lastSig = sig;
+    afterDot = dot;
+    sawNewline = false;
+    lastWord = word;
+  };
+  const pushSpan = (kind, start, end, codeText, commentFreeText) => {
+    if (end <= start) return;
+    const startLine = pos.line;
+    const startCol = pos.col;
+    advancePos(src, start, end, pos);
+    const span = {
+      kind,
+      start,
+      end,
+      startLine,
+      startCol,
+      endLine: pos.line,
+      endCol: pos.col,
+      text: src.slice(start, end)
+    };
+    spans.push(span);
+    if (kind === "line-comment" || kind === "block-comment") comments.push(span);
+    codeParts.push(codeText);
+    commentFreeParts.push(commentFreeText);
+  };
+  const flushCode = (end) => {
+    if (codeStart !== -1 && end > codeStart) {
+      const slice = src.slice(codeStart, end);
+      pushSpan("code", codeStart, end, slice, slice);
+    }
+    codeStart = -1;
+  };
+  const markCode = (idx) => {
+    if (codeStart === -1) codeStart = idx;
+  };
+  const scanTemplateChunk = (startIdx, openedWithBacktick) => {
+    const innerStart = openedWithBacktick ? startIdx + 1 : startIdx;
+    const lead = openedWithBacktick ? "`" : "";
+    let j = innerStart;
+    while (j < len) {
+      const ch = src[j];
+      if (ch === "\\") {
+        if (j + 1 >= len) {
+          unterminated = true;
+          j = len;
+          break;
+        }
+        j += 2;
+        continue;
+      }
+      if (ch === "`") {
+        const end = j + 1;
+        const masked2 = lead + blankPreservingNewlines(src.slice(innerStart, j)) + "`";
+        pushSpan("template", startIdx, end, masked2, masked2);
+        setToken(false, "`");
+        return end;
+      }
+      if (ch === "$" && src[j + 1] === "{") {
+        if (j > startIdx) {
+          const masked2 = lead + blankPreservingNewlines(src.slice(innerStart, j));
+          pushSpan("template", startIdx, j, masked2, masked2);
+        }
+        pushSpan("code", j, j + 2, "${", "${");
+        templateBraceStack.push(0);
+        setToken(true, "{");
+        return j + 2;
+      }
+      j += 1;
+    }
+    unterminated = true;
+    const masked = lead + blankPreservingNewlines(src.slice(innerStart, len));
+    pushSpan("template", startIdx, len, masked, masked);
+    return len;
+  };
+  let i = 0;
+  if (len >= 2 && src[0] === "#" && src[1] === "!") {
+    const nl = src.indexOf("\n");
+    const end = nl === -1 ? len : nl;
+    const masked = blankPreservingNewlines(src.slice(0, end));
+    pushSpan("line-comment", 0, end, masked, masked);
+    i = end;
+  }
+  while (i < len) {
+    const ch = src[i];
+    const next = src[i + 1] ?? "";
+    if (isWhitespace(ch)) {
+      markCode(i);
+      if (ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") sawNewline = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      flushCode(i);
+      const nl = src.indexOf("\n", i + 2);
+      const end = nl === -1 ? len : nl;
+      const masked = blankPreservingNewlines(src.slice(i, end));
+      pushSpan("line-comment", i, end, masked, masked);
+      i = end;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      flushCode(i);
+      const close = src.indexOf("*/", i + 2);
+      const end = close === -1 ? len : close + 2;
+      if (close === -1) unterminated = true;
+      const raw = src.slice(i, end);
+      if (raw.includes("\n")) sawNewline = true;
+      const masked = blankPreservingNewlines(raw);
+      pushSpan("block-comment", i, end, masked, masked);
+      i = end;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      flushCode(i);
+      let j = i + 1;
+      let closed = false;
+      while (j < len) {
+        const c = src[j];
+        if (c === "\\") {
+          if (j + 1 >= len) {
+            unterminated = true;
+            j = len;
+            break;
+          }
+          j += src[j + 1] === "\r" && src[j + 2] === "\n" ? 3 : 2;
+          continue;
+        }
+        if (c === "\n") {
+          unterminated = true;
+          break;
+        }
+        if (c === ch) {
+          closed = true;
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) unterminated = true;
+      const raw = src.slice(i, j);
+      const codeText = ch + blankPreservingNewlines(raw.slice(1, closed ? -1 : void 0)) + (closed ? ch : "");
+      pushSpan("string", i, j, codeText, raw);
+      setToken(false, ch);
+      i = j;
+      continue;
+    }
+    if (ch === "`") {
+      flushCode(i);
+      i = scanTemplateChunk(i, true);
+      continue;
+    }
+    if (templateBraceStack.length > 0 && (ch === "{" || ch === "}")) {
+      markCode(i);
+      if (ch === "{") {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+        setToken(true, "{");
+        i += 1;
+        continue;
+      }
+      const top = templateBraceStack[templateBraceStack.length - 1];
+      if (top === 0) {
+        templateBraceStack.pop();
+        flushCode(i + 1);
+        i = scanTemplateChunk(i + 1, false);
+        continue;
+      }
+      templateBraceStack[templateBraceStack.length - 1] = top - 1;
+      setToken(true, "}");
+      i += 1;
+      continue;
+    }
+    if (ch === "/") {
+      const isJsxClosingTag = lastSig === "<" && (next === ">" || /^[A-Za-z_$][\w$.:-]*\s*>/.test(src.slice(i + 1, i + 64)));
+      const isJsxSelfClose = next === ">" && lastSig === "}";
+      if (canStartRegex && !isJsxClosingTag && !isJsxSelfClose) {
+        const re = scanRegexEnd(src, i, regexCache);
+        if (re !== null) {
+          flushCode(i);
+          const masked = "/" + " ".repeat(re.bodyEnd - (i + 1)) + src.slice(re.bodyEnd, re.end);
+          pushSpan("regex", i, re.end, masked, masked);
+          setToken(false, "/");
+          i = re.end;
+          continue;
+        }
+      }
+      markCode(i);
+      setToken(true, "/");
+      i += 1;
+      continue;
+    }
+    if (ch === "#" && isIdentStart(next)) {
+      markCode(i);
+      let j = i + 2;
+      while (j < len && isIdentPart(src[j])) j += 1;
+      setToken(false, "id");
+      i = j;
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      markCode(i);
+      let j = i + 1;
+      while (j < len && isIdentPart(src[j])) j += 1;
+      const word = src.slice(i, j);
+      const nextWord = afterDot ? "" : word === "await" && lastWord === "for" ? "for" : word;
+      const inForHeader = parenStack.length > 0 && parenStack[parenStack.length - 1] === "for";
+      const isRegexKw = REGEX_PRECEDING_KEYWORDS.has(word) || word === "of" && inForHeader;
+      setToken(!afterDot && isRegexKw, "id", false, nextWord);
+      i = j;
+      continue;
+    }
+    if (isDigit(ch) || ch === "." && isDigit(next)) {
+      markCode(i);
+      const isRadixLiteral = ch === "0" && (next === "x" || next === "X" || next === "b" || next === "B" || next === "o" || next === "O");
+      let j = i + 1;
+      while (j < len) {
+        const c = src[j];
+        if (isIdentPart(c) || c === ".") {
+          j += 1;
+          continue;
+        }
+        if (!isRadixLiteral && (c === "+" || c === "-") && (src[j - 1] === "e" || src[j - 1] === "E")) {
+          j += 1;
+          continue;
+        }
+        break;
+      }
+      setToken(false, "num");
+      i = j;
+      continue;
+    }
+    markCode(i);
+    if (ch === "+" && next === "+" || ch === "-" && next === "-") {
+      afterDot = false;
+      sawNewline = false;
+      lastWord = "";
+      i += 2;
+      continue;
+    }
+    if (ch === "!" && next === "=") {
+      setToken(true, "=");
+      i += 2;
+      continue;
+    }
+    if (ch === "!") {
+      setToken(canStartRegex || sawNewline, "!");
+      i += 1;
+      continue;
+    }
+    if (ch === "." && next === "." && src[i + 2] === ".") {
+      setToken(true, "...");
+      i += 3;
+      continue;
+    }
+    if (ch === "?" && next === "." && !isDigit(src[i + 2] ?? "")) {
+      setToken(false, ".", true);
+      i += 2;
+      continue;
+    }
+    if (ch === ".") {
+      setToken(false, ".", true);
+      i += 1;
+      continue;
+    }
+    if (ch === "#") {
+      setToken(false, "#", true);
+      i += 1;
+      continue;
+    }
+    if (ch === "(") {
+      const parenKind = lastWord === "for" ? "for" : CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord) ? "ctrl" : "";
+      parenStack.push(parenKind);
+      setToken(true, "(");
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      const closedKind = parenStack.pop();
+      setToken(closedKind === "for" || closedKind === "ctrl", ")");
+      i += 1;
+      continue;
+    }
+    if (ch === "]") {
+      setToken(false, "]");
+      i += 1;
+      continue;
+    }
+    setToken(true, ch);
+    i += 1;
+  }
+  flushCode(len);
+  if (templateBraceStack.length > 0) unterminated = true;
+  const codeMask = codeParts.join("");
+  const commentFreeMask = commentFreeParts.join("");
+  return {
+    spans,
+    comments,
+    codeMask,
+    codeLines: codeMask.split("\n"),
+    commentFreeMask,
+    commentFreeLines: commentFreeMask.split("\n"),
+    unterminated
+  };
+}
+
+// packages/core/lib/git.mjs
+var GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
+// packages/core/lib/tickets.mjs
+import { existsSync as existsSync12, lstatSync as lstatSync10 } from "node:fs";
+import { dirname as dirname10, isAbsolute as isAbsolute4, join as join15 } from "node:path";
 
 // packages/tickets/lib/filename.mjs
 function ticketSlug(id) {
@@ -285,7 +1359,7 @@ function validateTicket(ticket, { archive = false } = {}) {
   return errors;
 }
 function validateTickets(tickets, { archive = false, validateGraph = !archive } = {}) {
-  if (!Array.isArray(tickets)) throw invalid2("INVALID_ENVELOPE", "tickets must be an array");
+  if (!Array.isArray(tickets)) throw invalid("INVALID_ENVELOPE", "tickets must be an array");
   const errors = [];
   const byId = /* @__PURE__ */ new Map();
   for (const ticket of tickets) {
@@ -318,7 +1392,7 @@ function validateTickets(tickets, { archive = false, validateGraph = !archive } 
   if (errors.length) {
     const count = errors.length;
     errors.push("see `adlc ticket schema` and `adlc ticket doctor`");
-    throw invalid2("INVALID_TICKET_STORE", `ticket store validation failed (${count} error(s)): ${errors.join("; ")}`, errors);
+    throw invalid("INVALID_TICKET_STORE", `ticket store validation failed (${count} error(s)): ${errors.join("; ")}`, errors);
   }
   return tickets;
 }
@@ -510,11 +1584,11 @@ var TicketSnapshot = class {
 
 // packages/tickets/lib/store.mjs
 import { existsSync as existsSync11, lstatSync as lstatSync9, readdirSync as readdirSync4 } from "node:fs";
-import { isAbsolute as isAbsolute3, join as join13, resolve as resolve5 } from "node:path";
+import { isAbsolute as isAbsolute3, join as join14, resolve as resolve5 } from "node:path";
 
 // packages/tickets/lib/stores/directory.mjs
 import { existsSync, lstatSync as lstatSync2, readFileSync, readdirSync } from "node:fs";
-import { dirname as dirname2, join as join2, resolve } from "node:path";
+import { dirname as dirname2, join as join3, resolve } from "node:path";
 function assertRealDirectory(path) {
   let stat;
   try {
@@ -523,11 +1597,11 @@ function assertRealDirectory(path) {
     if (error.code === "ENOENT") throw operational("STORE_NOT_FOUND", `ticket store not found: ${path}`);
     throw operational("STORE_READ_FAILED", `cannot inspect ${path}: ${error.message}`);
   }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw invalid2("UNSAFE_STORE_PATH", `${path} must be a real directory`);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${path} must be a real directory`);
   const parent = dirname2(path);
   if (parent !== path) {
     const parentStat = lstatSync2(parent);
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid2("UNSAFE_STORE_PATH", `${parent} must be a real directory`);
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${parent} must be a real directory`);
   }
 }
 var DirectoryTicketStore = class {
@@ -543,39 +1617,39 @@ var DirectoryTicketStore = class {
     const expectedManifest = this.archive ? ARCHIVE_MANIFEST : ACTIVE_MANIFEST;
     const entries = readdirSync(this.path, { withFileTypes: true });
     const names = new Set(entries.map((entry) => entry.name.toLowerCase()));
-    if (names.size !== entries.length) throw invalid2("CASE_COLLISION", `${this.path} contains case-insensitive name collisions`);
+    if (names.size !== entries.length) throw invalid("CASE_COLLISION", `${this.path} contains case-insensitive name collisions`);
     const manifestEntry = entries.find((entry) => entry.name === ".store.json");
-    if (!manifestEntry || !manifestEntry.isFile() || manifestEntry.isSymbolicLink()) throw invalid2("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
+    if (!manifestEntry || !manifestEntry.isFile() || manifestEntry.isSymbolicLink()) throw invalid("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
     let manifest;
     try {
-      manifest = JSON.parse(readFileSync(join2(this.path, ".store.json"), "utf8"));
+      manifest = JSON.parse(readFileSync(join3(this.path, ".store.json"), "utf8"));
     } catch (error) {
-      throw invalid2("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
+      throw invalid("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
     }
     if (canonicalJson(manifest) !== canonicalJson(expectedManifest)) {
       const hint = Number.isInteger(manifest?.version) && manifest.version > 1 ? "upgrade @adlc/tickets to read this store" : "expected format version 1";
-      throw invalid2("UNSUPPORTED_STORE_FORMAT", `unsupported ticket store manifest (${hint})`, manifest);
+      throw invalid("UNSUPPORTED_STORE_FORMAT", `unsupported ticket store manifest (${hint})`, manifest);
     }
     const tickets = [];
     for (const entry of entries) {
       if (entry.name === ".store.json") continue;
       if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith(".json")) {
-        throw invalid2("UNRECOGNIZED_STORE_ENTRY", `unrecognized or unsafe ticket store entry: ${entry.name}`);
+        throw invalid("UNRECOGNIZED_STORE_ENTRY", `unrecognized or unsafe ticket store entry: ${entry.name}`);
       }
-      const fullPath = join2(this.path, entry.name);
+      const fullPath = join3(this.path, entry.name);
       const stat = lstatSync2(fullPath);
-      if (!stat.isFile() || stat.isSymbolicLink()) throw invalid2("UNSAFE_SHARD", `${entry.name} must be a regular file`);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw invalid("UNSAFE_SHARD", `${entry.name} must be a regular file`);
       let ticket;
       try {
         ticket = JSON.parse(readFileSync(fullPath, "utf8"));
       } catch (error) {
-        throw invalid2("INVALID_JSON", `invalid JSON in ${entry.name}: ${error.message}`);
+        throw invalid("INVALID_JSON", `invalid JSON in ${entry.name}: ${error.message}`);
       }
       if (!ticket || typeof ticket !== "object" || Array.isArray(ticket) || typeof ticket.id !== "string") {
-        throw invalid2("INVALID_SHARD", `${entry.name} must contain one ticket object`);
+        throw invalid("INVALID_SHARD", `${entry.name} must contain one ticket object`);
       }
       const expected = ticketFilename(ticket.id);
-      if (entry.name !== expected) throw invalid2("FILENAME_MISMATCH", `${entry.name} does not match ticket id ${ticket.id}; expected ${expected}`);
+      if (entry.name !== expected) throw invalid("FILENAME_MISMATCH", `${entry.name} does not match ticket id ${ticket.id}; expected ${expected}`);
       tickets.push(ticket);
     }
     validateTickets(tickets, { archive: this.archive, validateGraph: !this.archive });
@@ -585,28 +1659,28 @@ var DirectoryTicketStore = class {
     if (typeof id !== "string" || id.length === 0) return null;
     assertRealDirectory(this.path);
     const expectedManifest = this.archive ? ARCHIVE_MANIFEST : ACTIVE_MANIFEST;
-    const manifestPath = join2(this.path, ".store.json");
+    const manifestPath = join3(this.path, ".store.json");
     let manifestStat;
     try {
       manifestStat = lstatSync2(manifestPath);
     } catch {
-      throw invalid2("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
+      throw invalid("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
     }
     if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) {
-      throw invalid2("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
+      throw invalid("INVALID_MANIFEST", `${this.path}/.store.json must be a regular file`);
     }
     let manifest;
     try {
       manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     } catch (error) {
-      throw invalid2("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
+      throw invalid("INVALID_MANIFEST", `invalid store manifest: ${error.message}`);
     }
     if (canonicalJson(manifest) !== canonicalJson(expectedManifest)) {
       const hint = Number.isInteger(manifest?.version) && manifest.version > 1 ? "upgrade @adlc/tickets to read this store" : "expected format version 1";
-      throw invalid2("UNSUPPORTED_STORE_FORMAT", `unsupported ticket store manifest (${hint})`, manifest);
+      throw invalid("UNSUPPORTED_STORE_FORMAT", `unsupported ticket store manifest (${hint})`, manifest);
     }
     const name = ticketFilename(id);
-    const fullPath = join2(this.path, name);
+    const fullPath = join3(this.path, name);
     let stat;
     try {
       stat = lstatSync2(fullPath);
@@ -614,15 +1688,15 @@ var DirectoryTicketStore = class {
       if (error.code === "ENOENT") return null;
       throw operational("STORE_READ_FAILED", `cannot inspect ${fullPath}: ${error.message}`);
     }
-    if (!stat.isFile() || stat.isSymbolicLink()) throw invalid2("UNSAFE_SHARD", `${name} must be a regular file`);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw invalid("UNSAFE_SHARD", `${name} must be a regular file`);
     let ticket;
     try {
       ticket = JSON.parse(readFileSync(fullPath, "utf8"));
     } catch (error) {
-      throw invalid2("INVALID_JSON", `invalid JSON in ${name}: ${error.message}`);
+      throw invalid("INVALID_JSON", `invalid JSON in ${name}: ${error.message}`);
     }
     if (!ticket || typeof ticket !== "object" || Array.isArray(ticket) || ticket.id !== id) {
-      throw invalid2("FILENAME_MISMATCH", `${name} does not match ticket id ${id}`);
+      throw invalid("FILENAME_MISMATCH", `${name} does not match ticket id ${id}`);
     }
     validateTickets([ticket], { archive: this.archive, validateGraph: false });
     return new TicketSnapshot({ backend: "directory", formatVersion: 1, tickets: [ticket] }).get(id);
@@ -638,7 +1712,7 @@ import { basename as basename2, dirname as dirname9 } from "node:path";
 
 // packages/tickets/lib/transaction.mjs
 import { existsSync as existsSync9, readFileSync as readFileSync9 } from "node:fs";
-import { basename, dirname as dirname8, isAbsolute as isAbsolute2, join as join12, relative as relative2, resolve as resolve4 } from "node:path";
+import { basename, dirname as dirname8, isAbsolute as isAbsolute2, join as join13, relative as relative2, resolve as resolve4 } from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
 
 // packages/tickets/lib/lock.mjs
@@ -651,12 +1725,12 @@ import {
   openSync as openSync2,
   readFileSync as readFileSync2,
   renameSync,
-  rmSync,
+  rmSync as rmSync2,
   writeFileSync
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { dirname as dirname3, join as join3 } from "node:path";
+import { dirname as dirname3, join as join4 } from "node:path";
 var sleep = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 function defaultPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -714,7 +1788,7 @@ function tryReclaimStaleLock(path, { staleMs, now, isPidAlive, procStartTime, ho
   }
   if (st.isSymbolicLink() || !st.isDirectory()) return false;
   const judgedIno = st.ino;
-  const ownerPath = join3(path, "owner.json");
+  const ownerPath = join4(path, "owner.json");
   let judgedOwner = null;
   let ownerStat = null;
   try {
@@ -746,13 +1820,13 @@ function tryReclaimStaleLock(path, { staleMs, now, isPidAlive, procStartTime, ho
     if (judgedOwner === null) {
       let ownerMissing = false;
       try {
-        lstatSync3(join3(staleDir, "owner.json"));
+        lstatSync3(join4(staleDir, "owner.json"));
       } catch (err) {
         ownerMissing = err?.code === "ENOENT";
       }
       sameLock = movedStat.ino === judgedIno && ownerMissing;
     } else {
-      const movedOwner = readLockMetadata(join3(staleDir, "owner.json"));
+      const movedOwner = readLockMetadata(join4(staleDir, "owner.json"));
       sameLock = movedStat.ino === judgedIno && sameStaleOwner(movedOwner, judgedOwner);
     }
   } catch {
@@ -782,16 +1856,16 @@ function acquireTicketLock(root = ".", {
   procStartTime = defaultProcStartTimeOf,
   host = hostname(),
   writeOwner = writeFileSync,
-  removeLock = rmSync,
+  removeLock = rmSync2,
   makeLockDirectory = (dir) => mkdirSync(dir, { mode: 448 }),
   renameLock = renameSync
 } = {}) {
-  const path = join3(root, LOCK_DIRECTORY);
+  const path = join4(root, LOCK_DIRECTORY);
   if (!isLockMetadata({ version: 1, pid: process.pid, hostname: "", startedAt: "", command, transactionId })) {
-    throw invalid2("INVALID_LOCK_OPTIONS", "acquireTicketLock requires a string command and a string-or-null transactionId; a lock written from other values could not be released by its own owner.");
+    throw invalid("INVALID_LOCK_OPTIONS", "acquireTicketLock requires a string command and a string-or-null transactionId; a lock written from other values could not be released by its own owner.");
   }
   if (staleMs !== void 0 && (typeof staleMs !== "number" || !Number.isFinite(staleMs) || staleMs < 0)) {
-    throw invalid2("INVALID_LOCK_OPTIONS", "acquireTicketLock requires staleMs to be undefined or a finite number >= 0.");
+    throw invalid("INVALID_LOCK_OPTIONS", "acquireTicketLock requires staleMs to be undefined or a finite number >= 0.");
   }
   mkdirSync(dirname3(path), { recursive: true });
   const tryAcquireOnce = () => {
@@ -814,7 +1888,7 @@ function acquireTicketLock(root = ".", {
     try {
       makeLockDirectory(stageDir);
       stageCreated = true;
-      writeOwner(join3(stageDir, "owner.json"), serialized, { flag: "wx", mode: 384 });
+      writeOwner(join4(stageDir, "owner.json"), serialized, { flag: "wx", mode: 384 });
       let stageIno;
       try {
         stageIno = lstatSync3(stageDir).ino;
@@ -893,7 +1967,7 @@ function acquireTicketLock(root = ".", {
       if (attempt < retries) sleep(delayMs);
     }
   }
-  throw conflict2("LOCK_TIMEOUT", `could not acquire ${LOCK_DIRECTORY}; another ticket writer is running`, readTicketLock(root));
+  throw conflict("LOCK_TIMEOUT", `could not acquire ${LOCK_DIRECTORY}; another ticket writer is running`, readTicketLock(root));
 }
 function isLockMetadata(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -932,9 +2006,9 @@ function readLockMetadata(path) {
   return isLockMetadata(parsed) ? parsed : null;
 }
 function readTicketLock(root = ".") {
-  return readLockMetadata(join3(root, LOCK_DIRECTORY, "owner.json"));
+  return readLockMetadata(join4(root, LOCK_DIRECTORY, "owner.json"));
 }
-function releaseTicketLock(lock, { removeLock = rmSync, renameLock = renameSync } = {}) {
+function releaseTicketLock(lock, { removeLock = rmSync2, renameLock = renameSync } = {}) {
   if (!lock?.path) return { released: false, reason: "no-lock" };
   let st;
   try {
@@ -949,12 +2023,12 @@ function releaseTicketLock(lock, { removeLock = rmSync, renameLock = renameSync 
   if (lock.ino !== void 0 && st.ino !== lock.ino) {
     return { released: false, reason: "not-ours", path: lock.path };
   }
-  const owner = readLockMetadata(join3(lock.path, "owner.json"));
+  const owner = readLockMetadata(join4(lock.path, "owner.json"));
   if (!owner) return { released: false, reason: "unverifiable", code: "LOCK_STRANDED", path: lock.path };
   if (!ownerMatchesLock(owner, lock)) {
     return { released: false, reason: "not-ours", path: lock.path };
   }
-  if (removeLock !== rmSync) {
+  if (removeLock !== rmSync2) {
     try {
       removeLock(lock.path, { recursive: true, force: true });
       return { released: true };
@@ -972,7 +2046,7 @@ function releaseTicketLock(lock, { removeLock = rmSync, renameLock = renameSync 
   let stillOurs = false;
   try {
     const movedStat = lstatSync3(releaseDir);
-    const movedOwner = readLockMetadata(join3(releaseDir, "owner.json"));
+    const movedOwner = readLockMetadata(join4(releaseDir, "owner.json"));
     stillOurs = !movedStat.isSymbolicLink() && movedStat.isDirectory() && (lock.ino === void 0 || movedStat.ino === lock.ino) && movedOwner !== null && ownerMatchesLock(movedOwner, lock);
   } catch {
     stillOurs = false;
@@ -985,7 +2059,7 @@ function releaseTicketLock(lock, { removeLock = rmSync, renameLock = renameSync 
     return { released: false, reason: "not-ours", path: lock.path };
   }
   try {
-    rmSync(releaseDir, { recursive: true, force: true });
+    rmSync2(releaseDir, { recursive: true, force: true });
     return { released: true };
   } catch (cause) {
     return { released: false, reason: "remove-failed", code: "LOCK_STRANDED", path: releaseDir, cause };
@@ -995,7 +2069,7 @@ function releaseTicketLock(lock, { removeLock = rmSync, renameLock = renameSync 
 // packages/tickets/lib/evidence.mjs
 import { closeSync as closeSync8, existsSync as existsSync7, fsyncSync as fsyncSync3, mkdirSync as mkdirSync5, openSync as openSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync5 } from "node:fs";
 import { createHmac as createHmac2 } from "node:crypto";
-import { dirname as dirname7, join as join10 } from "node:path";
+import { dirname as dirname7, join as join11 } from "node:path";
 
 // packages/tickets/lib/durability.mjs
 import {
@@ -1008,7 +2082,7 @@ import {
   mkdirSync as mkdirSync2,
   openSync as openSync3,
   renameSync as renameSync2,
-  rmSync as rmSync2,
+  rmSync as rmSync3,
   unlinkSync,
   writeFileSync as writeFileSync2
 } from "node:fs";
@@ -1090,7 +2164,7 @@ function durableRename(source, target) {
 }
 function durableRemove(path, options) {
   const parent = dirname4(resolve2(path));
-  rmSync2(path, options);
+  rmSync3(path, options);
   fsyncDirectory(parent);
 }
 
@@ -1138,12 +2212,12 @@ function withManifestLock(path, fn, { retries = 400, delayMs = 5 } = {}) {
       }
     }
   }
-  throw conflict2("MANIFEST_LOCK_TIMEOUT", `could not acquire manifest lock: ${lockPath}`);
+  throw conflict("MANIFEST_LOCK_TIMEOUT", `could not acquire manifest lock: ${lockPath}`);
 }
 
 // packages/tickets/lib/manifest-segments.mjs
 import { existsSync as existsSync6, readFileSync as readFileSync6 } from "node:fs";
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 
 // packages/tickets/lib/manifest-crypto.mjs
 import {
@@ -1164,7 +2238,7 @@ import {
   timingSafeEqual,
   verify as cryptoVerify
 } from "node:crypto";
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 var ADMIN_PUB_FILENAME = "admin.pub";
 var ED25519_PRIV_PREFIX = "ed25519-priv:";
 var SIG_ALG_ED25519 = "ed25519";
@@ -1238,7 +2312,7 @@ function verifyEntryEd25519(publicKeyOrPrivateKey, entry) {
   }
 }
 function readAdminPublicKey(dir = ".adlc") {
-  const filePath = join4(dir, ADMIN_PUB_FILENAME);
+  const filePath = join5(dir, ADMIN_PUB_FILENAME);
   let st;
   try {
     st = lstatSync5(filePath);
@@ -1334,7 +2408,7 @@ import {
   constants as fsConstants4
 } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join as join5 } from "node:path";
+import { join as join6 } from "node:path";
 var SEGMENT_DIRNAME = "manifest.d";
 var SEGMENT_NAME_RE = /^[a-z0-9-]{1,40}-[0-9A-HJKMNP-TV-Z]{26}\.jsonl$/;
 var RESERVED_NAMES = /* @__PURE__ */ new Set([".store.json", ".lineage"]);
@@ -1350,16 +2424,16 @@ var ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 var OVERSIZED_FIRST_ENTRY = /* @__PURE__ */ Symbol("oversized-first-entry");
 var MALFORMED_FIRST_ENTRY = /* @__PURE__ */ Symbol("malformed-first-entry");
 function segmentDirPath(dir = ".adlc") {
-  return join5(dir, SEGMENT_DIRNAME);
+  return join6(dir, SEGMENT_DIRNAME);
 }
 function segmentPath(dir = ".adlc", name) {
-  return join5(segmentDirPath(dir), name);
+  return join6(segmentDirPath(dir), name);
 }
 function markerPath(dir = ".adlc") {
-  return join5(segmentDirPath(dir), MARKER_NAME);
+  return join6(segmentDirPath(dir), MARKER_NAME);
 }
 function lineagePath(dir = ".adlc") {
-  return join5(segmentDirPath(dir), LINEAGE_NAME);
+  return join6(segmentDirPath(dir), LINEAGE_NAME);
 }
 function looksLikeGenuineLedgerLock(path, size) {
   if (size === 0) return true;
@@ -1410,7 +2484,7 @@ function hasActivationMarker(dir = ".adlc") {
   return Boolean(parsed) && typeof parsed === "object" && parsed.format === MARKER_FORMAT && parsed.version === MARKER_VERSION;
 }
 function rootEndsInCutover(dir = ".adlc") {
-  const rootPath = join5(dir, "manifest.jsonl");
+  const rootPath = join6(dir, "manifest.jsonl");
   if (!existsSync4(rootPath)) return false;
   let content;
   try {
@@ -1455,7 +2529,7 @@ function discoverSegments(dir = ".adlc") {
   }
   for (const name of names) {
     if (RESERVED_NAMES.has(name)) continue;
-    const full = join5(segDir, name);
+    const full = join6(segDir, name);
     let st;
     try {
       st = lstatSync6(full);
@@ -1934,14 +3008,14 @@ function verifyChain(nonEmpty, {
 }
 
 // packages/tickets/lib/manifest-ed25519-epoch.mjs
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 
 // packages/tickets/lib/manifest-compaction-match.mjs
 var MANIFEST_COMPACTION_GATE = "manifest-compaction";
 var MANIFEST_COMPACTION_BATCH_GATE = "manifest-compaction-batch";
 var MANIFEST_COMPACTION_RETAINED_BATCH_GATE = "manifest-compaction-retained-batch";
 var HEX64_RE = /^[0-9a-f]{64}$/;
-var isPlainObject2 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var isPlainObject3 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var isHex64 = (v) => typeof v === "string" && HEX64_RE.test(v);
 var failCompaction = (segment, seq, lineNo, reason, message) => ({
   ok: false,
@@ -1959,7 +3033,7 @@ function parseRawManifestEntries(raw) {
   for (const { line, lineNo } of raw) {
     try {
       const entry = JSON.parse(line);
-      if (isPlainObject2(entry)) out.push({ entry, lineNo });
+      if (isPlainObject3(entry)) out.push({ entry, lineNo });
     } catch {
     }
   }
@@ -2042,7 +3116,7 @@ function assembleCompactionBatchesStrict(entries, batchGate, expectedDigest, exp
 function validateSegmentRecordList(records, kind, segName, seq, lineNo) {
   const seen = /* @__PURE__ */ new Set();
   for (const rec of records) {
-    if (!isPlainObject2(rec) || typeof rec.segment !== "string" || !SEGMENT_NAME_RE.test(rec.segment) || !isHex64(rec.sha256) || !Number.isInteger(rec.entries) || rec.entries < 1) {
+    if (!isPlainObject3(rec) || typeof rec.segment !== "string" || !SEGMENT_NAME_RE.test(rec.segment) || !isHex64(rec.sha256) || !Number.isInteger(rec.entries) || rec.entries < 1) {
       return failCompaction(segName, seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: malformed ${kind} segment record`);
     }
     if (seen.has(rec.segment)) {
@@ -2077,7 +3151,7 @@ function parseAndValidateCompactionSegment(segName, entries, { key = null, publi
   const firstHasSigField = !firstHasBogusSig && typeof first.sig === "string" && first.sig.length > 0;
   const sigMode = firstIsEd25519 ? "ed25519" : firstIsVerifiedHmac ? "hmac" : hasEd25519Verifier && first.sigAlg === SIG_ALG_ED25519 ? "ed25519" : "none";
   const d = first.data;
-  if (!isPlainObject2(d)) {
+  if (!isPlainObject3(d)) {
     return failCompaction(segName, first.seq, lineNo, "invalid manifest compaction", `manifest.d/${segName}: compaction header data must be an object`);
   }
   if (d.rootLines !== void 0) {
@@ -2333,14 +3407,14 @@ var ED25519_EPOCH_CHECKPOINT_GATE = "ed25519-epoch-checkpoint";
 var ED25519_EPOCH_CHECKPOINT_BATCH_GATE = "ed25519-epoch-checkpoint-batch";
 var ED25519_EPOCH_CHECKPOINT_VERSION = 1;
 var HEX64_RE2 = /^[0-9a-f]{64}$/;
-var isPlainObject3 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var isPlainObject4 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var isHex642 = (v) => typeof v === "string" && HEX64_RE2.test(v);
 var fail2 = (segment, seq, lineNo, reason, message) => ({ ok: false, segment, seq, lineNo, reason, message });
 function isValidSegmentDigestEntry(info) {
-  return isPlainObject3(info) && isHex642(info.sha256) && Number.isInteger(info.lines) && info.lines >= 1;
+  return isPlainObject4(info) && isHex642(info.sha256) && Number.isInteger(info.lines) && info.lines >= 1;
 }
 function validateEd25519EpochCheckpointData(data) {
-  if (!isPlainObject3(data)) return { ok: false, reason: "checkpoint data must be an object" };
+  if (!isPlainObject4(data)) return { ok: false, reason: "checkpoint data must be an object" };
   if (data.version !== ED25519_EPOCH_CHECKPOINT_VERSION) {
     return { ok: false, reason: `checkpoint version must be ${ED25519_EPOCH_CHECKPOINT_VERSION}` };
   }
@@ -2352,7 +3426,7 @@ function validateEd25519EpochCheckpointData(data) {
   } else if (!isHex642(data.rootSha256)) {
     return { ok: false, reason: "checkpoint rootSha256 must be a 64-char hex sha256 when rootLines > 0" };
   }
-  if (!isPlainObject3(data.segments)) return { ok: false, reason: "checkpoint segments must be a plain object" };
+  if (!isPlainObject4(data.segments)) return { ok: false, reason: "checkpoint segments must be a plain object" };
   for (const [name, info] of Object.entries(data.segments)) {
     if (!SEGMENT_NAME_RE.test(name)) return { ok: false, reason: `invalid segment name '${name}' in checkpoint` };
     if (!isValidSegmentDigestEntry(info)) return { ok: false, reason: `invalid digest entry for segment '${name}'` };
@@ -2399,7 +3473,7 @@ function assembleEpochBatches(entries, headerEntry, name, lineNo, key, publicKey
     if (be.gate !== ED25519_EPOCH_CHECKPOINT_BATCH_GATE || !isVerifiedEd25519Entry(be, key, publicKey)) continue;
     if (be.data?.segmentsDigest !== headerEntry.data.segmentsDigest) continue;
     const idx = be.data?.batchIndex;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= headerEntry.data.batchCount || batches.has(idx) || !isPlainObject3(be.data?.segments)) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= headerEntry.data.batchCount || batches.has(idx) || !isPlainObject4(be.data?.segments)) {
       return fail2(name, be.seq, lineNo, "invalid ed25519 epoch checkpoint", `invalid epoch checkpoint batch in ${name}`);
     }
     batches.set(idx, be.data.segments);
@@ -2478,7 +3552,7 @@ function verifyEd25519EpochBindings({
   const explicitCheckpoints = cpExtract.checkpoints.filter((c) => c.source === "epoch-checkpoint");
   const compactionCheckpoints = cpExtract.checkpoints.filter((c) => c.source === "compaction");
   const attestedSegments = /* @__PURE__ */ new Set();
-  const rootPath = join6(dir, "manifest.jsonl");
+  const rootPath = join7(dir, "manifest.jsonl");
   if (explicitCheckpoints.length > 1) {
     const first = explicitCheckpoints[0];
     const firstMap = new Map(Object.entries(first.data.segments));
@@ -2572,7 +3646,7 @@ function verifyEd25519EpochBindings({
 }
 
 // packages/tickets/lib/manifest-forest.mjs
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 function seqMap(nonEmpty) {
   const m = /* @__PURE__ */ new Map();
   for (const { line } of nonEmpty) {
@@ -2605,7 +3679,7 @@ function verifyManifestForest(dir = ".adlc", { requireSignatures = true, require
   }
   const hasHmacKey = key !== null && !isEd25519PrivateKey(key);
   const hasEd25519Verifier = effectivePublicKey !== null || isEd25519PrivateKey(key);
-  const rootRaw = readRawLines(join7(dir, "manifest.jsonl"));
+  const rootRaw = readRawLines(join8(dir, "manifest.jsonl"));
   const { valid: segmentNames, invalid: invalidSegments } = discoverSegments(dir);
   if (invalidSegments.length > 0) {
     const first = invalidSegments[0];
@@ -2876,7 +3950,7 @@ import {
   constants as fsConstants5
 } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { dirname as dirname6, isAbsolute, join as join8, relative, resolve as resolve3, sep } from "node:path";
+import { dirname as dirname6, isAbsolute, join as join9, relative, resolve as resolve3, sep } from "node:path";
 function currentBranch(cwd = process.cwd()) {
   try {
     const out = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
@@ -3079,7 +4153,7 @@ function resolveOpenSegment(dir = ".adlc", opts = {}) {
     }
   }
   const branch = currentBranch(cwd);
-  const rootPath = join8(dir, "manifest.jsonl");
+  const rootPath = join9(dir, "manifest.jsonl");
   let rootLast = null;
   if (existsSync5(rootPath)) {
     const rootLines = readFileSync5(rootPath, "utf8").split("\n").filter((l) => l.trim() !== "");
@@ -3120,7 +4194,7 @@ function forestChainsIntact(dir, { key = null, publicKey = void 0 } = {}) {
   return verifyManifestForest(dir, { key, publicKey, requireSignatures: false }).valid;
 }
 function readForestEntries(dir) {
-  const root = parseLines(readRawLines2(join9(dir, "manifest.jsonl")));
+  const root = parseLines(readRawLines2(join10(dir, "manifest.jsonl")));
   const segments = discoverSegments(dir).valid.flatMap((name) => parseLines(readRawLines2(segmentPath(dir, name))));
   return [...root, ...segments];
 }
@@ -3154,7 +4228,7 @@ function findMatchingEvidence(entries, { gate, data, operation, action, ticketId
     if (entry?.data?.transactionId === transactionId && entry?.data?.action === action) {
       if ((key !== null || publicKey !== null) && !entrySigValid(key, entry, { publicKey })) continue;
       const matches = entry.gate === gate && (entry.ticket ?? null) === ticketId && entry.data.operation === operation && (entry.data.ticketHash ?? null) === ticketHash2 && entry.data.storeHash === storeHash2 && (entry.data.archiveHash ?? null) === archiveHash && entry.data.bindingScope === (ticketId ? "ticket" : "store") && auditFieldsMatch(entry, data, acceptLegacyMatch);
-      if (!matches) throw conflict2("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
+      if (!matches) throw conflict("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
       return entry;
     }
   }
@@ -3166,7 +4240,7 @@ function resolveEffectivePublicKey(dir, publicKeyOption) {
   }
   const adminPub = readAdminPublicKey(dir);
   if (adminPub.status === "error") {
-    throw conflict2("INVALID_MANIFEST", `${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
+    throw conflict("INVALID_MANIFEST", `${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
   }
   return adminPub.publicKey;
 }
@@ -3174,14 +4248,14 @@ function assertEd25519KeyMatchesAdminPub(signingKey, effectivePublicKey) {
   if (!isEd25519PrivateKey(signingKey)) return;
   const derivedPub = derivePublicKeyPem(signingKey);
   if (effectivePublicKey !== null && effectivePublicKey !== derivedPub) {
-    throw conflict2("KEY_MISMATCH", `Ed25519 private key does not match ${ADMIN_PUB_FILENAME}`);
+    throw conflict("KEY_MISMATCH", `Ed25519 private key does not match ${ADMIN_PUB_FILENAME}`);
   }
 }
 function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key, publicKey = null, acceptLegacyMatch = false }) {
   assertEd25519KeyMatchesAdminPub(key, publicKey);
   return withManifestLock(lineagePath(dir), () => {
     if (!forestChainsIntact(dir, { key, publicKey })) {
-      throw conflict2("INVALID_MANIFEST", "manifest forest is invalid: a segment or root chain is broken, or an entry is unsigned/forged \u2014 refusing to append or trust the idempotency scan");
+      throw conflict("INVALID_MANIFEST", "manifest forest is invalid: a segment or root chain is broken, or an entry is unsigned/forged \u2014 refusing to append or trust the idempotency scan");
     }
     const forestEntries = readForestEntries(dir);
     const existing = findMatchingEvidence(forestEntries, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key, publicKey, acceptLegacyMatch });
@@ -3196,17 +4270,17 @@ function recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operati
       const content = existsSync7(targetPath) ? readFileSync7(targetPath, "utf8") : "";
       const rawLines = content.split("\n").filter((line) => line.trim() !== "");
       if (resolved.isNew && rawLines.length > 0) {
-        throw conflict2("INVALID_MANIFEST", `segment ${resolved.name} was expected to be new but already has content`);
+        throw conflict("INVALID_MANIFEST", `segment ${resolved.name} was expected to be new but already has content`);
       }
       if (!resolved.isNew && rawLines.length === 0) {
-        throw conflict2("INVALID_MANIFEST", `segment ${resolved.name} was expected to already be open with content but is empty or missing`);
+        throw conflict("INVALID_MANIFEST", `segment ${resolved.name} was expected to already be open with content but is empty or missing`);
       }
       let previous = null;
       for (const line of rawLines) {
         try {
           previous = JSON.parse(line);
         } catch {
-          throw conflict2("INVALID_MANIFEST", `segment ${resolved.name} contains malformed JSON`);
+          throw conflict("INVALID_MANIFEST", `segment ${resolved.name} contains malformed JSON`);
         }
       }
       const prevRawLine = rawLines.at(-1) ?? null;
@@ -3264,7 +4338,7 @@ function recordTicketEvidence(root, {
   publicKey = void 0
 } = {}) {
   const signingKey = validateKeyParam(key);
-  const dir = join10(root, ".adlc");
+  const dir = join11(root, ".adlc");
   const effectivePublicKey = resolveEffectivePublicKey(dir, publicKey);
   assertEd25519KeyMatchesAdminPub(signingKey, effectivePublicKey);
   const data = {
@@ -3290,12 +4364,12 @@ function recordTicketEvidence(root, {
   if (isSegmentedRepo(dir)) {
     return recordSegmentedTicketEvidence(dir, { gate, data, transactionId, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, key: signingKey, publicKey: effectivePublicKey, acceptLegacyMatch });
   }
-  const path = join10(root, ".adlc/manifest.jsonl");
+  const path = join11(root, ".adlc/manifest.jsonl");
   return withManifestLock(path, () => {
     const content = existsSync7(path) ? readFileSync7(path, "utf8") : "";
     const lines = content.split("\n").filter((line) => line.trim());
     if (isSegmentedRepo(dir)) {
-      throw conflict2("MANIFEST_FROZEN", "manifest chain is frozen; this repo uses .adlc/manifest.d/ \u2014 upgrade adlc if you are seeing this locally");
+      throw conflict("MANIFEST_FROZEN", "manifest chain is frozen; this repo uses .adlc/manifest.d/ \u2014 upgrade adlc if you are seeing this locally");
     }
     let rootHasEd25519 = false;
     for (const line of lines) {
@@ -3305,12 +4379,12 @@ function recordTicketEvidence(root, {
         if (entry2.data?.transactionId === transactionId && entry2.data?.action === action) {
           if ((signingKey !== null || effectivePublicKey !== null) && !entrySigValid(signingKey, entry2, { publicKey: effectivePublicKey })) continue;
           const matches = entry2.gate === gate && (entry2.ticket ?? null) === ticketId && entry2.data.operation === operation && (entry2.data.ticketHash ?? null) === ticketHash2 && entry2.data.storeHash === storeHash2 && (entry2.data.archiveHash ?? null) === archiveHash && entry2.data.bindingScope === (ticketId ? "ticket" : "store") && auditFieldsMatch(entry2, data, acceptLegacyMatch);
-          if (!matches) throw conflict2("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
+          if (!matches) throw conflict("EVIDENCE_IDEMPOTENCY_CONFLICT", `transaction ${transactionId}/${action} already has different evidence`);
           return entry2;
         }
       } catch (error) {
         if (error?.code === "EVIDENCE_IDEMPOTENCY_CONFLICT") throw error;
-        throw conflict2("INVALID_MANIFEST", "cannot append ticket evidence to a malformed manifest");
+        throw conflict("INVALID_MANIFEST", "cannot append ticket evidence to a malformed manifest");
       }
     }
     if (rootHasEd25519 && !isEd25519PrivateKey(signingKey)) {
@@ -3324,7 +4398,7 @@ function recordTicketEvidence(root, {
         hasExistingSegments = false;
       }
       if (hasExistingSegments) {
-        throw conflict2("MANIFEST_FROZEN", "refusing to create the root manifest: manifest.d/ already holds segment(s) anchored to nothing (anchor: null), legal only in a rootless forest \u2014 this usually means the activation marker (.adlc/manifest.d/.store.json) was lost or corrupted");
+        throw conflict("MANIFEST_FROZEN", "refusing to create the root manifest: manifest.d/ already holds segment(s) anchored to nothing (anchor: null), legal only in a rootless forest \u2014 this usually means the activation marker (.adlc/manifest.d/.store.json) was lost or corrupted");
       }
     }
     const previous = lastLine(content);
@@ -3362,7 +4436,7 @@ function recordTicketEvidence(root, {
 
 // packages/tickets/lib/trust-root.mjs
 import { existsSync as existsSync8, lstatSync as lstatSync7, readFileSync as readFileSync8, readdirSync as readdirSync3 } from "node:fs";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 var STORE_MARKER = ".store.json";
 function assertNotSymlink(path) {
   let stat;
@@ -3373,7 +4447,7 @@ function assertNotSymlink(path) {
     throw operational("TRUST_ROOT_PATH_UNREADABLE", `cannot determine whether ${path} holds trust-root evidence: ${error.message}`);
   }
   if (stat.isSymbolicLink()) {
-    throw invalid2("UNSAFE_STORE_PATH", `${path} must be a real path, not a symlink \u2014 trust-root evidence read through a link is not this repo's own`);
+    throw invalid("UNSAFE_STORE_PATH", `${path} must be a real path, not a symlink \u2014 trust-root evidence read through a link is not this repo's own`);
   }
 }
 function storeDeclaresRails(tickets) {
@@ -3387,8 +4461,8 @@ function storeDeclaresRails(tickets) {
   });
 }
 function archiveDeclaresRails(root) {
-  const directory = join11(root, ARCHIVE_DIRECTORY);
-  const legacy = join11(root, LEGACY_ARCHIVE_FILE);
+  const directory = join12(root, ARCHIVE_DIRECTORY);
+  const legacy = join12(root, LEGACY_ARCHIVE_FILE);
   assertNotSymlink(directory);
   assertNotSymlink(legacy);
   if (existsSync8(directory)) {
@@ -3402,7 +4476,7 @@ function archiveDeclaresRails(root) {
     for (const entry of entries) {
       if (entry.name === STORE_MARKER) {
         try {
-          const marker = JSON.parse(readFileSync8(join11(directory, entry.name), "utf8"));
+          const marker = JSON.parse(readFileSync8(join12(directory, entry.name), "utf8"));
           if (!marker || typeof marker !== "object" || typeof marker.format !== "string") return true;
           sawMarker = true;
         } catch {
@@ -3410,11 +4484,11 @@ function archiveDeclaresRails(root) {
         }
         continue;
       }
-      if (entry.isSymbolicLink()) assertNotSymlink(join11(directory, entry.name));
+      if (entry.isSymbolicLink()) assertNotSymlink(join12(directory, entry.name));
       if (!entry.isFile()) return true;
       let parsed;
       try {
-        parsed = JSON.parse(readFileSync8(join11(directory, entry.name), "utf8"));
+        parsed = JSON.parse(readFileSync8(join12(directory, entry.name), "utf8"));
       } catch {
         return true;
       }
@@ -3434,16 +4508,16 @@ function archiveDeclaresRails(root) {
   return false;
 }
 function manifestRecordsBypass(root) {
-  const rootManifest = join11(root, ".adlc", "manifest.jsonl");
-  const segments = join11(root, ".adlc", "manifest.d");
+  const rootManifest = join12(root, ".adlc", "manifest.jsonl");
+  const segments = join12(root, ".adlc", "manifest.d");
   assertNotSymlink(rootManifest);
   assertNotSymlink(segments);
   const files = [rootManifest];
   if (existsSync8(segments)) {
     try {
       for (const entry of readdirSync3(segments, { withFileTypes: true })) {
-        if (entry.isSymbolicLink()) assertNotSymlink(join11(segments, entry.name));
-        if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(join11(segments, entry.name));
+        if (entry.isSymbolicLink()) assertNotSymlink(join12(segments, entry.name));
+        if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(join12(segments, entry.name));
       }
     } catch {
       return true;
@@ -3471,7 +4545,7 @@ function manifestRecordsBypass(root) {
   return false;
 }
 function repoDeclaresRails(root, tickets) {
-  assertNotSymlink(join11(root, ".adlc"));
+  assertNotSymlink(join12(root, ".adlc"));
   return storeDeclaresRails(tickets) || archiveDeclaresRails(root) || manifestRecordsBypass(root);
 }
 function assertWriteIsSignable({ key, allowUnsigned = false } = {}) {
@@ -3517,15 +4591,15 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
   validateTickets(tickets);
   const transactionId = randomUUID3();
   const lock = existingLock ?? acquireTicketLock(root, { transactionId, command: `ticket:${operation}` });
-  const transactionRoot = join12(root, TRANSACTION_DIRECTORY, transactionId);
+  const transactionRoot = join13(root, TRANSACTION_DIRECTORY, transactionId);
   try {
     const before = store.load();
-    if (expectedSnapshotHash && before.hash !== expectedSnapshotHash) throw conflict2("STALE_SNAPSHOT", `expected ${expectedSnapshotHash}, found ${before.hash}`);
+    if (expectedSnapshotHash && before.hash !== expectedSnapshotHash) throw conflict("STALE_SNAPSHOT", `expected ${expectedSnapshotHash}, found ${before.hash}`);
     const bypassAudit = transactionChangesAnything(before, tickets, []) ? bypassAuditPlan(before, { operation, evidenceRequired, key, allowUnsigned, root }) : null;
     const target = resolve4(store.path);
     const recordedTarget = journalPath(root, target);
-    const stage = join12(transactionRoot, "stage", basename(store.path));
-    const backup = join12(transactionRoot, "backup", basename(store.path));
+    const stage = join13(transactionRoot, "stage", basename(store.path));
+    const backup = join13(transactionRoot, "backup", basename(store.path));
     durableMkdir(dirname8(stage));
     durableMkdir(dirname8(backup));
     durableWrite(stage, prettyCanonicalJson({ tickets }));
@@ -3555,7 +4629,7 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
         afterHash: fileHash(stage)
       }]
     };
-    durableWrite(join12(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
+    durableWrite(join13(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
 `);
     faultInjector?.("journal-prepared", { transactionId, operations: 1 });
     const temporary = `${target}.txn-${transactionId}`;
@@ -3563,7 +4637,7 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
     durableRename(temporary, target);
     faultInjector?.("operation-applied:1", { transactionId, operation: journal.operations[0] });
     const after = store.load();
-    if (after.hash !== afterHash) throw invalid2("TRANSACTION_VERIFY_FAILED", `transaction produced ${after.hash}, expected ${afterHash}`);
+    if (after.hash !== afterHash) throw invalid("TRANSACTION_VERIFY_FAILED", `transaction produced ${after.hash}, expected ${afterHash}`);
     if (evidenceRequired || bypassAudit) recordTicketEvidence(root, {
       key,
       transactionId,
@@ -3574,12 +4648,12 @@ function applyLegacyTransaction(store, tickets, { expectedSnapshotHash, operatio
       ...bypassAudit ? { gate: bypassAudit.gate, bypass: true, storeHashBefore: bypassAudit.storeHashBefore } : {}
     });
     journal.state = "complete";
-    durableWrite(join12(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
+    durableWrite(join13(transactionRoot, "journal.json"), `${JSON.stringify(journal, null, 2)}
 `);
     durableRemove(transactionRoot, { recursive: true, force: true });
     return after;
   } catch (error) {
-    if (!existsSync9(join12(transactionRoot, "journal.json")) && existsSync9(transactionRoot)) durableRemove(transactionRoot, { recursive: true, force: true });
+    if (!existsSync9(join13(transactionRoot, "journal.json")) && existsSync9(transactionRoot)) durableRemove(transactionRoot, { recursive: true, force: true });
     throw error;
   } finally {
     if (!existingLock) releaseTicketLock(lock);
@@ -3593,7 +4667,7 @@ function repositoryRootFor(path, explicit) {
   if (basename2(path) === basename2(LEGACY_FILE) && basename2(parent) === dirname9(LEGACY_FILE)) {
     return dirname9(parent);
   }
-  throw invalid2(
+  throw invalid(
     "AMBIGUOUS_STORE_ROOT",
     `cannot infer which repository governs ${path}: it is not the canonical <root>/${LEGACY_FILE} layout, so the trust-root evidence (archive, manifest, recorded overrides) would be read from the wrong directory and a frozen store could be written keylessly. Pass an explicit { root }.`
   );
@@ -3623,17 +4697,17 @@ var LegacyTicketStore = class {
   load() {
     if (!this.exists()) throw operational("STORE_NOT_FOUND", `tickets file not found: ${this.path}`);
     const stat = lstatSync8(this.path);
-    if (stat.isSymbolicLink() || !stat.isFile()) throw invalid2("UNSAFE_STORE_PATH", `${this.path} must be a regular file`);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw invalid("UNSAFE_STORE_PATH", `${this.path} must be a regular file`);
     const parentStat = lstatSync8(dirname9(this.path));
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid2("UNSAFE_STORE_PATH", `${dirname9(this.path)} must be a real directory`);
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw invalid("UNSAFE_STORE_PATH", `${dirname9(this.path)} must be a real directory`);
     let parsed;
     try {
       parsed = JSON.parse(readFileSync10(this.path, "utf8"));
     } catch (error) {
-      throw invalid2("INVALID_JSON", `invalid JSON in ${this.path}: ${error.message}`);
+      throw invalid("INVALID_JSON", `invalid JSON in ${this.path}: ${error.message}`);
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(parsed.tickets)) {
-      throw invalid2("INVALID_ENVELOPE", `${this.path} must contain { "tickets": [...] }`);
+      throw invalid("INVALID_ENVELOPE", `${this.path} must contain { "tickets": [...] }`);
     }
     validateTickets(parsed.tickets);
     return new TicketSnapshot({ backend: "legacy", formatVersion: 0, tickets: parsed.tickets });
@@ -3641,19 +4715,19 @@ var LegacyTicketStore = class {
 };
 
 // packages/tickets/lib/store.mjs
-var rooted = (root, path) => isAbsolute3(path) ? path : join13(root, path);
+var rooted = (root, path) => isAbsolute3(path) ? path : join14(root, path);
 function pendingTransactions(root = ".") {
-  const path = join13(root, TRANSACTION_DIRECTORY);
+  const path = join14(root, TRANSACTION_DIRECTORY);
   if (!existsSync11(path)) return [];
   const stat = lstatSync9(path);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw conflict2("RECOVERY_REQUIRED", `${path} is not a safe transaction directory`);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw conflict("RECOVERY_REQUIRED", `${path} is not a safe transaction directory`);
   return readdirSync4(path).filter((entry) => !entry.startsWith(".")).sort();
 }
 function resolveStoreOverride({ root = ".", ticketStore, legacyTickets, env = process.env } = {}) {
   const modern = ticketStore ?? env.ADLC_TICKET_STORE;
   const legacy = legacyTickets ?? env.ADLC_TICKETS;
   if (modern && legacy && resolve5(rooted(root, modern)) !== resolve5(rooted(root, legacy))) {
-    throw conflict2("CONFLICTING_STORE_OVERRIDE", "ADLC_TICKET_STORE/--ticket-store conflicts with ADLC_TICKETS/--tickets");
+    throw conflict("CONFLICTING_STORE_OVERRIDE", "ADLC_TICKET_STORE/--ticket-store conflicts with ADLC_TICKETS/--tickets");
   }
   return modern ?? legacy ?? null;
 }
@@ -3661,7 +4735,7 @@ function detectTicketStore(options = {}) {
   const { root = ".", allowRecovery = false } = options;
   if (!allowRecovery) {
     const pending = pendingTransactions(root);
-    if (pending.length) throw conflict2("RECOVERY_REQUIRED", `unfinished ticket transaction(s): ${pending.join(", ")}`);
+    if (pending.length) throw conflict("RECOVERY_REQUIRED", `unfinished ticket transaction(s): ${pending.join(", ")}`);
   }
   const override = resolveStoreOverride(options);
   if (override) {
@@ -3669,9 +4743,9 @@ function detectTicketStore(options = {}) {
     if (path.endsWith(".json")) return new LegacyTicketStore(path);
     return new DirectoryTicketStore(path);
   }
-  const legacy = new LegacyTicketStore(join13(root, LEGACY_FILE));
-  const directory = new DirectoryTicketStore(join13(root, ACTIVE_DIRECTORY));
-  if (legacy.exists() && directory.exists()) throw conflict2("AMBIGUOUS_STORE", "both .adlc/tickets.json and .adlc/tickets/ exist; complete or roll back migration");
+  const legacy = new LegacyTicketStore(join14(root, LEGACY_FILE));
+  const directory = new DirectoryTicketStore(join14(root, ACTIVE_DIRECTORY));
+  if (legacy.exists() && directory.exists()) throw conflict("AMBIGUOUS_STORE", "both .adlc/tickets.json and .adlc/tickets/ exist; complete or roll back migration");
   if (directory.exists()) return directory;
   if (legacy.exists()) return legacy;
   throw operational("STORE_NOT_FOUND", `no ticket store found under ${resolve5(root)}`);
@@ -3684,7 +4758,7 @@ var SLASH = "/".charCodeAt(0);
 var MANIFEST_BASENAMES = Object.freeze(["package.json", "plugin.json", "marketplace.json"]);
 
 // packages/tickets/lib/rail-existence.mjs
-var GIT_MAX_BUFFER = 256 * 1024 * 1024;
+var GIT_MAX_BUFFER2 = 256 * 1024 * 1024;
 
 // packages/tickets/lib/rail-index.mjs
 var MAX_INDEX_BYTES = 1024 * 1024;
@@ -3697,1080 +4771,6 @@ var LINE1_BUDGET_BYTES = 48 * 1024;
 
 // packages/tickets/lib/stores/git-tree.mjs
 var MAX_BUFFER = 64 * 1024 * 1024;
-
-// packages/core/lib/cli-providers.mjs
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync as rmSync3 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join as join14 } from "node:path";
-import { StringDecoder } from "node:string_decoder";
-
-// packages/core/lib/model-defaults.mjs
-var DEFAULT_ANTHROPIC_MODELS = Object.freeze({
-  cheap: "claude-haiku-4-5",
-  mid: "claude-sonnet-4-6",
-  frontier: "claude-opus-4-8"
-});
-var DEFAULT_OPENAI_MODELS = Object.freeze({
-  cheap: "gpt-5-mini",
-  mid: "gpt-5.1",
-  frontier: "gpt-5.1"
-});
-var DEFAULT_GEMINI_MODELS = Object.freeze({
-  cheap: "gemini-2.5-flash",
-  mid: "gemini-2.5-pro",
-  frontier: "gemini-2.5-pro"
-});
-var DEFAULT_AGY_MODELS = Object.freeze({
-  cheap: "Gemini 3.5 Flash (Medium)",
-  mid: "Claude Sonnet 4.6 (Thinking)",
-  frontier: "Claude Opus 4.6 (Thinking)"
-});
-var DEFAULT_PROVIDER_MODELS = Object.freeze({
-  anthropic: DEFAULT_ANTHROPIC_MODELS,
-  "claude-cli": DEFAULT_ANTHROPIC_MODELS,
-  openai: DEFAULT_OPENAI_MODELS,
-  "codex-cli": DEFAULT_OPENAI_MODELS,
-  gemini: DEFAULT_GEMINI_MODELS,
-  agy: DEFAULT_AGY_MODELS
-});
-
-// packages/core/lib/cli-providers.mjs
-var CLAUDE_CLI_MODELS = DEFAULT_ANTHROPIC_MODELS;
-var CODEX_CLI_MODELS = DEFAULT_OPENAI_MODELS;
-function normalizeCliAnthropicUsage(u) {
-  if (!u || typeof u !== "object" || Array.isArray(u)) return null;
-  return {
-    inputTokens: Number(u.input_tokens ?? u.inputTokens ?? 0),
-    outputTokens: Number(u.output_tokens ?? u.outputTokens ?? 0),
-    cachedTokens: Number((u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cachedTokens ?? 0))
-  };
-}
-var MAX_TIMER_MS = 2147483647;
-function sanitizeProviderEnv(envSource = process.env) {
-  const env = {};
-  for (const [k, v] of Object.entries(envSource ?? {})) {
-    if (k === "__adlcCliSpawn" || typeof v !== "string" || k === "ADLC_MANIFEST_KEY" || k === "ADLC_MANIFEST_PRIVATE_KEY" || k === "ADLC_SIGNING_KEY" || k.startsWith("ADLC_ADMIN_")) {
-      continue;
-    }
-    env[k] = v;
-  }
-  if (!env.HOME && process.env.HOME) env.HOME = process.env.HOME;
-  if (!env.PATH && process.env.PATH) env.PATH = process.env.PATH;
-  return env;
-}
-function runCliCommand(bin, args, input, opts = {}) {
-  const envSource = opts.env ?? process.env;
-  const effectiveNodeEnv = Object.prototype.hasOwnProperty.call(envSource, "NODE_ENV") ? envSource.NODE_ENV : process.env.NODE_ENV;
-  const isTest = effectiveNodeEnv === "test";
-  const spawnFn = isTest && typeof envSource.__adlcCliSpawn === "function" ? envSource.__adlcCliSpawn : spawn;
-  const env = sanitizeProviderEnv(envSource);
-  const rawTimeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 12e4;
-  const timeoutMs = Math.min(rawTimeoutMs, MAX_TIMER_MS);
-  const isolatedCwd = mkdtempSync(join14(tmpdir(), "adlc-cli-cwd-"));
-  const cleanupCwd = () => {
-    try {
-      rmSync3(isolatedCwd, { recursive: true, force: true });
-    } catch {
-    }
-  };
-  return new Promise((resolve6, reject) => {
-    let child;
-    try {
-      child = spawnFn(bin, args, {
-        shell: false,
-        cwd: isolatedCwd,
-        stdio: ["pipe", "pipe", "pipe"],
-        env
-      });
-    } catch (err) {
-      cleanupCwd();
-      return reject(err);
-    }
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        child.kill("SIGKILL");
-      } catch {
-      }
-      cleanupCwd();
-      reject(new Error(`Process timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    const outDecoder = new StringDecoder("utf8");
-    const errDecoder = new StringDecoder("utf8");
-    try {
-      child.stdout.on("data", (d) => {
-        stdout += outDecoder.write(d);
-      });
-      child.stderr.on("data", (d) => {
-        stderr += errDecoder.write(d);
-      });
-      child.stdin.on("error", () => {
-      });
-      child.on("error", (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        cleanupCwd();
-        reject(err);
-      });
-      child.on("close", (code, signal) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        cleanupCwd();
-        stdout += outDecoder.end();
-        stderr += errDecoder.end();
-        if (code !== 0) {
-          return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
-        }
-        resolve6(stdout);
-      });
-      child.stdin.end(input);
-    } catch (err) {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        try {
-          child.kill("SIGKILL");
-        } catch {
-        }
-        cleanupCwd();
-        reject(err);
-      }
-    }
-  });
-}
-async function claudeCliSend(apiKey, model, system, prompt, opts = {}) {
-  const bin = apiKey === "1" || apiKey === "true" ? "claude" : apiKey;
-  const args = ["--print", "--output-format", "json", "--tools", "", "--model", model];
-  const input = system ? `${system}
-
----
-
-${prompt}` : prompt;
-  const stdout = await runCliCommand(bin, args, input, opts);
-  try {
-    const data = JSON.parse(stdout);
-    if (data && typeof data === "object" && !Array.isArray(data) && typeof data.result === "string") {
-      return {
-        text: data.result,
-        usage: normalizeCliAnthropicUsage(data.usage)
-      };
-    }
-  } catch {
-  }
-  return { text: stdout, usage: null };
-}
-async function codexCliSend(apiKey, model, system, prompt, opts = {}) {
-  const bin = apiKey === "1" || apiKey === "true" ? "codex" : apiKey;
-  const args = ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-m", model, "-"];
-  const input = system ? `${system}
-
----
-
-${prompt}` : prompt;
-  const stdout = await runCliCommand(bin, args, input, opts);
-  return { text: stdout, usage: null };
-}
-
-// packages/core/lib/llm-agy.mjs
-import { spawn as spawn2 } from "node:child_process";
-import { StringDecoder as StringDecoder2 } from "node:string_decoder";
-var DEFAULT_HTTP_TIMEOUT_MS = 3e5;
-var MAX_TIMEOUT_MS = 2147483647;
-function isAgyTimeout(out) {
-  const lines = out.split("\n").map((l) => l.trim()).filter(Boolean);
-  const last = lines.at(-1) ?? "";
-  return /^Error: timed out waiting for response\.?$/.test(last) && out.length < 200;
-}
-function parseAgyTimeoutMs(spec = "300s") {
-  const m = String(spec).trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s|m)?$/i);
-  if (!m) return DEFAULT_HTTP_TIMEOUT_MS;
-  const val = Number(m[1]);
-  if (!Number.isFinite(val)) return MAX_TIMEOUT_MS;
-  const unit = (m[2] ?? "s").toLowerCase();
-  const mult = unit === "ms" ? 1 : unit === "m" ? 6e4 : 1e3;
-  const ms = Math.round(val * mult);
-  if (!Number.isFinite(ms)) return MAX_TIMEOUT_MS;
-  return Math.min(Math.max(1, ms), MAX_TIMEOUT_MS);
-}
-function agySend({ apiKey, model, system, prompt, timeoutMs }, env = process.env) {
-  const bin = apiKey === "1" || apiKey === "true" ? "agy" : apiKey;
-  const timeoutSpec = env.ADLC_AGY_TIMEOUT ?? "300s";
-  const args = ["--print", "--print-timeout", timeoutSpec, "--model", model];
-  if (env.ADLC_AGY_SANDBOX === "1") args.push("--sandbox");
-  const input = system ? `${system}
-
----
-
-${prompt}` : prompt;
-  const rawHostTimeoutMs = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : parseAgyTimeoutMs(timeoutSpec) + 5e3;
-  const hostTimeoutMs = Math.min(Math.max(1, Math.round(rawHostTimeoutMs)), MAX_TIMEOUT_MS);
-  const effectiveNodeEnv = env && Object.prototype.hasOwnProperty.call(env, "NODE_ENV") ? env.NODE_ENV : process.env.NODE_ENV;
-  const isTest = effectiveNodeEnv === "test";
-  const spawnFn = isTest && typeof env?.__adlcCliSpawn === "function" ? env.__adlcCliSpawn : spawn2;
-  return new Promise((resolve6, reject) => {
-    let p;
-    try {
-      p = spawnFn(bin, args, { stdio: "pipe", env: sanitizeProviderEnv(env) });
-    } catch (e) {
-      return reject(new Error(`agy spawn failed: ${e.message}`));
-    }
-    let out = "";
-    let err = "";
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        p.kill("SIGKILL");
-      } catch {
-      }
-      reject(new Error("agy: timed out waiting for response"));
-    }, hostTimeoutMs);
-    const outDecoder = new StringDecoder2("utf8");
-    const errDecoder = new StringDecoder2("utf8");
-    try {
-      p.stdout.on("data", (d) => out += outDecoder.write(d));
-      p.stderr.on("data", (d) => err += errDecoder.write(d));
-      p.on("error", (e) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(new Error(`agy spawn failed: ${e.message}`));
-      });
-      let stdinError = null;
-      p.stdin.on("error", (e) => {
-        stdinError = e;
-      });
-      p.on("close", (code) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        out += outDecoder.end();
-        err += errDecoder.end();
-        if (code !== 0) return reject(new Error(`agy exit ${code}: ${(err || out).slice(-400)}`));
-        if (stdinError) return reject(new Error(`agy did not read the full prompt: ${stdinError.message}`));
-        if (isAgyTimeout(out)) {
-          return reject(new Error("agy: timed out waiting for response"));
-        }
-        resolve6({ text: out.trimEnd(), usage: null });
-      });
-      p.stdin.end(input);
-    } catch (e) {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        try {
-          p.kill("SIGKILL");
-        } catch {
-        }
-        reject(e);
-      }
-    }
-  });
-}
-
-// packages/core/lib/model-family.mjs
-var AMBIGUOUS_ROUTERS = /* @__PURE__ */ new Set(["agy", "antigravity", "jetski"]);
-var MAX_AMBIGUOUS_ROUTER_LEN = 0;
-for (const r of AMBIGUOUS_ROUTERS) {
-  if (r.length + 4 > MAX_AMBIGUOUS_ROUTER_LEN) MAX_AMBIGUOUS_ROUTER_LEN = r.length + 4;
-}
-
-// packages/core/lib/llm.mjs
-var MAX_HTTP_TIMEOUT_MS = 2147483647;
-function resolveHttpTimeoutMs(timeoutMs, env = process.env) {
-  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
-    return Math.min(Math.max(1, Math.round(timeoutMs)), MAX_HTTP_TIMEOUT_MS);
-  }
-  const fromEnv = Number(env?.ADLC_HTTP_TIMEOUT_MS);
-  if (Number.isFinite(fromEnv) && fromEnv > 0) {
-    return Math.min(Math.max(1, Math.round(fromEnv)), MAX_HTTP_TIMEOUT_MS);
-  }
-  return DEFAULT_HTTP_TIMEOUT_MS;
-}
-function usageFromAnthropic(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  return {
-    inputTokens: raw.input_tokens ?? 0,
-    outputTokens: raw.output_tokens ?? 0,
-    cachedTokens: (raw.cache_read_input_tokens ?? 0) + (raw.cache_creation_input_tokens ?? 0)
-  };
-}
-function usageFromOpenAI(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  return {
-    inputTokens: raw.prompt_tokens ?? 0,
-    outputTokens: raw.completion_tokens ?? 0,
-    cachedTokens: raw.prompt_tokens_details?.cached_tokens ?? 0
-  };
-}
-function usageFromGemini(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  return {
-    inputTokens: raw.promptTokenCount ?? 0,
-    outputTokens: (raw.candidatesTokenCount ?? 0) + (raw.thoughtsTokenCount ?? 0),
-    cachedTokens: raw.cachedContentTokenCount ?? 0
-  };
-}
-var PROVIDERS = [
-  {
-    name: "anthropic",
-    envKey: "ANTHROPIC_API_KEY",
-    models: DEFAULT_PROVIDER_MODELS.anthropic,
-    async send({ apiKey, model, system, prompt, maxTokens, cacheable, timeoutMs }, env = process.env) {
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        signal: AbortSignal.timeout(resolveHttpTimeoutMs(timeoutMs, env)),
-        headers: {
-          "content-type": "application/json",
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01"
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: maxTokens,
-          ...system ? { system: cacheable ? [{ type: "text", text: system, cache_control: { type: "ephemeral" } }] : system } : {},
-          messages: [{
-            role: "user",
-            content: cacheable ? [{ type: "text", text: prompt, cache_control: { type: "ephemeral" } }] : prompt
-          }]
-        })
-      });
-      if (!res.ok) throw new Error(`anthropic ${res.status}: ${await res.text()}`);
-      const data = await res.json();
-      const text = (data.content ?? []).map((b) => b.text ?? "").join("");
-      return { text, usage: usageFromAnthropic(data.usage) };
-    }
-  },
-  {
-    name: "openai",
-    envKey: "OPENAI_API_KEY",
-    models: DEFAULT_PROVIDER_MODELS.openai,
-    async send({ apiKey, model, system, prompt, maxTokens, timeoutMs }, env = process.env) {
-      const res = await fetch("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        signal: AbortSignal.timeout(resolveHttpTimeoutMs(timeoutMs, env)),
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model,
-          max_completion_tokens: maxTokens,
-          messages: [
-            ...system ? [{ role: "system", content: system }] : [],
-            { role: "user", content: prompt }
-          ]
-        })
-      });
-      if (!res.ok) throw new Error(`openai ${res.status}: ${await res.text()}`);
-      const data = await res.json();
-      const text = data.choices?.[0]?.message?.content ?? "";
-      return { text, usage: usageFromOpenAI(data.usage) };
-    }
-  },
-  {
-    name: "gemini",
-    envKey: "GEMINI_API_KEY",
-    models: DEFAULT_PROVIDER_MODELS.gemini,
-    async send({ apiKey, model, system, prompt, maxTokens, timeoutMs }, env = process.env) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      const res = await fetch(url, {
-        method: "POST",
-        signal: AbortSignal.timeout(resolveHttpTimeoutMs(timeoutMs, env)),
-        headers: {
-          "content-type": "application/json",
-          "x-goog-api-key": apiKey
-        },
-        body: JSON.stringify({
-          ...system ? { systemInstruction: { parts: [{ text: system }] } } : {},
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { maxOutputTokens: maxTokens }
-        })
-      });
-      if (!res.ok) throw new Error(`gemini ${res.status}: ${await res.text()}`);
-      const data = await res.json();
-      const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
-      return { text, usage: usageFromGemini(data.usageMetadata) };
-    }
-  },
-  {
-    name: "agy",
-    envKey: "ADLC_AGY",
-    isCli: true,
-    models: DEFAULT_PROVIDER_MODELS.agy,
-    send: agySend
-  }
-];
-var CLI_PROVIDERS = [
-  {
-    name: "claude-cli",
-    envKey: "ADLC_CLAUDE_CLI",
-    isCli: true,
-    models: CLAUDE_CLI_MODELS,
-    send: ({ apiKey, model, system, prompt, timeoutMs }, env = process.env) => claudeCliSend(apiKey, model, system, prompt, { timeoutMs, env })
-  },
-  {
-    name: "codex-cli",
-    envKey: "ADLC_CODEX_CLI",
-    isCli: true,
-    models: CODEX_CLI_MODELS,
-    send: ({ apiKey, model, system, prompt, timeoutMs }, env = process.env) => codexCliSend(apiKey, model, system, prompt, { timeoutMs, env })
-  }
-];
-var ALL_PROVIDERS = [...PROVIDERS, ...CLI_PROVIDERS];
-var PROVIDER_NAMES = PROVIDERS.map((p) => p.name);
-var CLI_PROVIDER_NAMES = Object.freeze(ALL_PROVIDERS.filter((p) => p.isCli).map((p) => p.name));
-
-// packages/core/lib/trust-roots.mjs
-var TRUST_ROOT_CATEGORIES = Object.freeze([
-  "immutableDefaults",
-  "repoTrustRoots",
-  "inSessionTrustRoots",
-  "crossModelFiles",
-  "crossModelPrefixes",
-  "ciControlPrefixes",
-  "policyPrefixes",
-  "producerPrefixes"
-]);
-var TRUST_ROOTS = Object.freeze({
-  immutableDefaults: Object.freeze([
-    ".adlc/config.json",
-    ".adlc/admin.pub",
-    ".adlc/tickets/.store.json",
-    ".gitattributes",
-    ".github/workflows/adlc-rails-guard.yml",
-    "CODEOWNERS",
-    ".github/CODEOWNERS",
-    "docs/CODEOWNERS",
-    "docs/ci/rails-guard.yml",
-    "scripts/rails-guard-ci.mjs",
-    "packages/core/trust-roots.json",
-    "packages/core/lib/trust-roots.mjs",
-    "packages/rails-guard/lib/ci/**",
-    "packages/rails-guard/lib/**",
-    "packages/rails-guard/bin/rails-guard-ci.mjs",
-    "packages/rails-guard/lib/trust-root-authorization.mjs",
-    "packages/rails-guard/bin/rails-guard.mjs"
-  ]),
-  repoTrustRoots: Object.freeze([
-    ".github/workflows/ci.yml",
-    ".github/workflows/cross-model-gate.yml",
-    "scripts/check-reviewer-directed-comments.mjs",
-    "scripts/test/check-reviewer-directed-comments.test.mjs",
-    "scripts/toolkit-floor.json",
-    "scripts/toolkit-floor-check.mjs",
-    "scripts/test/toolkit-floor.test.mjs",
-    "scripts/preflight.mjs",
-    "scripts/test/preflight.test.mjs",
-    "package.json",
-    ".npmrc",
-    "scripts/test/tmp-fixture-boundary.test.mjs"
-  ]),
-  inSessionTrustRoots: Object.freeze([
-    ".adlc",
-    ".adlc/**",
-    ".adlc/tickets",
-    ".adlc/tickets.json",
-    ".adlc/tickets/.store.json",
-    ".adlc/tickets/**",
-    ".adlc/current-ticket.json",
-    ".adlc/manifest.jsonl",
-    ".adlc/manifest.d",
-    ".adlc/manifest.d/**",
-    ".adlc/admin.pub",
-    ".adlc/config.json",
-    ".adlc/sessions.json",
-    ".adlc/sessions.lock",
-    ".adlc/sessions.lock/**",
-    ".adlc/session-ledger.jsonl",
-    ".adlc/session-ledger.jsonl*",
-    ".adlc/.session-secret",
-    ".adlc/.session-secret*",
-    ".gitattributes",
-    ".booster",
-    ".booster/**",
-    ".env.local",
-    ".env.local*"
-  ]),
-  crossModelFiles: Object.freeze([
-    "scripts/rails-guard-ci.mjs",
-    "docs/ci/rails-guard.yml",
-    "scripts/test/rails-guard-workflow-hashes.json",
-    "package.json",
-    ".npmrc",
-    "package-lock.json",
-    ".gitignore",
-    ".gitattributes",
-    ".adlc/admin.pub",
-    ".adlc/config.json",
-    "scripts/check-reviewer-directed-comments.mjs",
-    "scripts/test/check-reviewer-directed-comments.test.mjs",
-    "scripts/toolkit-floor.json",
-    "scripts/toolkit-floor-check.mjs",
-    "scripts/test/toolkit-floor.test.mjs",
-    "scripts/preflight.mjs",
-    "scripts/test/preflight.test.mjs",
-    "CODEOWNERS",
-    ".github/CODEOWNERS",
-    "docs/CODEOWNERS",
-    "scripts/test/tmp-fixture-boundary.test.mjs",
-    "plugins/adlc-cursor/rails-checker.mjs",
-    "plugins/adlc-cursor/constants.mjs",
-    "plugins/adlc-cursor/hooks.json",
-    "plugins/adlc-opencode/rails-checker.mjs",
-    "plugins/adlc-opencode/index.mjs",
-    "plugins/adlc-opencode/gate-bins.mjs",
-    "plugins/adlc-pi/index.ts",
-    "plugins/adlc-gemini/constants.mjs",
-    "plugins/adlc-gemini/hooks.json",
-    "scripts/mutation-gate.mjs",
-    "scripts/run-tests.mjs",
-    "scripts/preflight-fast.mjs",
-    "scripts/build-hooks.mjs",
-    "scripts/build-cursor-mcp.mjs",
-    "scripts/scan-findings-ledger.mjs",
-    "scripts/guard-findings-ledger-append-only.mjs",
-    "scripts/run-lesson-checks.mjs",
-    "packages/lesson-foundry/bin/ledger-guard.mjs",
-    "packages/lesson-foundry/lib/ledger-guard.mjs",
-    "scripts/gate-liveness.mjs",
-    "docs/ci/required-gates.json"
-  ]),
-  crossModelPrefixes: Object.freeze([
-    "packages/rails-guard/",
-    "packages/prosecute/",
-    "packages/gate-manifest/",
-    "packages/build-gate/",
-    "packages/core/",
-    "packages/tickets/",
-    "packages/hollow-test/",
-    "packages/hook-engine/",
-    "plugins/adlc-pi/lib/",
-    "plugins/adlc-opencode/lib/",
-    "plugins/adlc-claude-code/hooks/",
-    "plugins/adlc-claude-code/lib/",
-    "plugins/adlc-claude-code/mcp/",
-    "plugins/adlc-codex/hooks/",
-    "plugins/adlc-codex/lib/",
-    "plugins/adlc-codex/mcp/",
-    "plugins/adlc-copilot/hooks/",
-    "plugins/adlc-copilot/lib/",
-    "plugins/adlc-copilot/mcp/",
-    "plugins/adlc-cursor/hooks/",
-    "plugins/adlc-cursor/lib/",
-    "plugins/adlc-cursor/bin/",
-    "plugins/adlc-gemini/hooks/",
-    "plugins/adlc-gemini/bin/",
-    "plugins/adlc-herdr/lib/",
-    "plugins/adlc-herdr/bin/"
-  ]),
-  ciControlPrefixes: Object.freeze([
-    ".github/workflows/",
-    ".github/actions/"
-  ]),
-  policyPrefixes: Object.freeze([
-    ".adlc/lessons/",
-    ".adlc/lenses/",
-    "docs/review-lenses/",
-    "skills/"
-  ]),
-  producerPrefixes: Object.freeze([
-    "packages/ticket-prune/",
-    "packages/ticket-sync/",
-    "packages/fleet/lib/ticket-prune/",
-    "packages/fleet/lib/ticket-sync/",
-    "packages/fleet/bin/ticket-prune.mjs",
-    "packages/fleet/bin/ticket-sync.mjs"
-  ])
-});
-var TRUST_ROOT_CATEGORY_SET = new Set(TRUST_ROOT_CATEGORIES);
-
-// packages/core/lib/secret-shapes.mjs
-var INLINE_ASSIGNMENT = /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^\s"'\\]{8,}/i;
-var SECRET_PATTERNS = [
-  [/\bAKIA[0-9A-Z]{16}\b/, "an AWS access key id"],
-  [/\bASIA[0-9A-Z]{16}\b/, "an AWS temporary access key id"],
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/, "a GitHub token"],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/, "a GitHub fine-grained token"],
-  [/\bglpat-[A-Za-z0-9_-]{20,}\b/, "a GitLab token"],
-  [/\bsk-ant-[A-Za-z0-9_-]{20,}\b/, "an Anthropic API key"],
-  [/\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/, "an OpenAI API key"],
-  [/\bxox[abprs]-[A-Za-z0-9-]{10,}\b/, "a Slack token"],
-  [/\bAIza[0-9A-Za-z_-]{35}\b/, "a Google API key"],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key block"],
-  [/\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/i, "a bearer token"],
-  [INLINE_ASSIGNMENT, "an inline credential assignment"],
-  [/\beyJ[A-Za-z0-9_-]{10,256}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, "a JWT"]
-];
-
-// packages/core/lib/js-lexer.mjs
-var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
-  "return",
-  "case",
-  "throw",
-  "typeof",
-  "void",
-  "delete",
-  "in",
-  "instanceof",
-  "yield",
-  "await",
-  "new",
-  "else",
-  "do",
-  "default"
-]);
-var CONTROL_FLOW_PAREN_KEYWORDS = /* @__PURE__ */ new Set(["if", "while", "for", "with"]);
-function blankPreservingNewlines(text) {
-  let out = "";
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    out += code === 10 || code === 13 ? text[i] : " ";
-  }
-  return out;
-}
-function advancePos(src, from, to, pos) {
-  for (let k = from; k < to; k += 1) {
-    if (src.charCodeAt(k) === 10) {
-      pos.line += 1;
-      pos.col = 1;
-    } else pos.col += 1;
-  }
-}
-function isWhitespace(ch) {
-  return ch !== "" && (/\s/.test(ch) || ch === "\uFEFF");
-}
-function isIdentStart(ch) {
-  if (!ch || isWhitespace(ch)) return false;
-  const code = ch.charCodeAt(0);
-  return code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code >= 128;
-}
-function isIdentPart(ch) {
-  if (!ch || isWhitespace(ch)) return false;
-  const code = ch.charCodeAt(0);
-  return code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 || code === 95 || code === 36 || code >= 128;
-}
-function isDigit(ch) {
-  if (!ch) return false;
-  const code = ch.charCodeAt(0);
-  return code >= 48 && code <= 57;
-}
-function scanRegexEnd(src, start, cache) {
-  if (cache.lineEnd !== -1 && start >= cache.lineEnd) {
-    cache.failedOut.clear();
-    cache.failedIn.clear();
-    cache.lineEnd = -1;
-  }
-  let j = start + 1;
-  let inClass = false;
-  let stopAt = -1;
-  while (j < src.length) {
-    if (cache.lineEnd !== -1 && (inClass ? cache.failedIn : cache.failedOut).has(j)) {
-      stopAt = j;
-      break;
-    }
-    const ch = src[j];
-    if (ch === "\n" || ch === "\r") {
-      stopAt = j;
-      break;
-    }
-    if (ch === "\\") {
-      if (j + 1 >= src.length || src[j + 1] === "\n" || src[j + 1] === "\r") {
-        stopAt = Math.min(j + 1, src.length);
-        break;
-      }
-      j += 2;
-      continue;
-    }
-    if (inClass) {
-      if (ch === "]") inClass = false;
-      j += 1;
-      continue;
-    }
-    if (ch === "[") {
-      inClass = true;
-      j += 1;
-      continue;
-    }
-    if (ch === "/") {
-      const bodyEnd = j;
-      j += 1;
-      while (j < src.length && /[A-Za-z]/.test(src[j])) j += 1;
-      return { bodyEnd, end: j };
-    }
-    j += 1;
-  }
-  if (stopAt === -1) stopAt = src.length;
-  if (cache.lineEnd === -1) {
-    if (!cache.failedOut) {
-      cache.failedOut = /* @__PURE__ */ new Set();
-      cache.failedIn = /* @__PURE__ */ new Set();
-    }
-    cache.lineEnd = stopAt;
-  }
-  let k = start + 1;
-  let kInClass = false;
-  while (k < stopAt) {
-    const set = kInClass ? cache.failedIn : cache.failedOut;
-    if (set.has(k)) break;
-    set.add(k);
-    const ch = src[k];
-    if (ch === "\\") {
-      k += 2;
-      continue;
-    }
-    if (kInClass) {
-      if (ch === "]") kInClass = false;
-      k += 1;
-      continue;
-    }
-    if (ch === "[") {
-      kInClass = true;
-      k += 1;
-      continue;
-    }
-    k += 1;
-  }
-  return null;
-}
-function scanJsLexemes(source) {
-  const src = String(source ?? "");
-  const len = src.length;
-  const spans = [];
-  const comments = [];
-  const codeParts = [];
-  const commentFreeParts = [];
-  const pos = { line: 1, col: 1 };
-  let unterminated = false;
-  let codeStart = -1;
-  let canStartRegex = true;
-  let lastSig = "";
-  let afterDot = false;
-  let sawNewline = false;
-  let lastWord = "";
-  const parenStack = [];
-  const templateBraceStack = [];
-  const regexCache = { lineEnd: -1, failedOut: null, failedIn: null };
-  const setToken = (regex, sig, dot = false, word = "") => {
-    canStartRegex = regex;
-    lastSig = sig;
-    afterDot = dot;
-    sawNewline = false;
-    lastWord = word;
-  };
-  const pushSpan = (kind, start, end, codeText, commentFreeText) => {
-    if (end <= start) return;
-    const startLine = pos.line;
-    const startCol = pos.col;
-    advancePos(src, start, end, pos);
-    const span = {
-      kind,
-      start,
-      end,
-      startLine,
-      startCol,
-      endLine: pos.line,
-      endCol: pos.col,
-      text: src.slice(start, end)
-    };
-    spans.push(span);
-    if (kind === "line-comment" || kind === "block-comment") comments.push(span);
-    codeParts.push(codeText);
-    commentFreeParts.push(commentFreeText);
-  };
-  const flushCode = (end) => {
-    if (codeStart !== -1 && end > codeStart) {
-      const slice = src.slice(codeStart, end);
-      pushSpan("code", codeStart, end, slice, slice);
-    }
-    codeStart = -1;
-  };
-  const markCode = (idx) => {
-    if (codeStart === -1) codeStart = idx;
-  };
-  const scanTemplateChunk = (startIdx, openedWithBacktick) => {
-    const innerStart = openedWithBacktick ? startIdx + 1 : startIdx;
-    const lead = openedWithBacktick ? "`" : "";
-    let j = innerStart;
-    while (j < len) {
-      const ch = src[j];
-      if (ch === "\\") {
-        if (j + 1 >= len) {
-          unterminated = true;
-          j = len;
-          break;
-        }
-        j += 2;
-        continue;
-      }
-      if (ch === "`") {
-        const end = j + 1;
-        const masked2 = lead + blankPreservingNewlines(src.slice(innerStart, j)) + "`";
-        pushSpan("template", startIdx, end, masked2, masked2);
-        setToken(false, "`");
-        return end;
-      }
-      if (ch === "$" && src[j + 1] === "{") {
-        if (j > startIdx) {
-          const masked2 = lead + blankPreservingNewlines(src.slice(innerStart, j));
-          pushSpan("template", startIdx, j, masked2, masked2);
-        }
-        pushSpan("code", j, j + 2, "${", "${");
-        templateBraceStack.push(0);
-        setToken(true, "{");
-        return j + 2;
-      }
-      j += 1;
-    }
-    unterminated = true;
-    const masked = lead + blankPreservingNewlines(src.slice(innerStart, len));
-    pushSpan("template", startIdx, len, masked, masked);
-    return len;
-  };
-  let i = 0;
-  if (len >= 2 && src[0] === "#" && src[1] === "!") {
-    const nl = src.indexOf("\n");
-    const end = nl === -1 ? len : nl;
-    const masked = blankPreservingNewlines(src.slice(0, end));
-    pushSpan("line-comment", 0, end, masked, masked);
-    i = end;
-  }
-  while (i < len) {
-    const ch = src[i];
-    const next = src[i + 1] ?? "";
-    if (isWhitespace(ch)) {
-      markCode(i);
-      if (ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") sawNewline = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      flushCode(i);
-      const nl = src.indexOf("\n", i + 2);
-      const end = nl === -1 ? len : nl;
-      const masked = blankPreservingNewlines(src.slice(i, end));
-      pushSpan("line-comment", i, end, masked, masked);
-      i = end;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      flushCode(i);
-      const close = src.indexOf("*/", i + 2);
-      const end = close === -1 ? len : close + 2;
-      if (close === -1) unterminated = true;
-      const raw = src.slice(i, end);
-      if (raw.includes("\n")) sawNewline = true;
-      const masked = blankPreservingNewlines(raw);
-      pushSpan("block-comment", i, end, masked, masked);
-      i = end;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      flushCode(i);
-      let j = i + 1;
-      let closed = false;
-      while (j < len) {
-        const c = src[j];
-        if (c === "\\") {
-          if (j + 1 >= len) {
-            unterminated = true;
-            j = len;
-            break;
-          }
-          j += src[j + 1] === "\r" && src[j + 2] === "\n" ? 3 : 2;
-          continue;
-        }
-        if (c === "\n") {
-          unterminated = true;
-          break;
-        }
-        if (c === ch) {
-          closed = true;
-          j += 1;
-          break;
-        }
-        j += 1;
-      }
-      if (!closed) unterminated = true;
-      const raw = src.slice(i, j);
-      const codeText = ch + blankPreservingNewlines(raw.slice(1, closed ? -1 : void 0)) + (closed ? ch : "");
-      pushSpan("string", i, j, codeText, raw);
-      setToken(false, ch);
-      i = j;
-      continue;
-    }
-    if (ch === "`") {
-      flushCode(i);
-      i = scanTemplateChunk(i, true);
-      continue;
-    }
-    if (templateBraceStack.length > 0 && (ch === "{" || ch === "}")) {
-      markCode(i);
-      if (ch === "{") {
-        templateBraceStack[templateBraceStack.length - 1] += 1;
-        setToken(true, "{");
-        i += 1;
-        continue;
-      }
-      const top = templateBraceStack[templateBraceStack.length - 1];
-      if (top === 0) {
-        templateBraceStack.pop();
-        flushCode(i + 1);
-        i = scanTemplateChunk(i + 1, false);
-        continue;
-      }
-      templateBraceStack[templateBraceStack.length - 1] = top - 1;
-      setToken(true, "}");
-      i += 1;
-      continue;
-    }
-    if (ch === "/") {
-      const isJsxClosingTag = lastSig === "<" && (next === ">" || /^[A-Za-z_$][\w$.:-]*\s*>/.test(src.slice(i + 1, i + 64)));
-      const isJsxSelfClose = next === ">" && lastSig === "}";
-      if (canStartRegex && !isJsxClosingTag && !isJsxSelfClose) {
-        const re = scanRegexEnd(src, i, regexCache);
-        if (re !== null) {
-          flushCode(i);
-          const masked = "/" + " ".repeat(re.bodyEnd - (i + 1)) + src.slice(re.bodyEnd, re.end);
-          pushSpan("regex", i, re.end, masked, masked);
-          setToken(false, "/");
-          i = re.end;
-          continue;
-        }
-      }
-      markCode(i);
-      setToken(true, "/");
-      i += 1;
-      continue;
-    }
-    if (ch === "#" && isIdentStart(next)) {
-      markCode(i);
-      let j = i + 2;
-      while (j < len && isIdentPart(src[j])) j += 1;
-      setToken(false, "id");
-      i = j;
-      continue;
-    }
-    if (isIdentStart(ch)) {
-      markCode(i);
-      let j = i + 1;
-      while (j < len && isIdentPart(src[j])) j += 1;
-      const word = src.slice(i, j);
-      const nextWord = afterDot ? "" : word === "await" && lastWord === "for" ? "for" : word;
-      const inForHeader = parenStack.length > 0 && parenStack[parenStack.length - 1] === "for";
-      const isRegexKw = REGEX_PRECEDING_KEYWORDS.has(word) || word === "of" && inForHeader;
-      setToken(!afterDot && isRegexKw, "id", false, nextWord);
-      i = j;
-      continue;
-    }
-    if (isDigit(ch) || ch === "." && isDigit(next)) {
-      markCode(i);
-      const isRadixLiteral = ch === "0" && (next === "x" || next === "X" || next === "b" || next === "B" || next === "o" || next === "O");
-      let j = i + 1;
-      while (j < len) {
-        const c = src[j];
-        if (isIdentPart(c) || c === ".") {
-          j += 1;
-          continue;
-        }
-        if (!isRadixLiteral && (c === "+" || c === "-") && (src[j - 1] === "e" || src[j - 1] === "E")) {
-          j += 1;
-          continue;
-        }
-        break;
-      }
-      setToken(false, "num");
-      i = j;
-      continue;
-    }
-    markCode(i);
-    if (ch === "+" && next === "+" || ch === "-" && next === "-") {
-      afterDot = false;
-      sawNewline = false;
-      lastWord = "";
-      i += 2;
-      continue;
-    }
-    if (ch === "!" && next === "=") {
-      setToken(true, "=");
-      i += 2;
-      continue;
-    }
-    if (ch === "!") {
-      setToken(canStartRegex || sawNewline, "!");
-      i += 1;
-      continue;
-    }
-    if (ch === "." && next === "." && src[i + 2] === ".") {
-      setToken(true, "...");
-      i += 3;
-      continue;
-    }
-    if (ch === "?" && next === "." && !isDigit(src[i + 2] ?? "")) {
-      setToken(false, ".", true);
-      i += 2;
-      continue;
-    }
-    if (ch === ".") {
-      setToken(false, ".", true);
-      i += 1;
-      continue;
-    }
-    if (ch === "#") {
-      setToken(false, "#", true);
-      i += 1;
-      continue;
-    }
-    if (ch === "(") {
-      const parenKind = lastWord === "for" ? "for" : CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord) ? "ctrl" : "";
-      parenStack.push(parenKind);
-      setToken(true, "(");
-      i += 1;
-      continue;
-    }
-    if (ch === ")") {
-      const closedKind = parenStack.pop();
-      setToken(closedKind === "for" || closedKind === "ctrl", ")");
-      i += 1;
-      continue;
-    }
-    if (ch === "]") {
-      setToken(false, "]");
-      i += 1;
-      continue;
-    }
-    setToken(true, ch);
-    i += 1;
-  }
-  flushCode(len);
-  if (templateBraceStack.length > 0) unterminated = true;
-  const codeMask = codeParts.join("");
-  const commentFreeMask = commentFreeParts.join("");
-  return {
-    spans,
-    comments,
-    codeMask,
-    codeLines: codeMask.split("\n"),
-    commentFreeMask,
-    commentFreeLines: commentFreeMask.split("\n"),
-    unterminated
-  };
-}
-
-// packages/core/lib/git.mjs
-var GIT_MAX_BUFFER2 = 64 * 1024 * 1024;
-
-// packages/core/lib/tickets.mjs
-import { existsSync as existsSync12, lstatSync as lstatSync10 } from "node:fs";
-import { dirname as dirname10, isAbsolute as isAbsolute4, join as join15 } from "node:path";
 
 // packages/core/lib/glob.mjs
 var SLASH2 = "/".charCodeAt(0);
@@ -5388,6 +5388,168 @@ var WORKDIR_CONTAINERS = Object.freeze([
   "arguments"
 ]);
 
+// packages/hook-engine/lib/entry.mjs
+function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync } = {}) {
+  const effectiveArgv1 = arguments.length >= 2 ? argv1 : process.argv[1];
+  if (!importMetaUrl || !effectiveArgv1 || typeof effectiveArgv1 !== "string") return false;
+  let selfPath;
+  try {
+    selfPath = fileURLToPath2(importMetaUrl);
+  } catch {
+    return false;
+  }
+  if (selfPath === effectiveArgv1) return true;
+  try {
+    return realpath(selfPath) === realpath(resolve6(effectiveArgv1));
+  } catch {
+    try {
+      const resolvedHref = pathToFileURL(resolve6(effectiveArgv1)).href;
+      return importMetaUrl === resolvedHref || importMetaUrl === pathToFileURL(effectiveArgv1).href;
+    } catch {
+      return false;
+    }
+  }
+}
+
+// packages/hook-engine/lib/verdict.mjs
+var FAILING_VERDICT_VALUES = Object.freeze(/* @__PURE__ */ new Set([
+  "fail",
+  "failed",
+  "error",
+  "errored",
+  "blocked",
+  "block",
+  "reject",
+  "rejected",
+  "needs-attention",
+  "revoked",
+  "revoke",
+  "no-ship",
+  "deny",
+  "denied",
+  "incomplete",
+  "aborted",
+  "cancelled",
+  "canceled",
+  "pending",
+  "unverified",
+  "unknown"
+]));
+var PASSING_VERDICT_VALUES = Object.freeze(/* @__PURE__ */ new Set([
+  "approve",
+  "approved",
+  "pass",
+  "passed",
+  "ok",
+  "clean",
+  "ship",
+  "allow",
+  "allowed",
+  "verified",
+  "success",
+  "succeeded",
+  "complete",
+  "completed"
+]));
+var PROMPT_ONLY_VERDICT_LABEL_SRC = "(?:final\\s+)?(?:verdict|decision|status|outcome)\\s*[:=\\-\\u2013\\u2014]\\s*";
+var PROMPT_ONLY_FAIL_BODY_SRC = "(?:fail(?:ed|ing)?|needs[-_\\s]+attention|no[-_\\s]+ship|not[-_\\s]+approved|do[-_\\s]+not[-_\\s]+ship|cannot[-_\\s]+ship|reject(?:ed)?|revok(?:ed|e)|block(?:ed)?|den(?:y|ied)|error(?:ed)?|incomplete|abort(?:ed)?|cancel(?:led|ed)?|pending|unverified|unknown)(?:$|[\\s:;,.!?(\\[\\-\\u2013\\u2014])";
+var PROMPT_ONLY_FAIL_PREFIX_RE = new RegExp(`^(?:${PROMPT_ONLY_VERDICT_LABEL_SRC})?${PROMPT_ONLY_FAIL_BODY_SRC}`, "i");
+var PROMPT_ONLY_EXPLICIT_FAIL_LINE_RE = new RegExp(`^${PROMPT_ONLY_VERDICT_LABEL_SRC}${PROMPT_ONLY_FAIL_BODY_SRC}`, "i");
+
+// packages/hook-engine/lib/rail-policy.mjs
+var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
+  .../* @__PURE__ */ new Set([
+    ...TRUST_ROOTS.inSessionTrustRoots.filter((r) => r !== ".adlc" && r !== ".adlc/**"),
+    ...TICKET_TRUST_ROOT_RAILS,
+    ...MANIFEST_TRUST_ROOT_RAILS,
+    ".adlc/active-ticket"
+  ])
+]);
+
+// packages/hook-engine/lib/pretool.mjs
+var EXTENDED_FILE_PATH_KEYS = Object.freeze([
+  "file_path",
+  "filePath",
+  "FilePath",
+  "path",
+  "Path",
+  "file",
+  "filename",
+  "notebook_path",
+  "notebookPath",
+  "TargetFile",
+  "target_file",
+  "targetFile",
+  "target",
+  "target_path",
+  "targetPath",
+  "AbsolutePath",
+  "TargetContentPath",
+  "TargetDir",
+  "target_dir",
+  "old_path",
+  "new_path",
+  "oldPath",
+  "newPath",
+  "source",
+  "destination",
+  "dest",
+  "dest_file",
+  "destFile",
+  "destPath"
+]);
+var EXTENDED_FILE_PATH_KEY_SET = new Set(EXTENDED_FILE_PATH_KEYS.map((k) => k.toLowerCase()));
+
+// packages/flail-detector/lib/signals.mjs
+var LOG_PREFIX = String.raw`(?:(?:\[[^\]\n]*\]|\d[\d:.,+\-TZ/]*|INFO|WARN|WARNING|DEBUG|TRACE|ERROR|NOTICE):?[ \t]+)*`;
+var VERB = "(?:[Ww]riting|[Ee]diting|[Cc]reated|WRITING|EDITING|CREATED)";
+var VERB_PATTERN = new RegExp(String.raw`^[ \t]*${LOG_PREFIX}${VERB}[ \t]+(\S+)`);
+
+// packages/gate-manifest/lib/session-usage.mjs
+var MAX_MANIFEST_FILE_BYTES = 4 * 1024 * 1024;
+
+// packages/hook-engine/lib/stop.mjs
+var MAX_MANIFEST_FILE_BYTES2 = 4 * 1024 * 1024;
+var MAX_MANIFEST_TOTAL_BYTES = 64 * 1024 * 1024;
+
+// packages/hook-engine/lib/protocol-adapters.mjs
+var HARNESS_PROTOCOLS = Object.freeze([
+  "claude-code",
+  "codex",
+  "copilot",
+  "cursor",
+  "gemini",
+  "opencode",
+  "pi"
+]);
+var DECISION_LATTICE = Object.freeze({
+  pass: 0,
+  allow: 0,
+  ask: 1,
+  force_ask: 2,
+  deny: 3,
+  block: 3
+});
+var MAX_TOOL_ARGS_BYTES = 256 * 1024;
+
+// packages/hook-engine/lib/command-verify.mjs
+var TRUST_ROOT_RAILS = TRUST_ROOTS.inSessionTrustRoots;
+
+// packages/hook-engine/lib/session-tracker.mjs
+var MAX_TRANSCRIPT_HASH_BYTES = 16 * 1024 * 1024;
+var HARD_MAX_LEDGER_BYTES = 2 * 1024 * 1024;
+var MAX_LEDGER_RECORD_BYTES = 16 * 1024;
+var ZERO_MAC = "0".repeat(64);
+
+// packages/hook-engine/lib/gemini-guard.mjs
+import { fileURLToPath as fileURLToPath3 } from "node:url";
+import { dirname as dirname11, isAbsolute as isAbsolute6, join as join16, parse, relative as relative3, resolve as resolve7 } from "node:path";
+var PLUGIN_ROOT = dirname11(dirname11(fileURLToPath3(import.meta.url)));
+
+// plugins/adlc-cursor/lib/workspace-resolve.mjs
+import { existsSync as existsSync13, mkdirSync as mkdirSync6, readFileSync as readFileSync11, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
+import { dirname as dirname12, isAbsolute as isAbsolute7, join as join17, normalize as normalize2, resolve as pathResolve } from "node:path";
+
 // plugins/adlc-cursor/constants.mjs
 var SESSION_TTL_MS = 30 * 60 * 1e3;
 
@@ -5466,13 +5628,13 @@ function normalizeRootPath(raw) {
     if (existsSync13(p)) return pathResolve(p);
   } catch {
   }
-  return isAbsolute5(p) ? p : null;
+  return isAbsolute7(p) ? p : null;
 }
 function isAdlcBearing(root, env = process.env) {
   if (!root) return false;
   const override = env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null;
   if (ticketStoreExists(root, override)) return true;
-  return existsSync13(join16(root, ".adlc", "tickets.json")) || existsSync13(join16(root, ".adlc", "tickets")) || existsSync13(join16(root, ".adlc", "ticket-transactions"));
+  return existsSync13(join17(root, ".adlc", "tickets.json")) || existsSync13(join17(root, ".adlc", "tickets")) || existsSync13(join17(root, ".adlc", "ticket-transactions"));
 }
 function classifyRoot(root, env = process.env) {
   let snapshot;
@@ -5616,7 +5778,7 @@ async function main() {
   }
   process.stdout.write(JSON.stringify(handlePreCompact(payload, { env: process.env })));
 }
-if (process.argv[1] && fileURLToPath2(import.meta.url) === process.argv[1]) {
+if (isDirectEntry(import.meta.url, process.argv[1])) {
   main();
 }
 export {

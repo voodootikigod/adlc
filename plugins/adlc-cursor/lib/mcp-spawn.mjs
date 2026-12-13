@@ -2,6 +2,8 @@
 
 import { accessSync, constants, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { resolveTrustedBinary } from '@adlc/core';
+import { resolveTrustedBin, resolveTrustedNodeInvocation } from '@adlc/hook-engine/entry';
 
 function isRunnableFile(path) {
   try {
@@ -85,7 +87,12 @@ function entryAt(nodeModules) {
 export function resolveAdlcMcpSpawn(
   env = process.env,
   platform = process.platform,
-  { execPath = process.execPath, isFile = isRunnableFile } = {},
+  {
+    execPath = process.execPath,
+    isFile = isRunnableFile,
+    resolveTrustedBinaryImpl = resolveTrustedBinary,
+    allowBareFallback = false,
+  } = {},
 ) {
   if (env.ADLC_CLI_BIN) {
     return {
@@ -106,13 +113,25 @@ export function resolveAdlcMcpSpawn(
   }
 
   if (platform !== 'win32') {
-    return {
-      command: 'adlc',
-      args: ['mcp-server'],
-      resolved: false,
-      probed,
-      diagnostic: `ADLC MCP CLI was not found in the Node/npm global locations (${probed.join(', ')}); falling back to adlc on PATH`,
-    };
+    const trusted = resolveTrustedBin('adlc', env.PATH, resolveTrustedBinaryImpl);
+    if (trusted) {
+      const inv = resolveTrustedNodeInvocation(trusted, ['mcp-server'], { execPath });
+      return {
+        command: inv.command,
+        args: inv.args,
+        resolved: true,
+        probed: [...probed, trusted],
+      };
+    }
+    if (allowBareFallback) {
+      return {
+        command: 'adlc',
+        args: ['mcp-server'],
+        resolved: false,
+        probed,
+        diagnostic: `ADLC MCP CLI was not found in the Node/npm global locations (${probed.join(', ')}); falling back to adlc on PATH`,
+      };
+    }
   }
 
   return {

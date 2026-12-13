@@ -4,14 +4,14 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { canonicalizePath as canonPath, extractToolWorkdir, hasConflictingToolWorkdirs, isPathInside } from '@adlc/core';
+import { canonicalizePath as canonPath, classifyShellCommand, extractToolWorkdir, hasConflictingToolWorkdirs, isPathInside, shellTokens, TRUST_ROOTS } from '@adlc/core';
+import { collectShellCandidateTokens, decodeBashAnsiCQuotes, extractFlagPathArgs, hasTrustRootGlobAccess, hasUnsafeSafeBinFlags, isReadonlyGit } from './command-flags.mjs';
+import { resolveTargetPathCandidates } from './rail-policy.mjs';
+import { tokenizeCommand } from './bash-shell-decode.mjs';
 
-export const TRUST_ROOT_RAILS = [
-  '.adlc', '.adlc/**', '.adlc/tickets', '.adlc/tickets.json', '.adlc/tickets/.store.json', '.adlc/tickets/**',
-  '.adlc/current-ticket.json', '.adlc/sessions.json', '.adlc/sessions.lock', '.adlc/sessions.lock/**',
-  '.adlc/session-ledger.jsonl', '.adlc/session-ledger.jsonl*', '.adlc/.session-secret', '.adlc/.session-secret*',
-  '.booster', '.booster/**', '.env.local', '.env.local*',
-];
+export { tokenizeCommand };
+
+export const TRUST_ROOT_RAILS = TRUST_ROOTS.inSessionTrustRoots;
 export const MUTATING_TOOL_HINTS = ['write', 'edit', 'replace', 'patch', 'create', 'delete', 'remove', 'rename', 'move', 'apply', 'insert', 'append', 'modify'];
 export const NON_FS_UI_TOOL_NAMES = new Set(['updatesteps', 'todowrite', 'taskboundary', 'enterplanmode', 'exitplanmode']);
 export const PURE_READS = new Set([
@@ -158,13 +158,6 @@ export function isCaseInsensitiveFs(root, fns) {
   return res;
 }
 
-export function tokenizeCommand(cmd) {
-  if (typeof cmd !== 'string') return [];
-  const out = []; const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g; let m;
-  while ((m = re.exec(cmd)) !== null) out.push(m[1] ?? m[2] ?? m[3]);
-  return out;
-}
-
 const realpathOr = (p) => { try { return existsSync(p) ? realpathSync(p) : p; } catch { return p; } };
 const isAllowedSysExec = (p) => p === '/dev/null' || /^\/(bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)(\/|$)/.test(p);
 const isTrustedNodeExec = (p) => {
@@ -172,36 +165,10 @@ const isTrustedNodeExec = (p) => {
   if (p === process.execPath.replace(/\\/g, '/')) return true;
   try { return p === realpathSync(process.execPath).replace(/\\/g, '/'); } catch { return false; }
 };
-const unquote = (s) => (((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) && s.length >= 2) ? s.slice(1, -1) : s;
-
-function collectShellCandidateTokens(cmd) {
-  const items = []; let expectingCmd = true;
-  for (const raw of tokenizeCommand(cmd)) {
-    if (!raw || raw.length > 4096) continue;
-    if (/^(;|&&|\|\||\|)$/.test(raw)) { expectingCmd = true; continue; }
-    const outRedir = /^[0-9]*>+/.test(raw);
-    if (!outRedir && expectingCmd && /^[A-Za-z_][A-Za-z0-9_]*=/.test(raw)) {
-      const rhs = raw.slice(raw.indexOf('=') + 1).trim();
-      if (rhs) items.push({ rawToken: rhs, isOutRedirect: false, isCommandToken: false });
-      continue;
-    }
-    const hadFlag = /^--?[a-zA-Z0-9_-]+=/.test(raw);
-    const cleaned = unquote(raw.replace(/^[0-9]*[><]+/, '').replace(/^--?[a-zA-Z0-9_-]+=/, '').trim());
-    if (!cleaned || cleaned.startsWith('-')) continue;
-    const isCommandToken = expectingCmd && !outRedir && !hadFlag;
-    if (isCommandToken) expectingCmd = false;
-    items.push({ rawToken: cleaned, isOutRedirect: outRedir, isCommandToken });
-  }
-  for (const rm of cmd.match(/[0-9]*[><]+\s*([^<>&|;\s]+)/g) ?? []) {
-    const target = unquote(rm.replace(/^[0-9]*[><]+\s*/, '').trim());
-    if (target) items.push({ rawToken: target, isOutRedirect: rm.includes('>'), isCommandToken: false });
-  }
-  return items;
-}
 
 export function isUnauthorizedWorkspaceEscape(cmd, { root = null, cwd = root } = {}) {
   if (!cmd || typeof cmd !== 'string') return false;
-  const norm = cmd.replace(/\\/g, '/');
+  const norm = decodeBashAnsiCQuotes(cmd).replace(/\\/g, '/');
   if (/(^|[\s=;,"'(])~(?=$|[\s/;"')])|(\$HOME\b|\$\{HOME\})/.test(norm)) return true;
   if (/\bfind\b/i.test(norm) && /(-exec|-execdir|-ok|-delete)\b/i.test(norm)) return true;
   if (/(^|[\s=;,"'/\\$.()[\]])\.\.(?=$|[\s=;,"'/\\$.()[\]])/.test(norm)) return true;
@@ -224,30 +191,32 @@ export function isUnauthorizedWorkspaceEscape(cmd, { root = null, cwd = root } =
 
 export function isTrustRootSecretAccess(cmd, overrideEscaped = null) {
   if (!cmd || typeof cmd !== 'string') return false;
-  const norm = cmd.replace(/\\/g, '/');
-  if (overrideEscaped && (overrideEscaped.test(cmd) || overrideEscaped.test(norm))) return true;
-  if (/(master[\w*?.-]*key|auth[\w*?.-]*key|session[\w*?.-]*secret|tickets?[\w*?.-]*json|session[\w*?.-]*ledger)/i.test(norm)) return true;
+  const dec = decodeBashAnsiCQuotes(cmd);
+  const norm = dec.replace(/\\/g, '/');
+  if (overrideEscaped && (overrideEscaped.test(cmd) || overrideEscaped.test(dec) || overrideEscaped.test(norm))) return true;
+  if (/(master(?:(?!master)[\w*?.-])*key|auth(?:(?!auth)[\w*?.-])*key|session(?:(?!session)[\w*?.-])*(?:secret|ledger)|tickets?(?:(?!ticket)[\w*?.-])*json)/i.test(norm)) return true;
   if (/(^|[\s=;,"'/\\$.()[\]])\.(adlc|booster|master|auth|session|adlc-secrets)[\w*?.-]*/i.test(norm)) return true;
-  const deobf = norm.replace(/[[\]{}()\\*?`"'$]/g, '');
-  if (/(master-?key|auth-?key|session-?secret|tickets?\.json|session-?ledger|current-?ticket)/i.test(deobf)) return true;
+  const deobf = norm.replace(/\[\[([=.])([^\]=.\s]+)\1\]\]/g, '$2').replace(/[[\]{}()\\*?`"'$]/g, '');
+  const unesc = dec.replace(/[\\"'`]/g, '');
+  const kwRe = /(master-?key|auth-?key|session-?secret|tickets?\.json|session-?ledger|current-?ticket)/i;
+  if (kwRe.test(deobf) || kwRe.test(unesc)) return true;
   const re = /(^|[\s=;,"'/\\$.()[\]])(\.adlc|\.booster|\.master-key|\.auth-key|\.adlc-secrets|\.adlc-runtime-secrets|\.session-secret|\.store\.json|session-[a-f0-9]+\.secret|\/dev\/shm\/\.adlc|\.env\.local)/i;
-  return re.test(norm) || re.test(deobf);
+  return re.test(norm) || re.test(deobf) || re.test(unesc) || hasTrustRootGlobAccess(cmd);
 }
 
 export function hasShellTrustRootSecretAccess(cmd, { root = process.cwd(), cwd = root, env = process.env } = {}) {
   if (!cmd || typeof cmd !== 'string') return false;
-  if (/\b(cat|head|tail|less|more|od|xxd|strings|source|\.)\s+.*[*?[\]{}]/i.test(cmd)) return true;
+  if ((() => { const re = /\b(?:cat|head|tail|less|more|od|xxd|strings|source|\.)\s+/gi; const nlRe = /[\r\n\u2028\u2029]/g; let m; let end = -1; while ((m = re.exec(cmd)) !== null) { const p = m.index + m[0].length; if (p < end) continue; nlRe.lastIndex = p; const nm = nlRe.exec(cmd); end = nm ? nm.index : cmd.length; if (/[*?[\]{}]/.test(cmd.slice(p, end))) return true; } return false; })()) return true;
   const effCwd = cwd ?? root; const ro = isReadonlyCommand(cmd, { root, cwd: effCwd, env });
-  const norm = cmd.replace(/\\/g, '/');
+  const norm = decodeBashAnsiCQuotes(cmd).replace(/\\/g, '/');
   if (!ro && /(^|[\s=;,"'/$.()[\]])(node_modules\/\.bin\/(node|mocha|jest|vitest|npm|npx|adlc)(\.exe|\.cmd|\.ps1)?|\.mocharc(\.(js|cjs|mjs|json|yaml|yml))?|jest\.config\.(js|cjs|mjs|ts|json)|vitest\.config\.(js|cjs|mjs|ts))(?=$|[\s=;,"'/$.()[\]])/i.test(norm)) {
     const items = collectShellCandidateTokens(cmd);
     if (!(items.length > 0 && !/[\r\n;&|<>$`()={}]/.test(cmd) && items.every((it) => it.isCommandToken || !/(node_modules\/\.bin\/|\.mocharc|jest\.config\.|vitest\.config\.)/i.test(it.rawToken.replace(/\\/g, '/'))))) return true;
   }
   for (const { rawToken: t, isOutRedirect, isCommandToken } of collectShellCandidateTokens(cmd)) {
-    const abs = isAbsolute(t) ? t : resolve(effCwd, t); const lex = canonPath(abs); let real = lex;
-    try { if (existsSync(abs) || lstatSync(abs).isSymbolicLink()) real = realpathSync(abs); } catch {}
+    const { abs, canon: lex, kernelAbs } = resolveTargetPathCandidates(t, effCwd); const real = kernelAbs || lex;
     if (isSecretStatePath(abs, env) || isSecretStatePath(lex, env) || isSecretStatePath(real, env)) return true;
-    if ((isOutRedirect || (!isCommandToken && !ro)) && (isTrustRootOrSecretPath(abs, env) || isTrustRootOrSecretPath(lex, env) || isTrustRootOrSecretPath(real, env))) return true;
+    if ((isOutRedirect || (!isCommandToken && !ro)) && (isTrustRootOrSecretPath(abs, env) || isTrustRootOrSecretPath(lex, env) || isTrustRootOrSecretPath(real, env) || /(^|[/\\])(\.(adlc|booster)([/\\]|$)|\.gitattributes$)/i.test(real))) return true;
     if (isCommandToken && (t.includes('/') || t.includes('\\')) && root && isPathInside(lex, root) && /(^|\/)(node|node\.exe)$/i.test(lex.replace(/\\/g, '/')) && !/\/node_modules\/\.bin\//i.test(lex.replace(/\\/g, '/'))) return true;
   }
   return false;
@@ -258,7 +227,8 @@ export function hasShellSymlinkOrSecretEscape(cmd, { root = process.cwd(), cwd =
   const effCwd = cwd ?? root;
   const simpleRead = !/[\r\n;&|<>$`()={}\\~]/.test(cmd) && /^\s*(cat|head|tail|ls|stat|file|wc)\b/.test(cmd);
   for (const { rawToken: t, isOutRedirect, isCommandToken } of collectShellCandidateTokens(cmd)) {
-    const abs = isAbsolute(t) ? t : resolve(effCwd, t);
+    const { abs, kernelAbs } = resolveTargetPathCandidates(t, effCwd);
+    if (kernelAbs && kernelAbs !== abs && (isSecretStatePath(kernelAbs, env) || ((isOutRedirect || (!isCommandToken && !simpleRead)) && isTrustRootOrSecretPath(kernelAbs, env)) || (!isAllowedSysExec(abs.replace(/\\/g, '/')) && root && !isPathInside(kernelAbs, root)))) return true;
     try {
       const isSym = lstatSync(abs).isSymbolicLink();
       if (isSym || existsSync(abs)) {
@@ -276,39 +246,30 @@ export function isReadonlyCommand(cmd, { root = process.cwd(), cwd = root, env =
   if (typeof cmd !== 'string' || !cmd.trim()) return false;
   const trimmed = cmd.trim();
   if (/[\r\n;&|<>$`()={}\\~]/.test(trimmed) || isUnauthorizedWorkspaceEscape(trimmed, { root, cwd }) || isTrustRootSecretAccess(trimmed) || hasShellSymlinkOrSecretEscape(trimmed, { root, cwd, env })) return false;
-  const tokens = tokenizeCommand(trimmed);
+  const cls = classifyShellCommand(trimmed);
+  if (cls.mutating || cls.opaque || cls.expands || cls.changesCwd || cls.writeOption || cls.unterminated) return false;
+  const tokens = shellTokens(trimmed);
   if (!tokens.length) return false;
   const bin = tokens[0];
-  if (bin === 'git') {
-    if (tokens.length < 2) return false;
-    let noPager = false; let sub = null; const args = [];
-    for (let i = 1; i < tokens.length; i++) {
-      const t = tokens[i];
-      if (t === '--no-pager') { noPager = true; continue; }
-      if (/^(-c|-C|--exec-path|--work-tree|--git-dir|--config-env)$/i.test(t) || /^--(exec-path|work-tree|git-dir|config-env)=/i.test(t) || /(diff\.external|diff\.textconv|core\.pager|pager\.|alias\.|!)/i.test(t)) return false;
-      if (!sub && !t.startsWith('-')) sub = t; else args.push(t);
-    }
-    if (!sub || !['status', 'diff', 'log', 'rev-parse', 'show', 'branch'].includes(sub)) return false;
-    if (args.some((t) => /^(-o|--output|--output-directory|--ext-diff|--textconv)$/i.test(t) || /^--(output|output-directory|ext-diff|textconv)=/i.test(t))) return false;
-    if ((sub === 'diff' || sub === 'log' || sub === 'show') && (!args.includes('--no-ext-diff') || !noPager)) return false;
-    return !(sub === 'branch' && args.some((t) => !t.startsWith('-') || /^(-[dDmMcfuU]|--delete|--move|--copy|--force|--set-upstream-to|--unset-upstream|-u)$/i.test(t)));
+  if (bin === 'git') return isReadonlyGit(tokens);
+  if (!SAFE_BINS.has(bin) || hasUnsafeSafeBinFlags(bin, tokens)) return false;
+  const checkPathArg = (t) => {
+    if (isUnauthorizedWorkspaceEscape(t, { root }) || isTrustRootSecretAccess(t)) return false;
+    if (!FILE_READER_BINS.has(bin)) return true;
+    const res = isAbsolute(t) ? t : resolve(root, t); const rel = relative(root, res);
+    if (rel.startsWith('..') || isAbsolute(rel) || isTrustRootSecretAccess(res)) return false;
+    try {
+      if (existsSync(res) || lstatSync(res).isSymbolicLink()) {
+        const real = realpathSync(res); const rr = relative(root, real);
+        if (rr.startsWith('..') || isAbsolute(rr) || isTrustRootSecretAccess(real)) return false;
+      }
+    } catch { try { if (lstatSync(res).isSymbolicLink()) return false; } catch {} }
+    return true;
+  };
+  for (const t of new Set(tokens.slice(1))) {
+    if (isUnauthorizedWorkspaceEscape(t, { root }) || isTrustRootSecretAccess(t) || (!t.startsWith('-') && !checkPathArg(t))) return false;
   }
-  if (!SAFE_BINS.has(bin)) return false;
-  for (let i = 1; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (/^(-o|--output|--output-directory)$/i.test(t) || /^--output=/i.test(t) || isUnauthorizedWorkspaceEscape(t, { root }) || isTrustRootSecretAccess(t)) return false;
-    if (!t.startsWith('-') && FILE_READER_BINS.has(bin)) {
-      const res = isAbsolute(t) ? t : resolve(root, t); const rel = relative(root, res);
-      if (rel.startsWith('..') || isAbsolute(rel) || isTrustRootSecretAccess(res)) return false;
-      try {
-        if (existsSync(res) || lstatSync(res).isSymbolicLink()) {
-          const real = realpathSync(res); const rr = relative(root, real);
-          if (rr.startsWith('..') || isAbsolute(rr) || isTrustRootSecretAccess(real)) return false;
-        }
-      } catch { try { if (lstatSync(res).isSymbolicLink()) return false; } catch {} }
-    }
-  }
-  return true;
+  return extractFlagPathArgs(bin, tokens).every(checkPathArg);
 }
 
 export function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, allowImplicitCwd = true, packageManifestMutated = false, shellMutated = false } = {}) {
@@ -321,7 +282,7 @@ export function isVerificationCommand(cmd, { root, workdirAnchorBase = null, too
   if (hasConflictingToolWorkdirs(toolArgs, wdBase)) return false;
   const cwd = extractToolWorkdir(toolArgs);
   if (typeof cwd === 'string' && cwd) {
-    if (!root || !realRoot || relative(realRoot, realpathOr(isAbsolute(cwd) ? cwd : resolve(wdBase, cwd))) !== '') return false;
+    if (!root || !realRoot || relative(realRoot, realpathOr(resolveTargetPathCandidates(cwd, wdBase).kernelAbs || resolve(wdBase, cwd))) !== '') return false;
   } else if (!allowImplicitCwd || !realRoot) return false;
   const tokens = tokenizeCommand(trimmed);
   if (realRoot) {
@@ -336,7 +297,7 @@ export function isVerificationCommand(cmd, { root, workdirAnchorBase = null, too
       }
     }
   }
-  if (/\s+(--help|--version|-v|-h)(\s+|$)/i.test(trimmed) || /^(adlc|npx\s+(--no-install\s+)?adlc)\s+(ticket|doctor|status|help|version|list)/i.test(trimmed)) return false;
+  if (/\s(--help|--version|-v|-h)(\s|$)/i.test(trimmed) || /^(adlc|npx\s+(--no-install\s+)?adlc)\s+(ticket|doctor|status|help|version|list)/i.test(trimmed)) return false;
   if (!packageManifestMutated && !shellMutated) {
     if (/^(npm\s+(test|run\s+(test|preflight))|((adlc|npx\s+--no-install\s+adlc)\s+(hollow-test|rails-guard|preflight))|npx\s+--no-install\s+(mocha|jest|vitest))\s*$/i.test(trimmed)) return true;
   }

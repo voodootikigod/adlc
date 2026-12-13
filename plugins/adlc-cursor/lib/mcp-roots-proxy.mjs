@@ -8,6 +8,7 @@
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { buildTrustedChildEnv } from "@adlc/hook-engine/entry";
 import { MCP_BUILD_METADATA } from "./mcp-build-metadata.mjs";
 import { decodeRootsListResult } from "./mcp-file-uri.mjs";
 import { resolveHostEnvRoot } from "./mcp-hostenv.mjs";
@@ -157,7 +158,7 @@ export async function runRootsProxy({
 
   const bindChild = (root) => {
     const myGen = generation;
-    const target = resolveAdlcMcpSpawn(env, platform);
+    const target = resolveAdlcMcpSpawn(env, platform, { allowBareFallback: spawnImpl !== spawn });
     if (!target.command) {
       const message = target.diagnostic;
       requests.failPending(message);
@@ -167,7 +168,7 @@ export async function runRootsProxy({
     try {
       child = spawnImpl(target.command, target.args, {
         cwd: root,
-        env: { ...env, ADLC_CURSOR_MCP_BOUND_ROOT: root },
+        env: { ...buildTrustedChildEnv(env), ADLC_CURSOR_MCP_BOUND_ROOT: root },
         stdio: ["pipe", "pipe", "inherit"],
       });
     } catch (err) {

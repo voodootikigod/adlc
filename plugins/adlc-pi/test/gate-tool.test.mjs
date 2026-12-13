@@ -52,7 +52,7 @@ const activeT1 = () => ({ ticketId: 'T1', ticket: TICKET, error: null });
 test('AC1: a rails-safe gate (preflight) executes via the injected exec and returns parsed JSON + exit code', async (t) => {
   const root = makeRepo(t);
   const exec = fakeExec({ stdout: JSON.stringify({ ok: true, ready: true }), stderr: '', code: 0 });
-  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, exec });
+  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, env: {}, exec });
   const res = await execute('tc', { gate: 'preflight' }, undefined, undefined, {});
 
   assert.equal(res.isError, false);
@@ -70,7 +70,7 @@ test('AC1: a rails-safe gate (preflight) executes via the injected exec and retu
 test('AC1: a non-rails-safe gate (hollow-test) while a ticket is active is denied with the policy reason and never execs', async (t) => {
   const root = makeRepo(t);
   const exec = fakeExec();
-  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, exec });
+  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, env: {}, exec });
   const res = await execute('tc', { gate: 'hollow-test' }, undefined, undefined, {});
 
   assert.equal(res.isError, true, 'a policy deny is a refusal, not a passing result');
@@ -82,7 +82,7 @@ test('AC1: a non-rails-safe gate (hollow-test) while a ticket is active is denie
 test('AC1: a --*cmd command-executor flag is denied for EVERY gate (even rails-safe)', async (t) => {
   const root = makeRepo(t);
   const exec = fakeExec();
-  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, exec });
+  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, env: {}, exec });
   // preflight is rails-safe, yet a --test-cmd hands it an arbitrary program.
   const res = await execute('tc', { gate: 'preflight', args: `${TEST_CMD_FLAG} "npm test"` }, undefined, undefined, {});
   assert.equal(res.isError, true);
@@ -94,7 +94,7 @@ test('AC1: a --*cmd command-executor flag is denied for EVERY gate (even rails-s
 test('AC1: an argv token that resolves to a frozen rail is denied', async (t) => {
   const root = makeRepo(t);
   const exec = fakeExec();
-  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, exec });
+  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, env: {}, exec });
   const res = await execute('tc', { gate: 'rails-guard', args: '--tickets test/contracts/frozen.test.ts' }, undefined, undefined, {});
   assert.equal(res.details.denied, true);
   assert.match(res.details.reason, /frozen rail "test\/contracts\/\*\*"/);
@@ -104,7 +104,7 @@ test('AC1: an argv token that resolves to a frozen rail is denied', async (t) =>
 test('AC1: with NO active ticket, the policy does not apply — any gate runs freely', async (t) => {
   const root = makeRepo(t);
   const exec = fakeExec({ stdout: '{}', stderr: '', code: 0 });
-  const execute = makeGateExecute({ getActive: () => ({ ticketId: null, ticket: null, error: null }), getCwd: () => root, exec });
+  const execute = makeGateExecute({ getActive: () => ({ ticketId: null, ticket: null, error: null }), getCwd: () => root, env: {}, exec });
   const res = await execute('tc', { gate: 'hollow-test' }, undefined, undefined, {});
   assert.equal(res.isError, false);
   assert.equal(exec.calls.length, 1, 'no rails frozen ⇒ the derived-write gate runs');
@@ -114,6 +114,7 @@ test('AC1: a broken enforcement context fails closed (throws)', async () => {
   const execute = makeGateExecute({
     getActive: () => ({ ticketId: 'T404', ticket: null, error: 'active ticket "T404" not found' }),
     getCwd: () => process.cwd(),
+    env: {},
     exec: fakeExec(),
   });
   await assert.rejects(() => execute('tc', { gate: 'preflight' }, undefined, undefined, {}), /ADLC Locked/);
@@ -127,7 +128,7 @@ test('AC2: exit 2 renders as a gate-fail result (isError false) with parsed viol
   const root = makeRepo(t);
   const violations = [{ file: 'src/a.ts', rail: 'test/contracts/**' }];
   const exec = fakeExec({ stdout: JSON.stringify({ ok: false, violations }), stderr: '', code: 2 });
-  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, exec });
+  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, env: {}, exec });
   const res = await execute('tc', { gate: 'rails-guard' }, undefined, undefined, {});
 
   assert.equal(res.isError, false, 'a failing gate is a RESULT, not a tool error');
@@ -143,6 +144,7 @@ test('AC2: an exec timeout/failure is a TOOL ERROR (throws), not a gate result',
   const execute = makeGateExecute({
     getActive: activeT1,
     getCwd: () => root,
+    env: {},
     exec: async () => { throw new Error('ETIMEDOUT'); },
   });
   await assert.rejects(
@@ -162,7 +164,7 @@ test('AC3: a gate run appends an adlc-gate-run evidence entry (gate + exit code)
   // note wired exactly as extension.mjs wires it for tool events.
   const note = (evt) => recordGateEvent({ pi, ctx: null, root, ticketId: 'T1', type: evt.type, detail: evt.detail });
   const exec = fakeExec({ stdout: '{}', stderr: '', code: 2 });
-  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, exec, note });
+  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, env: {}, exec, note });
 
   await execute('tc', { gate: 'rails-guard' }, undefined, undefined, {});
 
@@ -181,7 +183,7 @@ test('AC3: a policy-denied gate also records evidence (denied, no exit code) so 
   const root = makeRepo(t);
   const recorded = [];
   const note = (evt) => recorded.push(evt);
-  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, exec: fakeExec(), note });
+  const execute = makeGateExecute({ getActive: activeT1, getCwd: () => root, env: {}, exec: fakeExec(), note });
   await execute('tc', { gate: 'hollow-test' }, undefined, undefined, {});
   assert.equal(recorded.length, 1);
   assert.equal(recorded[0].type, 'adlc-gate-run');

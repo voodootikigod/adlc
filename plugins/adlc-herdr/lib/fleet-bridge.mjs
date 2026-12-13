@@ -29,7 +29,7 @@ const safeId = (id) => typeof id === 'string' && ID_RE.test(id) && !id.includes(
 const DEFAULT_LOG_DIR = ['.adlc', 'fleet-logs'].join('/');
 function resolveLogDir(raw) {
   if (typeof raw !== 'string') return DEFAULT_LOG_DIR;
-  const trimmed = raw.replace(/\/+$/, '');
+  const trimmed = raw.replace(/(?<!\/)\/+$/, '');
   return trimmed.split('/').every((seg) => safeId(seg)) ? trimmed : DEFAULT_LOG_DIR;
 }
 

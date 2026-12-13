@@ -15,7 +15,7 @@
 // stderr notice only; a flail-detector load failure never takes down the rail
 // audit (lazy dynamic import, swallowed).
 
-import { fileURLToPath } from 'node:url';
+import { isDirectEntry } from '@adlc/hook-engine';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkRail } from '../rails-checker.mjs';
@@ -172,6 +172,6 @@ async function main() {
   process.stdout.write('{}');
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isDirectEntry(import.meta.url, process.argv[1])) {
   main();
 }
