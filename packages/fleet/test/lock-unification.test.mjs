@@ -218,5 +218,18 @@ test('fleet lock releaseLock/heartbeatLock accept owner/result objects, reject f
   assert.equal(heartbeatLock(d1, { token: 'x', owner: { token: 'x' } }), true);
   assert.equal(releaseFleetLock(d1, 'x'), true);
   assert.equal(existsSync(join(d1, LOCK_DIR)), false);
+
+  // 7. Null-prototype plain objects are accepted (matching @adlc/core isPlainObject),
+  //    while non-plain objects (Date, custom class instances) are rejected fail-closed.
+  const a6 = acquireFleetLock(d1, { pid: 1006, host: HOST, runId: 'r6', token: 'tok-np' }, DEAD);
+  assert.equal(a6.acquired, true);
+  const nonPlain = Object.assign(new Date(), { token: 'tok-np' });
+  assert.equal(heartbeatLock(d1, nonPlain), false);
+  assert.equal(releaseFleetLock(d1, nonPlain), false);
+  assert.equal(existsSync(join(d1, LOCK_DIR)), true);
+  const nullProto = Object.assign(Object.create(null), { token: 'tok-np', runId: 'r6' });
+  assert.equal(heartbeatLock(d1, nullProto), true);
+  assert.equal(releaseFleetLock(d1, nullProto), true);
+  assert.equal(existsSync(join(d1, LOCK_DIR)), false);
 });
 

@@ -319,7 +319,7 @@ function violations(command) {
   const found = [];
   const { chunks, outer } = extractSubstitutions(cmd);
 
-  if ((TRACING.test(cmd) || anySegment(outer, chunks, segmentHasTracing)) && (SECRET_FILE.test(cmd) || SECRET_ENV_VAR.test(cmd))) {
+  if ((SECRET_FILE.test(cmd) || SECRET_ENV_VAR.test(cmd)) && (TRACING.test(cmd) || anySegment(outer, chunks, segmentHasTracing))) {
     found.push(
       'shell tracing (set -x / sh -x) is enabled in a command that references a secrets file or secret variable. '
       + 'xtrace prints every command in its FULLY EXPANDED form, so redacting the display path does not stop '

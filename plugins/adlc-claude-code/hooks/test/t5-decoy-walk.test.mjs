@@ -5,11 +5,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from '@adlc/core/test-kit';
+import { spawnHook } from './helpers/run-hook.mjs';
 
 const HOOKS = [
   ['compiled', fileURLToPath(new URL('../adlc-hook.mjs', import.meta.url))],
@@ -36,7 +37,7 @@ function git(cwd, ...args) {
 
 function runRailsBash(hookPath, cwd, homeDir, command = "bash -c 'echo pwn > ../src/frozen.mjs'") {
   const env = { PATH: process.env.PATH, HOME: homeDir, CLAUDE_PROJECT_DIR: '' };
-  const res = spawnSync(process.execPath, [hookPath, 'rails'], {
+  const res = spawnHook([hookPath, 'rails'], {
     cwd,
     env,
     encoding: 'utf8',

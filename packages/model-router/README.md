@@ -47,6 +47,15 @@ AUTH-2        frontier    direct    0.000        0       category 'spec' require
       "railDensity": 1.0,
       "float": 3,
       "reason": "..."
+    },
+    {
+      "id": "AUTH-3",
+      "tier": "cheap",
+      "mode": "direct",
+      "budget": 50000,
+      "railDensity": 1.0,
+      "float": 0,
+      "reason": "float=0 (critical path) → direct 'cheap' from prior data"
     }
   ],
   "p3Findings": [],

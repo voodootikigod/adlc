@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { heartbeat as coreHeartbeat } from '@adlc/core';
+import { heartbeat as coreHeartbeat, isPlainObject } from '@adlc/core';
 
 export const LOCK_DIR = 'fleet.lock';
 
@@ -190,10 +190,6 @@ export function acquireLock(dir, self, probes, fsImpl = {}) {
     release: () => releaseLock(dir, token),
     heartbeat: () => coreHeartbeat(lockDir, token),
   };
-}
-
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
 function parseExpectedOwner(expected) {
