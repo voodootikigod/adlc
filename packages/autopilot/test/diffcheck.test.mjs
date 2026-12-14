@@ -197,19 +197,26 @@ test('seam check: the AC34/55/98/100/140/76 tests fail under their registered se
 export async function ac76_binaryBlobsFailClosed() {
   const f = fixture();
   try {
-    const blob = Buffer.concat([Buffer.from('PNG\u0001\u0002'), Buffer.from('AKIA' + 'ABCDEFGHIJKLMNOP'), Buffer.alloc(64, 0)]);
+    const opaqueBlob = Buffer.concat([Buffer.from('PNG\u0001\u0002'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), Buffer.alloc(64, 0)]);
     const { writeFileSync: wf, mkdirSync: mk } = await import('node:fs');
     const { join: j } = await import('node:path');
-    f.reset(); mk(j(f.wt, 'packages', 'foo', 'lib'), { recursive: true }); wf(j(f.wt, 'packages', 'foo', 'lib', 'blob.bin'), blob);
+    f.reset(); mk(j(f.wt, 'packages', 'foo', 'lib'), { recursive: true }); wf(j(f.wt, 'packages', 'foo', 'lib', 'blob.bin'), opaqueBlob);
     const head = commitAll(f.wt, 'binary');
     const r = await f.check(head);
-    assert.equal(r.ok, false); assert.equal(r.code, 'binary-file', 'a binary addition cannot be secret-scanned → refused by name');
+    assert.equal(r.ok, false); assert.equal(r.code, 'binary-file', 'an opaque binary addition cannot be reliably secret-scanned → refused by name');
     assert.ok(r.paths.includes('packages/foo/lib/blob.bin'));
     const allowed = await withMutation('diffcheck.allowBinary', () => f.check(head));
-    assert.equal(allowed.ok, true, 'the seam lets the blob through — the fixture bites');
+    assert.equal(allowed.ok, true, 'the seam lets the opaque blob through — the fixture bites');
+
+    const secretBlob = Buffer.concat([Buffer.from('PNG\u0001\u0002'), Buffer.from('AKIA' + 'ABCDEFGHIJKLMNOP'), Buffer.alloc(64, 0)]);
+    f.reset(); mk(j(f.wt, 'packages', 'foo', 'lib'), { recursive: true }); wf(j(f.wt, 'packages', 'foo', 'lib', 'secret-blob.bin'), secretBlob);
+    const secretHead = commitAll(f.wt, 'binary-with-secret');
+    const rSecret = await f.check(secretHead);
+    assert.equal(rSecret.ok, false); assert.equal(rSecret.code, 'secret-in-diff', 'plaintext secret embedded in a binary blob is caught by --text secret scan first');
+    assert.ok(rSecret.paths.includes('packages/foo/lib/secret-blob.bin'));
   } finally { f.cleanup(); }
 }
-test('AC76: a binary blob added in scope fails the actual-diff check closed (binary-file) — its bytes cannot be secret-scanned', ac76_binaryBlobsFailClosed);
+test('AC76: an opaque binary blob added in scope fails the actual-diff check closed (binary-file) while a binary carrying a plaintext secret fails closed as secret-in-diff', ac76_binaryBlobsFailClosed);
 
 export async function ac76_everySecretLiteralIsScanned() {
   // The actual-diff secret scan receives EVERY key-bearing literal the context knows (not only the manifest key).

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   enclosingAdlcRoot,
@@ -316,3 +316,16 @@ test('evaluatePreTool allows rm on unrelated paths under leading-** rails while 
   );
 });
 
+test('railHit ignores blank and non-string rails when matching parent directories enclosing repo root', (t) => {
+  const repo = makeAdlcRepo(t, 'adlc-he-parent-rails-');
+  const parentDir = dirname(repo);
+
+  const blankOnly = railHit(parentDir, repo, ['   ', ''], { checkAncestorDir: true });
+  assert.equal(blankOnly.hit, false);
+  assert.equal(blankOnly.rail, null);
+
+  const mixed = railHit(parentDir, repo, [null, '   ', 'src/a.mjs'], { checkAncestorDir: true });
+  assert.equal(mixed.hit, true);
+  assert.equal(mixed.rail, 'src/a.mjs');
+  assert.equal(mixed.ancestorDir, true);
+});

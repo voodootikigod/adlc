@@ -406,4 +406,32 @@ test('F05: releaseTicketLock rejects forged metadata.token, forged top token, nu
   assert.equal(existsSync(lock.path), false);
 });
 
+test('F05: releaseTicketLock accepts owner handle carrying only top-level token or only metadata.token', (t) => {
+  const root = tmp(t, 'f05-single-token-location-');
 
+  // Top-level token only (metadata omits token)
+  const topLock = acquireTicketLock(root, { retries: 0, command: 'top-token-only' });
+  const { token: _dropMetaToken, ...metaWithoutToken } = topLock.metadata;
+  assert.deepEqual(
+    releaseTicketLock({
+      path: topLock.path,
+      ino: topLock.ino,
+      token: topLock.token,
+      metadata: metaWithoutToken,
+    }),
+    { released: true },
+  );
+  assert.equal(existsSync(topLock.path), false);
+
+  // Metadata token only (handle omits top-level token)
+  const metaLock = acquireTicketLock(root, { retries: 0, command: 'meta-token-only' });
+  assert.deepEqual(
+    releaseTicketLock({
+      path: metaLock.path,
+      ino: metaLock.ino,
+      metadata: { ...metaLock.metadata },
+    }),
+    { released: true },
+  );
+  assert.equal(existsSync(metaLock.path), false);
+});

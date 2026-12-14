@@ -207,4 +207,21 @@ test('POSIX literal backslash filenames preserve backslashes in resolveRailPath 
   assert.equal(isAncestorDirOfRail('docs', 'src\\frozen.mjs'), false);
 });
 
+test('isAncestorDirOfRail requires literal prefix before inline ** to match before opening wildcard', () => {
+  assert.equal(isAncestorDirOfRail('other', 'foo**/bar.mjs'), false);
+  assert.equal(isAncestorDirOfRail('src/bar', 'src/foo**/baz.mjs'), false);
+  assert.equal(isAncestorDirOfRail('foo', 'foo**/bar.mjs'), true);
+  assert.equal(isAncestorDirOfRail('foobar', 'foo**/bar.mjs'), true);
+  assert.equal(isAncestorDirOfRail('foo/sub', 'foo**/bar.mjs'), true);
+  assert.equal(isAncestorDirOfRail('src/foo', 'src/foo**/baz.mjs'), true);
+  assert.equal(isAncestorDirOfRail('src/foobar', 'src/foo**/baz.mjs'), true);
+  assert.equal(isAncestorDirOfRail('src/foo/sub', 'src/foo**/baz.mjs'), true);
 
+  // Leading-globstar rails with an inline ** segment route through advanceGlobTokens token === '**'
+  assert.equal(isAncestorDirOfRail('other', '**/foo**/bar.mjs'), false);
+  assert.equal(isAncestorDirOfRail('src/bar', '**/src/foo**/baz.mjs'), false);
+  assert.equal(isAncestorDirOfRail('foobar', '**/foo**/bar.mjs'), true);
+  assert.equal(isAncestorDirOfRail('src/foo/sub', '**/src/foo**/baz.mjs'), true);
+  assert.equal(isAncestorDirOfRail('xfoo', '**/**foo/bar.mjs'), true);
+  assert.equal(isAncestorDirOfRail('xbar', '**/**foo/bar.mjs'), false);
+});

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { mutate } from '@adlc/core';
 import { gitRepo } from '@adlc/core/test-kit';
 import { selectPlants } from '../lib/targets.mjs';
+import { VALID_TIERS, buildPromptOnlySample } from '../lib/cli-helpers.mjs';
 import { checkProviderIndependence, resolveEffectiveProvider } from '../lib/judge.mjs';
 
 const BIN = resolve(fileURLToPath(import.meta.url), '../../bin/review-calibration.mjs');
@@ -67,6 +68,55 @@ describe('selectPlants: balanced (operator, file) round-robin', () => {
     assert.equal(plants.length, 2);
     assert.deepEqual(new Set(plants.map((p) => p.operator)), new Set(['op1', 'op2']));
     assert.deepEqual(new Set(plants.map((p) => p.file)), new Set(['a.mjs', 'b.mjs']));
+  });
+
+  it('returns exactly 1 plant when maxPlants = 1 and [] when maxPlants <= 0 or non-finite', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'calib-rr-max1-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, 'a.mjs'), 'export const x = 1;\n');
+    const stubGenerate = () => [
+      { line: 1, operator: 'op1', original: 'a', mutated: 'b' },
+      { line: 1, operator: 'op2', original: 'c', mutated: 'd' },
+    ];
+    const one = selectPlants(['a.mjs'], dir, 1, stubGenerate);
+    assert.equal(one.length, 1);
+    assert.equal(one[0].file, 'a.mjs');
+    assert.deepEqual(selectPlants(['a.mjs'], dir, 0, stubGenerate), []);
+    assert.deepEqual(selectPlants(['a.mjs'], dir, -1, stubGenerate), []);
+    assert.deepEqual(selectPlants(['a.mjs'], dir, Number.NaN, stubGenerate), []);
+    assert.deepEqual(selectPlants(['a.mjs'], dir, Number.POSITIVE_INFINITY, stubGenerate), []);
+  });
+});
+
+describe('cli-helpers.mjs: VALID_TIERS includes frontier and CLI accepts --tier frontier', () => {
+  it('accepts cheap, mid, and frontier tiers and rejects unknown tiers', () => {
+    assert.deepEqual(VALID_TIERS, ['cheap', 'mid', 'frontier']);
+    assert.ok(VALID_TIERS.includes('frontier'));
+    const sample = buildPromptOnlySample();
+    assert.equal(sample.placeholderPlant.line, 42);
+    assert.equal(sample.placeholderFinding.line, 42);
+
+    const ok = spawnSync(
+      process.execPath,
+      [BIN, '--tier', 'frontier', '--prompt-only'],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, ADLC_MANIFEST_KEY: '', ADLC_MANIFEST_PRIVATE_KEY: '' },
+      },
+    );
+    assert.equal(ok.status, 0, `expected --tier frontier --prompt-only to exit 0, got ${ok.status}: ${ok.stderr}`);
+    assert.match(ok.stdout, /src\/example\.mjs/);
+
+    const bad = spawnSync(
+      process.execPath,
+      [BIN, '--tier', 'unknown-tier', '--prompt-only'],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, ADLC_MANIFEST_KEY: '', ADLC_MANIFEST_PRIVATE_KEY: '' },
+      },
+    );
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /cheap\|mid\|frontier/);
   });
 });
 

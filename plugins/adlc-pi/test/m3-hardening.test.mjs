@@ -21,6 +21,7 @@ import { defaultRunLens, prosecute } from '../lib/prosecutor.mjs';
 import { createExtension } from '../lib/extension.mjs';
 import { registerCommands } from '../lib/commands.mjs';
 import { makeGateExecute } from '../lib/gate-tool.mjs';
+import { checkGateArgv } from '../lib/gate-policy.mjs';
 
 function makeTmp(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -968,5 +969,25 @@ test('Pi extension **/frozen.mjs rail blocks a/b/frozen.mjs across scopes and al
   }
 });
 
+test('Pi gate-policy checkGateArgv vets scratch and ledger paths without ancestor-dir over-blocking', (t) => {
+  const repo = makeTmp(t, 'adlc-pi-gate-policy-');
 
+  // Ticket rail nested beneath preflight scratch path must not block preflight (checkAncestorDir: false)
+  const nestedRail = checkGateArgv({
+    gate: 'preflight',
+    args: [],
+    ticket: { id: 'T1', rails: ['.worktrees/preflight-test/child.txt'] },
+    root: repo,
+  });
+  assert.equal(nestedRail.decision, 'allow');
 
+  // Direct rail on the preflight scratch path itself MUST still deny
+  const exactRail = checkGateArgv({
+    gate: 'preflight',
+    args: [],
+    ticket: { id: 'T1', rails: ['.worktrees/preflight-test'] },
+    root: repo,
+  });
+  assert.equal(exactRail.decision, 'deny');
+  assert.match(exactRail.reason, /frozen rail/);
+});
