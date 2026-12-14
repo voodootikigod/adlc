@@ -109,63 +109,69 @@ const WRAPPER_CMDS = new Set(['command', 'builtin', 'exec', 'time', 'nohup', '!'
 const WRAPPER_WITH_FLAGS = new Set(['command', 'builtin', 'exec', 'time', 'nohup']);
 const SHELL_CMDS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 const XTRACE_SHORT_FLAG = /^-[a-wyzA-Z]*x/;
-const ENV_VALUE_FLAGS = new Set(['-u', '-C', '-S', '--unset', '--chdir', '--split-string']);
+const ENV_VALUE_FLAGS = new Set(['-u', '-C', '--unset', '--chdir']);
+const MAX_ENV_SPLITS = 8;
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const BARE_REDIR_OP = /^(?:&>>?|\d*>[>|]?|\d*<&|\d*>&|\d*<<<|\d*<<-?|\d*<>?)$/;
 const REDIR_TOKEN = /^(?:&>|\d*[<>])/;
 
-function splitSegmentsLinear(text) {
-  const s = String(text ?? '');
-  const segs = [];
-  let start = 0;
-  for (let i = 0; i < s.length; i += 1) {
-    const ch = s[i];
-    if (ch === '\n' || ch === '\r' || ch === ';') {
-      segs.push(s.slice(start, i));
-      start = i + 1;
-    } else if (ch === '&') {
-      if (s[i + 1] === '&') { segs.push(s.slice(start, i)); start = i + 2; i += 1; continue; }
-      if (s[i - 1] === '>' || s[i - 1] === '<' || s[i + 1] === '>') continue;
-      segs.push(s.slice(start, i));
-      start = i + 1;
-    } else if (ch === '|') {
-      if (s[i + 1] === '|') { segs.push(s.slice(start, i)); start = i + 2; i += 1; continue; }
-      if (s[i - 1] === '>') continue;
-      segs.push(s.slice(start, i));
-      start = i + 1;
-    }
-  }
-  segs.push(s.slice(start));
-  return segs;
+function isSegDelim(s, i) {
+  const ch = s[i];
+  if (ch === '\n' || ch === '\r' || ch === ';') return true;
+  if (ch !== '&' && ch !== '|') return false;
+  return !(s[i - 1] === '>' || (ch === '&' && (s[i - 1] === '<' || s[i + 1] === '>')));
 }
 
-function tokenizeSimple(segment) {
-  let start = 0;
-  let end = segment.length;
+function splitSegmentsLinear(text) {
+  const s = String(text ?? ''); const segs = []; let start = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    if (isSegDelim(s, i)) { segs.push(s.slice(start, i)); start = i + 1; }
+  }
+  segs.push(s.slice(start)); return segs;
+}
+
+function splitSegmentsQuoteAware(text) {
+  const s = String(text ?? ''); const segs = []; let start = 0; let quote = null;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (quote) { if (ch === '\\' && quote !== "'") i += 1; else if (quote.endsWith(ch)) quote = null; continue; }
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === "'" || ch === '"') { quote = ch === "'" && s[i - 1] === '$' ? "$'" : ch; continue; }
+    if (isSegDelim(s, i)) { segs.push(s.slice(start, i)); start = i + 1; }
+  }
+  segs.push(s.slice(start)); return segs;
+}
+
+function tokenizeSimple(segment, envSplit = false) {
+  let start = 0; let end = segment.length;
   while (start < end && /[\s({]/.test(segment[start])) start += 1;
   while (end > start && /[\s)}]/.test(segment[end - 1])) end -= 1;
   const cleaned = segment.slice(start, end);
   if (!cleaned) return [];
-  const tokens = [];
-  let cur = '';
-  let quote = null;
+  const tokens = []; let cur = ''; let quote = null; let hadQuote = false;
+  const flush = () => { if (cur || hadQuote) { tokens.push(cur); cur = ''; hadQuote = false; } };
   for (let i = 0; i < cleaned.length; i += 1) {
     const ch = cleaned[i];
     if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < cleaned.length) { cur += cleaned[i + 1]; i += 1; continue; }
-      if (ch === quote) { quote = null; continue; }
-      cur += ch;
+      if (ch === '\\' && quote === '"') {
+        const next = cleaned[i + 1];
+        if (next !== undefined) { cur += '"\\$`'.includes(next) ? next : ch + next; i += 1; continue; }
+      }
+      if (ch === quote) quote = null; else cur += ch;
       continue;
     }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (/\s/.test(ch)) {
-      if (cur) { tokens.push(cur); cur = ''; }
-      continue;
+    if (envSplit && ch === '#' && !cur) break;
+    if (ch === '\\' && i + 1 < cleaned.length) {
+      const next = cleaned[i + 1];
+      if (envSplit && next === '_') { flush(); i += 1; continue; }
+      if (envSplit && next === 'c') break;
+      cur += next; i += 1; continue;
     }
+    if (ch === "'" || ch === '"') { quote = ch; hadQuote = true; continue; }
+    if (/\s/.test(ch)) { flush(); continue; }
     cur += ch;
   }
-  if (cur) tokens.push(cur);
-  return tokens;
+  flush(); return tokens;
 }
 
 function isRedirToken(tok) {
@@ -182,7 +188,7 @@ function stripRedirArgs(rawArgs) {
   return out;
 }
 
-function skipPrefixAndWrappers(tokens, idx = 0) {
+function skipPrefixAndWrappers(tokens, idx) {
   while (idx < tokens.length) {
     const tok = tokens[idx];
     if (ENV_ASSIGN_RE.test(tok)) { idx += 1; continue; }
@@ -206,28 +212,64 @@ function skipPrefixAndWrappers(tokens, idx = 0) {
 }
 
 function hasSecretVarReference(segment) {
-  for (const m of segment.matchAll(SECRET_VAR_REF)) {
-    if (SECRET_ENV_VAR.test(m[1])) return true;
-  }
+  for (const m of segment.matchAll(SECRET_VAR_REF)) if (SECRET_ENV_VAR.test(m[1])) return true;
   return false;
 }
 
+function envFlagAction(a, tokens, i) {
+  if (a === '-S' || a === '--split-string') return i + 1 < tokens.length ? { split: tokens[i + 1], next: i + 2 } : null;
+  if (a.startsWith('--split-string=')) return { split: a.slice(15), next: i + 1 };
+  if (a.length <= 2 || a[0] !== '-' || a[1] === '-') return null;
+  for (let j = 1; j < a.length; j += 1) {
+    if (a[j] === 'S') {
+      if (j + 1 < a.length) return { split: a.slice(j + 1), next: i + 1 };
+      return i + 1 < tokens.length ? { split: tokens[i + 1], next: i + 2 } : null;
+    }
+    if (a[j] === 'u' || a[j] === 'C') return j + 1 === a.length ? { skip: 2 } : null;
+  }
+  return null;
+}
+
+function unwrapEnvTokens(rawTokens, startPos = 0) {
+  let tokens = rawTokens; let pos = startPos; let splits = 0;
+  while (pos < tokens.length) {
+    pos = skipPrefixAndWrappers(tokens, pos);
+    if (pos >= tokens.length || tokens[pos].replace(/^.*\//, '') !== 'env') break;
+    let i = pos + 1;
+    while (i < tokens.length) {
+      const a = tokens[i];
+      if (a === '--') { i += 1; break; }
+      if (ENV_VALUE_FLAGS.has(a)) { i += 2; continue; }
+      const act = envFlagAction(a, tokens, i);
+      if (act) {
+        if (act.skip) { i += act.skip; continue; }
+        if (splits >= MAX_ENV_SPLITS) return { tokens, pos: tokens.length, bareEnv: true, capped: true };
+        splits += 1;
+        tokens = tokenizeSimple(act.split, true).concat(tokens.slice(act.next));
+        i = 0; continue;
+      }
+      if (a.startsWith('-') || ENV_ASSIGN_RE.test(a) || a === '__SUB__') { i += 1; continue; }
+      break;
+    }
+    if (i >= tokens.length) return { tokens, pos: tokens.length, bareEnv: true, capped: false };
+    pos = i;
+  }
+  return { tokens, pos, bareEnv: false, capped: false };
+}
+
 function segmentHasTracing(segment) {
-  const tokens = stripRedirArgs(tokenizeSimple(segment));
-  if (tokens.length === 0) return false;
-  const idx = skipPrefixAndWrappers(tokens);
-  if (idx >= tokens.length) return false;
-  const cmd = tokens[idx].replace(/^.*\//, '').replace(/^\\/, '');
+  const { tokens, pos, capped } = unwrapEnvTokens(stripRedirArgs(tokenizeSimple(segment)));
+  if (capped) return true;
+  if (pos >= tokens.length) return false;
+  const cmd = tokens[pos].replace(/^.*\//, '');
   if (cmd !== 'set' && !SHELL_CMDS.has(cmd)) return false;
-  const args = tokens.slice(idx + 1);
+  const args = tokens.slice(pos + 1);
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
-    if (a === '--') break;
-    if (cmd !== 'set' && a === '-c') break;
+    if (a === '--' || (cmd !== 'set' && a === '-c')) break;
     if (a === '-o' || a === '+o') {
       if (a === '-o' && args[i + 1] === 'xtrace') return true;
-      i += 1;
-      continue;
+      i += 1; continue;
     }
     if (a === '-oxtrace' || XTRACE_SHORT_FLAG.test(a)) return true;
     if (!a.startsWith('-') && !a.startsWith('+')) break;
@@ -236,79 +278,38 @@ function segmentHasTracing(segment) {
 }
 
 function segmentPrintsSecret(segment) {
-  const tokens = stripRedirArgs(tokenizeSimple(segment));
-  let pos = 0;
-  while (pos < tokens.length) {
-    pos = skipPrefixAndWrappers(tokens, pos);
-    if (pos >= tokens.length) return false;
-    const cmd = tokens[pos].replace(/^.*\//, '').replace(/^\\/, '');
-
-    if (cmd === 'env') {
-      let i = pos + 1;
-      while (i < tokens.length) {
-        const a = tokens[i];
-        if (a === '--') { i += 1; break; }
-        if (ENV_VALUE_FLAGS.has(a)) { i += 2; continue; }
-        if (a.startsWith('-') || ENV_ASSIGN_RE.test(a) || a === '__SUB__') { i += 1; continue; }
-        break;
-      }
-      if (i >= tokens.length) return true; // bare `env` / flags-only / assignments-only dumps env
-      pos = i;
-      continue;
-    }
-    const args = tokens.slice(pos + 1);
-    if (cmd === 'set') return args.length === 0;
-    if (cmd === 'echo' || cmd === 'printf') return hasSecretVarReference(segment);
-    if (cmd === 'printenv') {
-      const nonFlags = args.filter((a) => !a.startsWith('-'));
-      return nonFlags.length === 0 || nonFlags.some((a) => SECRET_ENV_VAR.test(a));
-    }
-    if (cmd === 'export') {
-      return args.length === 0 || args.some((a) => /^-[a-zA-Z]*p/.test(a));
-    }
-    if (cmd === 'declare' || cmd === 'typeset') {
-      if (!args.some((a) => /^-[a-zA-Z]*p/.test(a))) return false;
-      const targets = args.filter((a) => !a.startsWith('-'));
-      return targets.length === 0 || targets.some((a) => SECRET_ENV_VAR.test(a));
-    }
-    break;
+  const { tokens, pos, bareEnv } = unwrapEnvTokens(stripRedirArgs(tokenizeSimple(segment)));
+  if (bareEnv) return true;
+  if (pos >= tokens.length) return false;
+  const cmd = tokens[pos].replace(/^.*\//, '');
+  const args = tokens.slice(pos + 1);
+  if (cmd === 'set') return args.length === 0;
+  if (cmd === 'echo' || cmd === 'printf') return hasSecretVarReference(segment);
+  if (cmd === 'printenv') {
+    const nonFlags = args.filter((a) => !a.startsWith('-'));
+    return nonFlags.length === 0 || nonFlags.some((a) => SECRET_ENV_VAR.test(a));
+  }
+  if (cmd === 'export') return args.length === 0 || args.some((a) => /^-[a-zA-Z]*p/.test(a));
+  if (cmd === 'declare' || cmd === 'typeset') {
+    if (!args.some((a) => /^-[a-zA-Z]*p/.test(a))) return false;
+    const targets = args.filter((a) => !a.startsWith('-'));
+    return targets.length === 0 || targets.some((a) => SECRET_ENV_VAR.test(a));
   }
   return false;
 }
 
-function chunkInteriorSegments(chunk) {
-  const interior = chunk
-    .replace(/^\$\(/, '')
-    .replace(/\)$/, '')
-    .replace(/^`|`$/g, '')
-    .replace(/\$\(|[)`]/g, '\n');
-  return splitSegmentsLinear(interior);
+function anySegmentIn(text, predicate) {
+  return splitSegmentsLinear(text).some(predicate) || splitSegmentsQuoteAware(text).some(predicate);
 }
 
-function hasTracing(cmd, outer, chunks) {
-  if (TRACING.test(cmd)) return true;
-  for (const seg of splitSegmentsLinear(outer)) {
-    if (segmentHasTracing(seg)) return true;
-  }
-  for (const chunk of chunks) {
-    for (const seg of chunkInteriorSegments(chunk)) {
-      if (segmentHasTracing(seg)) return true;
-    }
-  }
-  return false;
-}
-
-function hasDirectSecretPrint(outer, chunks) {
-  for (const seg of splitSegmentsLinear(outer)) {
-    if (segmentPrintsSecret(seg)) return true;
-  }
+function anySegment(outer, chunks, predicate) {
+  if (anySegmentIn(outer, predicate)) return true;
   // Scan substitution interiors linearly, treating nested `$(`, `)`, and `` ` ``
   // as flat segment boundaries so arbitrarily nested `echo $(echo $(printenv))`
   // is checked in O(N) without O(N^2) substring recursion.
   for (const chunk of chunks) {
-    for (const seg of chunkInteriorSegments(chunk)) {
-      if (segmentPrintsSecret(seg)) return true;
-    }
+    const interior = chunk.replace(/^\$\(/, '').replace(/\)$/, '').replace(/^`|`$/g, '').replace(/\$\(|[)`]/g, '\n');
+    if (anySegmentIn(interior, predicate)) return true;
   }
   return false;
 }
@@ -318,7 +319,7 @@ function violations(command) {
   const found = [];
   const { chunks, outer } = extractSubstitutions(cmd);
 
-  if (hasTracing(cmd, outer, chunks) && (SECRET_FILE.test(cmd) || SECRET_ENV_VAR.test(cmd))) {
+  if ((TRACING.test(cmd) || anySegment(outer, chunks, segmentHasTracing)) && (SECRET_FILE.test(cmd) || SECRET_ENV_VAR.test(cmd))) {
     found.push(
       'shell tracing (set -x / sh -x) is enabled in a command that references a secrets file or secret variable. '
       + 'xtrace prints every command in its FULLY EXPANDED form, so redacting the display path does not stop '
@@ -340,7 +341,7 @@ function violations(command) {
     );
   }
 
-  if (hasDirectSecretPrint(outer, chunks)) {
+  if (anySegment(outer, chunks, segmentPrintsSecret)) {
     found.push(
       'the command directly prints a secret environment variable or dumps the full environment '
       + '(echo/printf/printenv/bare env/export -p/declare -p).',
