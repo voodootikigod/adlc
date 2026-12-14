@@ -221,7 +221,7 @@ function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync2, lstatSync as lstatSync3, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute2, resolve } from "node:path";
+import { delimiter, dirname as dirname3, isAbsolute as isAbsolute2, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -2109,8 +2109,13 @@ function stripTrailingPathSeparators(dir) {
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;
 }
-function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
+function sanitizeTrustedPath(pathEnv, { sep = delimiter, execDir = dirname3(process.execPath) } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  let realExecDir = null;
+  try {
+    realExecDir = realpathSync2(execDir);
+  } catch {
+  }
   const kept = [];
   for (const dir of pathEnv.split(sep)) {
     if (isUntrustedPathDir(dir)) continue;
@@ -2130,7 +2135,7 @@ function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
     if (process.platform !== "win32") {
       try {
         const st = statSync2(realDir);
-        if ((st.mode & 2) !== 0) continue;
+        if ((st.mode & 2) !== 0 && realDir !== realExecDir) continue;
       } catch {
         continue;
       }

@@ -2,7 +2,7 @@
 
 // plugins/adlc-copilot/hooks/src/adlc-rails-guard.mjs
 import { existsSync as existsSync4, realpathSync as realpathSync5, writeSync } from "node:fs";
-import { isAbsolute as isAbsolute7, relative as relative4, resolve as resolve5, dirname as dirname5, basename, join as join7 } from "node:path";
+import { isAbsolute as isAbsolute7, relative as relative4, resolve as resolve5, dirname as dirname6, basename, join as join7 } from "node:path";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
@@ -483,7 +483,7 @@ function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {}) {
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync3, lstatSync as lstatSync5, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync2 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute5, resolve as resolve3 } from "node:path";
+import { delimiter, dirname as dirname4, isAbsolute as isAbsolute5, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -7860,7 +7860,7 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) 
 
 // packages/hook-engine/lib/rail-policy.mjs
 import { existsSync as existsSync3, lstatSync as lstatSync6, readdirSync as readdirSync2, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname4, isAbsolute as isAbsolute6, join as join6, parse as parse3, resolve as resolve4 } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute6, join as join6, parse as parse3, resolve as resolve4 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -7935,7 +7935,7 @@ function discoverLinkedWorktrees(root2, { maxEntries = 256 } = {}) {
     info = null;
   }
   if (info?.commonGitDir) {
-    const mainRoot = dirname4(info.commonGitDir);
+    const mainRoot = dirname5(info.commonGitDir);
     addCandidate(mainRoot);
     const worktreesMetaDir = join6(info.commonGitDir, "worktrees");
     try {
@@ -7953,7 +7953,7 @@ function discoverLinkedWorktrees(root2, { maxEntries = 256 } = {}) {
           const trimmed2 = rawGitdir.trim();
           if (!trimmed2) continue;
           const resolvedGitdir = isAbsolute6(trimmed2) ? trimmed2 : resolve4(entryDir, trimmed2);
-          const wtRoot = dirname4(resolvedGitdir);
+          const wtRoot = dirname5(resolvedGitdir);
           try {
             if (existsSync3(wtRoot) && inspectGitCheckout(wtRoot)) {
               addCandidate(wtRoot);
@@ -8401,7 +8401,7 @@ function safeRealpath(fp) {
   try {
     return realpathSync5(fp);
   } catch {
-    const parent = dirname5(fp);
+    const parent = dirname6(fp);
     if (parent === fp) return fp;
     try {
       return resolve5(safeRealpath(parent), basename(fp));
@@ -8463,7 +8463,7 @@ async function main() {
     });
     const anchor = boundary ?? resolvedStart;
     const anchorInfo = inspectGitCheckout(canonicalizePath(anchor));
-    const anchorParent = dirname5(resolve5(anchor));
+    const anchorParent = dirname6(resolve5(anchor));
     const enclosing = anchorParent !== resolve5(anchor) ? findInnermostCheckoutRoot(anchorParent, {
       storeOverride: null,
       requireStore: true,
@@ -8525,7 +8525,7 @@ async function main() {
     const next = { ...process.env };
     const sameAsPrimary = canonicalizePath(resolve5(checkoutRoot)) === canonicalizePath(resolve5(root2));
     const checkoutInfo = inspectGitCheckout(canonicalizePath(resolve5(checkoutRoot)));
-    const parentDir = dirname5(resolve5(checkoutRoot));
+    const parentDir = dirname6(resolve5(checkoutRoot));
     const enclosingCheckout = parentDir !== resolve5(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
       storeOverride: null,
       requireStore: true,

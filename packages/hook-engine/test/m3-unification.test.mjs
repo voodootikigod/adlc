@@ -818,15 +818,27 @@ test('Iteration 3 (I3-05/I3-06): entry.mjs PATH sanitization, buildTrustedChildE
   // 2. sanitizeTrustedPath strips untrusted and world-writable dirs, keeps 0700 and /usr/bin
   const base = makeTmp(t, 'adlc-he-i306-');
   const dir777 = join(base, 'world-writable');
+  const execBin777 = join(base, 'exec-bin-777');
+  const nm777 = join(base, 'node_modules', '.bin');
   const dir700 = join(base, 'trusted-bin');
   mkdirSync(dir777, { recursive: true });
   chmodSync(dir777, 0o777);
+  mkdirSync(execBin777, { recursive: true });
+  chmodSync(execBin777, 0o777);
+  mkdirSync(nm777, { recursive: true });
+  chmodSync(nm777, 0o777);
   mkdirSync(dir700, { recursive: true, mode: 0o700 });
   chmodSync(dir700, 0o700);
   const sanitized = sanitizeTrustedPath(
     ['', '.', '..', '/repo/node_modules/.bin', dir777, dir700, '/usr/bin', '/bin'].join(delimiter),
   );
   assert.deepEqual(sanitized.split(delimiter), [dir700, '/usr/bin', '/bin']);
+  assert.equal(
+    sanitizeTrustedPath([dir777, execBin777, dir700].join(delimiter), { execDir: execBin777 }),
+    [execBin777, dir700].join(delimiter),
+  );
+  assert.equal(sanitizeTrustedPath([dir777, execBin777].join(delimiter), { execDir: '' }), '');
+  assert.equal(sanitizeTrustedPath([nm777, dir700].join(delimiter), { execDir: nm777 }), dir700);
 
   // 3. buildTrustedChildEnv hermeticity & key handling
   const envAll = {
@@ -3268,8 +3280,10 @@ test('Iteration 10 (I9-A4, I9-C1-05, I9-C1-06): quoted/escaped/multi-level neste
     assert.equal(isTrustRootSecretAccess(safeCmd), false, `I10-E2 benign sec 0-FP: ${safeCmd}`);
   }
 
-  // 5. 200KB O(N) scaling on nested shells & dotglob (CI-safe budgets under 5x parallel load)
-  const checkON = (label, fn, verify, { maxWall = 1500, maxCpu = 500 } = {}) => {
+  // 5. 200KB O(N) scaling on nested shells & dotglob (CI-safe budgets under 5x parallel load;
+  // parallel V8 GC/JIT threads push process.cpuUsage() above wall time on Node 18/20 for 200KB
+  // inputs, while 1500ms remains orders of magnitude below any quadratic O(N^2) blowup)
+  const checkON = (label, fn, verify, { maxWall = 2000, maxCpu = 1500 } = {}) => {
     const cpu0 = process.cpuUsage();
     const t0 = performance.now();
     const res = fn();

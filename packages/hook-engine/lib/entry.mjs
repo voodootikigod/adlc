@@ -3,7 +3,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
-import { delimiter, isAbsolute, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
 
@@ -78,8 +78,14 @@ function stripTrailingPathSeparators(dir) {
  * @param {{ sep?: string }} [opts]
  * @returns {string}
  */
-export function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
+export function sanitizeTrustedPath(pathEnv, { sep = delimiter, execDir = dirname(process.execPath) } = {}) {
   if (typeof pathEnv !== 'string' || pathEnv.length === 0) return '';
+  let realExecDir = null;
+  try {
+    realExecDir = realpathSync(execDir);
+  } catch {
+    // unavailable or non-string execDir
+  }
   const kept = [];
   for (const dir of pathEnv.split(sep)) {
     if (isUntrustedPathDir(dir)) continue;
@@ -103,7 +109,7 @@ export function sanitizeTrustedPath(pathEnv, { sep = delimiter } = {}) {
     if (process.platform !== 'win32') {
       try {
         const st = statSync(realDir);
-        if ((st.mode & 0o002) !== 0) continue;
+        if ((st.mode & 0o002) !== 0 && realDir !== realExecDir) continue;
       } catch {
         continue;
       }

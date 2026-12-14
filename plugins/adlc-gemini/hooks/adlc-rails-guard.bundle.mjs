@@ -7,7 +7,7 @@ import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync11, lstatSync as lstatSync13, openSync as openSync11, readSync as readSync6, realpathSync as realpathSync4, statSync as statSync2 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute7, resolve as resolve9 } from "node:path";
+import { delimiter, dirname as dirname13, isAbsolute as isAbsolute7, resolve as resolve9 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -11445,7 +11445,7 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { existsSync as existsSync20, realpathSync as realpathSync8, lstatSync as lstatSync20 } from "node:fs";
-import { dirname as dirname18, isAbsolute as isAbsolute14, join as join26, parse as parse4, relative as relative9, resolve as resolve13 } from "node:path";
+import { dirname as dirname19, isAbsolute as isAbsolute14, join as join26, parse as parse4, relative as relative9, resolve as resolve13 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 
 // packages/hook-engine/lib/pretool.mjs
@@ -11454,7 +11454,7 @@ import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // packages/hook-engine/lib/rail-policy.mjs
 import { existsSync as existsSync14, lstatSync as lstatSync14, readdirSync as readdirSync7, readFileSync as readFileSync16 } from "node:fs";
-import { dirname as dirname13, isAbsolute as isAbsolute8, join as join19, parse as parse3, resolve as resolve10 } from "node:path";
+import { dirname as dirname14, isAbsolute as isAbsolute8, join as join19, parse as parse3, resolve as resolve10 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -11529,7 +11529,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     info = null;
   }
   if (info?.commonGitDir) {
-    const mainRoot = dirname13(info.commonGitDir);
+    const mainRoot = dirname14(info.commonGitDir);
     addCandidate(mainRoot);
     const worktreesMetaDir = join19(info.commonGitDir, "worktrees");
     try {
@@ -11547,7 +11547,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           const trimmed2 = rawGitdir.trim();
           if (!trimmed2) continue;
           const resolvedGitdir = isAbsolute8(trimmed2) ? trimmed2 : resolve10(entryDir, trimmed2);
-          const wtRoot = dirname13(resolvedGitdir);
+          const wtRoot = dirname14(resolvedGitdir);
           try {
             if (existsSync14(wtRoot) && inspectGitCheckout(wtRoot)) {
               addCandidate(wtRoot);
@@ -12587,7 +12587,7 @@ function flailMessage({ path, count }) {
 // packages/hook-engine/lib/command-verify.mjs
 import { existsSync as existsSync15, lstatSync as lstatSync16, realpathSync as realpathSync6 } from "node:fs";
 import { homedir as homedir3, tmpdir as tmpdir2 } from "node:os";
-import { basename as basename4, dirname as dirname14, isAbsolute as isAbsolute11, join as join21, relative as relative7, resolve as resolve11 } from "node:path";
+import { basename as basename4, dirname as dirname15, isAbsolute as isAbsolute11, join as join21, relative as relative7, resolve as resolve11 } from "node:path";
 
 // packages/hook-engine/lib/bash-shell-decode.mjs
 var ANSI_C_SIMPLE = { a: "\x07", b: "\b", e: "\x1B", E: "\x1B", f: "\f", n: "\n", r: "\r", t: "	", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
@@ -14991,7 +14991,7 @@ function isCaseInsensitiveFs(root, fns) {
     const leaf = basename4(target);
     const flipped = [...leaf].map((c) => c.toLowerCase() === c.toUpperCase() ? c : c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()).join("");
     if (flipped !== leaf) {
-      const cand = join21(dirname14(target), flipped);
+      const cand = join21(dirname15(target), flipped);
       res = ex(cand) && rp(cand) === rp(target);
     }
   } catch {
@@ -15950,7 +15950,7 @@ import { closeSync as closeSync15, constants as fsConstants9, fstatSync as fstat
 import { join as join23 } from "node:path";
 
 // packages/gate-manifest/lib/record.mjs
-import { dirname as dirname16 } from "node:path";
+import { dirname as dirname17 } from "node:path";
 
 // packages/gate-manifest/lib/sign.mjs
 import { createHmac as createHmac5 } from "node:crypto";
@@ -15980,7 +15980,7 @@ function verify(dir = ADLC_DIR, { requireSignatures = true, requireEntries = fal
 
 // packages/gate-manifest/lib/segment-writer.mjs
 import { existsSync as existsSync17, readFileSync as readFileSync18, mkdirSync as mkdirSync8, openSync as openSync14, writeFileSync as writeFileSync8, fsyncSync as fsyncSync5, closeSync as closeSync14 } from "node:fs";
-import { dirname as dirname15 } from "node:path";
+import { dirname as dirname16 } from "node:path";
 function appendToSegment(payload, dir, { signatureVersion, cwd, key }) {
   ({ dir, cwd } = normalizeManifestDirAndCwd(dir, { cwd }));
   if (!isSegmentedRepo(dir)) {
@@ -16062,7 +16062,7 @@ function appendLockedEntry(payload, resolved, targetPath, signatureVersion, key)
     closeSync14(fd);
   }
   if (process.platform !== "win32") {
-    const dirFd = openSync14(dirname15(targetPath), "r");
+    const dirFd = openSync14(dirname16(targetPath), "r");
     try {
       fsyncSync5(dirFd);
     } finally {
@@ -16074,7 +16074,7 @@ function appendLockedEntry(payload, resolved, targetPath, signatureVersion, key)
 
 // packages/gate-manifest/lib/record.mjs
 var RESERVED_CHAIN_FIELDS = ["seq", "prev", "sig", "sigVersion", "sigAlg", "segment", "anchor", "branch"];
-function appendManifestEntry(payload, dir = ADLC_DIR, { signatureVersion = 2, cwd = dirname16(dir), key } = {}) {
+function appendManifestEntry(payload, dir = ADLC_DIR, { signatureVersion = 2, cwd = dirname17(dir), key } = {}) {
   const signingKey = validateKeyParam(key);
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new TypeError("manifest payload must be an object");
@@ -16760,7 +16760,7 @@ function evaluateGeminiStop(payload, { env = process.env, helpers } = {}) {
 
 // packages/hook-engine/lib/gemini-paths.mjs
 import { existsSync as existsSync19, lstatSync as lstatSync19 } from "node:fs";
-import { dirname as dirname17, isAbsolute as isAbsolute13, join as join25, resolve as resolve12, win32 } from "node:path";
+import { dirname as dirname18, isAbsolute as isAbsolute13, join as join25, resolve as resolve12, win32 } from "node:path";
 var DELETE_OR_MOVE_RE = /^((?:delete|remove|rename|move)(?:file|dir|directory|folder|path|tree)|unlink|rmdir)$/;
 function hasLstat(p) {
   try {
@@ -16811,9 +16811,9 @@ function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
   if (!rawPath) return { abs: null, anchored: false, kernelAbs: null, candidates: [], bases: [] };
   const norm = typeof rawPath === "string" ? rawPath.replace(/\\/g, "/") : String(rawPath);
   if (isAbsolute13(norm)) {
-    const res = resolveTargetPathCandidates(norm, dirname17(norm));
+    const res = resolveTargetPathCandidates(norm, dirname18(norm));
     const candidates2 = [...new Set([res.kernelAbs, norm, ...res.candidates].filter(Boolean))];
-    return { abs: norm, anchored: true, kernelAbs: res.kernelAbs || norm, candidates: candidates2, bases: [dirname17(norm)] };
+    return { abs: norm, anchored: true, kernelAbs: res.kernelAbs || norm, candidates: candidates2, bases: [dirname18(norm)] };
   }
   const isObj = Boolean(payload) && typeof payload === "object" && !Array.isArray(payload);
   const wd = isObj && extractCwdFromArgs2 && extractArgs2 ? extractCwdFromArgs2(extractArgs2(payload)) : null;
@@ -16847,13 +16847,13 @@ function resolveGeminiTarget(rawPath, payload, env = null, deps = {}) {
   } else if (typeof wd === "string" && wd.trim() && isAbsolute13(wd.trim())) {
     const w = wd.trim();
     if (norm === w.replace(/\\/g, "/")) {
-      const res = resolveTargetPathCandidates(w, dirname17(w));
+      const res = resolveTargetPathCandidates(w, dirname18(w));
       return {
         abs: w,
         anchored: true,
         kernelAbs: res.kernelAbs || w,
         candidates: [...new Set([res.kernelAbs, w, ...res.candidates].filter(Boolean))],
-        bases: [dirname17(w)]
+        bases: [dirname18(w)]
       };
     }
     primaryBase = resolveKernelDir(w, process.cwd());
@@ -16962,7 +16962,7 @@ function checkGeminiTargetRailsAndXwt(raw, target, {
 }
 
 // packages/hook-engine/lib/gemini-guard.mjs
-var PLUGIN_ROOT = dirname18(dirname18(fileURLToPath4(import.meta.url)));
+var PLUGIN_ROOT = dirname19(dirname19(fileURLToPath4(import.meta.url)));
 var TOOLCALL_KEYS = ["toolCall", "tool_call", "tool"];
 var NAME_KEYS = ["name", "toolName", "tool_name"];
 var ARGS_KEYS = ["args", "arguments", "params", "parameters", "input", "tool_input"];
@@ -17050,9 +17050,9 @@ function findAdlcRoot(absPath, env = process.env) {
     if (gitRoot) return gitRoot;
     let cur = start;
     try {
-      if (!lstatSync20(start).isDirectory()) cur = dirname18(start);
+      if (!lstatSync20(start).isDirectory()) cur = dirname19(start);
     } catch {
-      cur = dirname18(start);
+      cur = dirname19(start);
     }
     const { root: fsRoot } = parse4(cur);
     const normHome = homeDir ? realpathOr3(resolve13(homeDir)) : null;
@@ -17060,7 +17060,7 @@ function findAdlcRoot(absPath, env = process.env) {
       if (normHome && realpathOr3(cur) === normHome) break;
       if (existsSync20(join26(cur, ".adlc"))) return cur;
       if (cur === fsRoot) break;
-      cur = dirname18(cur);
+      cur = dirname19(cur);
     }
     return null;
   }

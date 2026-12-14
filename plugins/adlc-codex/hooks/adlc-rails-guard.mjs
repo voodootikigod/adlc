@@ -2,7 +2,7 @@
 
 // plugins/adlc-codex/hooks/src/adlc-rails-guard.mjs
 import { existsSync as existsSync7 } from "node:fs";
-import { isAbsolute as isAbsolute10, relative as relative6, resolve as resolve7, dirname as dirname9, join as join11 } from "node:path";
+import { isAbsolute as isAbsolute10, relative as relative6, resolve as resolve7, dirname as dirname10, join as join11 } from "node:path";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
@@ -488,7 +488,7 @@ function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {}) {
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync3, lstatSync as lstatSync6, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync5, statSync as statSync3 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute6, resolve as resolve3 } from "node:path";
+import { delimiter, dirname as dirname5, isAbsolute as isAbsolute6, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -7974,8 +7974,13 @@ function stripTrailingPathSeparators(dir) {
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;
 }
-function sanitizeTrustedPath(pathEnv, { sep: sep4 = delimiter } = {}) {
+function sanitizeTrustedPath(pathEnv, { sep: sep4 = delimiter, execDir = dirname5(process.execPath) } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  let realExecDir = null;
+  try {
+    realExecDir = realpathSync5(execDir);
+  } catch {
+  }
   const kept = [];
   for (const dir of pathEnv.split(sep4)) {
     if (isUntrustedPathDir(dir)) continue;
@@ -7995,7 +8000,7 @@ function sanitizeTrustedPath(pathEnv, { sep: sep4 = delimiter } = {}) {
     if (process.platform !== "win32") {
       try {
         const st = statSync3(realDir);
-        if ((st.mode & 2) !== 0) continue;
+        if ((st.mode & 2) !== 0 && realDir !== realExecDir) continue;
       } catch {
         continue;
       }
@@ -8050,7 +8055,7 @@ function resolveTrustedBin(name, pathEnv, impl = resolveTrustedBinary) {
 
 // packages/hook-engine/lib/rail-policy.mjs
 import { existsSync as existsSync3, lstatSync as lstatSync7, readdirSync as readdirSync2, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname5, isAbsolute as isAbsolute7, join as join7, parse as parse3, resolve as resolve4 } from "node:path";
+import { dirname as dirname6, isAbsolute as isAbsolute7, join as join7, parse as parse3, resolve as resolve4 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -8125,7 +8130,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     info = null;
   }
   if (info?.commonGitDir) {
-    const mainRoot = dirname5(info.commonGitDir);
+    const mainRoot = dirname6(info.commonGitDir);
     addCandidate(mainRoot);
     const worktreesMetaDir = join7(info.commonGitDir, "worktrees");
     try {
@@ -8143,7 +8148,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           const trimmed2 = rawGitdir.trim();
           if (!trimmed2) continue;
           const resolvedGitdir = isAbsolute7(trimmed2) ? trimmed2 : resolve4(entryDir, trimmed2);
-          const wtRoot = dirname5(resolvedGitdir);
+          const wtRoot = dirname6(resolvedGitdir);
           try {
             if (existsSync3(wtRoot) && inspectGitCheckout(wtRoot)) {
               addCandidate(wtRoot);
@@ -8391,7 +8396,7 @@ function evaluateShellCommandSafety(commandText, { isDirDelete = isDirectoryDele
 
 // plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
 import { existsSync as existsSync6, readFileSync as readFileSync4, realpathSync as realpathSync7, opendirSync as opendirSync2, lstatSync as lstatSync8, openSync as openSync5, fstatSync as fstatSync4, closeSync as closeSync5, constants } from "node:fs";
-import { isAbsolute as isAbsolute9, relative as relative5, resolve as resolve6, join as join10, basename, extname, dirname as dirname8 } from "node:path";
+import { isAbsolute as isAbsolute9, relative as relative5, resolve as resolve6, join as join10, basename, extname, dirname as dirname9 } from "node:path";
 import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath4 } from "node:url";
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -8399,7 +8404,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 // plugins/adlc-codex/hooks/handoff-resolve.mjs
 import { createRequire } from "node:module";
 import { existsSync as existsSync4 } from "node:fs";
-import { delimiter as delimiter2, dirname as dirname6, join as join8 } from "node:path";
+import { delimiter as delimiter2, dirname as dirname7, join as join8 } from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from "node:url";
 var SPEC = "@adlc/context-handoff";
 function nonEmptyString(v) {
@@ -8412,7 +8417,7 @@ function* walkUp(start) {
   while (!seen.has(cur)) {
     seen.add(cur);
     yield cur;
-    const parent = dirname6(cur);
+    const parent = dirname7(cur);
     if (parent === cur) return;
     cur = parent;
   }
@@ -8436,9 +8441,9 @@ function globalModuleDirs({ env = process.env, execPath = process.execPath } = {
     for (const part of nodePath.split(delimiter2)) add(part);
   }
   if (nonEmptyString(execPath)) {
-    const binDir = dirname6(execPath);
+    const binDir = dirname7(execPath);
     add(join8(binDir, "node_modules"));
-    add(join8(dirname6(binDir), "lib", "node_modules"));
+    add(join8(dirname7(binDir), "lib", "node_modules"));
   }
   return dirs;
 }
@@ -8464,7 +8469,7 @@ function resolveFromGlobalInstall(opts) {
 }
 function resolveContextHandoffEntry({
   projectRoot = null,
-  pluginHooksDir = dirname6(fileURLToPath3(import.meta.url)),
+  pluginHooksDir = dirname7(fileURLToPath3(import.meta.url)),
   env = process.env,
   execPath = process.execPath
 } = {}) {
@@ -8519,7 +8524,7 @@ async function loadContextHandoff(opts = {}) {
 // plugins/adlc-codex/hooks/src/adlc-build-gate.mjs
 import { existsSync as existsSync5, readFileSync as readFileSync3, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, realpathSync as realpathSync6 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { isAbsolute as isAbsolute8, join as join9, dirname as dirname7, relative as relative4, resolve as resolve5 } from "node:path";
+import { isAbsolute as isAbsolute8, join as join9, dirname as dirname8, relative as relative4, resolve as resolve5 } from "node:path";
 function fail2(message) {
   console.error(`adlc-build-gate: ${message}`);
   process.exit(2);
@@ -8738,7 +8743,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
   });
   const anchor = boundary ?? resolvedStart;
   const anchorInfo = inspectGitCheckout(canonicalizePath(anchor));
-  const anchorParent = dirname7(resolve5(anchor));
+  const anchorParent = dirname8(resolve5(anchor));
   const enclosing = anchorParent !== resolve5(anchor) ? findInnermostCheckoutRoot(anchorParent, {
     storeOverride: null,
     requireStore: true,
@@ -8778,7 +8783,7 @@ function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
   const next = { ...baseEnv };
   const sameAsPrimary = canonicalizePath(resolve5(checkoutRoot)) === canonicalizePath(resolve5(outerRoot));
   const checkoutInfo = inspectGitCheckout(canonicalizePath(resolve5(checkoutRoot)));
-  const parentDir = dirname7(resolve5(checkoutRoot));
+  const parentDir = dirname8(resolve5(checkoutRoot));
   const enclosingCheckout = parentDir !== resolve5(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
     storeOverride: null,
     requireStore: true,
@@ -8881,7 +8886,7 @@ async function main() {
       if (isBareInspectionPwd(candidateCommand)) process.exit(0);
       for (const projectRoot of adlcRoots) {
         const entry = resolveContextHandoffEntry({ projectRoot });
-        const trustedRecoveryCliPath = entry ? join9(dirname7(dirname7(entry)), "bin", "handoff.mjs") : null;
+        const trustedRecoveryCliPath = entry ? join9(dirname8(dirname8(entry)), "bin", "handoff.mjs") : null;
         if (!trustedRecoveryCliPath) continue;
         const sessionId = resolveHandoffSessionIdLocal({
           candidates: [payload.session_id, payload.sessionId],
@@ -9248,7 +9253,7 @@ function toRepoRelative(path, root = process.cwd()) {
   const rel = relative5(root, absolute).replaceAll("\\", "/");
   return rel.startsWith("..") ? normalized : rel;
 }
-var TAIL_READ_WORKER_PATH = join10(dirname8(fileURLToPath4(import.meta.url)), "tail-read-worker.mjs");
+var TAIL_READ_WORKER_PATH = join10(dirname9(fileURLToPath4(import.meta.url)), "tail-read-worker.mjs");
 function boundedTailRead(path, { maxBytes, deadlineMs }) {
   const result = spawnSync2(process.execPath, [TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
     env: buildTrustedChildEnv(process.env),
@@ -9458,7 +9463,7 @@ async function main2() {
       const [candidateCommand] = candidates;
       if (isBareInspectionPwd(candidateCommand)) process.exit(0);
       const entry = resolveContextHandoffEntry({ projectRoot: process.cwd() });
-      const trustedRecoveryCliPath = entry ? join10(dirname8(dirname8(entry)), "bin", "handoff.mjs") : null;
+      const trustedRecoveryCliPath = entry ? join10(dirname9(dirname9(entry)), "bin", "handoff.mjs") : null;
       if (trustedRecoveryCliPath) {
         const recoveryMatch = matchRecoveryCommand(candidateCommand, {
           interpreterPath: process.execPath,
@@ -9554,7 +9559,7 @@ ${recoveryDiagnostic(sessionId)}`
 }
 function recoveryDiagnostic(sessionId, { resolveEntry = resolveContextHandoffEntry } = {}) {
   const entry = resolveEntry({ projectRoot: process.cwd() });
-  const trustedRecoveryCliPath = entry ? join10(dirname8(dirname8(entry)), "bin", "handoff.mjs") : null;
+  const trustedRecoveryCliPath = entry ? join10(dirname9(dirname9(entry)), "bin", "handoff.mjs") : null;
   if (!trustedRecoveryCliPath) {
     return "Recovery command unavailable: @adlc/context-handoff could not be resolved from this project, from this plugin, or from a global @adlc/cli install. Install it (npm install -g @adlc/cli) and re-run, then drive the operator recovery CLI with its own bin: handoff bypass|unlock|repair|write|resume. `pwd` remains usable regardless.";
   }
@@ -9796,7 +9801,7 @@ async function main3() {
     });
     const anchor = boundary ?? resolvedStart;
     const anchorInfo = inspectGitCheckout(canonicalizePath(anchor));
-    const anchorParent = dirname9(resolve7(anchor));
+    const anchorParent = dirname10(resolve7(anchor));
     const enclosing = anchorParent !== resolve7(anchor) ? findInnermostCheckoutRoot(anchorParent, {
       storeOverride: null,
       requireStore: true,
@@ -9844,7 +9849,7 @@ async function main3() {
         const [candidateCommand] = candidates;
         if (isBareInspectionPwd(candidateCommand)) process.exit(0);
         const entry = resolveContextHandoffEntry({ projectRoot: root });
-        const trustedRecoveryCliPath = entry ? join11(dirname9(dirname9(entry)), "bin", "handoff.mjs") : null;
+        const trustedRecoveryCliPath = entry ? join11(dirname10(dirname10(entry)), "bin", "handoff.mjs") : null;
         if (trustedRecoveryCliPath) {
           const sessionId = resolveHandoffSessionIdLocal({
             candidates: [payload.session_id, payload.sessionId],
@@ -9887,7 +9892,7 @@ async function main3() {
     const next = { ...process.env };
     const sameAsPrimary = canonicalizePath(resolve7(checkoutRoot)) === canonicalizePath(resolve7(root));
     const checkoutInfo = inspectGitCheckout(canonicalizePath(resolve7(checkoutRoot)));
-    const parentDir = dirname9(resolve7(checkoutRoot));
+    const parentDir = dirname10(resolve7(checkoutRoot));
     const enclosingCheckout = parentDir !== resolve7(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
       storeOverride: null,
       requireStore: true,

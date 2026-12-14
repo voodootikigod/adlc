@@ -14,7 +14,7 @@ import { createInterface as createInterface2 } from "node:readline";
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync9, lstatSync as lstatSync12, openSync as openSync9, readSync as readSync5, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute6, resolve as resolve6 } from "node:path";
+import { delimiter, dirname as dirname12, isAbsolute as isAbsolute6, resolve as resolve6 } from "node:path";
 
 // packages/core/lib/cli-providers.mjs
 import { spawn } from "node:child_process";
@@ -5510,8 +5510,13 @@ function stripTrailingPathSeparators(dir) {
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;
 }
-function sanitizeTrustedPath(pathEnv, { sep: sep2 = delimiter } = {}) {
+function sanitizeTrustedPath(pathEnv, { sep: sep2 = delimiter, execDir = dirname12(process.execPath) } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  let realExecDir = null;
+  try {
+    realExecDir = realpathSync2(execDir);
+  } catch {
+  }
   const kept = [];
   for (const dir of pathEnv.split(sep2)) {
     if (isUntrustedPathDir(dir)) continue;
@@ -5531,7 +5536,7 @@ function sanitizeTrustedPath(pathEnv, { sep: sep2 = delimiter } = {}) {
     if (process.platform !== "win32") {
       try {
         const st = statSync2(realDir);
-        if ((st.mode & 2) !== 0) continue;
+        if ((st.mode & 2) !== 0 && realDir !== realExecDir) continue;
       } catch {
         continue;
       }
@@ -5614,7 +5619,7 @@ var MCP_BUILD_METADATA = typeof define_ADLC_MCP_BUILD_METADATA_default === "unde
 
 // plugins/adlc-cursor/lib/workspace-resolve.mjs
 import { existsSync as existsSync13, mkdirSync as mkdirSync6, readFileSync as readFileSync11, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
-import { dirname as dirname12, isAbsolute as isAbsolute7, join as join17, normalize as normalize2, resolve as pathResolve } from "node:path";
+import { dirname as dirname13, isAbsolute as isAbsolute7, join as join17, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/constants.mjs
 var SESSION_TTL_MS = 30 * 60 * 1e3;
@@ -6022,7 +6027,7 @@ function retireChildProcess(child, childReadline, timers, timeoutMs = 500, killT
 
 // plugins/adlc-cursor/lib/mcp-spawn.mjs
 import { accessSync, constants as constants2, statSync as statSync3 } from "node:fs";
-import { dirname as dirname13, join as join18 } from "node:path";
+import { dirname as dirname14, join as join18 } from "node:path";
 function isRunnableFile(path) {
   try {
     const stat = statSync3(path);
@@ -6051,7 +6056,7 @@ function npmGlobalRoots(env, platform, execPath) {
       add(root);
     }
   }
-  const binDir = dirname13(execPath);
+  const binDir = dirname14(execPath);
   if (platform === "win32") {
     add(join18(binDir, "node_modules"));
     if (env.APPDATA) {

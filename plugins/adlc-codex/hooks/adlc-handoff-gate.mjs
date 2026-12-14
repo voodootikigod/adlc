@@ -2,7 +2,7 @@
 
 // plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
 import { existsSync as existsSync5, readFileSync as readFileSync3, realpathSync as realpathSync6, opendirSync as opendirSync2, lstatSync as lstatSync6, openSync as openSync5, fstatSync as fstatSync4, closeSync as closeSync5, constants } from "node:fs";
-import { isAbsolute as isAbsolute7, relative as relative4, resolve as resolve5, join as join8, basename, extname, dirname as dirname7 } from "node:path";
+import { isAbsolute as isAbsolute7, relative as relative4, resolve as resolve5, join as join8, basename, extname, dirname as dirname8 } from "node:path";
 import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath4 } from "node:url";
 
 // packages/core/lib/trusted-binary.mjs
@@ -119,7 +119,7 @@ function scrubHookSecretsInPlace(env = process.env, names = HOOK_SECRET_ENV_VARS
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync2, lstatSync as lstatSync4, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute4, resolve as resolve3 } from "node:path";
+import { delimiter, dirname as dirname4, isAbsolute as isAbsolute4, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -2743,8 +2743,13 @@ function stripTrailingPathSeparators(dir) {
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;
 }
-function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
+function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter, execDir = dirname4(process.execPath) } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  let realExecDir = null;
+  try {
+    realExecDir = realpathSync4(execDir);
+  } catch {
+  }
   const kept = [];
   for (const dir of pathEnv.split(sep3)) {
     if (isUntrustedPathDir(dir)) continue;
@@ -2764,7 +2769,7 @@ function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
     if (process.platform !== "win32") {
       try {
         const st = statSync3(realDir);
-        if ((st.mode & 2) !== 0) continue;
+        if ((st.mode & 2) !== 0 && realDir !== realExecDir) continue;
       } catch {
         continue;
       }
@@ -2824,7 +2829,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 // plugins/adlc-codex/hooks/handoff-resolve.mjs
 import { createRequire } from "node:module";
 import { existsSync as existsSync2 } from "node:fs";
-import { delimiter as delimiter2, dirname as dirname4, join as join5 } from "node:path";
+import { delimiter as delimiter2, dirname as dirname5, join as join5 } from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from "node:url";
 var SPEC = "@adlc/context-handoff";
 function nonEmptyString(v) {
@@ -2837,7 +2842,7 @@ function* walkUp(start) {
   while (!seen.has(cur)) {
     seen.add(cur);
     yield cur;
-    const parent = dirname4(cur);
+    const parent = dirname5(cur);
     if (parent === cur) return;
     cur = parent;
   }
@@ -2861,9 +2866,9 @@ function globalModuleDirs({ env = process.env, execPath = process.execPath } = {
     for (const part of nodePath.split(delimiter2)) add(part);
   }
   if (nonEmptyString(execPath)) {
-    const binDir = dirname4(execPath);
+    const binDir = dirname5(execPath);
     add(join5(binDir, "node_modules"));
-    add(join5(dirname4(binDir), "lib", "node_modules"));
+    add(join5(dirname5(binDir), "lib", "node_modules"));
   }
   return dirs;
 }
@@ -2889,7 +2894,7 @@ function resolveFromGlobalInstall(opts) {
 }
 function resolveContextHandoffEntry({
   projectRoot = null,
-  pluginHooksDir = dirname4(fileURLToPath3(import.meta.url)),
+  pluginHooksDir = dirname5(fileURLToPath3(import.meta.url)),
   env = process.env,
   execPath = process.execPath
 } = {}) {
@@ -2948,7 +2953,7 @@ import { spawnSync } from "node:child_process";
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
 import { existsSync as existsSync3, lstatSync as lstatSync5, openSync as openSync3, fstatSync as fstatSync2, readSync as readSync3, closeSync as closeSync3, opendirSync, constants as fsConstants2 } from "node:fs";
-import { dirname as dirname5, isAbsolute as isAbsolute5, join as join6 } from "node:path";
+import { dirname as dirname6, isAbsolute as isAbsolute5, join as join6 } from "node:path";
 var MAX_STORE_FILE_BYTES = 8 * 1024 * 1024;
 var MAX_STORE_TOTAL_BYTES = 64 * 1024 * 1024;
 var MAX_STORE_ENTRIES = 1e5;
@@ -3075,8 +3080,8 @@ function snapshot(backend, tickets) {
 function loadLegacy(path) {
   const stat = lstatSync5(path);
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`${path} must be a non-symlink file`);
-  const parent = lstatSync5(dirname5(path));
-  if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname5(path)} must be a non-symlink directory`);
+  const parent = lstatSync5(dirname6(path));
+  if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname6(path)} must be a non-symlink directory`);
   let parsed;
   try {
     parsed = JSON.parse(readStoreFileBounded(path));
@@ -3089,8 +3094,8 @@ function loadLegacy(path) {
 function loadDirectory(path) {
   const stat = lstatSync5(path);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${path} must be a non-symlink directory`);
-  const parent = lstatSync5(dirname5(path));
-  if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname5(path)} must be a non-symlink directory`);
+  const parent = lstatSync5(dirname6(path));
+  if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error(`${dirname6(path)} must be a non-symlink directory`);
   let manifest;
   try {
     manifest = JSON.parse(readStoreFileBounded(join6(path, ".store.json")));
@@ -3144,7 +3149,7 @@ function loadTicketStoreReadOnly({ root = ".", env = process.env } = {}) {
 }
 
 // plugins/adlc-codex/hooks/src/adlc-build-gate.mjs
-import { isAbsolute as isAbsolute6, join as join7, dirname as dirname6, relative as relative3, resolve as resolve4 } from "node:path";
+import { isAbsolute as isAbsolute6, join as join7, dirname as dirname7, relative as relative3, resolve as resolve4 } from "node:path";
 function fail2(message) {
   console.error(`adlc-build-gate: ${message}`);
   process.exit(2);
@@ -3363,7 +3368,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
   });
   const anchor = boundary ?? resolvedStart;
   const anchorInfo = inspectGitCheckout(canonicalizePath(anchor));
-  const anchorParent = dirname6(resolve4(anchor));
+  const anchorParent = dirname7(resolve4(anchor));
   const enclosing = anchorParent !== resolve4(anchor) ? findInnermostCheckoutRoot(anchorParent, {
     storeOverride: null,
     requireStore: true,
@@ -3403,7 +3408,7 @@ function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
   const next = { ...baseEnv };
   const sameAsPrimary = canonicalizePath(resolve4(checkoutRoot)) === canonicalizePath(resolve4(outerRoot));
   const checkoutInfo = inspectGitCheckout(canonicalizePath(resolve4(checkoutRoot)));
-  const parentDir = dirname6(resolve4(checkoutRoot));
+  const parentDir = dirname7(resolve4(checkoutRoot));
   const enclosingCheckout = parentDir !== resolve4(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
     storeOverride: null,
     requireStore: true,
@@ -3506,7 +3511,7 @@ async function main() {
       if (isBareInspectionPwd(candidateCommand)) process.exit(0);
       for (const projectRoot of adlcRoots) {
         const entry = resolveContextHandoffEntry({ projectRoot });
-        const trustedRecoveryCliPath = entry ? join7(dirname6(dirname6(entry)), "bin", "handoff.mjs") : null;
+        const trustedRecoveryCliPath = entry ? join7(dirname7(dirname7(entry)), "bin", "handoff.mjs") : null;
         if (!trustedRecoveryCliPath) continue;
         const sessionId = resolveHandoffSessionIdLocal({
           candidates: [payload.session_id, payload.sessionId],
@@ -3873,7 +3878,7 @@ function toRepoRelative(path, root = process.cwd()) {
   const rel = relative4(root, absolute).replaceAll("\\", "/");
   return rel.startsWith("..") ? normalized : rel;
 }
-var TAIL_READ_WORKER_PATH = join8(dirname7(fileURLToPath4(import.meta.url)), "tail-read-worker.mjs");
+var TAIL_READ_WORKER_PATH = join8(dirname8(fileURLToPath4(import.meta.url)), "tail-read-worker.mjs");
 function boundedTailRead(path, { maxBytes, deadlineMs }) {
   const result = spawnSync2(process.execPath, [TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
     env: buildTrustedChildEnv(process.env),
@@ -4083,7 +4088,7 @@ async function main2() {
       const [candidateCommand] = candidates;
       if (isBareInspectionPwd(candidateCommand)) process.exit(0);
       const entry = resolveContextHandoffEntry({ projectRoot: process.cwd() });
-      const trustedRecoveryCliPath = entry ? join8(dirname7(dirname7(entry)), "bin", "handoff.mjs") : null;
+      const trustedRecoveryCliPath = entry ? join8(dirname8(dirname8(entry)), "bin", "handoff.mjs") : null;
       if (trustedRecoveryCliPath) {
         const recoveryMatch = matchRecoveryCommand(candidateCommand, {
           interpreterPath: process.execPath,
@@ -4179,7 +4184,7 @@ ${recoveryDiagnostic(sessionId)}`
 }
 function recoveryDiagnostic(sessionId, { resolveEntry = resolveContextHandoffEntry } = {}) {
   const entry = resolveEntry({ projectRoot: process.cwd() });
-  const trustedRecoveryCliPath = entry ? join8(dirname7(dirname7(entry)), "bin", "handoff.mjs") : null;
+  const trustedRecoveryCliPath = entry ? join8(dirname8(dirname8(entry)), "bin", "handoff.mjs") : null;
   if (!trustedRecoveryCliPath) {
     return "Recovery command unavailable: @adlc/context-handoff could not be resolved from this project, from this plugin, or from a global @adlc/cli install. Install it (npm install -g @adlc/cli) and re-run, then drive the operator recovery CLI with its own bin: handoff bypass|unlock|repair|write|resume. `pwd` remains usable regardless.";
   }

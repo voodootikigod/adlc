@@ -2,7 +2,7 @@
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -2021,8 +2021,8 @@ var ZERO_MAC = "0".repeat(64);
 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { dirname, isAbsolute as isAbsolute2, join as join2, parse, relative, resolve as resolve2 } from "node:path";
-var PLUGIN_ROOT = dirname(dirname(fileURLToPath3(import.meta.url)));
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join2, parse, relative, resolve as resolve2 } from "node:path";
+var PLUGIN_ROOT = dirname2(dirname2(fileURLToPath3(import.meta.url)));
 
 // plugins/adlc-cursor/lib/session-state.mjs
 import {
@@ -2034,7 +2034,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname as dirname2, join as join3 } from "node:path";
+import { dirname as dirname3, join as join3 } from "node:path";
 
 // plugins/adlc-cursor/constants.mjs
 var SESSION_TTL_MS = 30 * 60 * 1e3;

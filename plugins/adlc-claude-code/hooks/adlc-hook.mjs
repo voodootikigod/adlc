@@ -19,7 +19,7 @@ import {
   readlinkSync as readlinkSync3,
   opendirSync as opendirSync2
 } from "node:fs";
-import { join as join23, relative as relative6, resolve as resolve11, dirname as dirname16, basename as basename4, isAbsolute as isAbsolute11 } from "node:path";
+import { join as join23, relative as relative6, resolve as resolve11, dirname as dirname17, basename as basename4, isAbsolute as isAbsolute11 } from "node:path";
 import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath4 } from "node:url";
 import { homedir as homedir2, tmpdir as tmpdir2 } from "node:os";
 import { createHash as createHash4 } from "node:crypto";
@@ -6129,7 +6129,7 @@ function decideAdversarialReviewNotice({
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync10, lstatSync as lstatSync15, openSync as openSync10, readSync as readSync6, realpathSync as realpathSync5, statSync as statSync3 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute9, resolve as resolve9 } from "node:path";
+import { delimiter, dirname as dirname14, isAbsolute as isAbsolute9, resolve as resolve9 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -11728,8 +11728,13 @@ function stripTrailingPathSeparators(dir) {
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;
 }
-function sanitizeTrustedPath(pathEnv, { sep: sep5 = delimiter } = {}) {
+function sanitizeTrustedPath(pathEnv, { sep: sep5 = delimiter, execDir = dirname14(process.execPath) } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  let realExecDir = null;
+  try {
+    realExecDir = realpathSync5(execDir);
+  } catch {
+  }
   const kept = [];
   for (const dir of pathEnv.split(sep5)) {
     if (isUntrustedPathDir(dir)) continue;
@@ -11749,7 +11754,7 @@ function sanitizeTrustedPath(pathEnv, { sep: sep5 = delimiter } = {}) {
     if (process.platform !== "win32") {
       try {
         const st = statSync3(realDir);
-        if ((st.mode & 2) !== 0) continue;
+        if ((st.mode & 2) !== 0 && realDir !== realExecDir) continue;
       } catch {
         continue;
       }
@@ -11839,7 +11844,7 @@ function resolveTrustedNodeInvocation(bin, args = [], { execPath = process.execP
 
 // packages/hook-engine/lib/rail-policy.mjs
 import { existsSync as existsSync14, lstatSync as lstatSync16, readdirSync as readdirSync7, readFileSync as readFileSync13 } from "node:fs";
-import { dirname as dirname14, isAbsolute as isAbsolute10, join as join20, parse as parse3, resolve as resolve10 } from "node:path";
+import { dirname as dirname15, isAbsolute as isAbsolute10, join as join20, parse as parse3, resolve as resolve10 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -11914,7 +11919,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     info = null;
   }
   if (info?.commonGitDir) {
-    const mainRoot = dirname14(info.commonGitDir);
+    const mainRoot = dirname15(info.commonGitDir);
     addCandidate(mainRoot);
     const worktreesMetaDir = join20(info.commonGitDir, "worktrees");
     try {
@@ -11932,7 +11937,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           const trimmed2 = rawGitdir.trim();
           if (!trimmed2) continue;
           const resolvedGitdir = isAbsolute10(trimmed2) ? trimmed2 : resolve10(entryDir, trimmed2);
-          const wtRoot = dirname14(resolvedGitdir);
+          const wtRoot = dirname15(resolvedGitdir);
           try {
             if (existsSync14(wtRoot) && inspectGitCheckout(wtRoot)) {
               addCandidate(wtRoot);
@@ -12124,7 +12129,7 @@ function isUnsafeShellClassification(cls) {
 // plugins/adlc-claude-code/hooks/handoff-resolve.mjs
 import { createRequire } from "node:module";
 import { existsSync as existsSync15 } from "node:fs";
-import { delimiter as delimiter2, dirname as dirname15, join as join21 } from "node:path";
+import { delimiter as delimiter2, dirname as dirname16, join as join21 } from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from "node:url";
 var SPEC = "@adlc/context-handoff";
 function nonEmptyString(v) {
@@ -12137,7 +12142,7 @@ function* walkUp(start) {
   while (!seen.has(cur)) {
     seen.add(cur);
     yield cur;
-    const parent = dirname15(cur);
+    const parent = dirname16(cur);
     if (parent === cur) return;
     cur = parent;
   }
@@ -12161,9 +12166,9 @@ function globalModuleDirs({ env = process.env, execPath = process.execPath } = {
     for (const part of nodePath.split(delimiter2)) add(part);
   }
   if (nonEmptyString(execPath)) {
-    const binDir = dirname15(execPath);
+    const binDir = dirname16(execPath);
     add(join21(binDir, "node_modules"));
-    add(join21(dirname15(binDir), "lib", "node_modules"));
+    add(join21(dirname16(binDir), "lib", "node_modules"));
   }
   return dirs;
 }
@@ -12189,7 +12194,7 @@ function resolveFromGlobalInstall(opts) {
 }
 function resolveContextHandoffEntry({
   projectRoot = null,
-  pluginHooksDir = dirname15(fileURLToPath3(import.meta.url)),
+  pluginHooksDir = dirname16(fileURLToPath3(import.meta.url)),
   env = process.env,
   execPath = process.execPath
 } = {}) {
@@ -12515,7 +12520,7 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor = initialOuterDir) {
   const sameAsOuter = realCheckout === realOuter;
   const homeDir = realOrSelf(process.env.HOME || homedir2());
   const checkoutInfo = inspectGitCheckout(realCheckout);
-  const parentDir = dirname16(resolve11(checkoutRoot));
+  const parentDir = dirname17(resolve11(checkoutRoot));
   const enclosingCheckout = parentDir !== resolve11(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
     storeOverride: null,
     homeDir,
@@ -12692,7 +12697,7 @@ async function main() {
     const examine = !atHome || real === startDir || hasDotGit;
     const hasStore = examine && ticketStoreExists(cur, envForCheckoutRoot(cur, cur));
     walkChain.push({ cur, real, atHome, gitInfo, hasDotGit, examine, hasStore });
-    const parent = dirname16(cur);
+    const parent = dirname17(cur);
     if (parent === cur || atHome) break;
     cur = parent;
   }
@@ -13113,12 +13118,12 @@ function realResolve(abs) {
       seen.add(cur);
       try {
         if (lstatSync17(cur).isSymbolicLink()) {
-          cur = resolve11(dirname16(cur), readlinkSync3(cur));
+          cur = resolve11(dirname17(cur), readlinkSync3(cur));
           continue;
         }
       } catch {
       }
-      const parent = dirname16(cur);
+      const parent = dirname17(cur);
       if (parent === cur) return abs;
       tail.unshift(basename4(cur));
       cur = parent;
@@ -13810,7 +13815,7 @@ function observeHandoffSignals(input, { maxActiveContextBytes, maxScanWallMs, re
   const depth = countToolCallsForBuildGate(result.text);
   return { observed: { depth }, truncated: result.truncated };
 }
-var HANDOFF_TAIL_READ_WORKER_PATH = join23(dirname16(fileURLToPath4(import.meta.url)), "tail-read-worker.mjs");
+var HANDOFF_TAIL_READ_WORKER_PATH = join23(dirname17(fileURLToPath4(import.meta.url)), "tail-read-worker.mjs");
 function boundedHandoffRead(path, { maxBytes, deadlineMs }) {
   const result = spawnSync(process.execPath, [HANDOFF_TAIL_READ_WORKER_PATH, path, String(maxBytes)], {
     env: buildTrustedChildEnv(process.env),
@@ -14002,7 +14007,7 @@ function tryRecoveryOrInspectionException(input) {
   const trustedAdlcBinPath = resolveTrustedBin("adlc", trustedEnvSnapshot.PATH);
   const sessionId = resolveSessionId(input, { isSafeSessionId });
   const entry = resolveContextHandoffEntry({ projectRoot: process.cwd() });
-  const trustedRecoveryCliPath = entry ? join23(dirname16(dirname16(entry)), "bin", "handoff.mjs") : null;
+  const trustedRecoveryCliPath = entry ? join23(dirname17(dirname17(entry)), "bin", "handoff.mjs") : null;
   if (!trustedRecoveryCliPath) return false;
   const recoveryMatch = matchRecoveryCommand(bashCommand, {
     interpreterPath: process.execPath,
@@ -14189,7 +14194,7 @@ function formatBlockingDenyMessage(command) {
 }
 function recoveryDiagnostic(sessionId, { resolveEntry = resolveContextHandoffEntry } = {}) {
   const entry = resolveEntry({ projectRoot: process.cwd() });
-  const trustedRecoveryCliPath = entry ? join23(dirname16(dirname16(entry)), "bin", "handoff.mjs") : null;
+  const trustedRecoveryCliPath = entry ? join23(dirname17(dirname17(entry)), "bin", "handoff.mjs") : null;
   if (!trustedRecoveryCliPath) {
     return "Recovery command unavailable: @adlc/context-handoff could not be resolved from this project, from this plugin, or from a global @adlc/cli install. Install it (npm install -g @adlc/cli) and re-run, then drive the operator recovery CLI with its own bin: handoff bypass|unlock|repair|write|resume. `pwd` remains usable regardless.";
   }

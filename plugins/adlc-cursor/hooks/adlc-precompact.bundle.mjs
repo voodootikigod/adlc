@@ -2,7 +2,7 @@
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync9, lstatSync as lstatSync11, openSync as openSync9, readSync as readSync5, realpathSync, statSync } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute5, resolve as resolve6 } from "node:path";
+import { delimiter, dirname as dirname11, isAbsolute as isAbsolute5, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -5551,12 +5551,12 @@ var ZERO_MAC = "0".repeat(64);
 
 // packages/hook-engine/lib/gemini-guard.mjs
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { dirname as dirname11, isAbsolute as isAbsolute6, join as join16, parse, relative as relative3, resolve as resolve7 } from "node:path";
-var PLUGIN_ROOT = dirname11(dirname11(fileURLToPath3(import.meta.url)));
+import { dirname as dirname12, isAbsolute as isAbsolute6, join as join16, parse, relative as relative3, resolve as resolve7 } from "node:path";
+var PLUGIN_ROOT = dirname12(dirname12(fileURLToPath3(import.meta.url)));
 
 // plugins/adlc-cursor/lib/workspace-resolve.mjs
 import { existsSync as existsSync13, mkdirSync as mkdirSync6, readFileSync as readFileSync11, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
-import { dirname as dirname12, isAbsolute as isAbsolute7, join as join17, normalize as normalize2, resolve as pathResolve } from "node:path";
+import { dirname as dirname13, isAbsolute as isAbsolute7, join as join17, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/constants.mjs
 var SESSION_TTL_MS = 30 * 60 * 1e3;

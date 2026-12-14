@@ -3,7 +3,7 @@
 // plugins/adlc-copilot/hooks/src/adlc-build-gate.mjs
 import { existsSync as existsSync3, readFileSync as readFileSync2, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, writeSync, realpathSync as realpathSync5, lstatSync as lstatSync6, readdirSync as readdirSync2 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { isAbsolute as isAbsolute6, join as join6, dirname as dirname5, relative as relative3, resolve as resolve4 } from "node:path";
+import { isAbsolute as isAbsolute6, join as join6, dirname as dirname6, relative as relative3, resolve as resolve4 } from "node:path";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
@@ -332,7 +332,7 @@ function resolveActiveTicketId({ root = ".", env = process.env } = {}) {
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync3, lstatSync as lstatSync5, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute5, resolve as resolve3 } from "node:path";
+import { delimiter, dirname as dirname5, isAbsolute as isAbsolute5, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // packages/core/lib/cli-providers.mjs
@@ -2933,8 +2933,13 @@ function stripTrailingPathSeparators(dir) {
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;
 }
-function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
+function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter, execDir = dirname5(process.execPath) } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  let realExecDir = null;
+  try {
+    realExecDir = realpathSync4(execDir);
+  } catch {
+  }
   const kept = [];
   for (const dir of pathEnv.split(sep3)) {
     if (isUntrustedPathDir(dir)) continue;
@@ -2954,7 +2959,7 @@ function sanitizeTrustedPath(pathEnv, { sep: sep3 = delimiter } = {}) {
     if (process.platform !== "win32") {
       try {
         const st = statSync3(realDir);
-        if ((st.mode & 2) !== 0) continue;
+        if ((st.mode & 2) !== 0 && realDir !== realExecDir) continue;
       } catch {
         continue;
       }
@@ -3277,7 +3282,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
   });
   const anchor = boundary ?? resolvedStart;
   const anchorInfo = inspectGitCheckout(canonicalizePath(anchor));
-  const anchorParent = dirname5(resolve4(anchor));
+  const anchorParent = dirname6(resolve4(anchor));
   const enclosing = anchorParent !== resolve4(anchor) ? findInnermostCheckoutRoot(anchorParent, {
     storeOverride: null,
     requireStore: true,
@@ -3317,7 +3322,7 @@ function envForCheckout(checkoutRoot, outerRoot, processCwd, baseEnv = process.e
   const next = { ...baseEnv };
   const sameAsPrimary = canonicalizePath(resolve4(checkoutRoot)) === canonicalizePath(resolve4(outerRoot));
   const checkoutInfo = inspectGitCheckout(canonicalizePath(resolve4(checkoutRoot)));
-  const parentDir = dirname5(resolve4(checkoutRoot));
+  const parentDir = dirname6(resolve4(checkoutRoot));
   const enclosingCheckout = parentDir !== resolve4(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
     storeOverride: null,
     requireStore: true,

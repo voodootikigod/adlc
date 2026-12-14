@@ -6570,7 +6570,7 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
 
 // packages/hook-engine/lib/entry.mjs
 import { closeSync as closeSync9, lstatSync as lstatSync14, openSync as openSync9, readSync as readSync5, realpathSync as realpathSync5, statSync as statSync3 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute9, resolve as resolve8 } from "node:path";
+import { delimiter, dirname as dirname13, isAbsolute as isAbsolute9, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync5 } = {}) {
   const effectiveArgv1 = arguments.length >= 2 ? argv1 : process.argv[1];
@@ -6607,8 +6607,13 @@ function stripTrailingPathSeparators(dir) {
   if (/^[A-Za-z]:$/.test(trimmed2)) return `${trimmed2}${dir[trimmed2.length]}`;
   return trimmed2;
 }
-function sanitizeTrustedPath(pathEnv, { sep: sep5 = delimiter } = {}) {
+function sanitizeTrustedPath(pathEnv, { sep: sep5 = delimiter, execDir = dirname13(process.execPath) } = {}) {
   if (typeof pathEnv !== "string" || pathEnv.length === 0) return "";
+  let realExecDir = null;
+  try {
+    realExecDir = realpathSync5(execDir);
+  } catch {
+  }
   const kept = [];
   for (const dir of pathEnv.split(sep5)) {
     if (isUntrustedPathDir(dir)) continue;
@@ -6628,7 +6633,7 @@ function sanitizeTrustedPath(pathEnv, { sep: sep5 = delimiter } = {}) {
     if (process.platform !== "win32") {
       try {
         const st = statSync3(realDir);
-        if ((st.mode & 2) !== 0) continue;
+        if ((st.mode & 2) !== 0 && realDir !== realExecDir) continue;
       } catch {
         continue;
       }
@@ -6720,7 +6725,7 @@ import { isAbsolute as isAbsolute11, join as join20, relative as relative6 } fro
 
 // packages/hook-engine/lib/rail-policy.mjs
 import { existsSync as existsSync14, lstatSync as lstatSync15, readdirSync as readdirSync6, readFileSync as readFileSync12 } from "node:fs";
-import { dirname as dirname13, isAbsolute as isAbsolute10, join as join19, parse as parse3, resolve as resolve9 } from "node:path";
+import { dirname as dirname14, isAbsolute as isAbsolute10, join as join19, parse as parse3, resolve as resolve9 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -6795,7 +6800,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     info = null;
   }
   if (info?.commonGitDir) {
-    const mainRoot = dirname13(info.commonGitDir);
+    const mainRoot = dirname14(info.commonGitDir);
     addCandidate(mainRoot);
     const worktreesMetaDir = join19(info.commonGitDir, "worktrees");
     try {
@@ -6813,7 +6818,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           const trimmed2 = rawGitdir.trim();
           if (!trimmed2) continue;
           const resolvedGitdir = isAbsolute10(trimmed2) ? trimmed2 : resolve9(entryDir, trimmed2);
-          const wtRoot = dirname13(resolvedGitdir);
+          const wtRoot = dirname14(resolvedGitdir);
           try {
             if (existsSync14(wtRoot) && inspectGitCheckout(wtRoot)) {
               addCandidate(wtRoot);
@@ -7241,12 +7246,12 @@ function checkRail({ filePath, tool, root = process.cwd(), baseDir = root, env =
 
 // plugins/adlc-cursor/hooks/adlc-rails-guard.mjs
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-import { isAbsolute as isAbsolute13, resolve as resolve10, relative as relative7, dirname as dirname15, basename as basename3, join as join22 } from "node:path";
+import { isAbsolute as isAbsolute13, resolve as resolve10, relative as relative7, dirname as dirname16, basename as basename3, join as join22 } from "node:path";
 import { realpathSync as realpathSync6, existsSync as existsSync16 } from "node:fs";
 
 // plugins/adlc-cursor/lib/workspace-resolve.mjs
 import { existsSync as existsSync15, mkdirSync as mkdirSync6, readFileSync as readFileSync13, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
-import { dirname as dirname14, isAbsolute as isAbsolute12, join as join21, normalize as normalize2, resolve as pathResolve } from "node:path";
+import { dirname as dirname15, isAbsolute as isAbsolute12, join as join21, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/lib/session-identity.mjs
 var PAYLOAD_SESSION_KEYS = Object.freeze(["session_id", "sessionId", "conversation_id", "conversationId"]);
@@ -7451,7 +7456,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
   });
   const anchor = boundary ?? resolvedStart;
   const anchorInfo = inspectGitCheckout(realpathDeepest(resolve10(anchor)));
-  const anchorParent = dirname15(resolve10(anchor));
+  const anchorParent = dirname16(resolve10(anchor));
   const enclosing = anchorParent !== resolve10(anchor) ? findInnermostCheckoutRoot(anchorParent, {
     storeOverride: null,
     requireStore: true,
@@ -7491,7 +7496,7 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
   if (!checkoutRoot || !env) return env;
   const sameAsOuter = !outerAnchor || realpathDeepest(resolve10(checkoutRoot)) === realpathDeepest(resolve10(outerAnchor));
   const checkoutInfo = inspectGitCheckout(realpathDeepest(resolve10(checkoutRoot)));
-  const parentDir = dirname15(resolve10(checkoutRoot));
+  const parentDir = dirname16(resolve10(checkoutRoot));
   const enclosingCheckout = parentDir !== resolve10(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
     storeOverride: null,
     requireStore: true,
@@ -7553,7 +7558,7 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
   let subKernelEscapedViaSymlink = false;
   const extraWorkdirKernels = [];
   if (filePath && (isAbsolute13(filePath) || base != null)) {
-    const primaryAnchor = base ?? dirname15(filePath);
+    const primaryAnchor = base ?? dirname16(filePath);
     anchorBases.push(primaryAnchor);
     const primaryRes = resolveTargetPathCandidates(filePath, primaryAnchor);
     primaryKernelAbs = primaryRes.kernelAbs || null;

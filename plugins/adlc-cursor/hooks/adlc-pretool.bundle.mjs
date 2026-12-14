@@ -7512,7 +7512,7 @@ var init_lineage = __esm({
 
 // packages/gate-manifest/lib/segment-writer.mjs
 import { existsSync as existsSync16, readFileSync as readFileSync15, mkdirSync as mkdirSync7, openSync as openSync11, writeFileSync as writeFileSync7, fsyncSync as fsyncSync5, closeSync as closeSync11 } from "node:fs";
-import { dirname as dirname14 } from "node:path";
+import { dirname as dirname15 } from "node:path";
 function appendToSegment(payload, dir, { signatureVersion, cwd, key }) {
   ({ dir, cwd } = normalizeManifestDirAndCwd(dir, { cwd }));
   if (!isSegmentedRepo(dir)) {
@@ -7594,7 +7594,7 @@ function appendLockedEntry(payload, resolved, targetPath, signatureVersion, key)
     closeSync11(fd);
   }
   if (process.platform !== "win32") {
-    const dirFd = openSync11(dirname14(targetPath), "r");
+    const dirFd = openSync11(dirname15(targetPath), "r");
     try {
       fsyncSync5(dirFd);
     } finally {
@@ -7615,8 +7615,8 @@ var init_segment_writer = __esm({
 });
 
 // packages/gate-manifest/lib/record.mjs
-import { dirname as dirname15 } from "node:path";
-function appendManifestEntry(payload, dir = ADLC_DIR, { signatureVersion = 2, cwd = dirname15(dir), key } = {}) {
+import { dirname as dirname16 } from "node:path";
+function appendManifestEntry(payload, dir = ADLC_DIR, { signatureVersion = 2, cwd = dirname16(dir), key } = {}) {
   const signingKey = validateKeyParam(key);
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new TypeError("manifest payload must be an object");
@@ -7945,12 +7945,12 @@ var init_secret_scrub = __esm({
 
 // packages/context-handoff/lib/recovery-exception.mjs
 import { fileURLToPath as fileURLToPath6 } from "node:url";
-import { dirname as dirname20, join as join25 } from "node:path";
+import { dirname as dirname21, join as join25 } from "node:path";
 var RECOVERY_CLI_PATH;
 var init_recovery_exception = __esm({
   "packages/context-handoff/lib/recovery-exception.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
-    RECOVERY_CLI_PATH = join25(dirname20(dirname20(fileURLToPath6(import.meta.url))), "bin", "handoff.mjs");
+    RECOVERY_CLI_PATH = join25(dirname21(dirname21(fileURLToPath6(import.meta.url))), "bin", "handoff.mjs");
   }
 });
 
@@ -8188,7 +8188,7 @@ init_define_ADLC_MCP_BUILD_METADATA();
 init_define_ADLC_MCP_BUILD_METADATA();
 init_core();
 import { closeSync as closeSync10, lstatSync as lstatSync13, openSync as openSync10, readSync as readSync5, realpathSync as realpathSync4, statSync as statSync2 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute8, resolve as resolve8 } from "node:path";
+import { delimiter, dirname as dirname13, isAbsolute as isAbsolute8, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) {
   const effectiveArgv1 = arguments.length >= 2 ? argv1 : process.argv[1];
@@ -8263,7 +8263,7 @@ init_define_ADLC_MCP_BUILD_METADATA();
 init_core();
 init_tickets();
 import { existsSync as existsSync15, lstatSync as lstatSync14, readdirSync as readdirSync6, readFileSync as readFileSync14 } from "node:fs";
-import { dirname as dirname13, isAbsolute as isAbsolute9, join as join19, parse as parse3, resolve as resolve9 } from "node:path";
+import { dirname as dirname14, isAbsolute as isAbsolute9, join as join19, parse as parse3, resolve as resolve9 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
   .../* @__PURE__ */ new Set([
@@ -8338,7 +8338,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
     info = null;
   }
   if (info?.commonGitDir) {
-    const mainRoot = dirname13(info.commonGitDir);
+    const mainRoot = dirname14(info.commonGitDir);
     addCandidate(mainRoot);
     const worktreesMetaDir = join19(info.commonGitDir, "worktrees");
     try {
@@ -8356,7 +8356,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           const trimmed3 = rawGitdir.trim();
           if (!trimmed3) continue;
           const resolvedGitdir = isAbsolute9(trimmed3) ? trimmed3 : resolve9(entryDir, trimmed3);
-          const wtRoot = dirname13(resolvedGitdir);
+          const wtRoot = dirname14(resolvedGitdir);
           try {
             if (existsSync15(wtRoot) && inspectGitCheckout(wtRoot)) {
               addCandidate(wtRoot);
@@ -8674,7 +8674,7 @@ var ZERO_MAC = "0".repeat(64);
 // packages/hook-engine/lib/gemini-guard.mjs
 init_define_ADLC_MCP_BUILD_METADATA();
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-import { dirname as dirname16, isAbsolute as isAbsolute10, join as join20, parse as parse4, relative as relative6, resolve as resolve10 } from "node:path";
+import { dirname as dirname17, isAbsolute as isAbsolute10, join as join20, parse as parse4, relative as relative6, resolve as resolve10 } from "node:path";
 init_core();
 init_tickets();
 
@@ -8689,7 +8689,7 @@ init_define_ADLC_MCP_BUILD_METADATA();
 init_core();
 
 // packages/hook-engine/lib/gemini-guard.mjs
-var PLUGIN_ROOT = dirname16(dirname16(fileURLToPath4(import.meta.url)));
+var PLUGIN_ROOT = dirname17(dirname17(fileURLToPath4(import.meta.url)));
 
 // packages/hook-engine/lib/gemini-dispatch.mjs
 init_define_ADLC_MCP_BUILD_METADATA();
@@ -8700,7 +8700,7 @@ import { isAbsolute as isAbsolute14, join as join26 } from "node:path";
 // plugins/adlc-cursor/hooks/adlc-rails-guard.mjs
 init_define_ADLC_MCP_BUILD_METADATA();
 import { fileURLToPath as fileURLToPath5 } from "node:url";
-import { isAbsolute as isAbsolute13, resolve as resolve11, relative as relative8, dirname as dirname19, basename as basename3, join as join24 } from "node:path";
+import { isAbsolute as isAbsolute13, resolve as resolve11, relative as relative8, dirname as dirname20, basename as basename3, join as join24 } from "node:path";
 import { realpathSync as realpathSync5, existsSync as existsSync19 } from "node:fs";
 
 // plugins/adlc-cursor/rails-checker.mjs
@@ -8925,7 +8925,7 @@ init_define_ADLC_MCP_BUILD_METADATA();
 init_tickets();
 init_core();
 import { existsSync as existsSync18, mkdirSync as mkdirSync9, readFileSync as readFileSync17, renameSync as renameSync4, writeFileSync as writeFileSync9 } from "node:fs";
-import { dirname as dirname18, isAbsolute as isAbsolute12, join as join23, normalize as normalize2, resolve as pathResolve } from "node:path";
+import { dirname as dirname19, isAbsolute as isAbsolute12, join as join23, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/lib/session-state.mjs
 init_define_ADLC_MCP_BUILD_METADATA();
@@ -8938,7 +8938,7 @@ import {
   writeFileSync as writeFileSync8
 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname17, join as join22 } from "node:path";
+import { dirname as dirname18, join as join22 } from "node:path";
 
 // plugins/adlc-cursor/lib/session-identity.mjs
 init_define_ADLC_MCP_BUILD_METADATA();
@@ -9033,7 +9033,7 @@ function readJson(path) {
   }
 }
 function atomicWrite(path, value) {
-  ensureDir(dirname17(path));
+  ensureDir(dirname18(path));
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync8(tmp, `${JSON.stringify(value)}
 `);
@@ -9047,7 +9047,7 @@ function withStateLock(lockPath2, fn, {
   backoffMs = 25,
   wait = Atomics.wait
 } = {}) {
-  ensureDir(dirname17(lockPath2));
+  ensureDir(dirname18(lockPath2));
   const owner = `${process.pid}.${now}.${Math.random().toString(16).slice(2)}`;
   for (let i = 0; i < retries; i++) {
     try {
@@ -9331,7 +9331,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
   });
   const anchor = boundary ?? resolvedStart;
   const anchorInfo = inspectGitCheckout(realpathDeepest(resolve11(anchor)));
-  const anchorParent = dirname19(resolve11(anchor));
+  const anchorParent = dirname20(resolve11(anchor));
   const enclosing = anchorParent !== resolve11(anchor) ? findInnermostCheckoutRoot(anchorParent, {
     storeOverride: null,
     requireStore: true,
@@ -9371,7 +9371,7 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
   if (!checkoutRoot || !env) return env;
   const sameAsOuter = !outerAnchor || realpathDeepest(resolve11(checkoutRoot)) === realpathDeepest(resolve11(outerAnchor));
   const checkoutInfo = inspectGitCheckout(realpathDeepest(resolve11(checkoutRoot)));
-  const parentDir = dirname19(resolve11(checkoutRoot));
+  const parentDir = dirname20(resolve11(checkoutRoot));
   const enclosingCheckout = parentDir !== resolve11(checkoutRoot) ? findInnermostCheckoutRoot(parentDir, {
     storeOverride: null,
     requireStore: true,
@@ -9433,7 +9433,7 @@ function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
   let subKernelEscapedViaSymlink = false;
   const extraWorkdirKernels = [];
   if (filePath && (isAbsolute13(filePath) || base != null)) {
-    const primaryAnchor = base ?? dirname19(filePath);
+    const primaryAnchor = base ?? dirname20(filePath);
     anchorBases.push(primaryAnchor);
     const primaryRes = resolveTargetPathCandidates(filePath, primaryAnchor);
     primaryKernelAbs = primaryRes.kernelAbs || null;

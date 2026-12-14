@@ -277,6 +277,7 @@ test('F05 Iter 2 (A8a, A8b, A8c, A3c, A7b): staleMs validation, pre-rename ino, 
   assert.equal(existsSync(lockPath), false);
 
   // 2. A8c: Pre-rename stageDir inode capture prevents adopting a foreign directory's inode on post-rename swap
+  const movedAside = join(root, '.original-moved-aside');
   let capturedStageIno = null;
   let swappedForeignLock = null;
   const acquired = acquireTicketLock(root, {
@@ -285,8 +286,9 @@ test('F05 Iter 2 (A8a, A8b, A8c, A3c, A7b): staleMs validation, pre-rename ino, 
     renameLock: (from, to) => {
       capturedStageIno = lstatSync(from).ino;
       renameSync(from, to);
-      // Simulate immediate release + foreign re-acquire right after renameLock before acquireTicketLock returns
-      rmSync(to, { recursive: true, force: true });
+      // Move the original directory aside instead of deleting it so ext4 cannot
+      // immediately reuse capturedStageIno for the foreign replacement lock.
+      renameSync(to, movedAside);
       swappedForeignLock = acquireTicketLock(root, { retries: 0, command: 'foreign-incumbent' });
     },
   });
@@ -297,6 +299,7 @@ test('F05 Iter 2 (A8a, A8b, A8c, A3c, A7b): staleMs validation, pre-rename ino, 
   assert.equal(relOrig.reason, 'not-ours');
   assert.equal(readTicketLock(root)?.token, swappedForeignLock.token);
   assert.deepEqual(releaseTicketLock(swappedForeignLock), { released: true });
+  rmSync(movedAside, { recursive: true, force: true });
 
   // 3. A8b: Aged ownerless dir with dangling symlink owner.json planted before quarantine rename must NOT be deleted
   mkdirSync(lockPath, { recursive: true });
@@ -321,18 +324,46 @@ test('F05 Iter 2 (A8a, A8b, A8c, A3c, A7b): staleMs validation, pre-rename ino, 
   assert.equal(lstatSync(join(lockPath, 'owner.json')).isSymbolicLink(), true, 'directory with dangling symlink owner.json must be restored, not deleted');
   rmSync(lockPath, { recursive: true, force: true });
 
-  // 4. A3c: Concurrent regular file planted between lstatSync and renameLock (ENOTDIR) normalizes to EEXIST -> LOCK_TIMEOUT
+  // 4. A3c: ENOTDIR from renameLock normalizes to EEXIST -> LOCK_TIMEOUT on all platforms;
+  // on POSIX also verify real-FS dir-over-file rename raises ENOTDIR, and on win32 verify
+  // real-FS concurrent non-empty directory contention normalizes to LOCK_TIMEOUT.
   assert.throws(
     () => acquireTicketLock(root, {
       retries: 0,
-      renameLock: (from, to) => {
-        writeFileSync(to, 'planted-file');
-        renameSync(from, to);
+      renameLock: () => {
+        const err = new Error('ENOTDIR: not a directory');
+        err.code = 'ENOTDIR';
+        throw err;
       },
     }),
     (err) => err.code === 'LOCK_TIMEOUT',
   );
-  rmSync(lockPath, { force: true });
+  if (process.platform === 'win32') {
+    assert.throws(
+      () => acquireTicketLock(root, {
+        retries: 0,
+        renameLock: (from, to) => {
+          mkdirSync(to, { recursive: true });
+          writeFileSync(join(to, 'owner.json'), '{}');
+          renameSync(from, to);
+        },
+      }),
+      (err) => err.code === 'LOCK_TIMEOUT',
+    );
+    rmSync(lockPath, { recursive: true, force: true });
+  } else {
+    assert.throws(
+      () => acquireTicketLock(root, {
+        retries: 0,
+        renameLock: (from, to) => {
+          writeFileSync(to, 'planted-file');
+          renameSync(from, to);
+        },
+      }),
+      (err) => err.code === 'LOCK_TIMEOUT',
+    );
+    rmSync(lockPath, { force: true });
+  }
 
   // 5. A7b: withTicketLock releases lock on custom non-Promise thenables (lacking .finally) & forwards release options
   let customRenameCalls = 0;
