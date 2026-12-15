@@ -239,3 +239,38 @@ test('isLockOwnerAlive compares pid_start_time via String coercion consistently 
     true,
   );
 });
+
+test('nodeSpawner treats either stdin.isTTY or stdout.isTTY as interactive when isTty is omitted', () => {
+  if (process.platform === 'win32') return;
+  const origIn = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+  const origOut = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  const restore = (obj, prop, desc) => {
+    if (desc) Object.defineProperty(obj, prop, desc);
+    else delete obj[prop];
+  };
+  const runCase = (stdinTty, stdoutTty) => {
+    Object.defineProperty(process.stdin, 'isTTY', { value: stdinTty, configurable: true });
+    Object.defineProperty(process.stdout, 'isTTY', { value: stdoutTty, configurable: true });
+    const calls = [];
+    const fakeSpawn = (cmd, args, opts) => {
+      const c = new EventEmitter();
+      c.pid = 999998;
+      c.kill = () => true;
+      calls.push({ cmd, args, opts });
+      return c;
+    };
+    const sp = nodeSpawner({ command: 'claude', cwd: '/repo', env: {}, spawnFn: fakeSpawn });
+    sp({ sessionId: 's-default-tty', prompt: null });
+    return calls[0].opts.detached;
+  };
+
+  try {
+    assert.equal(runCase(true, false), undefined, 'stdin.isTTY alone keeps process in foreground group');
+    assert.equal(runCase(false, true), undefined, 'stdout.isTTY alone keeps process in foreground group');
+    assert.equal(runCase(false, false), true, 'neither TTY detaches child on POSIX');
+  } finally {
+    restore(process.stdin, 'isTTY', origIn);
+    restore(process.stdout, 'isTTY', origOut);
+  }
+});
+

@@ -203,3 +203,40 @@ test('unlock refuses a lock minted on another host even with a locally dead PID 
     assert.equal(existsSync(join(cwd, '.adlc', 'handoffs', 'lock-foreign.lock')), true);
   });
 });
+
+test('unlock defaults to dry-run and leaves a dead-PID lock intact when --write is omitted', () => {
+  withTempRepo((cwd) => {
+    const deadPid = pickDeadPid();
+    const lock = {
+      pid: deadPid,
+      started_at: '2026-01-01T00:00:00.000Z',
+      host: LOCAL_HOST,
+      nonce: 'nonce-dry',
+    };
+    seedLock(cwd, 'lock-dry', lock);
+
+    const r = run(
+      [
+        'unlock',
+        '--session',
+        'lock-dry',
+        '--pid',
+        String(lock.pid),
+        '--started-at',
+        lock.started_at,
+        '--host',
+        lock.host,
+        '--nonce',
+        lock.nonce,
+        '--json',
+      ],
+      { cwd },
+    );
+
+    assert.equal(r.code, 0);
+    const payload = JSON.parse(r.stdout);
+    assert.equal(payload.dryRun, true);
+    assert.equal(existsSync(join(cwd, '.adlc', 'handoffs', 'lock-dry.lock')), true);
+  });
+});
+

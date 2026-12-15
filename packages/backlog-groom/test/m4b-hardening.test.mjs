@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { revalidateAction } from '../lib/apply.mjs';
 import { contentHash } from '../lib/content-hash.mjs';
 import { acquireApplyLock, STALE_LOCK_MS } from '../lib/io.mjs';
+import { buildPromptOnlyOutput } from '../lib/prompt-only.mjs';
 
 const BIN = resolve(fileURLToPath(import.meta.url), '../../bin/backlog-groom.mjs');
 
@@ -235,6 +236,43 @@ test('backlog-groom --prompt-only runs completely offline with zero gh/git/revie
   });
   assert.equal(missing.status, 1);
 
+  // 5b. --prompt-only --apply enforces validateApplyArgs (missing --set and disallowed --profile)
+  const missingSet = spawnSync(process.execPath, [BIN, '--prompt-only', '--apply'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(missingSet.status, 1);
+  assert.match(missingSet.stderr, /--apply requires --set/);
+
+  const customProfile = join(dir, 'custom-profile.json');
+  writeFileSync(customProfile, JSON.stringify({ schemaVersion: 1, autonomyFloor: ['label'], frozenPaths: [] }));
+  const withProfile = spawnSync(
+    process.execPath,
+    [BIN, '--prompt-only', '--apply', '--set', setFile, '--profile', customProfile],
+    { cwd: dir, encoding: 'utf8', env },
+  );
+  assert.equal(withProfile.status, 1);
+  assert.match(withProfile.stderr, /--profile cannot be used with --apply/);
+
   // 6. Confirm ZERO gh / git / adversarial-review invocations across all runs
   assert.equal(existsSync(callLog), false, 'no external gh/git/reviewer tool may be invoked under --prompt-only');
 });
+
+test('buildPromptOnlyOutput formats non-empty autonomyFloor and falls back to (none — proposal-only) when empty', () => {
+  const nonEmpty = buildPromptOnlyOutput({
+    set: null,
+    profile: { autonomyFloor: ['label', 'close'] },
+    threshold: 0.25,
+  });
+  assert.ok(nonEmpty.prompts[0].prompt.includes('Declared autonomy floor: label, close'));
+  assert.equal(nonEmpty.prompts[0].prompt.includes('(none — proposal-only)'), false);
+
+  const empty = buildPromptOnlyOutput({
+    set: null,
+    profile: { autonomyFloor: [] },
+    threshold: 0.2,
+  });
+  assert.ok(empty.prompts[0].prompt.includes('Declared autonomy floor: (none — proposal-only)'));
+});
+

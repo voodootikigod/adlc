@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { runStdioServer } from '../lib/mcp-server.mjs';
+import { buildToolArgs } from '../lib/mcp-validation.mjs';
 
 const CLI_BIN = resolve(fileURLToPath(import.meta.url), '../../bin/adlc.mjs');
 
@@ -351,3 +352,17 @@ test('runStdioServer handles duplicate primitive JSON frames without activeSlots
   assert.equal(responses[0].id, 9);
   assert.ok(Array.isArray(responses[0].result.tools));
 });
+
+test('buildToolArgs requires --prompt-only for coldstart, parallax, and premortem', () => {
+  for (const gate of ['coldstart', 'parallax', 'premortem']) {
+    assert.throws(
+      () => buildToolArgs('adlc_gate', { gate, args: [] }),
+      (err) => err?.code === -32602 && /requires --prompt-only/.test(err.message),
+    );
+    assert.deepEqual(
+      buildToolArgs('adlc_gate', { gate, args: ['--prompt-only'] }),
+      [gate, '--prompt-only'],
+    );
+  }
+});
+

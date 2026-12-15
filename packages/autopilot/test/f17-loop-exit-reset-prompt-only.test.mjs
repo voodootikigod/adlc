@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url';
 import { tmp, gitRepo } from '@adlc/core/test-kit';
 import { iterate, runResultExitCode, triageCommand, runOnce, resetCommand } from '../lib/loop.mjs';
 import { acquireLock, selfIdentity, defaultProbes } from '../lib/lock.mjs';
-import { triage } from '../lib/triage.mjs';
+import { triage, buildShapingPrompt } from '../lib/triage.mjs';
+import { parseFlags } from '../bin/adlc-autopilot.mjs';
+import { resolveOperatorLocal } from '../lib/config.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HERE, '..', 'bin', 'adlc-autopilot.mjs');
@@ -174,3 +176,49 @@ test('resetCommand handles LockHeldError gracefully and always invokes cleanupIt
   assert.match(tmplRes.text, /You are shaping a GitHub issue/);
   assert.equal(typeof runOnce, 'function');
 });
+
+test('parseFlags defaults boolean modes to false and enables them only when explicitly passed', () => {
+  const dflt = parseFlags([]);
+  assert.equal(dflt.promptOnly, false);
+  assert.equal(dflt.force, false);
+  assert.equal(dflt.dryRun, false);
+  assert.equal(dflt.dryRunShape, false);
+
+  const on = parseFlags(['--prompt-only', '--force', '--dry-run', '--dry-run-shape']);
+  assert.equal(on.promptOnly, true);
+  assert.equal(on.force, true);
+  assert.equal(on.dryRun, true);
+  assert.equal(on.dryRunShape, true);
+});
+
+test('resolveOperatorLocal defaults boolean flags to false and honors explicit true flags', () => {
+  const dflt = resolveOperatorLocal({}, {});
+  assert.equal(dflt.force, false);
+  assert.equal(dflt.dryRun, false);
+  assert.equal(dflt.dryRunShape, false);
+  assert.equal(dflt.promptOnly, false);
+
+  const on = resolveOperatorLocal({ force: true, dryRun: true, dryRunShape: true, promptOnly: true }, {});
+  assert.equal(on.force, true);
+  assert.equal(on.dryRun, true);
+  assert.equal(on.dryRunShape, true);
+  assert.equal(on.promptOnly, true);
+});
+
+test('buildShapingPrompt omits bodyOnly constraints by default and includes them when bodyOnly=true', () => {
+  const full = buildShapingPrompt({
+    issueUrl: 'https://github.com/o/r/issues/9',
+    title: 'Fix bug',
+    body: 'Details',
+  });
+  assert.doesNotMatch(full, /Additional constraints \(authoritative\):/);
+
+  const bodyOnlyPrompt = buildShapingPrompt({
+    issueUrl: 'https://github.com/o/r/issues/9',
+    title: 'Fix bug',
+    body: 'Details',
+    bodyOnly: true,
+  });
+  assert.match(bodyOnlyPrompt, /Additional constraints \(authoritative\):/);
+});
+

@@ -99,6 +99,8 @@ test('scanJsLexemes accurately disambiguates regex literals from division, postf
     'new /a/;',
     'if (ok) /foo/.test(s);',
     'if (ok) {} else /foo/.test(s);',
+    'while (ok) /foo/.test(s);',
+    'with (obj) /foo/.test(s);',
     'export default /===/;',
     'const r1 = /[/]/;',
     'const r2 = /[\'"`]/gi;',

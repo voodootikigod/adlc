@@ -41,14 +41,10 @@ const TUNING_PHRASES = new Set([
   'maxage', 'keepalive', 'maxbuffer', 'highwatermark', 'maxbytes',
 ]);
 
-let MIN_TUNING_PHRASE_LEN = Infinity;
-let MAX_TUNING_PHRASE_LEN = 0;
-const TUNING_FIRST_CHARS = new Set();
-for (const phrase of TUNING_PHRASES) {
-  if (phrase.length < MIN_TUNING_PHRASE_LEN) MIN_TUNING_PHRASE_LEN = phrase.length;
-  if (phrase.length > MAX_TUNING_PHRASE_LEN) MAX_TUNING_PHRASE_LEN = phrase.length;
-  TUNING_FIRST_CHARS.add(phrase[0]);
-}
+const TUNING_PHRASE_LENGTHS = [...TUNING_PHRASES].map((p) => p.length);
+const MIN_TUNING_PHRASE_LEN = Math.min(...TUNING_PHRASE_LENGTHS);
+const MAX_TUNING_PHRASE_LEN = Math.max(...TUNING_PHRASE_LENGTHS);
+const TUNING_FIRST_CHARS = new Set([...TUNING_PHRASES].map((p) => p[0]));
 
 /** True when `name` names an unobservable tuning knob rather than a countable boundary. */
 export function isTuningIdentifier(name) {

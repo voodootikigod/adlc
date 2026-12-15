@@ -163,3 +163,23 @@ test('supervise refuses to start without the separator or the key', async (t) =>
   assert.match(noKey.stderr + noKey.stdout, /ADLC_MANIFEST_KEY/);
   assert.deepEqual(readSpawns(fx.log), [], 'no harness process may start without the key');
 });
+
+test('supervise passes --help after -- through to the supervised command rather than exiting 0 on its own usage', async (t) => {
+  const fx = fixture(t);
+  const env = superviseEnv(fx);
+  delete env.ADLC_MANIFEST_KEY;
+
+  const res = await new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [BIN, 'supervise', '--', fx.fake, '--help'],
+      { cwd: fx.root, encoding: 'utf8', timeout: 30_000, env },
+      (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stdout, stderr }),
+    );
+  });
+
+  assert.equal(res.code, 1);
+  assert.match(res.stderr + res.stdout, /ADLC_MANIFEST_KEY/);
+  assert.doesNotMatch(res.stdout, /handoff supervise \[--dir/);
+});
+

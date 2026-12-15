@@ -250,3 +250,34 @@ test('checkAll does not leak ambient process.env.ADLC_MANIFEST_KEY when key is o
   assert.equal(auditCalls, 1, 'checkAll must NOT implicitly read process.env.ADLC_MANIFEST_KEY');
   assert.equal(results[0].cached, false);
 });
+
+test('coldstart CLI with active ADLC_GATE_MOCK_RESPONSE skips cache lookup even with corrupt admin.pub', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cs-mock-seam-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const adlcDir = join(dir, '.adlc');
+  mkdirSync(adlcDir, { recursive: true });
+  writeFileSync(join(adlcDir, 'tickets.json'), JSON.stringify({ tickets: [makeTicket('T1')] }));
+  writeFileSync(join(adlcDir, 'admin.pub'), 'not a valid pem\n');
+
+  const res = spawnSync(process.execPath, [BIN, 'T1'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      ADLC_GATE_MOCK_RESPONSE: JSON.stringify({ gaps: [] }),
+      ANTHROPIC_API_KEY: 'test-key-mocked',
+      OPENAI_API_KEY: '',
+      GEMINI_API_KEY: '',
+      ADLC_PROVIDER: 'anthropic',
+      ADLC_MODEL_CHEAP: MODEL,
+      ADLC_MANIFEST_KEY: '',
+      ADLC_MANIFEST_PRIVATE_KEY: '',
+    },
+  });
+
+  assert.equal(res.status, 0, `expected exit 0 with active mock seam, got ${res.status}: ${res.stderr}`);
+  assert.doesNotMatch(res.stderr, /invalid admin\.pub/);
+  assert.doesNotMatch(res.stderr, /ADLC_MANIFEST_KEY is not set/);
+});
+
