@@ -266,4 +266,28 @@ describe('@adlc/prosecute mutation kills', () => {
     assert.equal(Object.prototype.hasOwnProperty.call(res, 'sandbox'), true);
     assert.equal(res.sandbox, 'none');
   });
+
+  it('model-ratchet --review-cmd exits 2 when invoked in a git repository with no source files', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'pros-mr-empty-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+    writeFileSync(join(dir, 'README.md'), '# empty\n');
+    execFileSync('git', ['add', 'README.md'], { cwd: dir });
+    execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init'], { cwd: dir });
+    const res = spawnSync(
+      process.execPath,
+      [MODEL_RATCHET_BIN, '--review-cmd', 'echo ok'],
+      { cwd: dir, encoding: 'utf8' },
+    );
+    assert.equal(res.status, 2);
+  });
+
+  it('changesetKey breaks startLine ties consistently using endLine across input orders', () => {
+    assert.equal(
+      changesetKey([{ file: 'a.mjs', hunks: [{ startLine: 1, endLine: 5, replacement: 'b' }, { startLine: 1, endLine: 2, replacement: 'a' }] }]),
+      changesetKey([{ file: 'a.mjs', hunks: [{ startLine: 1, endLine: 2, replacement: 'a' }, { startLine: 1, endLine: 5, replacement: 'b' }] }]),
+    );
+  });
 });

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -132,6 +133,30 @@ describe('@adlc/rails-guard mutation kills', () => {
     validateSegmentAppendOnly(baseSegments, headSegments, { forestAuth: 'keyless', publicKey: null });
   });
 
+  it('validateSegmentAppendOnly checks keyed sigs only on appended lines, preserving unsigned base lines', () => {
+    const baseLine = JSON.stringify({
+      seq: 1,
+      anchor: null,
+      gate: 'p1',
+      ts: '2026-01-01T00:00:00.000Z',
+      data: {},
+      prev: null,
+    });
+    const nextLine = JSON.stringify({
+      seq: 2,
+      gate: 'p2',
+      ts: '2026-01-01T00:01:00.000Z',
+      data: {},
+      prev: createHash('sha256').update(baseLine).digest('hex'),
+      sig: 'deadbeef',
+    });
+    const segName = 'main-01ARZ3NDEKTSV4RRFFQ69G5FAV.jsonl';
+    const baseSegments = new Map([[segName, Buffer.from(`${baseLine}\n`)]]);
+    const headSegments = new Map([[segName, Buffer.from(`${baseLine}\n${nextLine}\n`)]]);
+
+    validateSegmentAppendOnly(baseSegments, headSegments, { forestAuth: 'keyed', publicKey: null });
+  });
+
   it('runRailFreezeGate supports default json=false and >1MiB rails-guard JSON output', (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'rg-maxbuf-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -194,5 +219,12 @@ describe('@adlc/rails-guard mutation kills', () => {
     const tsCode = 'foo<A<B>>()';
     const tsCtx = buildJsScanContext([{ file: 'a.test.ts', lineNo: 1, content: tsCode }], () => tsCode).get('a.test.ts').get(1).maskIndex;
     assert.equal(skipTypeArgsBack(tsCtx, tsCode.lastIndexOf('>')), tsCode.indexOf('<'));
+
+    const bracketSplitCode = `it.${K_SKIP}['call']\n(null, 'x', () => {});`;
+    const bracketSplitMap = buildJsScanContext(
+      [{ file: 'a.test.mjs', lineNo: 2, content: "(null, 'x', () => {});" }],
+      () => bracketSplitCode,
+    ).get('a.test.mjs');
+    assert.equal(findJsCodeSuppression({ file: 'a.test.mjs', ...bracketSplitMap.get(2) }), `.${K_SKIP}(`);
   });
 });

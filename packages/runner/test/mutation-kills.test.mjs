@@ -32,4 +32,23 @@ describe('@adlc/runner mutation kills', () => {
     assert.equal(res.phase, 'trivial');
     assert.equal(res.ok, false);
   });
+
+  it('adlc-runner accept --json exits non-zero and operational run error with --json exits 1', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'runner-cli-exit-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const acceptRes = spawnSync(
+      process.execPath,
+      [RUNNER_BIN, 'accept', '--json', '--dir', join(dir, '.adlc')],
+      { encoding: 'utf8' },
+    );
+    assert.notEqual(acceptRes.status, 0);
+
+    const opRes = spawnSync(
+      process.execPath,
+      [RUNNER_BIN, 'run', 'p1', '--json'],
+      { cwd: dir, encoding: 'utf8' },
+    );
+    assert.equal(opRes.status, 1);
+  });
 });

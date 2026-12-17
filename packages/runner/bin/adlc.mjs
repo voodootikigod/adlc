@@ -65,14 +65,14 @@ const phase = positionals[1];
 if (values.help) {
   if (verb === 'record') {
     console.log('adlc-runner record — record runner attestation evidence (reserved for signed runner pool)');
-    return 0;
+    return;
   }
   if (verb === 'upgrade') {
     console.log('adlc-runner upgrade — upgrade runner binary/config (reserved for signed runner pool)');
-    return 0;
+    return;
   }
   help();
-  return 0;
+  return;
 }
 if (verb === 'accept') {
   const result = recordAcceptancePacket({
@@ -117,7 +117,7 @@ if (verb === 'triage') {
     console.log(`  fresh context required: ${result.requireFreshContext}`);
     console.log(`  required gates: ${result.requiredGates.join(', ')}`);
   }
-  return 0;
+  return;
 }
 
 if (verb === 'simplify') {
@@ -139,7 +139,7 @@ if (verb === 'simplify') {
       console.log(`  core reinvention (${item.helper}): ${item.file}:${item.line}`);
     }
   }
-  return 0;
+  return;
 }
 
 if (verb !== 'run' || !phase) {

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -75,5 +75,35 @@ exit 0
     );
     assert.equal(res.status, 0);
     assert.equal(res.stderr, '');
+  });
+
+  it('resolveRepoRoot scrubs untrusted PATH entries via buildTrustedChildEnv before invoking git', (t) => {
+    const base = mkdtempSync(join(tmpdir(), 'herdr-env-'));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+
+    const repo = join(base, 'repo');
+    const fakeBin = join(base, 'node_modules', 'fake-bin');
+    mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+    mkdirSync(fakeBin, { recursive: true });
+
+    const fakeGit = join(fakeBin, 'git');
+    writeFileSync(fakeGit, '#!/bin/sh\necho /poisoned/root\n');
+    chmodSync(fakeGit, 0o755);
+
+    const res = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { resolveRepoRoot } from ${JSON.stringify(REPO_ROOT_LIB)}; process.stdout.write(String(resolveRepoRoot(${JSON.stringify(repo)})));`,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
+      },
+    );
+    assert.equal(res.status, 0);
+    assert.equal(res.stdout, realpathSync(repo));
   });
 });

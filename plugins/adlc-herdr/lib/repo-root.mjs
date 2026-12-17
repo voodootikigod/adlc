@@ -89,9 +89,10 @@ export function resolveRepoRoot(dir, now = Date.now) {
   }
   let root = null;
   try {
+    const childEnv = buildTrustedChildEnv(process.env);
     root = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
       encoding: 'utf8',
-      env: buildTrustedChildEnv(process.env),
+      env: childEnv,
       timeout: 5_000,
       stdio: 'pipe',
     }).trim() || null;

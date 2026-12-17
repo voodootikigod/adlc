@@ -175,7 +175,7 @@ if (dryRun) {
   } else {
     console.log(formatPlan(selected));
   }
-  return 0;
+  return;
 }
 
 // ---------------------------------------------------------------------------

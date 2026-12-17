@@ -9,6 +9,8 @@ import {
   TRUST_ROOTS,
   TRUST_ROOT_CATEGORIES,
   parseTrustRootsJson,
+  findingIdentity,
+  canDeferFinding,
 } from '../index.mjs';
 import { withDirLock } from '../lib/dir-lock.mjs';
 import { extractJson } from '../lib/llm-json.mjs';
@@ -31,6 +33,9 @@ describe('@adlc/core mutation kills', () => {
     assert.ok(TRUST_ROOT_CATEGORIES.includes('inSessionTrustRoots'));
     const roundtrip = parseTrustRootsJson(JSON.stringify(TRUST_ROOTS));
     assert.deepEqual(roundtrip, TRUST_ROOTS);
+    assert.equal(typeof findingIdentity({ id: 'f1', file: 'a.mjs', severity: 'high' }), 'string');
+    assert.equal(canDeferFinding('low', 'low'), true);
+    assert.equal(canDeferFinding('high', 'low'), false);
   });
 
   it('extractJson handles escapes and short objects', () => {

@@ -344,7 +344,6 @@ export function validateSegmentAppendOnly(
       key: null,
       publicKey,
       anchorOnFirst: true,
-      allowPreEd25519Only: true,
     });
     if (!chain.valid) {
       deny(`.adlc/manifest.d/${name} appended entries do not chain-verify: ${chain.message}`);
