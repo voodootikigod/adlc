@@ -42,7 +42,7 @@ export function currentBranch(cwd = process.cwd()) {
     const out = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
       cwd,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: 'pipe',
     }).trim();
     return out === '' || out === 'HEAD' ? null : out;
   } catch {

@@ -105,7 +105,7 @@ export function resolveActiveTicket(root, rawEnv = process.env) {
   return { ticketId, ticket, error: null };
 }
 
-function railMatchesCandidate(rail, candidate, { checkAncestorDir = false } = {}) {
+function railMatchesCandidate(rail, candidate, { checkAncestorDir }) {
   if (candidate === '' || candidate === '.') return true;
   return isRailMatch(rail, candidate, { checkAncestorDir });
 }

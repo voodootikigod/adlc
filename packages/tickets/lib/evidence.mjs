@@ -78,7 +78,7 @@ function auditFieldsMatch(entry, data, acceptLegacyMatch) {
   return true;
 }
 
-function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash, storeHash, archiveHash, transactionId, key = null, publicKey = null, acceptLegacyMatch = false }) {
+function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash, storeHash, archiveHash, transactionId, key = null, publicKey = null, acceptLegacyMatch }) {
   for (const entry of entries) {
     if (entry?.data?.transactionId === transactionId && entry?.data?.action === action) {
       if ((key !== null || publicKey !== null) && !entrySigValid(key, entry, { publicKey })) continue;

@@ -29,7 +29,7 @@ function seqMap(nonEmpty) {
   for (const { line } of nonEmpty) {
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
-    if (entry && Number.isInteger(entry.seq)) m.set(entry.seq, line);
+    if (Number.isInteger(entry?.seq)) m.set(entry.seq, line);
   }
   return m;
 }

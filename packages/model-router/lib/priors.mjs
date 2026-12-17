@@ -11,23 +11,10 @@
  * The global (per-tier) rate is always available.
  */
 
-import { canonicalJson, DEFAULT_PROVIDER_MODELS, isPlainObject } from '@adlc/core';
+import { canonicalJson, isPlainObject } from '@adlc/core';
 
 const TIERS = ['cheap', 'mid', 'frontier'];
 const BUILD_GATES = new Set(['p4', 'p4-build', 'build']);
-
-const EXACT_MODEL_TIER = new Map();
-for (const tier of TIERS) {
-  for (const models of Object.values(DEFAULT_PROVIDER_MODELS)) {
-    const modelId = models?.[tier];
-    if (typeof modelId === 'string' && modelId.trim()) {
-      const normalized = modelId.trim().toLowerCase();
-      if (!EXACT_MODEL_TIER.has(normalized)) {
-        EXACT_MODEL_TIER.set(normalized, tier);
-      }
-    }
-  }
-}
 
 const HAIKU_RE = /(?:^|[\s/:._-])haiku(?:$|[\s/:._0-9-])/;
 const SONNET_RE = /(?:^|[\s/:._-])sonnet(?:$|[\s/:._0-9-])/;
@@ -61,9 +48,6 @@ export function modelToTier(raw) {
   const s = raw.trim().toLowerCase();
   if (!s) return null;
   if (TIERS.includes(s)) return s;
-
-  const exact = EXACT_MODEL_TIER.get(s);
-  if (exact) return exact;
 
   if (HAIKU_RE.test(s)) return 'cheap';
   if (SONNET_RE.test(s)) return 'mid';

@@ -6,11 +6,7 @@ import { lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 const MAX_SYMLINK_HOPS = 40;
-const DIR_CACHE_THRESHOLD = 8;
-const SHORT_RUN_LIMIT = 8;
-const EMPTY_SET = new Set();
 const IS_WIN32 = process.platform === 'win32';
-const IS_LINUX = process.platform === 'linux';
 
 export const SHELL_WORKDIR_KEYS = Object.freeze([
   'Cwd', 'cwd', 'dir_path', 'dirPath', 'working_directory',
@@ -104,7 +100,7 @@ export function resolveKernelPath(targetPath) {
   const curParts = [];
   let missingDepth = 0, hops = 0, symlinkCrossed = false, looped = false;
   let lastStat = lstatSafe(curRoot);
-  let statCache = null, dirMissCount = null, dirEntries = null, seenDangling = null;
+  let statCache = null, dirEntries = null, seenDangling = null;
 
   const statOf = (p) => {
     if (!statCache) statCache = new Map();
@@ -118,21 +114,13 @@ export function resolveKernelPath(targetPath) {
     if (dirStat && !dirStat.isDirectory() && !dirStat.isSymbolicLink()) return null;
     if (!statCache) statCache = new Map();
     if (statCache.has(fullPath)) return statCache.get(fullPath);
-    if (IS_LINUX) {
-      if (!dirEntries) dirEntries = new Map();
-      let entries = dirEntries.get(dirPath);
-      if (entries === undefined && dirMissCount && (dirMissCount.get(dirPath) ?? 0) >= DIR_CACHE_THRESHOLD) {
-        try { entries = new Set(readdirSync(dirPath)); }
-        catch (err) { entries = err?.code === 'ENOTDIR' || err?.code === 'ENOENT' || err?.code === 'ELOOP' ? EMPTY_SET : null; }
-        dirEntries.set(dirPath, entries);
-      }
-      if (entries && !entries.has(seg)) return null;
-    }
+    const entries = dirEntries?.get(dirPath);
+    if (entries && !entries.has(seg)) return null;
     const st = lstatSafe(fullPath);
     statCache.set(fullPath, st);
-    if (st === null && IS_LINUX) {
-      if (!dirMissCount) dirMissCount = new Map();
-      dirMissCount.set(dirPath, (dirMissCount.get(dirPath) ?? 0) + 1);
+    if (st === null && !entries) {
+      if (!dirEntries) dirEntries = new Map();
+      try { dirEntries.set(dirPath, new Set(readdirSync(dirPath))); } catch { /* ignore */ }
     }
     return st;
   };
@@ -201,31 +189,6 @@ export function resolveKernelPath(targetPath) {
       for (let i = 1; i < runLen; i += 1) curParts.push(rem.pop());
       lastStat = baseStat;
       missingDepth = runLen;
-      continue;
-    }
-
-    if (runLen <= SHORT_RUN_LIMIT) {
-      let curDir = basePath, curSt = baseStat, segCur = seg, consumed = 0;
-      while (true) {
-        const nextPath = curDir.endsWith(sep) ? `${curDir}${segCur}` : `${curDir}${sep}${segCur}`;
-        const st = cachedLstat(curDir, segCur, nextPath, curSt);
-        if (st === null) {
-          curParts.push(segCur);
-          for (let j = consumed + 1; j < runLen; j += 1) curParts.push(rem.pop());
-          lastStat = curSt;
-          missingDepth = runLen - consumed;
-          break;
-        }
-        curParts.push(segCur);
-        curDir = nextPath;
-        curSt = st;
-        lastStat = st;
-        consumed += 1;
-        if (st.isSymbolicLink() && realpathOrNull(nextPath) === null) { expandSymlinkAtCur(nextPath); break; }
-        if (consumed === runLen) break;
-        segCur = rem.pop();
-      }
-      if (looped) break;
       continue;
     }
 

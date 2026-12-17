@@ -90,7 +90,7 @@ Examples:
   # Cron: run monthly
   model-ratchet --review-cmd "node scripts/review-file.mjs {file}" --json
 `);
-  return 0;
+  process.exit(0);
 }
 
 // ---------------------------------------------------------------------------

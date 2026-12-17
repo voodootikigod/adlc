@@ -1,6 +1,5 @@
 // @adlc/core — single import surface for all ADLC tools.
 export * from './lib/llm.mjs';
-export { inferModelProviderFamily, normalizeProviderFamily } from './lib/model-family.mjs';
 export { TRUST_ROOTS, TRUST_ROOT_CATEGORIES, parseTrustRootsJson } from './lib/trust-roots.mjs';
 export { findingIdentity, canDeferFinding } from './lib/finding-identity.mjs';
 export { scanJsLexemes } from './lib/js-lexer.mjs';

@@ -3660,7 +3660,7 @@ function seqMap(nonEmpty) {
     } catch {
       continue;
     }
-    if (entry && Number.isInteger(entry.seq)) m.set(entry.seq, line);
+    if (Number.isInteger(entry?.seq)) m.set(entry.seq, line);
   }
   return m;
 }
@@ -3960,7 +3960,7 @@ function currentBranch(cwd = process.cwd()) {
     const out = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
       cwd,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
+      stdio: "pipe"
     }).trim();
     return out === "" || out === "HEAD" ? null : out;
   } catch {
@@ -4227,7 +4227,7 @@ function auditFieldsMatch(entry, data, acceptLegacyMatch) {
   }
   return true;
 }
-function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, transactionId, key = null, publicKey = null, acceptLegacyMatch = false }) {
+function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, transactionId, key = null, publicKey = null, acceptLegacyMatch }) {
   for (const entry of entries) {
     if (entry?.data?.transactionId === transactionId && entry?.data?.action === action) {
       if ((key !== null || publicKey !== null) && !entrySigValid(key, entry, { publicKey })) continue;
@@ -5491,7 +5491,6 @@ var MASK_RULES = [...ASSIGNMENT_RULES, ...SHAPE_RULES];
 
 // packages/core/lib/workspace-path.mjs
 var IS_WIN323 = process.platform === "win32";
-var IS_LINUX = process.platform === "linux";
 var SHELL_WORKDIR_KEYS = Object.freeze([
   "Cwd",
   "cwd",

@@ -93,7 +93,7 @@ export function resolveRepoRoot(dir, now = Date.now) {
       encoding: 'utf8',
       env: buildTrustedChildEnv(process.env),
       timeout: 5_000,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: 'pipe',
     }).trim() || null;
   } catch {
     root = null;

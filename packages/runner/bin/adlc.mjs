@@ -56,7 +56,7 @@ Exit codes:
 function main() {
 if (values.version) {
   console.log(PKG.version);
-  return 0;
+  process.exit(0);
 }
 
 const verb = positionals[0];

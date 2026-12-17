@@ -15,7 +15,6 @@
 // V8 SyntaxError stack-trace allocations.
 
 const SIMPLE_JSON_ESCAPES = new Set(['"', '\\', '/', 'b', 'f', 'n', 'r', 't']);
-const DEFAULT_PARSE_ERROR_BUDGET = 64;
 
 function computeMatchEnds(s) {
   const n = s.length;
@@ -280,7 +279,7 @@ function validateJsonSpan(s, rootStart, matchEnd, validCache, stacks) {
   return true;
 }
 
-function scanBalancedJson(cleaned, { needError = false, budget = null } = {}) {
+function scanBalancedJson(cleaned, { needError = false } = {}) {
   const matchEnd = computeMatchEnds(cleaned);
   if (!matchEnd) {
     return { ok: false, sawOpener: false, sawUnbalanced: false, lastParseError: null };
@@ -301,13 +300,11 @@ function scanBalancedJson(cleaned, { needError = false, budget = null } = {}) {
       lastInvalidStart = i;
       continue;
     }
-    if (budget && budget.parseErrors <= 0) { lastInvalidStart = i; continue; }
     try {
       return { ok: true, value: JSON.parse(cleaned.slice(i, end + 1)) };
     } catch (err) {
       lastParseError = err;
       lastInvalidStart = i;
-      if (budget) budget.parseErrors -= 1;
     }
   }
   if (needError && !sawUnbalanced && !lastParseError && lastInvalidStart !== -1) {
@@ -343,13 +340,12 @@ function extractFencedBodies(text) {
  */
 export function extractJson(text) {
   if (typeof text !== 'string') throw new Error('extractJson: input is not a string');
-  const budget = { parseErrors: DEFAULT_PARSE_ERROR_BUDGET };
   for (const body of extractFencedBodies(text)) {
-    const fenced = scanBalancedJson(body, { needError: false, budget });
+    const fenced = scanBalancedJson(body, { needError: false });
     if (fenced.ok) return fenced.value;
   }
   const cleaned = text.replace(/```(?:json)?/gi, '');
-  const res = scanBalancedJson(cleaned, { needError: true, budget });
+  const res = scanBalancedJson(cleaned, { needError: true });
   if (res.ok) return res.value;
   if (!res.sawOpener) throw new Error('extractJson: no JSON object or array found');
   if (res.lastParseError && !res.sawUnbalanced) throw res.lastParseError;

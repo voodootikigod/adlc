@@ -39,7 +39,7 @@ import { assertArraySuperset, assertExistingSignersUnchanged, rejectNewSigners, 
 import { resolveImmutableTrustRoots } from './trust-roots.mjs';
 
 const RAILS_GUARD_TIMEOUT_MS = 120_000;
-const RAILS_GUARD_MAX_BUFFER = 64 * 1024 * 1024;
+export const RAILS_GUARD_MAX_BUFFER = 64 * 1024 * 1024;
 
 // Paths a verified legacy-to-directory migration is allowed to touch. Anything else in
 // the same diff means the migration is carrying a payload, and the ceremony is void.

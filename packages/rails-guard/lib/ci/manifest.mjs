@@ -343,7 +343,6 @@ export function validateSegmentAppendOnly(
     const chain = verifyChain(numberedLines(text), {
       key: null,
       publicKey,
-      requireSignatures: false,
       anchorOnFirst: true,
       allowPreEd25519Only: true,
     });

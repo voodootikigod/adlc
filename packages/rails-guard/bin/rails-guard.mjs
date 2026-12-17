@@ -74,7 +74,7 @@ Exit codes:
   1  Operational error (not a git repo, bad input, no rails resolvable)
   2  Gate fails (violations found)
 `);
-  return 0;
+  process.exit(0);
 }
 
 // --- git check ---

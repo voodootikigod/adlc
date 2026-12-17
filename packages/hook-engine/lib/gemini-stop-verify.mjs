@@ -218,7 +218,7 @@ export function evaluateGeminiStop(payload, { env = process.env, helpers } = {})
         const unboundUi = !fps.length && isNonFsUiTool(name, args) && !initialActiveId && !initialActive.conflict;
         const isMut = !isShell && !unboundUi && classifyTool(name, args) !== 'readonly';
         const rawWd = extractToolWorkdir(args);
-        const effAnchor = rawWd && typeof rawWd === 'string' && rawWd.trim() ? resolveKernelDir(rawWd, fileAnchorBase) : fileAnchorBase;
+        const effAnchor = rawWd ? resolveKernelDir(rawWd, fileAnchorBase) : fileAnchorBase;
 
         let callTargetsOuterOnly = false;
         if (isNested) {

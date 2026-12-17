@@ -23,7 +23,7 @@ export function normalizeContent(str) {
  * @returns {string}
  */
 export function changesetKey(changes) {
-  const sorted = [...changes].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  const sorted = [...changes].sort((a, b) => Number(a.file > b.file) - Number(a.file < b.file));
   return JSON.stringify(
     sorted.map(({ file, hunks }) => {
       const sortedHunks = [...hunks].sort(

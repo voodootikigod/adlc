@@ -81,7 +81,7 @@ export function checkCommandOrder(command, root, env = process.env) {
   const active = resolveActiveTicketId(root, env);
   if (active.conflict || !active.id) return { warn: null };
   const entries = manifestEntries(root)
-    .filter((e) => e && typeof e === 'object')
+    .filter((e) => typeof e === 'object')
     .map((e) => ({ ...e, gate: entryEvidence(e) }));
   const satisfied = prereq.gates.every((gate) => {
     const { passingEntries } = filterVerifiedPassingEntries(entries, { gate, ticketId: active.id });

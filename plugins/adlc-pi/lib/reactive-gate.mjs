@@ -238,7 +238,7 @@ export function fileStamp(root, path) {
 
 const MAX_WALK_FILES = 4096;
 
-function walkRegularFiles(root, relDir, out, { recursive = true } = {}) {
+function walkRegularFiles(root, relDir, out, { recursive }) {
   const stack = [relDir];
   while (stack.length > 0 && out.length < MAX_WALK_FILES) {
     const curRel = stack.pop();

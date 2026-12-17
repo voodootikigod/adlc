@@ -38,7 +38,6 @@ import {
 
 function stepBackOverIndirectMethod(ctx, idx) {
   const { mask, matchBracket } = ctx;
-  if (idx < 0) return idx;
   if (mask[idx] === ']') {
     const open = matchBracket[idx];
     if (open >= 0 && isBracketIndirectMethod(ctx, open, idx)) {

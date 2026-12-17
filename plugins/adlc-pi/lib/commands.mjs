@@ -80,7 +80,7 @@ function ticketInterrogationEvidence(root, ticketId) {
     return { sources: [], entryCount: 0 };
   }
   const normalized = entries
-    .filter((e) => e && typeof e === 'object')
+    .filter((e) => typeof e === 'object')
     .map((e) => ({ ...e, gate: e.type ?? e.gate }));
   const found = new Set();
   let entryCount = 0;

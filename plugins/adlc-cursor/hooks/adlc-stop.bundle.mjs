@@ -3660,7 +3660,7 @@ function seqMap(nonEmpty) {
     } catch {
       continue;
     }
-    if (entry && Number.isInteger(entry.seq)) m.set(entry.seq, line);
+    if (Number.isInteger(entry?.seq)) m.set(entry.seq, line);
   }
   return m;
 }
@@ -3960,7 +3960,7 @@ function currentBranch(cwd = process.cwd()) {
     const out = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
       cwd,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
+      stdio: "pipe"
     }).trim();
     return out === "" || out === "HEAD" ? null : out;
   } catch {
@@ -4227,7 +4227,7 @@ function auditFieldsMatch(entry, data, acceptLegacyMatch) {
   }
   return true;
 }
-function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, transactionId, key = null, publicKey = null, acceptLegacyMatch = false }) {
+function findMatchingEvidence(entries, { gate, data, operation, action, ticketId, ticketHash: ticketHash2, storeHash: storeHash2, archiveHash, transactionId, key = null, publicKey = null, acceptLegacyMatch }) {
   for (const entry of entries) {
     if (entry?.data?.transactionId === transactionId && entry?.data?.action === action) {
       if ((key !== null || publicKey !== null) && !entrySigValid(key, entry, { publicKey })) continue;
@@ -6099,11 +6099,7 @@ import { dirname as dirname12, isAbsolute as isAbsolute8, join as join18, relati
 import { lstatSync as lstatSync13, readdirSync as readdirSync5, readlinkSync as readlinkSync2, realpathSync as realpathSync3 } from "node:fs";
 import { isAbsolute as isAbsolute7, parse as parse2, relative as relative4, resolve as resolve6, sep as sep3 } from "node:path";
 var MAX_SYMLINK_HOPS2 = 40;
-var DIR_CACHE_THRESHOLD = 8;
-var SHORT_RUN_LIMIT = 8;
-var EMPTY_SET = /* @__PURE__ */ new Set();
 var IS_WIN323 = process.platform === "win32";
-var IS_LINUX = process.platform === "linux";
 var SHELL_WORKDIR_KEYS = Object.freeze([
   "Cwd",
   "cwd",
@@ -6210,7 +6206,7 @@ function resolveKernelPath(targetPath) {
   const curParts = [];
   let missingDepth = 0, hops = 0, symlinkCrossed = false, looped = false;
   let lastStat = lstatSafe(curRoot);
-  let statCache = null, dirMissCount = null, dirEntries = null, seenDangling = null;
+  let statCache = null, dirEntries = null, seenDangling = null;
   const statOf = (p) => {
     if (!statCache) statCache = /* @__PURE__ */ new Map();
     if (statCache.has(p)) return statCache.get(p);
@@ -6222,24 +6218,16 @@ function resolveKernelPath(targetPath) {
     if (dirStat && !dirStat.isDirectory() && !dirStat.isSymbolicLink()) return null;
     if (!statCache) statCache = /* @__PURE__ */ new Map();
     if (statCache.has(fullPath)) return statCache.get(fullPath);
-    if (IS_LINUX) {
-      if (!dirEntries) dirEntries = /* @__PURE__ */ new Map();
-      let entries = dirEntries.get(dirPath);
-      if (entries === void 0 && dirMissCount && (dirMissCount.get(dirPath) ?? 0) >= DIR_CACHE_THRESHOLD) {
-        try {
-          entries = new Set(readdirSync5(dirPath));
-        } catch (err) {
-          entries = err?.code === "ENOTDIR" || err?.code === "ENOENT" || err?.code === "ELOOP" ? EMPTY_SET : null;
-        }
-        dirEntries.set(dirPath, entries);
-      }
-      if (entries && !entries.has(seg)) return null;
-    }
+    const entries = dirEntries?.get(dirPath);
+    if (entries && !entries.has(seg)) return null;
     const st = lstatSafe(fullPath);
     statCache.set(fullPath, st);
-    if (st === null && IS_LINUX) {
-      if (!dirMissCount) dirMissCount = /* @__PURE__ */ new Map();
-      dirMissCount.set(dirPath, (dirMissCount.get(dirPath) ?? 0) + 1);
+    if (st === null && !entries) {
+      if (!dirEntries) dirEntries = /* @__PURE__ */ new Map();
+      try {
+        dirEntries.set(dirPath, new Set(readdirSync5(dirPath)));
+      } catch {
+      }
     }
     return st;
   };
@@ -6319,33 +6307,6 @@ function resolveKernelPath(targetPath) {
       for (let i = 1; i < runLen; i += 1) curParts.push(rem.pop());
       lastStat = baseStat;
       missingDepth = runLen;
-      continue;
-    }
-    if (runLen <= SHORT_RUN_LIMIT) {
-      let curDir = basePath, curSt = baseStat, segCur = seg, consumed = 0;
-      while (true) {
-        const nextPath = curDir.endsWith(sep3) ? `${curDir}${segCur}` : `${curDir}${sep3}${segCur}`;
-        const st = cachedLstat(curDir, segCur, nextPath, curSt);
-        if (st === null) {
-          curParts.push(segCur);
-          for (let j = consumed + 1; j < runLen; j += 1) curParts.push(rem.pop());
-          lastStat = curSt;
-          missingDepth = runLen - consumed;
-          break;
-        }
-        curParts.push(segCur);
-        curDir = nextPath;
-        curSt = st;
-        lastStat = st;
-        consumed += 1;
-        if (st.isSymbolicLink() && realpathOrNull(nextPath) === null) {
-          expandSymlinkAtCur(nextPath);
-          break;
-        }
-        if (consumed === runLen) break;
-        segCur = rem.pop();
-      }
-      if (looped) break;
       continue;
     }
     const run2 = new Array(runLen);
