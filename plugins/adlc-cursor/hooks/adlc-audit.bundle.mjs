@@ -6228,8 +6228,8 @@ function masksFor(line, ctx) {
   }
   const scan = scanJsLexemes(line);
   return {
-    masked: typeof ctx?.codeMask === "string" ? ctx.codeMask : scan.codeMask,
-    commentFree: typeof ctx?.commentFreeMask === "string" ? ctx.commentFreeMask : scan.commentFreeMask
+    masked: scan.codeMask,
+    commentFree: scan.commentFreeMask
   };
 }
 function dropReexport(line, ctx) {

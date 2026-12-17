@@ -50,7 +50,7 @@ function helpAndExit() {
 }
 
 const argv = process.argv.slice(2);
-if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') {
+if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') {
   helpAndExit();
 }
 
@@ -60,8 +60,6 @@ if (Object.hasOwn(SYNC_COMMANDS, command)) {
   SYNC_COMMANDS[command](rest);
 } else if (command === 'supervise') {
   await runSupervise(rest);
-} else if (command === '--help' || command === '-h' || command === 'help') {
-  helpAndExit();
 } else {
   opError(
     `unknown subcommand "${command}" (expected write|resume|bypass|repair|unlock|continue|supervise|doctor)`,

@@ -55,10 +55,12 @@ function readFinalFile(cwd, session) {
 }
 
 test('handoff --help lists write|resume|bypass|repair|unlock', () => {
-  const { code, stdout } = run(['--help']);
-  assert.equal(code, 0);
-  for (const sub of ['write', 'resume', 'bypass', 'repair', 'unlock']) {
-    assert.match(stdout, new RegExp(`\\b${sub}\\b`));
+  for (const flag of ['--help', 'help']) {
+    const { code, stdout } = run([flag]);
+    assert.equal(code, 0);
+    for (const sub of ['write', 'resume', 'bypass', 'repair', 'unlock']) {
+      assert.match(stdout, new RegExp(`\\b${sub}\\b`));
+    }
   }
 });
 

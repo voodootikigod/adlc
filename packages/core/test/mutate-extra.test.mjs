@@ -129,3 +129,8 @@ test('conditional-spread-invert negates spread condition while skipping unbalanc
   assert.equal(invertConditionalSpread('      ...(bad(x ? { a: 1 } : {}),'), null);
   assert.equal(invertConditionalSpread('      ...rest'), null);
 });
+
+test('extra operators safely re-scan when only one precomputed mask is supplied', () => {
+  assert.equal(dropReexport("export { a } from './x.mjs';", { commentFreeMask: "export { a } from './x.mjs';" }), '/* reexport-drop */');
+  assert.equal(clearStringEntry("  key: 'val',", { codeMask: "  key: '   '," }), "  key: '',");
+});

@@ -45,7 +45,10 @@ describe('parseShardSpec', () => {
   });
 
   it('rejects non-strings, zero/negative numbers, non-integers, and index > total', () => {
-    for (const bad of [undefined, null, 12, '', '0/2', '1/0', '3/2', '-1/2', '1/-2', 'abc', '1.5/3', '1/2/3', '9007199254740999/9007199254741000']) {
+    for (const bad of [undefined, null, 12]) {
+      assert.throws(() => parseShardSpec(bad), /must be "<index>\/<total>"/, `expected type error message for ${JSON.stringify(bad)}`);
+    }
+    for (const bad of ['', '0/2', '1/0', '3/2', '-1/2', '1/-2', 'abc', '1.5/3', '1/2/3', '9007199254740999/9007199254741000']) {
       assert.throws(() => parseShardSpec(bad), Error, `expected throw for ${JSON.stringify(bad)}`);
     }
   });
@@ -206,5 +209,25 @@ describe('CLI: hollow-test --shard end-to-end', () => {
     const emptyText = runHollow(['--base', 'HEAD~1', '--test-cmd', 'node -e "process.exit(9)"', '--shard', `${emptyShard}/${totalEmptyTest}`], dir);
     assert.equal(emptyText.status, 0);
     assert.match(emptyText.stdout, /no eligible files to mutate/);
+  });
+
+  it('fast-exits 0 on an empty shard when the diff has exactly 1 eligible file', (t) => {
+    const dir = tmp(t, 'ht-shard-one-');
+    const git = initRepo(dir);
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    const file = 'src/only.mjs';
+    writeFileSync(join(dir, file), 'export const v = (x) => x + 1;\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'init');
+
+    writeFileSync(join(dir, file), 'export const v = (x) => x + 2;\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'modify single file');
+
+    const active = shardIndexForPath(file, 2);
+    const other = active === 1 ? 2 : 1;
+    const res = runHollow(['--base', 'HEAD~1', '--test-cmd', 'node -e "process.exit(9)"', '--shard', `${other}/2`, '--json'], dir);
+    assert.equal(res.status, 0, `expected exit 0 for single-file empty shard:\nstdout:${res.stdout}\nstderr:${res.stderr}`);
+    assert.equal(JSON.parse(res.stdout).mutants.length, 0);
   });
 });

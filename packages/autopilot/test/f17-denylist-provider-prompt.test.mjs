@@ -66,6 +66,8 @@ test('SHAPING_PROMPT lists current canonical protected paths instead of deleted 
   assert.match(prompt, /packages\/tickets\/\*\*/);
   assert.match(prompt, /packages\/hook-engine\/\*\*/);
   assert.match(prompt, /packages\/fleet\/lib\/ticket-prune\/\*\*/);
+  assert.match(prompt, /packages\/fleet\/bin\/ticket-prune\.mjs/);
+  assert.match(prompt, /packages\/fleet\/bin\/ticket-sync\.mjs/);
   assert.match(prompt, /\.gitattributes/);
 });
 
