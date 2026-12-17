@@ -5938,7 +5938,7 @@ function isTuningIdentifier(name) {
   }
   return false;
 }
-var DISCRETE_TAIL, MAGNITUDE_UNIT_TAIL, TUNING_PHRASES, MIN_TUNING_PHRASE_LEN, MAX_TUNING_PHRASE_LEN, TUNING_FIRST_CHARS;
+var DISCRETE_TAIL, MAGNITUDE_UNIT_TAIL, TUNING_PHRASES, TUNING_PHRASE_LENGTHS, MIN_TUNING_PHRASE_LEN, MAX_TUNING_PHRASE_LEN, TUNING_FIRST_CHARS;
 var init_mutate_tuning = __esm({
   "packages/core/lib/mutate-tuning.mjs"() {
     init_define_ADLC_MCP_BUILD_METADATA();
@@ -6031,14 +6031,10 @@ var init_mutate_tuning = __esm({
       "highwatermark",
       "maxbytes"
     ]);
-    MIN_TUNING_PHRASE_LEN = Infinity;
-    MAX_TUNING_PHRASE_LEN = 0;
-    TUNING_FIRST_CHARS = /* @__PURE__ */ new Set();
-    for (const phrase of TUNING_PHRASES) {
-      if (phrase.length < MIN_TUNING_PHRASE_LEN) MIN_TUNING_PHRASE_LEN = phrase.length;
-      if (phrase.length > MAX_TUNING_PHRASE_LEN) MAX_TUNING_PHRASE_LEN = phrase.length;
-      TUNING_FIRST_CHARS.add(phrase[0]);
-    }
+    TUNING_PHRASE_LENGTHS = [...TUNING_PHRASES].map((p) => p.length);
+    MIN_TUNING_PHRASE_LEN = Math.min(...TUNING_PHRASE_LENGTHS);
+    MAX_TUNING_PHRASE_LEN = Math.max(...TUNING_PHRASE_LENGTHS);
+    TUNING_FIRST_CHARS = new Set([...TUNING_PHRASES].map((p) => p[0]));
   }
 });
 

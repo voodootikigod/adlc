@@ -5004,14 +5004,10 @@ var TUNING_PHRASES = /* @__PURE__ */ new Set([
   "highwatermark",
   "maxbytes"
 ]);
-var MIN_TUNING_PHRASE_LEN = Infinity;
-var MAX_TUNING_PHRASE_LEN = 0;
-var TUNING_FIRST_CHARS = /* @__PURE__ */ new Set();
-for (const phrase of TUNING_PHRASES) {
-  if (phrase.length < MIN_TUNING_PHRASE_LEN) MIN_TUNING_PHRASE_LEN = phrase.length;
-  if (phrase.length > MAX_TUNING_PHRASE_LEN) MAX_TUNING_PHRASE_LEN = phrase.length;
-  TUNING_FIRST_CHARS.add(phrase[0]);
-}
+var TUNING_PHRASE_LENGTHS = [...TUNING_PHRASES].map((p) => p.length);
+var MIN_TUNING_PHRASE_LEN = Math.min(...TUNING_PHRASE_LENGTHS);
+var MAX_TUNING_PHRASE_LEN = Math.max(...TUNING_PHRASE_LENGTHS);
+var TUNING_FIRST_CHARS = new Set([...TUNING_PHRASES].map((p) => p[0]));
 function isTuningIdentifier(name) {
   const segs = identifierSegments(name);
   if (segs.length === 0) return false;
