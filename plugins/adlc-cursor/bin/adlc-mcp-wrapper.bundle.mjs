@@ -5201,11 +5201,135 @@ var STRUCTURAL_FALLBACK_OPERATORS = Object.freeze([
   })
 ]);
 
+// packages/core/lib/mutate-extra.mjs
+function masksFor(line, ctx) {
+  if (typeof ctx?.codeMask === "string" && typeof ctx?.commentFreeMask === "string") {
+    return { masked: ctx.codeMask, commentFree: ctx.commentFreeMask };
+  }
+  const scan = scanJsLexemes(line);
+  return {
+    masked: typeof ctx?.codeMask === "string" ? ctx.codeMask : scan.codeMask,
+    commentFree: typeof ctx?.commentFreeMask === "string" ? ctx.commentFreeMask : scan.commentFreeMask
+  };
+}
+var IDENT = "[A-Za-z_$][\\w$]*";
+var MULTILINE_EXPORT_MEMBER_RE = new RegExp(
+  `^(\\s*)(?:type\\s+)?${IDENT}(?:\\s+as\\s+${IDENT})?(?:\\s*,\\s*(?:type\\s+)?${IDENT}(?:\\s+as\\s+${IDENT})?)*\\s*,?$`
+);
+var PROP_STRING_RE = /(?:([A-Za-z_$][\w$]*)|(['"])( *)\2)\s*:\s*(['"])( +)\4/g;
+var STRING_ELEM_RE = /^(\s*)(['"])( +)\2\s*,?$/;
+var SKIP_STRING_LINE_PREFIX_RE = /^\s*(?:const|let|var|return|throw|import|export|console)\b/;
+var THROW_STMT_RE = /^(\s*)throw\s+\S[^;\r\n]*;$/;
+var CONDITIONAL_SPREAD_RE = /(\.\.\.\(\s*)([^?;{}\r\n]+?)(\s*\?)/;
+function dropReexport(line, ctx) {
+  const { masked } = masksFor(line, ctx);
+  const trimmedEnd = masked.trimEnd();
+  if (!trimmedEnd) return null;
+  const wild = trimmedEnd.match(/^(\s*)export\s+\*(?:\s+as\s+[A-Za-z_$][\w$]*)?\s+from\s+(['"])[^'"\r\n]*\2\s*;?$/);
+  if (wild) {
+    return `${line.slice(0, wild[1].length)}/* reexport-drop */${line.slice(trimmedEnd.length)}`;
+  }
+  const named = trimmedEnd.match(/^(\s*)export\s*\{([^}]*)\}(?:\s*from\s*(['"])[^'"\r\n]*\3)?\s*;?$/);
+  if (named && /[A-Za-z_$][\w$]*/.test(named[2])) {
+    return `${line.slice(0, named[1].length)}/* reexport-drop */${line.slice(trimmedEnd.length)}`;
+  }
+  if (ctx?.inMultilineExport === true) {
+    const member = trimmedEnd.match(MULTILINE_EXPORT_MEMBER_RE);
+    if (member) {
+      return `${line.slice(0, member[1].length)}/* reexport-drop */${line.slice(trimmedEnd.length)}`;
+    }
+  }
+  return null;
+}
+function clearStringEntry(line, ctx) {
+  const { masked, commentFree } = masksFor(line, ctx);
+  if (!masked.includes("'") && !masked.includes('"')) return null;
+  const trimmedEnd = masked.trimEnd();
+  if (!trimmedEnd || SKIP_STRING_LINE_PREFIX_RE.test(trimmedEnd)) return null;
+  const elem = trimmedEnd.match(STRING_ELEM_RE);
+  if (elem) {
+    const qStart = elem[1].length;
+    const qChar = elem[2];
+    const qEnd = qStart + 1 + elem[3].length;
+    if (line[qStart] === qChar && line[qEnd] === qChar) {
+      return line.slice(0, qStart + 1) + line.slice(qEnd);
+    }
+  }
+  PROP_STRING_RE.lastIndex = 0;
+  for (const m of masked.matchAll(PROP_STRING_RE)) {
+    let prev = m.index - 1;
+    while (prev >= 0 && /\s/.test(masked[prev])) prev -= 1;
+    if (prev !== -1 && masked[prev] !== "{" && masked[prev] !== ",") continue;
+    let propKey = m[1];
+    if (!propKey) {
+      const keyOpen = m.index;
+      const keyClose = keyOpen + 1 + m[3].length;
+      propKey = commentFree.slice(keyOpen + 1, keyClose);
+    }
+    if (propKey === "encoding" || propKey === "stdio") continue;
+    const valClose = m.index + m[0].length - 1;
+    const valOpen = valClose - 1 - m[5].length;
+    const qChar = m[4];
+    if (line[valOpen] === qChar && line[valClose] === qChar) {
+      return line.slice(0, valOpen + 1) + line.slice(valClose);
+    }
+  }
+  return null;
+}
+function dropThrowStmt(line, ctx) {
+  const { masked } = masksFor(line, ctx);
+  const trimmedEnd = masked.trimEnd();
+  const m = trimmedEnd.match(THROW_STMT_RE);
+  if (!m) return null;
+  return `${line.slice(0, m[1].length)}/* throw-drop */;${line.slice(trimmedEnd.length)}`;
+}
+function invertConditionalSpread(line, ctx) {
+  const { masked } = masksFor(line, ctx);
+  const m = masked.match(CONDITIONAL_SPREAD_RE);
+  if (!m) return null;
+  let depth = 0;
+  for (const ch of m[2]) {
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth -= 1;
+    if (depth < 0) return null;
+  }
+  if (depth !== 0) return null;
+  const condStart = m.index + m[1].length;
+  const condEnd = condStart + m[2].length;
+  const cond = line.slice(condStart, condEnd);
+  if (!cond.trim()) return null;
+  return `${line.slice(0, condStart)}!(${cond})${line.slice(condEnd)}`;
+}
+var EXTRA_FALLBACK_OPERATORS = Object.freeze([
+  Object.freeze({ name: "reexport-drop", apply: dropReexport }),
+  Object.freeze({ name: "string-entry-clear", apply: clearStringEntry }),
+  Object.freeze({ name: "throw-drop", apply: dropThrowStmt }),
+  Object.freeze({ name: "conditional-spread-invert", apply: invertConditionalSpread })
+]);
+
 // packages/core/lib/mutate.mjs
+function getCodeMask(line, ctx) {
+  return ctx?.codeMask ?? scanJsLexemes(line).codeMask;
+}
 var ARRAY_LITERAL_ELEMENT = String.raw`(?:'[^']*'|"[^"]*"|\`[^\`]*\`|[\w$.]+)`;
 var ARRAY_LITERAL_RE = new RegExp(
   `\\[\\s*(${ARRAY_LITERAL_ELEMENT}(?:\\s*,\\s*${ARRAY_LITERAL_ELEMENT})+)\\s*\\]`
 );
+var VALUE_ASSIGNMENT_RE = /^(\s*(?:export\s+)?const\s+[A-Za-z_$][\w$]*\s*=\s*)(\S[\s\S]*?);(\s*)$/;
+var FALLBACK_OPERATORS = [
+  {
+    name: "value-substitute",
+    apply(line, ctx) {
+      const masked = getCodeMask(line, ctx);
+      const m = masked.match(VALUE_ASSIGNMENT_RE);
+      if (!m) return null;
+      const rhs = m[2].trim();
+      if (!rhs || rhs === "undefined" || rhs === "null") return null;
+      return `${line.slice(0, m[1].length)}undefined;${line.slice(m[1].length + m[2].length + 1)}`;
+    }
+  },
+  ...EXTRA_FALLBACK_OPERATORS
+];
 
 // packages/core/lib/syntax.mjs
 import { fileURLToPath } from "node:url";

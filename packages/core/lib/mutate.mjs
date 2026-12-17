@@ -8,6 +8,10 @@ import {
   maskTuningAssignments,
 } from './mutate-tuning.mjs';
 import { STRUCTURAL_FALLBACK_OPERATORS } from './structural-mutate.mjs';
+import {
+  EXTRA_FALLBACK_OPERATORS,
+  computeMultilineExportLines,
+} from './mutate-extra.mjs';
 
 export { scanJsLexemes, identifierSegments, isTuningIdentifier };
 
@@ -234,7 +238,7 @@ export const OPERATORS = [
   },
 ];
 
-const SKIP_CODE_LINE = /^\s*(?:$|#|import\b|export\s+\{|console\.)/;
+const SKIP_CODE_LINE = /^\s*(?:$|#|import\b|console\.)/;
 const VALUE_ASSIGNMENT_RE = /^(\s*(?:export\s+)?const\s+[A-Za-z_$][\w$]*\s*=\s*)(\S[\s\S]*?);(\s*)$/;
 
 const FALLBACK_OPERATORS = [
@@ -249,6 +253,7 @@ const FALLBACK_OPERATORS = [
       return `${line.slice(0, m[1].length)}undefined;${line.slice(m[1].length + m[2].length + 1)}`;
     },
   },
+  ...EXTRA_FALLBACK_OPERATORS,
 ];
 
 /**
@@ -263,6 +268,7 @@ export function generateMutants(content, { targetLines, maxMutants = 50, include
   const fallbackOps = includeStructural
     ? [...FALLBACK_OPERATORS, ...STRUCTURAL_FALLBACK_OPERATORS]
     : FALLBACK_OPERATORS;
+  const multilineExportLines = computeMultilineExportLines(scan.codeLines);
   const mutants = [];
 
   for (let i = 0; i < lines.length && mutants.length < maxMutants; i += 1) {
@@ -273,7 +279,7 @@ export function generateMutants(content, { targetLines, maxMutants = 50, include
     const commentFreeMask = scan.commentFreeLines[i] ?? '';
     if (SKIP_CODE_LINE.test(codeMask)) continue;
 
-    const ctx = { codeMask, commentFreeMask };
+    const ctx = { codeMask, commentFreeMask, inMultilineExport: multilineExportLines.has(i) };
     let producedForLine = false;
     for (const op of OPERATORS) {
       const mutated = op.apply(original, ctx);

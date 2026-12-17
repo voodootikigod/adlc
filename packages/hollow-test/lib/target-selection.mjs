@@ -14,6 +14,7 @@ import {
 } from './targets.mjs';
 import { deletedLinesFromDiff, readOldSource } from './diff-deletions.mjs';
 import { polyglotLanguage, checkPolyglotSyntax } from './polyglot.mjs';
+import { selectShardFiles } from './shard.mjs';
 
 export function resolveRepoDirs(cwd) {
   if (!isGitRepo(cwd)) {
@@ -58,7 +59,7 @@ export function resolveBaseAndRealRoot(root, cwd, baseArg) {
 }
 
 export function selectDiffTargets({
-  base, cwd, root, rootReal, testGlobs, sourceGlobs, excludeGlobs, polyglot, generatedFiles, useJson,
+  base, cwd, root, rootReal, testGlobs, sourceGlobs, excludeGlobs, polyglot, generatedFiles, shard = null, useJson,
 }) {
   let diff;
   try {
@@ -75,9 +76,12 @@ export function selectDiffTargets({
     assertWithinRoot(resolve(root, f), `diff target ${f}`, root, effectiveRootReal);
   }
 
+  const shardEligibleAll = selectShardFiles(diffEligibleFilesAll, shard);
+  const shardEmpty = shard !== null && diffEligibleFilesAll.length > 0 && shardEligibleAll.length === 0;
+
   const deletedLines = deletedLinesFromDiff(diff);
   const readGit = (args) => git(args, { cwd, stdio: ['ignore', 'pipe', 'ignore'] });
-  const commentOnlyFiles = diffEligibleFilesAll.filter((f) => {
+  const commentOnlyFiles = shardEligibleAll.filter((f) => {
     if (polyglotLanguage(f) !== null) return false;
     const oldSide = deletedLines[f];
     if (oldSide === undefined) return false;
@@ -100,7 +104,7 @@ export function selectDiffTargets({
   const toVersion = symlinkEscapesRoot(pkgPath, effectiveRootReal) === null
     ? projectVersion(readFileSafe(pkgPath))
     : undefined;
-  const versionOnlyFiles = diffEligibleFilesAll.filter((f) => {
+  const versionOnlyFiles = shardEligibleAll.filter((f) => {
     if (commentOnly.has(f) || !generatedFiles.has(f)) return false;
     const oldSide = deletedLines[f];
     if (oldSide === undefined || oldSide.oldPath !== f) return false;
@@ -114,7 +118,7 @@ export function selectDiffTargets({
     });
   });
   const notCovered = new Set([...commentOnlyFiles, ...versionOnlyFiles]);
-  const diffEligibleFiles = diffEligibleFilesAll.filter((f) => !notCovered.has(f));
+  const diffEligibleFiles = shardEligibleAll.filter((f) => !notCovered.has(f));
 
   const skippedReport = () => {
     const skipped = {
@@ -139,7 +143,7 @@ export function selectDiffTargets({
     for (const f of versionOnlyFiles) console.log(`  ${f}`);
   }
 
-  return { changedLines, commentOnlyFiles, versionOnlyFiles, notCovered, diffEligibleFiles, skippedReport };
+  return { changedLines, commentOnlyFiles, versionOnlyFiles, notCovered, diffEligibleFiles, shardEmpty, skippedReport };
 }
 
 function escapesRoot(relPath) {

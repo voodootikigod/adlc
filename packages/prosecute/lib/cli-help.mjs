@@ -1,6 +1,6 @@
 // cli-help.mjs — CLI help text for `adlc-prosecute`.
 
-export const PROSECUTE_HELP = `adlc-prosecute --input <passes.json> --ticket id [--target label] [--revision rev] [--base main] [--dir .adlc] [--attestation-store PATH] [--trusted-dir DIR] [--verify-repro] [--unsafe-no-sandbox] [--timeout-ms <n>] [--json]
+const PROSECUTE_HELP_BODY = `adlc-prosecute --input <passes.json> --ticket id [--target label] [--revision rev] [--base main] [--dir .adlc] [--attestation-store PATH] [--trusted-dir DIR] [--verify-repro] [--unsafe-no-sandbox] [--timeout-ms <n>] [--json]
 
 ADLC P5 review-evidence recorder.
 
@@ -125,3 +125,5 @@ Exit codes:
      refused a --ticket id absent from the canonical ticket store
      (with --attestation-store: also a rollback/truncation being detected)
 `;
+
+export const PROSECUTE_HELP = PROSECUTE_HELP_BODY;

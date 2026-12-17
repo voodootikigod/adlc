@@ -363,20 +363,67 @@ jobs:
     # C4 hollow-test, diff-scoped. Catches a guard added without a test that
     # notices it being removed — code that is correct but unverified.
     #
-    # This exists because that failure recurred FIVE times inside a single ticket
-    # (#228 / #234): a structural check whose mechanism no test exercised, two
-    # symlink fixtures that passed for unrelated reasons, and completeness
-    # fixtures that all left the same side wrong. Three of the five were caught
-    # only by external review. Every one looks exactly like a surviving mutant.
-    #
-    # REQUIRED, not advisory. An optional coverage gate is one a refactor can
-    # quietly kill and still merge, which is the same reasoning the OpenCode
-    # live-deny proof is folded into the required test job for.
-    #
-    # PRs only: on a push to main the merge-base diff is empty and there is
-    # nothing to mutate.
+    # REQUIRED aggregator for the parallel shard jobs below so small PRs run in
+    # a single runner and large PRs prosecute every changed file without #657 starvation.
+    if: always() && github.event_name == 'pull_request'
+    needs: [mutation-gate-plan, mutation-gate-shard]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify mutation-gate shards
+        env:
+          PLAN_RESULT: ${{ needs.mutation-gate-plan.result }}
+          SHARD_RESULT: ${{ needs.mutation-gate-shard.result }}
+        run: |
+          if [ "$PLAN_RESULT" != "success" ] || [ "$SHARD_RESULT" != "success" ]; then
+            echo "mutation-gate failed: plan=$PLAN_RESULT shard=$SHARD_RESULT"
+            exit 1
+          fi
+          echo "mutation-gate: all shard(s) passed"
+
+  mutation-gate-plan:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    outputs:
+      total: ${{ steps.plan.outputs.total }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 20
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Fetch base ref
+        env:
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: git fetch --no-tags origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+
+      - name: Plan mutation shards
+        id: plan
+        env:
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: |
+          plan_json="$(node scripts/sharded-mutation-gate.mjs "origin/$BASE_REF" --max 12 --plan-shards)"
+          total="$(node -e "const p=JSON.parse(process.argv[1]);process.stdout.write(String(p.total))" "$plan_json")"
+          shards="$(node -e "const p=JSON.parse(process.argv[1]);process.stdout.write(JSON.stringify(p.shards))" "$plan_json")"
+          echo "total=$total" >> "$GITHUB_OUTPUT"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+  mutation-gate-shard:
+    if: github.event_name == 'pull_request'
+    needs: [mutation-gate-plan]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.mutation-gate-plan.outputs.shards) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -407,6 +454,8 @@ jobs:
       - name: Mutation coverage gate
         env:
           BASE_REF: ${{ github.base_ref || 'main' }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ needs.mutation-gate-plan.outputs.total }}
         # hollow-test enforces a clean tree itself, with a clearer message than a
         # pre-check here would give — so the tree must arrive clean, which is why
         # Install uses `npm ci` above. Guard only against a stray TRACKED-source
@@ -416,4 +465,8 @@ jobs:
           if [ -n "$dirty" ]; then
             echo "tracked source is dirty before the mutation gate:"; echo "$dirty"; exit 1
           fi
-          node scripts/mutation-gate.mjs "origin/$BASE_REF" --max 12
+          if [ "$SHARD_TOTAL" = "1" ]; then
+            node scripts/mutation-gate.mjs "origin/$BASE_REF" --max 12
+          else
+            node scripts/sharded-mutation-gate.mjs "origin/$BASE_REF" --max 12 --shard "$SHARD_INDEX/$SHARD_TOTAL"
+          fi

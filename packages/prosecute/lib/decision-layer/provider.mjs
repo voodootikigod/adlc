@@ -62,7 +62,7 @@ class UnusableReply extends Error {
 const isUnitInterval = (value) => typeof value === 'number' && value >= 0 && value <= 1;
 const malformed = (message) => new UnusableReply('malformed-response', message);
 
-export function refuseCredentialText(pack) {
+function refuseCredentialText(pack) {
   if (scanText(pack.id).redactions > 0) throw new PackError('the pack id carries a credential-shaped value; the pack is refused');
   for (const question of pack.questions) {
     const fields = [
@@ -77,6 +77,8 @@ export function refuseCredentialText(pack) {
     }
   }
 }
+
+export { refuseCredentialText };
 
 function strings(value) {
   if (typeof value === 'string') return [value];

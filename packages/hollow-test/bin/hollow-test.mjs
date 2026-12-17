@@ -27,7 +27,7 @@ try {
   const { rootReal, base } = resolveBaseAndRealRoot(root, args.cwd, args.baseArg);
 
   const {
-    changedLines, versionOnlyFiles, notCovered, diffEligibleFiles, skippedReport,
+    changedLines, versionOnlyFiles, notCovered, diffEligibleFiles, shardEmpty, skippedReport,
   } = selectDiffTargets({
     base,
     cwd: args.cwd,
@@ -38,6 +38,7 @@ try {
     excludeGlobs: args.excludeGlobs,
     polyglot: args.polyglot,
     generatedFiles: args.generatedFiles,
+    shard: args.shard,
     useJson: args.useJson,
   });
 
@@ -61,6 +62,14 @@ try {
     pass(versionOnlyFiles.length > 0
       ? 'comment- or version-only diff — no changed behaviour to mutate'
       : 'comment-only diff — no changed behaviour to mutate');
+  }
+
+  if (shardEmpty && explicitFiles.length === 0) {
+    if (args.useJson) {
+      printJson({ ...buildJsonReport([]), shard: args.shard });
+      process.exit(0);
+    }
+    pass(`shard ${args.shard.index}/${args.shard.total} has no eligible files to mutate`);
   }
 
   await assertGreenBaseline({

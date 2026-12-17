@@ -54,39 +54,16 @@ if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') {
   helpAndExit();
 }
 
+const SYNC_COMMANDS = { write: runWrite, resume: runResume, bypass: runBypass, repair: runRepair, unlock: runUnlock, continue: runContinue, doctor: runDoctor };
 const [command, ...rest] = argv;
-switch (command) {
-  case 'write':
-    runWrite(rest);
-    break;
-  case 'resume':
-    runResume(rest);
-    break;
-  case 'bypass':
-    runBypass(rest);
-    break;
-  case 'repair':
-    runRepair(rest);
-    break;
-  case 'unlock':
-    runUnlock(rest);
-    break;
-  case 'continue':
-    runContinue(rest);
-    break;
-  case 'doctor':
-    runDoctor(rest);
-    break;
-  case 'supervise':
-    await runSupervise(rest);
-    break;
-  case '--help':
-  case '-h':
-  case 'help':
-    helpAndExit();
-    break;
-  default:
-    opError(
-      `unknown subcommand "${command}" (expected write|resume|bypass|repair|unlock|continue|supervise|doctor)`,
-    );
+if (Object.hasOwn(SYNC_COMMANDS, command)) {
+  SYNC_COMMANDS[command](rest);
+} else if (command === 'supervise') {
+  await runSupervise(rest);
+} else if (command === '--help' || command === '-h' || command === 'help') {
+  helpAndExit();
+} else {
+  opError(
+    `unknown subcommand "${command}" (expected write|resume|bypass|repair|unlock|continue|supervise|doctor)`,
+  );
 }

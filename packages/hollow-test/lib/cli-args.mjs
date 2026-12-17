@@ -3,6 +3,7 @@
 
 import { parseArgs, pass, gateFail, opError, printJson } from '@adlc/core';
 import { auditRailAdequacy } from './rail-audit.mjs';
+import { parseShardSpec } from './shard.mjs';
 
 export const USAGE_EXAMPLE = 'hollow-test --test-cmd "node --test test/*.test.mjs" [options]';
 
@@ -39,6 +40,8 @@ Options:
   --exclude-glob <glob> Exclude matching paths from diff-derived mutation
                         (repeatable; dist/**, build/**, *.bundle.mjs, and
                         *.min.js are excluded by default).
+  --shard <i/n>         Mutate deterministic shard i of n (1-based) over
+                        diff-derived files.
   --json                Machine-readable JSON output
   --help                Show this help
 
@@ -102,6 +105,7 @@ export function parseHollowTestArgs(argv = process.argv.slice(2), cwd = process.
       generated:       { type: 'string', multiple: true },
       'skip-baseline': { type: 'boolean', default: false },
       'file-test-map': { type: 'string' },
+      shard:           { type: 'string' },
       json:            { type: 'boolean', default: false },
       help:            { type: 'boolean', default: false },
     },
@@ -139,6 +143,15 @@ export function parseHollowTestArgs(argv = process.argv.slice(2), cwd = process.
     }
   }
 
+  let shard = null;
+  if (values.shard !== undefined) {
+    try {
+      shard = parseShardSpec(values.shard);
+    } catch (err) {
+      opError(err.message);
+    }
+  }
+
   const maxMutants = parseInt(values.max, 10);
   const timeoutMs = parseInt(values['timeout-ms'], 10);
   if (isNaN(maxMutants) || maxMutants < 1) opError('--max must be a positive integer');
@@ -159,6 +172,7 @@ export function parseHollowTestArgs(argv = process.argv.slice(2), cwd = process.
     generatedFiles: new Set(values.generated ?? []),
     skipBaseline: values['skip-baseline'] === true,
     fileTestMap,
+    shard,
     useJson: values.json === true,
     cwd,
   };
