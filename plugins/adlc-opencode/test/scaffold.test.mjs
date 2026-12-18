@@ -167,11 +167,12 @@ test('scaffold() wires ensureGitignore in so /adlc-init tracks specs/ by default
 });
 
 // ---- gate-bins dependency mapping ----
-test('gate-bins declares the 19 gates + 2 dispatchers, no duplicates', () => {
+test('gate-bins declares the 19 gates + 1 dispatcher (no unlinked adlc-runner), no duplicates', () => {
   assert.equal(GATE_BINS.length, 19);
-  assert.deepEqual(DISPATCHERS, ['adlc', 'adlc-runner']);
-  assert.equal(ALL_BINS.length, 21);
-  assert.equal(new Set(ALL_BINS).size, 21, 'no duplicate bins');
+  assert.deepEqual(DISPATCHERS, ['adlc']);
+  assert.equal(ALL_BINS.length, 20);
+  assert.equal(new Set(ALL_BINS).size, 20, 'no duplicate bins');
+  assert.equal(ALL_BINS.includes('adlc-runner'), false, 'unlinked adlc-runner must not be listed');
   for (const b of ['rails-guard', 'spec-lint', 'coldstart', 'merge-forecast', 'preflight']) {
     assert.ok(GATE_BINS.includes(b), `${b} present`);
   }

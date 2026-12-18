@@ -78,6 +78,8 @@ function refuseCredentialText(pack) {
   }
 }
 
+export { refuseCredentialText };
+
 function strings(value) {
   if (typeof value === 'string') return [value];
   if (value !== null && typeof value === 'object') return Object.entries(value).flatMap(([key, item]) => [key, ...strings(item)]);

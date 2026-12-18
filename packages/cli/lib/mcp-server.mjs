@@ -1,62 +1,9 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-// Untrusted agent-callable surface: never hold or forward the trust-root manifest key.
-delete process.env.ADLC_MANIFEST_KEY;
-
-export function scrubbedChildEnv(env = process.env) {
-  const copy = { ...env };
-  delete copy.ADLC_MANIFEST_KEY;
-  return copy;
-}
-
-const HERE = dirname(fileURLToPath(import.meta.url));
-const CLI_ROOT = resolve(HERE, '..');
-const CLI_BIN = resolve(CLI_ROOT, 'bin/adlc.mjs');
-const VERSION = JSON.parse(readFileSync(resolve(CLI_ROOT, 'package.json'), 'utf8')).version;
-const EXECUTION_TIMEOUT_MS = Math.min(300_000, Math.max(1, Number(process.env.ADLC_MCP_TIMEOUT_MS) || 120_000));
-
-const ALLOWED_GATES = new Set([
-  'coldstart',
-  'flail-detector',
-  'gate-manifest',
-  'merge-forecast',
-  'model-router',
-  'parallax',
-  'premortem',
-  'rails-guard',
-  'skill-rot',
-  'spec-lint',
-]);
-
-const PROMPT_ONLY_GATES = new Set(['coldstart', 'parallax', 'premortem']);
-
-const FORBIDDEN_FLAGS = new Set([
-  '--append',
-  '--attest-unsigned',
-  '--authorize',
-  '--fix',
-  '--lint-command',
-  '--llm',
-  '--model',
-  '--out',
-  '--output',
-  '--provider',
-  '--providers',
-  '--record',
-  '--record-verdict',
-  '--review-cmd',
-  '--stamp',
-  '--test-cmd',
-  '--test-command',
-  '--typecheck-command',
-  '--unsafe-no-sandbox',
-  '--write',
-  '--yes',
-]);
+import { ALLOWED_GATES, invalid, assertString, buildToolArgs } from './mcp-validation.mjs';
 
 export const TOOLS = [
   {
@@ -89,93 +36,31 @@ export const TOOLS = [
   },
 ];
 
-function invalid(message) {
-  const error = new Error(message);
-  error.code = -32602;
-  return error;
+export const SCRUBBED_SECRET_ENV_VARS = Object.freeze([
+  'ADLC_MANIFEST_KEY',
+  'ADLC_MANIFEST_PRIVATE_KEY',
+  'ADLC_ADMIN_KEY',
+  'ADLC_SIGNING_KEY',
+]);
+
+// Untrusted agent-callable surface: never hold or forward the trust-root signing/admin keys.
+for (const name of SCRUBBED_SECRET_ENV_VARS) {
+  delete process.env[name];
 }
 
-function assertString(value, label, maxLength = 500) {
-  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) throw invalid(`${label} must be a non-empty string no longer than ${maxLength} characters`);
-  if (/[\0\r\n]/.test(value)) throw invalid(`${label} contains a control character`);
-  return value;
-}
-
-function lstatIfPresent(path) {
-  try {
-    return lstatSync(path);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw invalid(`cannot safely inspect path: ${path}`);
+export function scrubbedChildEnv(env = process.env) {
+  const copy = { ...env };
+  for (const name of SCRUBBED_SECRET_ENV_VARS) {
+    if (copy[name] !== undefined) delete copy[name];
   }
+  return copy;
 }
 
-function resolvedThroughExistingAncestor(target, label) {
-  let ancestor = target;
-  while (lstatIfPresent(ancestor) === null) {
-    const parent = dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
-  }
-  try {
-    return resolve(realpathSync(ancestor), relative(ancestor, target));
-  } catch {
-    throw invalid(`${label} contains an unresolved symlink`);
-  }
-}
-
-function assertContainedPath(root, target, label) {
-  const canonicalRoot = realpathSync(root);
-  const canonicalTarget = resolvedThroughExistingAncestor(target, label);
-  const rel = relative(canonicalRoot, canonicalTarget);
-  if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) throw invalid(`${label} escapes the repository`);
-}
-
-function safeRelativePath(value, label) {
-  const path = assertString(value, label);
-  if (isAbsolute(path)) throw invalid(`${label} must be repository-relative`);
-  const root = resolve(process.cwd());
-  const target = resolve(root, path);
-  const rel = relative(root, target);
-  if (rel === '..' || rel.startsWith('../')) throw invalid(`${label} escapes the repository`);
-  assertContainedPath(root, target, label);
-  return path;
-}
-
-function validateGateArgs(value) {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 32) throw invalid('args must be an array with at most 32 entries');
-  return value.map((arg, index) => {
-    const checked = assertString(arg, `args[${index}]`);
-    const flag = checked.split('=', 1)[0];
-    if (FORBIDDEN_FLAGS.has(flag)) throw invalid(`mutating flag is not allowed through adlc_gate: ${flag}`);
-    const candidate = checked.startsWith('--') && checked.includes('=')
-      ? checked.slice(checked.indexOf('=') + 1)
-      : checked;
-    if (
-      isAbsolute(candidate)
-      || candidate === '..'
-      || candidate.startsWith('../')
-      || candidate.includes('/../')
-      || candidate.endsWith('/..')
-      || candidate.startsWith('..\\')
-      || candidate.includes('\\..\\')
-      || candidate.endsWith('\\..')
-    ) throw invalid(`argument escapes the repository: args[${index}]`);
-    const target = resolve(process.cwd(), candidate);
-    assertContainedPath(process.cwd(), target, `args[${index}]`);
-    return checked;
-  });
-}
-
-function validateGateInvocation(gate, args) {
-  if (gate === 'gate-manifest' && !['show', 'verify'].includes(args[0])) {
-    throw invalid('adlc_gate only permits gate-manifest show or verify');
-  }
-  if (PROMPT_ONLY_GATES.has(gate) && !args.includes('--prompt-only')) {
-    throw invalid(`adlc_gate requires --prompt-only for ${gate}`);
-  }
-}
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CLI_ROOT = resolve(HERE, '..');
+const CLI_BIN = resolve(CLI_ROOT, 'bin/adlc.mjs');
+const VERSION = JSON.parse(readFileSync(resolve(CLI_ROOT, 'package.json'), 'utf8')).version;
+const EXECUTION_TIMEOUT_MS = Math.min(300_000, Math.max(1, Number(process.env.ADLC_MCP_TIMEOUT_MS) || 120_000));
 
 export function resolveCliBin(envBin = process.env.ADLC_CLI_BIN) {
   if (envBin === undefined || envBin === '') return CLI_BIN;
@@ -250,25 +135,6 @@ export function executeAsync(args, { activeChildren } = {}) {
   });
 }
 
-function buildToolArgs(name, input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('tool arguments must be an object');
-  let args;
-  if (name === 'adlc_gate') {
-    const gate = assertString(input.gate, 'gate', 128);
-    if (!ALLOWED_GATES.has(gate)) throw invalid(`gate is not allowlisted: ${gate}`);
-    const gateArgs = validateGateArgs(input.args);
-    validateGateInvocation(gate, gateArgs);
-    args = [gate, ...gateArgs];
-  } else if (name === 'adlc_prosecute') {
-    const evidence = safeRelativePath(input.input, 'input');
-    const ticket = assertString(input.ticket, 'ticket', 128);
-    const dir = safeRelativePath(input.dir ?? '.adlc', 'dir');
-    args = ['prosecute', '--input', evidence, '--ticket', ticket, '--dir', dir, '--json'];
-    if (input.revision !== undefined) args.push('--revision', assertString(input.revision, 'revision', 256));
-  } else throw invalid(`unknown tool: ${name}`);
-  return args;
-}
-
 function toolResult(result) {
   return {
     content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
@@ -285,7 +151,9 @@ export async function callToolAsync(name, input = {}, opts = {}) {
 }
 
 function handleStaticRequest(request) {
-  if (!request || request.jsonrpc !== '2.0' || typeof request.method !== 'string') throw invalid('invalid JSON-RPC request');
+  if (!request || request.jsonrpc !== '2.0' || typeof request.method !== 'string') {
+    throw invalid('invalid JSON-RPC request');
+  }
   if (request.method === 'initialize') {
     return {
       protocolVersion: request.params?.protocolVersion ?? '2024-11-05',
@@ -309,8 +177,18 @@ export function handleRequest(request) {
 
 export async function handleRequestAsync(request, opts = {}) {
   const result = handleStaticRequest(request);
-  if (result === null) return await callToolAsync(request.params?.name, request.params?.arguments ?? {}, opts);
+  if (result === null) {
+    return await callToolAsync(request.params?.name, request.params?.arguments ?? {}, opts);
+  }
   return result;
+}
+
+function parseErrorResponse(error) {
+  return {
+    jsonrpc: '2.0',
+    id: null,
+    error: { code: -32700, message: `Parse error: ${error.message}` },
+  };
 }
 
 export function runStdioServer({
@@ -327,43 +205,74 @@ export function runStdioServer({
     const activeChildren = new Set();
     const activeSlots = new Set();
     const waitQueue = [];
+    let aborted = Boolean(signal?.aborted);
+    let abortHandled = false;
+
+    const drainWaitQueue = () => {
+      while (waitQueue.length > 0) {
+        const waiter = waitQueue.shift();
+        waiter.resume(false);
+      }
+    };
 
     const acquireSlot = async (req) => {
+      if (aborted || signal?.aborted) return false;
       if (activeSlots.size < maxConcurrency) {
         activeSlots.add(req);
-        return;
+        return true;
       }
-      await new Promise((resume) => { waitQueue.push({ req, resume }); });
+      return await new Promise((resume) => { waitQueue.push({ req, resume }); });
     };
 
     const releaseSlot = (req) => {
       activeSlots.delete(req);
+      if (aborted || signal?.aborted) {
+        drainWaitQueue();
+        return;
+      }
       const next = waitQueue.shift();
       if (next) {
         activeSlots.add(next.req);
-        next.resume();
+        next.resume(true);
       }
     };
 
     const onAbort = () => {
+      aborted = true;
+      if (abortHandled) return;
+      abortHandled = true;
+      drainWaitQueue();
       lines.close();
-      for (const child of activeChildren) child.kill('SIGTERM');
+      for (const child of activeChildren) {
+        try { child.kill('SIGTERM'); } catch {}
+      }
     };
+
+    const onInputError = () => { onAbort(); };
+
     if (signal) signal.addEventListener('abort', onAbort);
+    input.on('error', onInputError);
+    lines.on('error', onInputError);
     const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
     for (const sig of SHUTDOWN_SIGNALS) process.on(sig, onAbort);
 
     // Requests execute with bounded concurrency and queue capacity; responses preserve request order.
     let tail = Promise.resolve();
     lines.on('line', (line) => {
+      if (aborted || signal?.aborted) return;
       if (!line.trim()) return;
       if (inflight.size >= maxInflight) {
-        let parsedId = null;
-        try { parsedId = JSON.parse(line)?.id; } catch { /* malformed */ }
-        if (parsedId !== undefined && parsedId !== null) {
+        let parsed;
+        try {
+          parsed = JSON.parse(line);
+        } catch (error) {
+          send(parseErrorResponse(error));
+          return;
+        }
+        if (parsed?.id !== undefined && parsed?.id !== null) {
           send({
             jsonrpc: '2.0',
-            id: parsedId,
+            id: parsed.id,
             error: { code: -32000, message: 'Server busy: request queue limit exceeded' },
           });
         }
@@ -374,29 +283,54 @@ export function runStdioServer({
         let request;
         try {
           request = JSON.parse(line);
-          await acquireSlot(request);
+        } catch (error) {
+          return parseErrorResponse(error);
+        }
+        try {
+          const slotToken = Symbol('mcp-slot');
+          const acquired = await acquireSlot(slotToken);
+          if (!acquired) return undefined;
           try {
-            if (signal?.aborted) return undefined;
+            if (aborted || signal?.aborted) return undefined;
             const result = await handleRequestAsync(request, { activeChildren });
-            if (request.id !== undefined && result !== undefined) return { jsonrpc: '2.0', id: request.id, result };
+            if (aborted || signal?.aborted) return undefined;
+            if (request.id !== undefined && result !== undefined) {
+              return { jsonrpc: '2.0', id: request.id, result };
+            }
           } finally {
-            releaseSlot(request);
+            releaseSlot(slotToken);
           }
         } catch (error) {
-          if (request?.id !== undefined) return { jsonrpc: '2.0', id: request.id, error: { code: error.code ?? -32603, message: error.message } };
+          if (request?.id !== undefined) {
+            return {
+              jsonrpc: '2.0',
+              id: request.id,
+              error: { code: error.code ?? -32603, message: error.message },
+            };
+          }
         }
         return undefined;
       })();
-      task = tail.then(() => pending).then((message) => { if (message !== undefined) send(message); });
+      task = tail.then(() => pending).then((message) => {
+        if (message !== undefined && !aborted && !signal?.aborted) send(message);
+      });
       tail = task;
       inflight.add(task);
       task.finally(() => inflight.delete(task));
     });
+
     lines.on('close', async () => {
-      signal?.removeEventListener('abort', onAbort);
-      for (const sig of SHUTDOWN_SIGNALS) process.off(sig, onAbort);
-      await Promise.allSettled([...inflight]);
-      resolvePromise();
+      try {
+        await Promise.allSettled([...inflight]);
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+        input.off('error', onInputError);
+        lines.off('error', onInputError);
+        for (const sig of SHUTDOWN_SIGNALS) process.off(sig, onAbort);
+        resolvePromise();
+      }
     });
+
+    if (aborted) onAbort();
   });
 }

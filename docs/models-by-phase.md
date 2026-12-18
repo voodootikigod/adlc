@@ -5,7 +5,10 @@
 > ([ADLC Principle 10](../ADLC.md)). Re-verify against provider pricing pages before
 > committing budget, run [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md) after any
 > model swap, and let your own [`gate-manifest`](../packages/gate-manifest/README.md) first-pass
-> ledger override every static prior on this page once you have ≥3 samples per tier.
+> ledger override every static prior on this page once build entries carrying tier/model,
+> category, and boolean `firstPass` accumulate ≥3 samples per `(tier, category)` bucket
+> (interactive `--prompt-only` sessions stay on static cold-start defaults until build
+> outcomes are logged).
 
 The [ADLC theory series](https://voodootikigod.com/series/adlc) argues that using the
 most expensive model everywhere is the wrong default: **model tier is a function of
@@ -17,13 +20,14 @@ tier to a concrete model. This document is that binding: recommended models per 
 per phase, for the major providers and for open-weight/local deployment.
 
 In the [5-layer operating stack](../ADLC.md#the-5-layer-operating-stack), abstract tiers
-are mapped to concrete operational channels by [`@adlc/quartermaster`](../packages/fleet/docs/quartermaster.md)
-via an operator-local channel registry (`quartermaster.json`), balancing flat-rate
-subscriptions, metered APIs, and gateways with rate-window tracking and gateway
-discounting. Meanwhile, [`@adlc/autopilot`](../packages/autopilot/README.md) governs the
-outer loop with a 50% subscription quota start-gate (`five_hour < 50 && seven_day < 50`),
+are mapped to concrete operational channels by [quartermaster](../packages/fleet/docs/quartermaster.md)
+(inside `@adlc/fleet`) via an operator-local channel registry (`quartermaster.json`),
+balancing flat-rate subscriptions, metered APIs, and gateways with rate-window tracking
+and gateway family collapsing. Meanwhile, [`@adlc/autopilot`](../packages/autopilot/README.md)
+governs the outer loop with a 50% subscription quota start-gate (`five_hour < 50 && seven_day < 50`),
 and [`adlc decision`](../packages/prosecute/docs/decision-layer.md) provides fast calibrated
-probabilistic triage heads (E7) bounded by `NEVER_DELEGATE_INVARIANTS`.
+probabilistic triage heads (E7) in shadow-only mode (`--mode off|shadow`; observation only,
+never alters gate outcomes).
 
 ## The three tiers
 
@@ -51,16 +55,31 @@ Two doctrine points shape everything below:
 | Phase | Tier | Why |
 | --- | --- | --- |
 | **P0 Triage** | cheap | Classification with low escaped-error cost — a mis-triaged ticket is caught by the lifecycle it's routed into. Route-by-risk logic itself is deterministic code. |
-| **P1 Interrogate** | **frontier** | The spec is the least-verified artifact in the system; a subtly wrong requirement poisons everything downstream. *"Do not economize in this phase"* (ADLC.md). [`parallax`](../packages/fleet/docs/parallax.md) divergence readings can run on mid — the signal is disagreement between readings, not the brilliance of any one. |
+| **P1 Interrogate** | **frontier** | The spec is the least-verified artifact in the system; a subtly wrong requirement poisons everything downstream. *"Do not economize in this phase"* (ADLC.md). [`parallax`](../packages/fleet/docs/parallax.md) divergence readings can run on mid — the signal is disagreement between readings, not the brilliance of any one; pass `--providers <a,b>` (≥2 distinct vendor families) on architectural/security specs to counter shared-family priors (`F10`). |
 | **P2 Decompose** | **frontier** for contracts and boundaries; **cheap** as the gate probe | Interface contracts are frontier work for the same reason as specs. The [`coldstart`](../packages/coldstart/README.md) gate *deliberately* uses a cheap model as the probe: if a cheap model can enumerate what's missing from a ticket, the ticket is underspecified for the mid model that will build it. |
-| **P3 Rail** | mid | Tests, stubs, and contract skeletons authored from spec alone in fresh context. [`hollow-test`](../packages/hollow-test/README.md) catches weak rails deterministically, so frontier is unnecessary; go frontier only for contract-heavy rails on low-coverage surfaces. |
+| **P3 Rail** | mid | Tests, stubs, and contract skeletons authored from spec alone in fresh context. [`hollow-test`](../packages/hollow-test/README.md) audits rail adequacy statically pre-build (`--audit-rails <file>`) and runs diff-scoped implementation mutation post-P4 / pre-P5 (`--test-cmd "..."`), so frontier is unnecessary; go frontier only for contract-heavy rails on low-coverage surfaces. |
 | **P4 Build** | router-decided: **ladder cheap→mid** with float, **direct best-tier** on the critical path | This is [`model-router`](../packages/model-router/README.md)'s home turf. Float > 0 and rail density ≥ 0.5 → start cheap and ladder up on gate failure (escalation is regeneration, never rescue — F8). Float = 0 → skip the ladder, use the tier with the best first-pass rate from your manifest. Rail density below the floor → frontier, and treat it as a P3 finding. |
-| **P5 Prosecute** | **mid, stacked** — plus a **two-family quorum** on high blast radius | Search replaces insight (E2): N fresh-context mid passes with loop-until-dry beat one frontier pass, and the cost model favors fanning out cheap readers. For trust-boundary, deny-path, auth, secrets, data-loss, schema, or CI/CD changes, run an independent **two-family quorum** of ≥2 distinct-family providers ([ADR-0007](./adr/0007-multimodel-adversarial-review.md), [ADR-0012](./adr/0012-version-only-rail-exemption.md)). Gateway discounting applies: members sharing `gateway:*` / `openrouter:*` collapse to 0.5x weight / 1 family unless `--require-direct-provider` verifies `directAuth: true`. |
+| **P5 Prosecute** | **mid, stacked** — plus a **two-family quorum** on high blast radius | Search replaces insight (E2): N fresh-context mid passes with loop-until-dry beat one frontier pass, and the cost model favors fanning out cheap readers. For trust-boundary, deny-path, auth, secrets, data-loss, schema, or CI/CD changes, run an independent **two-family quorum** of ≥2 distinct-family providers ([ADR-0007](./adr/0007-multimodel-adversarial-review.md), [ADR-0012](./adr/0012-version-only-rail-exemption.md)). Quartermaster enforces a closed transport taxonomy (`subscription:`, `api:`, `gateway:`): reviewer seats sharing a `gateway:*` transport collapse to **1 family**, and `directAuth: true` is required on direct (`subscription:`/`api:`) seats and forbidden on `gateway:*` seats. |
 | **P6 Integrate** | none (human gate) | [`behavior-diff`](../packages/hollow-test/docs/behavior-diff.md) and [`gate-manifest`](../packages/gate-manifest/README.md) are deterministic. The human is the frontier tier here. |
 | **P7 Distill** | mid for mining; **rent one frontier pass to mint structure** | Banking replaces presence (E4): lesson mining and rejection mining run fine on mid. Occasionally rent the frontier model to crystallize judgment into artifacts — a skill, a contract template, an interrogation template — then spend mid inside that structure indefinitely. |
 
 The barbell (Principle 9) falls out of this table: heavy spend at P1–P2 and P5, light
 in the middle where rails make building cheap.
+
+## Built-in CLI/API defaults (`@adlc/core`)
+
+When LLM-backed CLI tools run directly without explicit `ADLC_MODEL_CHEAP`, `ADLC_MODEL_MID`, or `ADLC_MODEL_FRONTIER` overrides, `@adlc/core` (`packages/core/lib/model-defaults.mjs`, shared by HTTP API `llm.mjs` and headless CLI `cli-providers.mjs`) selects these built-in defaults:
+
+| Provider (`ADLC_PROVIDER`) | Env Enable / Key | `cheap` (`ADLC_MODEL_CHEAP`) | `mid` (`ADLC_MODEL_MID`) | `frontier` (`ADLC_MODEL_FRONTIER`) |
+| --- | --- | --- | --- | --- |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-4-5` | `claude-sonnet-4-6` | `claude-opus-4-8` |
+| `claude-cli` | `ADLC_CLAUDE_CLI` | `claude-haiku-4-5` | `claude-sonnet-4-6` | `claude-opus-4-8` |
+| `openai` | `OPENAI_API_KEY` | `gpt-5-mini` | `gpt-5.1` | `gpt-5.1` |
+| `codex-cli` | `ADLC_CODEX_CLI` | `gpt-5-mini` | `gpt-5.1` | `gpt-5.1` |
+| `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` | `gemini-2.5-pro` | `gemini-2.5-pro` |
+| `agy` | `ADLC_AGY` | `Gemini 3.5 Flash (Medium)` | `Claude Sonnet 4.6 (Thinking)` | `Claude Opus 4.6 (Thinking)` |
+
+Override per tier via `ADLC_MODEL_CHEAP`, `ADLC_MODEL_MID`, and `ADLC_MODEL_FRONTIER` (and tune timeouts via `ADLC_HTTP_TIMEOUT_MS`, `ADLC_AGY_TIMEOUT`, `ADLC_AGY_SANDBOX`). The provider tables below are **operator catalog recommendations** for teams configuring `ADLC_MODEL_*`, harness selection, or `quartermaster.json` — distinct from the shipped `@adlc/core` fallback table above.
 
 ## Tier → model, by provider
 
@@ -73,7 +92,7 @@ and SWE-bench Pro are different benchmarks with non-comparable scores.**
 | Tier | Model | Price (in/out) | Context | Notes |
 | --- | --- | --- | --- | --- |
 | cheap | Claude Haiku 4.5 (`claude-haiku-4-5`) | $1 / $5 | 200K | The reference cheap tier; 200K context reinforces the E3 rule that cheap-tier tickets must be small |
-| mid | Claude Sonnet 5 (`claude-sonnet-5`) | $3 / $15 (intro $2 / $10 through 2026-08-31) | 1M | Near-Opus on coding/agentic work; the default build and prosecution model |
+| mid | Claude Sonnet 4.6 (`claude-sonnet-4-6`) | $3 / $15 | 1M | Matches `@adlc/core` built-in `mid` default; near-Opus on coding/agentic work; default build and prosecution model |
 | frontier | Claude Opus 4.8 (`claude-opus-4-8`) | $5 / $25 | 1M | The doctrine's design-center ceiling; specs, contracts, verdicts |
 | above ceiling | Claude Fable 5 (`claude-fable-5`) | $10 / $50 | 1M | Optional headroom for the hardest long-horizon P1/P2 work; the lifecycle must not *require* it |
 
@@ -161,17 +180,19 @@ Notes for local routing:
 
 Anchor on your primary family, then add one *different* family per ADR-0007 and ADR-0012.
 On trust-root and high-blast-radius surfaces, an independent **two-family quorum** is
-mandatory. Gateway discounting applies: all reviewer seats sharing an unauthenticated
-gateway transport (`gateway:*` or `openrouter:*`) count as a single family (0.5x weight)
-for quorum purposes unless direct provider authentication (`--require-direct-provider` or
-`directAuth: true`) is verified. A trust-root quorum of 2 must contain at least one member
-with direct provider credentials (`subscription:*` or `api:*`). Pairs that work at this snapshot:
+mandatory. Quartermaster enforces a closed transport taxonomy (`subscription:`, `api:`,
+`gateway:`): all reviewer seats sharing a `gateway:*` transport (or the same underlying
+provider) collapse into a **single family** for quorum purposes, and `directAuth: true`
+is required on direct (`subscription:`/`api:`) seats and **forbidden** on `gateway:*` seats.
+In `adlc prosecute`, trust-root tier requires a signed `cross-model-review` `approve` from
+a canonical provider family distinct from the author's family (`--provider` ≠ `--author-provider`).
+Pairs that work at this snapshot:
 
 | Primary stack | Cross-family second | Budget alternative |
 | --- | --- | --- |
-| Claude Sonnet 5 / Opus 4.8 | GPT-5.4 | GLM-5.2 or Kimi K2.6 |
+| Claude Sonnet 4.6 / Opus 4.8 | GPT-5.4 | GLM-5.2 or Kimi K2.6 |
 | GPT-5.4 | Claude Opus 4.8 | Gemini 3.5 Flash |
-| Open-weight (Qwen/DeepSeek) | Claude Sonnet 5 or Gemini 3.5 Flash | Grok 4.3 |
+| Open-weight (Qwen/DeepSeek) | Claude Sonnet 4.6 or Gemini 3.5 Flash | Grok 4.3 |
 
 A single provider's clean approve on high-blast-radius paths is advisory, not a
 gate-pass — this repo's own history includes ~17 deny-path bypasses found only by the
@@ -179,9 +200,13 @@ second family.
 
 ## Keeping this honest
 
-- **Your ledger beats this page.** `model-router` prefers empirical per-repo priors
-  from `.adlc/manifest.jsonl` (model × ticket-category × first-pass outcome) over any
-  static table. This page is the cold-start estimate.
+- **Your ledger beats this page — once build outcomes are logged.** `model-router`
+  reads build entries (`gate: "p4" | "p4-build" | "build"` or legacy `type: "build"`)
+  from `.adlc/manifest.jsonl` and `.adlc/manifest.d/*.jsonl` carrying tier/model,
+  category (or ticket-store lookup), and boolean `firstPass`, preferring empirical
+  per-repo priors over any static table once `>= 3` samples accumulate per bucket.
+  Interactive `--prompt-only` workflows stay on static cold-start defaults until build
+  outcomes are recorded.
 - **Re-verify on model churn.** New model ships → [`adlc model-ratchet`](../packages/prosecute/docs/model-ratchet.md)
   schedules re-prosecution; [`adlc review-calibration`](../packages/review-calibration/README.md)
   re-measures reviewer recall before you trust a swap.

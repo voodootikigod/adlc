@@ -41,6 +41,7 @@ import {
   hostMarketplacePaths,
   hostDiscoveryNearMisses,
   publishTargets,
+  normalizeNpmPackEntry,
 } from '../release.mjs';
 
 // Every fixture the factories below mint; removed once this file's tests finish.
@@ -967,7 +968,9 @@ test('AC5 end-to-end: the packed fleet tarball (hosting ticket-sync) can actuall
     const out = execFileSync('npm', ['pack', '--pack-destination', tmp, '--json'], {
       cwd: pkgDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     });
-    const tarball = join(tmp, JSON.parse(out)[0].filename);
+    const packEntry = normalizeNpmPackEntry(JSON.parse(out));
+    assert.ok(packEntry?.filename, 'npm pack --json must report the tarball filename');
+    const tarball = join(tmp, packEntry.filename);
     execFileSync('tar', ['xzf', tarball, '-C', tmp]);
     const extracted = join(tmp, 'package');
 

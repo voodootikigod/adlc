@@ -97,7 +97,7 @@ test('resolveTicketContext sanitizes injected newlines in ticket fields', () => 
 test('buildStatusLine: names ticket + enforcement + rail count; null when inert', () => {
   const dir = repo({ tickets: T1 });
   try {
-    assert.match(buildStatusLine(dir, { ...ON }), /ADLC T1 · P4 enforcing · \d rail/);
+    assert.match(buildStatusLine(dir, { ...ON }), /ADLC T1 · P4 enforcing · \d+ rail/);
     assert.equal(buildStatusLine(dir, { ADLC_P4_ENFORCEMENT: '0', ADLC_TICKET: 'T1' }), null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

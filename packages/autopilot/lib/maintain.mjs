@@ -47,7 +47,7 @@ async function viewPr(ctx, prNumber, fields) {
 }
 
 async function patchIdOf(ctx, cwd, range) {
-  const diff = await ctx.git.local(cwd, ['diff', range]);
+  const diff = await ctx.git.local(cwd, ['diff', '--text', '--no-ext-diff', '--no-textconv', '--no-color', range]);
   if (diff.status !== 0) throw new Error(`git diff ${range} exited ${diff.status}`);
   const pid = await ctx.git.local(cwd, ['patch-id', '--stable'], { stdinBytes: diff.stdout });
   if (pid.status !== 0) throw new Error(`git patch-id exited ${pid.status}`);

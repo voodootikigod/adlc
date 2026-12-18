@@ -16,10 +16,9 @@
 // Usage:
 //   node scripts/release-audit-workflow.mjs --input <wargs.json> --out <workflow.mjs>
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = join(dirname(dirname(fileURLToPath(import.meta.url))));
 
@@ -73,7 +72,7 @@ export function buildScript(doc, script) {
   if (!script.includes(INPUT_MARKER)) {
     throw new Error(`workflow template is missing its ${INPUT_MARKER} marker — the document has nowhere to go`);
   }
-  const withDoc = script.replace(INPUT_MARKER, `const INPUT_DOC = ${json}`);
+  const withDoc = script.replace(INPUT_MARKER, () => `const INPUT_DOC = ${json}`);
   // The banner is a trailing comment, not a header: meta must remain the first
   // statement, and a leading comment block is fine but the generated note reads
   // better where it cannot be confused for part of the contract.
@@ -94,6 +93,12 @@ export function workflowMain(argv = process.argv.slice(2), { readFile = readFile
   return 0;
 }
 
-const invokedDirectly = process.argv[1]
-  && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
-if (invokedDirectly) process.exit(workflowMain());
+function isDirectEntry(metaUrl = import.meta.url, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(argv1);
+  } catch {
+    return metaUrl === pathToFileURL(argv1).href;
+  }
+}
+if (isDirectEntry()) process.exit(workflowMain());

@@ -20,7 +20,7 @@ import { isAbsolute, join } from 'node:path';
 import { fail } from './errors.mjs';
 import { createGit, parseJson, resolveTrustedBase, trackedAt } from './git.mjs';
 import { pathHasCodeowner } from './codeowners.mjs';
-import { committedManifestAtHead } from './manifest.mjs';
+import { committedEvidenceAtHead, validateReservedFiles } from './manifest.mjs';
 import {
   assertArraySuperset,
   assertExistingSignersUnchanged,
@@ -79,9 +79,14 @@ export function runBootstrapCheck({ cwd, base, env }) {
     // A DIFF question, not a filesystem one (#314): a gitignored untracked manifest in a
     // developer's tree is in zero commits and must not be read, or the local verdict
     // disagrees with CI's clean checkout.
-    if (committedManifestAtHead(git).text.trim()) {
+    const bootstrap = committedEvidenceAtHead(git);
+    if (bootstrap.root.text.trim()) {
       fail('first bootstrap PR cannot introduce pre-populated .adlc/manifest.jsonl evidence');
     }
+    if (bootstrap.segments.size > 0) {
+      fail('first bootstrap PR cannot introduce pre-populated .adlc/manifest.d/ segment evidence');
+    }
+    validateReservedFiles({ baseMarker: null, headMarker: bootstrap.marker });
     if (head.securityMode === 'signed') {
       fail('bootstrap with securityMode signed requires the adlc-signed runner pool and ADLC_SIGNED_RUNNER_POOL=1 before enabling this as a required check; bootstrap in unsigned-fallback first, then upgrade through the protected-base runner ceremony');
     }

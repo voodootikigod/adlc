@@ -35,7 +35,7 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const FLOOR_FILE = 'scripts/toolkit-floor.json';
 export const MARKER_FILE = '.adlc/manifest.d/.store.json';
@@ -54,7 +54,7 @@ const STANDALONE_UPGRADE_COMMAND = 'npm i -g @adlc/gate-manifest@latest (or npm 
  * floor-equal triple with a prerelease tag must not satisfy the floor.
  */
 export function parseVersion(text) {
-  const m = String(text).match(/(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z][0-9A-Za-z.-]*)?/);
+  const m = String(text).match(/(?<!\d)(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z][0-9A-Za-z.-]*)?/);
   if (!m) return null;
   return {
     version: m[0],
@@ -98,7 +98,7 @@ export function meetsFloor(found, floor) {
  * Windows `C:\repo\node_modules\.bin` entry is scrubbed too.
  */
 export function scrubNpmPath(path, pathDelimiter = delimiter, workspaceDir = process.cwd()) {
-  const trimSlashes = (p) => String(p).replace(/[\\/]+$/, '');
+  const trimSlashes = (p) => { const s = String(p); let e = s.length; while (e > 0 && (s[e - 1] === '/' || s[e - 1] === '\\')) e -= 1; return s.slice(0, e); };
   // Canonicalize both sides of the ancestry comparison: a symlinked workspace
   // (macOS's /tmp → /private/tmp is the everyday case) otherwise never matches
   // the PATH entry npm derived from the same directory. A path that does not
@@ -181,39 +181,51 @@ function belowFloorMessage({ what, found, minToolkit, reason, fix = UPGRADE_COMM
 const STANDALONE_WRITER_BINS = ['gate-manifest', 'adlc-spend'];
 const STANDALONE_WRITER_PACKAGE = '@adlc/gate-manifest';
 
-/**
- * The PATH entry the SHELL would execute for `bin`, or null. Matches shell
- * resolution semantics: a non-existent, non-regular, or (on POSIX)
- * non-executable candidate is skipped and the search continues — otherwise an
- * above-floor decoy earlier on PATH could be validated while the shell runs a
- * stale executable writer later on PATH. Same scrubbed-PATH contract as the
- * adlc probe.
- */
-function lookupOnPath(bin, pathValue) {
-  for (const entry of String(pathValue ?? '').split(delimiter)) {
-    // POSIX resolution treats an EMPTY component as the current directory —
-    // skipping it would classify a writer the shell can run as absent.
-    const candidate = join(entry === '' ? process.cwd() : entry, bin);
-    try {
-      if (!statSync(candidate).isFile()) continue;
-      accessSync(candidate, fsConstants.X_OK);
-    } catch {
-      continue;
+export const DEFAULT_WIN_PATHEXT = '.COM;.EXE;.BAT;.CMD';
+
+export function parsePathExts(pathExt = process.env.PATHEXT) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of String(pathExt || DEFAULT_WIN_PATHEXT).split(';')) {
+    const t = raw.trim();
+    if (!t) continue;
+    const ext = t.startsWith('.') ? t : `.${t}`;
+    for (const v of [ext, ext.toLowerCase(), ext.toUpperCase()]) { if (!seen.has(v)) { seen.add(v); out.push(v); } }
+  }
+  return out;
+}
+
+/** The PATH entry the SHELL would execute for `bin` (including Windows `PATHEXT`/`.cmd`), or null. */
+export function lookupOnPath(bin, pathValue, { platform = process.platform, pathExt = process.env.PATHEXT, pathDelimiter } = {}) {
+  const isWin = platform === 'win32';
+  const sep = pathDelimiter ?? (isWin ? ';' : delimiter);
+  const dot = bin.lastIndexOf('.');
+  const hasWinExt = dot > 0 && dot < bin.length - 1 && /^[A-Za-z0-9]+$/.test(bin.slice(dot + 1));
+  const names = isWin ? (hasWinExt ? [bin] : parsePathExts(pathExt).map((ext) => `${bin}${ext}`)) : [bin];
+  for (const rawEntry of String(pathValue ?? '').split(sep)) {
+    let a = 0; let b = rawEntry.length;
+    if (isWin) { while (a < b && rawEntry[a] === '"') a += 1; while (b > a && rawEntry[b - 1] === '"') b -= 1; }
+    const entry = isWin ? rawEntry.slice(a, b) : rawEntry;
+    if (isWin && !entry) continue;
+    const dir = entry === '' ? process.cwd() : entry;
+    for (const name of names) {
+      const candidate = join(dir, name);
+      try {
+        if (!statSync(candidate).isFile()) continue;
+        if (!isWin) accessSync(candidate, fsConstants.X_OK);
+      } catch { continue; }
+      return candidate;
     }
-    return candidate;
   }
   return null;
 }
 
 /**
- * The owning @adlc/gate-manifest package.json for a resolved writer bin,
- * WITHOUT executing the bin — a stale writer is exactly what must not run.
- * Follows the bin symlink (npm's global layout links <prefix>/bin/<name> into
- * <prefix>/lib/node_modules/@adlc/gate-manifest/bin/) and walks up to the
- * nearest package.json whose name matches. Throws when ownership cannot be
- * established: a resolvable writer of unverifiable version fails closed.
+ * Resolve the owning @adlc/gate-manifest package.json for a writer bin WITHOUT
+ * executing it. POSIX symlinks resolve into the package; Windows npm shims sit
+ * beside the prefix's `node_modules` (adjacent lookup is Windows-only).
  */
-function standaloneWriterManifest(binPath) {
+function standaloneWriterManifest(binPath, { platform = process.platform } = {}) {
   let real;
   try {
     real = realpathSync(binPath);
@@ -222,16 +234,8 @@ function standaloneWriterManifest(binPath) {
   }
   let dir = dirname(real);
   for (let depth = 0; depth < 10; depth += 1) {
-    // Two layouts: the POSIX npm symlink resolves INTO the package (its own
-    // package.json is an ancestor of the realpath), while npm's WINDOWS shims
-    // are plain files beside the prefix's node_modules — the package sits in
-    // the ADJACENT tree, never above the shim. The adjacent candidate is
-    // Windows-only: on POSIX npm always symlinks, so a plain file named like a
-    // writer is NOT npm's layout, and attributing it to a neighbouring
-    // package's version would certify a wrapper that dispatches elsewhere.
-    // Such a file fails closed via the not-locatable error below.
     const candidates = [join(dir, 'package.json')];
-    if (process.platform === 'win32') {
+    if (platform === 'win32') {
       candidates.push(join(dir, 'node_modules', '@adlc', 'gate-manifest', 'package.json'));
     }
     for (const manifestPath of candidates) {
@@ -251,37 +255,36 @@ function standaloneWriterManifest(binPath) {
   throw new Error(`found ${binPath} on PATH but could not locate its owning ${STANDALONE_WRITER_PACKAGE} package.json — its version cannot be verified against the floor; reinstall with: ${STANDALONE_UPGRADE_COMMAND}`);
 }
 
+export function adlcSpawnSpec(scrubbedPath, { platform = process.platform, pathExt = process.env.PATHEXT, comspec = process.env.ComSpec || 'cmd.exe' } = {}) {
+  if (platform !== 'win32') return { cmd: 'adlc', args: ['--version'] };
+  const resolved = lookupOnPath('adlc', scrubbedPath, { platform, pathExt, pathDelimiter: ';' });
+  if (!resolved) return null;
+  if (/\.(?:cmd|bat)$/i.test(resolved)) return { cmd: comspec, args: ['/d', '/c', resolved, '--version'] };
+  return { cmd: resolved, args: ['--version'] };
+}
+
 /**
  * Preflight mode: the stale-GLOBAL-CLI gap. `run` is injectable for tests and
- * must behave like spawnSync('adlc', ['--version']). The umbrella probe and
- * the standalone-writer probes are independent: EVERY resolvable surface must
- * meet the floor, and only genuine absence is exempt.
+ * must behave like spawnSync('adlc', ['--version']). Every resolvable surface
+ * must meet the floor; only genuine absence is exempt.
  */
-export function checkGlobal(root, { run = defaultAdlcVersion, pathValue = process.env.PATH } = {}) {
+export function checkGlobal(
+  root,
+  { run = defaultAdlcVersion, pathValue = process.env.PATH, platform = process.platform, pathExt = process.env.PATHEXT, pathDelimiter } = {}
+) {
   let inForest;
-  try {
-    inForest = segmentedMarkerPresent(root);
-  } catch (e) {
-    return fail(`toolkit-floor: ${e.message}`);
-  }
-  if (!inForest) {
-    return pass('toolkit-floor: no segmented-manifest marker — floor not in force');
-  }
+  try { inForest = segmentedMarkerPresent(root); } catch (e) { return fail(`toolkit-floor: ${e.message}`); }
+  if (!inForest) return pass('toolkit-floor: no segmented-manifest marker — floor not in force');
   const { minToolkit, floor, reason } = readFloor(root);
   const surfaces = [];
   const r = run();
   if (r.error) {
     if (r.error.code !== 'ENOENT') {
-      // Any spawn failure other than a missing binary (EACCES, resource
-      // limits, …) means an adlc may exist whose version was NOT verified —
-      // fail closed, never "missing".
       return fail(
         `toolkit-floor: could not run the global adlc to verify the floor in ${FLOOR_FILE} ` +
         `(${r.error.code ?? r.error.message}) — fix the environment or reinstall with: ${UPGRADE_COMMAND}`
       );
     }
-    // No globally resolvable `adlc` — not by itself a failure (CI has none);
-    // the standalone-writer probes below still run.
     surfaces.push('no global adlc on PATH');
   } else {
     const found = parseVersion(r.stdout) ?? parseVersion(r.stderr);
@@ -296,13 +299,14 @@ export function checkGlobal(root, { run = defaultAdlcVersion, pathValue = proces
     }
     surfaces.push(`adlc ${found.version}`);
   }
-  const scrubbed = scrubNpmPath(pathValue);
+  const sep = pathDelimiter ?? (platform === 'win32' ? ';' : delimiter);
+  const scrubbed = scrubNpmPath(pathValue, sep);
   for (const bin of STANDALONE_WRITER_BINS) {
-    const binPath = lookupOnPath(bin, scrubbed);
-    if (binPath === null) continue; // absent is not a failure
+    const binPath = lookupOnPath(bin, scrubbed, { platform, pathExt, pathDelimiter: sep });
+    if (binPath === null) continue;
     let manifest;
     try {
-      manifest = standaloneWriterManifest(binPath);
+      manifest = standaloneWriterManifest(binPath, { platform });
     } catch (e) {
       return fail(`toolkit-floor: ${e.message}`);
     }
@@ -319,12 +323,10 @@ export function checkGlobal(root, { run = defaultAdlcVersion, pathValue = proces
 }
 
 function defaultAdlcVersion() {
-  // Scrubbed PATH: see scrubNpmPath — under `npm run` the workspace's own
-  // `node_modules/.bin/adlc` would shadow the global CLI this check exists to judge.
-  return spawnSync('adlc', ['--version'], {
-    encoding: 'utf8',
-    env: { ...process.env, PATH: scrubNpmPath(process.env.PATH) },
-  });
+  const scrubbed = scrubNpmPath(process.env.PATH);
+  const spec = adlcSpawnSpec(scrubbed);
+  if (!spec) return { error: Object.assign(new Error('spawnSync adlc ENOENT'), { code: 'ENOENT' }) };
+  return spawnSync(spec.cmd, spec.args, { encoding: 'utf8', env: { ...process.env, PATH: scrubbed } });
 }
 
 /**
@@ -359,8 +361,12 @@ export function checkInTree(root) {
   return pass(`toolkit-floor: in-tree toolkit ${found.version} meets the ${minToolkit} floor`);
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) main();
+function isDirectEntry(metaUrl = import.meta.url, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  try { return realpathSync(fileURLToPath(metaUrl)) === realpathSync(argv1); }
+  catch { return metaUrl === pathToFileURL(argv1).href; }
+}
+if (isDirectEntry()) main();
 
 function main() {
   const args = process.argv.slice(2);

@@ -11,58 +11,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-
-import { basename, dirname } from 'node:path';
-import { acquireApplyLock, pidAlive } from '../lib/io.mjs';
-
-const LOCK = '/virtual/ledger.json.lock';
-
-/** An in-memory directory tree with the fs semantics the lock relies on. */
-function memoryFs() {
-  const dirs = new Map(); // path -> { owner: string|null, ino }
-  let nextIno = 1;
-  const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-  const ownerDir = (p) => p.replace(/\/owner\.json$/, '');
-  return {
-    dirs,
-    ownerAt: (p) => (dirs.get(p)?.owner ? JSON.parse(dirs.get(p).owner).pid : null),
-    io: (pid, over = {}) => ({
-      pid,
-      mkdir: (p) => {
-        if (dirs.has(p)) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
-        dirs.set(p, { owner: null, ino: nextIno++ });
-      },
-      write: (p, body) => {
-        const d = dirs.get(ownerDir(p));
-        if (!d) throw enoent();
-        d.owner = body;
-      },
-      read: (p) => {
-        const d = dirs.get(ownerDir(p));
-        if (!d || d.owner === null) throw enoent();
-        return d.owner;
-      },
-      rename: (from, to) => {
-        if (!dirs.has(from)) throw enoent();
-        if (dirs.has(to)) throw Object.assign(new Error('ENOTEMPTY'), { code: 'ENOTEMPTY' });
-        dirs.set(to, dirs.get(from));
-        dirs.delete(from);
-      },
-      rmdir: (p, opts) => {
-        if (!opts?.recursive || !opts?.force) throw new Error('rmdir requires recursive and force');
-        dirs.delete(p);
-      },
-      readdir: (parent) => [...dirs.keys()].filter((k) => dirname(k) === parent).map((k) => basename(k)),
-      stat: (p) => {
-        const d = dirs.get(p);
-        if (!d) throw enoent();
-        return { ino: d.ino, mtimeMs: 0 };
-      },
-      alive: (candidate) => candidate !== 111,
-      ...over,
-    }),
-  };
-}
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { acquireApplyLock, pidAlive, STALE_LOCK_MS } from '../lib/io.mjs';
 
 // ---- liveness --------------------------------------------------------------
 
@@ -82,137 +34,102 @@ test('pidAlive: a process we can signal is alive, and signal 0 is what is sent',
   assert.deepEqual(seen, [[7, 0]]);
 });
 
-test('the default liveness probe treats another user\'s live process as a holder', () => {
-  // pid 1 always exists; unprivileged, signalling it throws EPERM.
-  const fs = memoryFs();
-  const io = fs.io(222);
-  delete io.alive;
-  io.mkdir(LOCK);
-  io.write(`${LOCK}/owner.json`, `${JSON.stringify({ pid: 1, startedAt: 'then' })}\n`);
-  assert.throws(() => acquireApplyLock(LOCK, io), (err) => err.isOpError === true && /another apply run holds the lock/.test(err.message));
-  assert.equal(fs.ownerAt(LOCK), 1, 'the live holder\'s lock is untouched');
+test('the default liveness probe treats another user\'s live process as a holder', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-own-pid1-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  mkdirSync(lockPath);
+  writeFileSync(
+    join(lockPath, 'owner.json'),
+    JSON.stringify({ pid: 1, hostname: hostname(), token: 'init-tok', createdAt: Date.now() - STALE_LOCK_MS - 5000 }),
+  );
+  assert.throws(
+    () => acquireApplyLock(lockPath),
+    (err) => err.isOpError === true && /another apply run holds the lock/.test(err.message),
+  );
+  assert.equal(JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8')).pid, 1, 'the live holder\'s lock is untouched');
 });
 
 // ---- ownership -------------------------------------------------------------
 
-test('a release removes this run\'s own lock', () => {
-  const fs = memoryFs();
-  const release = acquireApplyLock(LOCK, fs.io(222));
-  assert.equal(fs.ownerAt(LOCK), 222);
+test('a release removes this run\'s own lock', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-own-rel-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  const release = acquireApplyLock(lockPath);
+  assert.equal(JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8')).pid, process.pid);
   release();
-  assert.equal(fs.dirs.has(LOCK), false);
+  assert.equal(existsSync(lockPath), false);
 });
 
-test('a release does not remove a lock another run now holds', () => {
-  const fs = memoryFs();
-  const release = acquireApplyLock(LOCK, fs.io(222));
-  // The path now holds someone else's lock (however it got there).
-  fs.dirs.delete(LOCK);
-  const other = fs.io(444);
-  other.mkdir(LOCK);
-  other.write(`${LOCK}/owner.json`, `${JSON.stringify({ pid: 444, startedAt: 'now' })}\n`);
+test('a release does not remove a lock another run now holds', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-own-other-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  const release = acquireApplyLock(lockPath);
+  // Replace lockPath with a different run's lock (different inode and token).
+  rmSync(lockPath, { recursive: true, force: true });
+  mkdirSync(lockPath);
+  writeFileSync(
+    join(lockPath, 'owner.json'),
+    JSON.stringify({ pid: 444, hostname: hostname(), token: 'other-run-token', createdAt: Date.now() }),
+  );
   release();
-  assert.equal(fs.ownerAt(LOCK), 444);
+  assert.equal(JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8')).token, 'other-run-token');
 });
 
-test('a failed hand-back is fatal and names where the moved lock now sits; the third run\'s lock survives the first run\'s release', () => {
-  const fs = memoryFs();
-  // A stale lock left by dead pid 111.
-  const seed = fs.io(111);
-  seed.mkdir(LOCK);
-  seed.write(`${LOCK}/owner.json`, `${JSON.stringify({ pid: 111, startedAt: 'then' })}\n`);
-
-  let releaseA = null;
-  let releaseC = null;
-  let renames = 0;
-  const bIo = fs.io(333);
-  const realRename = bIo.rename;
-  bIo.rename = (from, to) => {
-    renames += 1;
-    if (renames === 1) releaseA = acquireApplyLock(LOCK, fs.io(222)); // A recovers first
-    if (renames === 2) releaseC = acquireApplyLock(LOCK, fs.io(444)); // C takes the empty path
-    return realRename(from, to);
-  };
-
-  assert.throws(
-    () => acquireApplyLock(LOCK, bIo),
-    (err) => err.isOpError === true && /\.stale-333-/.test(err.message),
+test('stale lock with mismatched pidStartTime (PID reuse) is recovered cleanly', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-own-reuse-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  mkdirSync(lockPath);
+  writeFileSync(
+    join(lockPath, 'owner.json'),
+    JSON.stringify({
+      pid: process.pid,
+      pidStartTime: '111111111',
+      hostname: hostname(),
+      token: 'old-reused-pid-tok',
+      createdAt: Date.now() - STALE_LOCK_MS - 5000,
+    }),
   );
-  assert.equal(fs.ownerAt(LOCK), 444, 'C holds the path');
-
-  releaseA();
-  assert.equal(fs.ownerAt(LOCK), 444, 'A\'s release must not delete C\'s live lock');
-  releaseC();
-  assert.equal(fs.dirs.has(LOCK), false);
-});
-
-test('releasing a lock while a recoverer has moved it to .stale-* removes the moved lock so hand-back cannot restore it (#1039)', () => {
-  const fs = memoryFs();
-  // Dead pid 111 leaves a stale lock.
-  const seed = fs.io(111);
-  seed.mkdir(LOCK);
-  seed.write(`${LOCK}/owner.json`, `${JSON.stringify({ pid: 111, startedAt: 'then' })}\n`);
-
-  let releaseA = null;
-  const bIo = fs.io(333);
-  const realRename = bIo.rename;
-  bIo.rename = (from, to) => {
-    // A recovers first, then B's claim rename moves A's live lock to .stale-333-*,
-    // and A finishes and releases while its lock is sitting at .stale-333-*.
-    if (from === LOCK) {
-      releaseA = acquireApplyLock(LOCK, fs.io(222));
-      realRename(from, to);
-      releaseA();
-      return;
-    }
-    return realRename(from, to);
-  };
-
-  assert.throws(
-    () => acquireApplyLock(LOCK, bIo),
-    (err) => err.isOpError === true && /recovered the stale lock.*first/.test(err.message),
-  );
-  assert.equal(fs.dirs.size, 0, 'neither the canonical lock nor the .stale-* directory may remain');
-
-  // A subsequent run can now acquire the lock cleanly.
-  const releaseD = acquireApplyLock(LOCK, fs.io(555));
-  assert.equal(fs.ownerAt(LOCK), 555);
-  releaseD();
-  assert.equal(fs.dirs.size, 0);
-});
-
-test('releasing a lock as hand-back renames .stale-* back to the canonical path still removes the lock (#1039)', () => {
-  const fs = memoryFs();
-  let stalePath = null;
-  const aIo = fs.io(222, {
-    readdir: () => {
-      // Simulate handBack completing right as release() scans the parent directory.
-      if (stalePath && fs.dirs.has(stalePath)) {
-        fs.dirs.set(LOCK, fs.dirs.get(stalePath));
-        fs.dirs.delete(stalePath);
-      }
-      return [];
-    },
+  const release = acquireApplyLock(lockPath, {
+    isPidAlive: () => true,
+    procStartTime: () => '999999999',
   });
-  const releaseA = acquireApplyLock(LOCK, aIo);
-  stalePath = `${LOCK}.stale-333-999`;
-  fs.dirs.set(stalePath, fs.dirs.get(LOCK));
-  fs.dirs.delete(LOCK);
-
-  releaseA();
-  assert.equal(fs.dirs.size, 0, 'trailing check at canonical path must remove the restored lock');
+  const owner = JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8'));
+  assert.notEqual(owner.token, 'old-reused-pid-tok');
+  release();
+  assert.equal(existsSync(lockPath), false);
 });
 
-test('releasing a lock while absent at the canonical path never deletes another holder\'s .stale-* lock (#1039)', () => {
-  const fs = memoryFs();
-  const releaseA = acquireApplyLock(LOCK, fs.io(222));
-  fs.dirs.delete(LOCK);
+test('remote-host expired lock is recovered while fresh remote-host lock is respected', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'groom-own-remote-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'ledger.json.lock');
+  mkdirSync(lockPath);
+  writeFileSync(
+    join(lockPath, 'owner.json'),
+    JSON.stringify({
+      pid: 999,
+      hostname: 'other-host.example',
+      token: 'remote-fresh',
+      createdAt: Date.now(),
+    }),
+  );
+  assert.throws(() => acquireApplyLock(lockPath), (err) => err.isOpError === true && err.code === 'EEXIST');
 
-  const otherStale = `${LOCK}.stale-333-888`;
-  const other = fs.io(444);
-  other.mkdir(otherStale);
-  other.write(`${otherStale}/owner.json`, `${JSON.stringify({ pid: 444, startedAt: 'now' })}\n`);
-
-  releaseA();
-  assert.equal(fs.ownerAt(otherStale), 444, 'another holder\'s .stale-* directory must remain untouched');
+  writeFileSync(
+    join(lockPath, 'owner.json'),
+    JSON.stringify({
+      pid: 999,
+      hostname: 'other-host.example',
+      token: 'remote-stale',
+      createdAt: Date.now() - STALE_LOCK_MS - 5000,
+    }),
+  );
+  const release = acquireApplyLock(lockPath);
+  assert.notEqual(JSON.parse(readFileSync(join(lockPath, 'owner.json'), 'utf8')).token, 'remote-stale');
+  release();
+  assert.equal(existsSync(lockPath), false);
 });

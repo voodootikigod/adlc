@@ -1,4 +1,4 @@
-import { ADLC_DIR, canonicalJson, git, resolveChangeSetRevision, untrackedNonIgnoredPaths, sha256 } from '@adlc/core';
+import { ADLC_DIR, canDeferFinding, findingIdentity, git, resolveChangeSetRevision, untrackedNonIgnoredPaths, sha256 } from '@adlc/core';
 // Two readers, deliberately: the finding-lifecycle replay needs a causal order
 // and so reads only this checkout's own chain (own-chain.mjs), while the usage
 // ledger asks a position-free question — "has this call already been recorded
@@ -6,11 +6,15 @@ import { ADLC_DIR, canonicalJson, git, resolveChangeSetRevision, untrackedNonIgn
 // missing a record would double-count real spend.
 import { readManifestForest } from '@adlc/gate-manifest/lib/forest.mjs';
 import { readOwnManifestChain } from '@adlc/gate-manifest/lib/own-chain.mjs';
+import { ADMIN_PUB_FILENAME, readAdminPublicKey } from '@adlc/gate-manifest/lib/sign.mjs';
 import { appendManifestEntry } from '@adlc/gate-manifest';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { validateInput } from './schema.mjs';
 import { hasCrossModelApprove } from './cross-model.mjs';
+import { readObservedAttestations } from './attestation-store.mjs';
+import { verifyRepro } from './verify-repro.mjs';
+import { loadCustomLenses } from './lenses.mjs';
 import { LegacyTicketStore, loadTicketSnapshot, normalizeManifestDirAndCwd } from '@adlc/tickets';
 
 function now() {
@@ -221,37 +225,61 @@ function classifyPass(pass) {
   return { verified, needsHuman, killed, deferred, dry };
 }
 
-function findingIdentity(finding) {
-  return sha256(canonicalJson({
-    id: finding.id ?? null,
-    file: finding.file ?? null,
-    line_start: finding.line_start ?? null,
-    line_end: finding.line_end ?? null,
-    category: finding.category ?? null,
-    claim: finding.claim ?? null,
-    evidence: finding.evidence ?? null,
-  }));
+function openEntryIgnoringSeverity(openFindings, finding) {
+  const baseKey = findingIdentity(finding, { includeSeverity: false });
+  if (!baseKey) return null;
+  for (const open of openFindings.values()) {
+    if (findingIdentity(open.finding, { includeSeverity: false }) === baseKey) return open;
+  }
+  return null;
 }
 
-/**
- * Replay this ticket+revision's finding lifecycle to find what is still open.
- *
- * The replay is sequential — `set` on verified, `delete` on killed — so it is
- * only correct over entries whose ARRAY POSITION is a causal order. That is
- * why it reads `readOwnManifestChain` and not the whole forest: two segments
- * sort by anchor topology, so a kill written after a verification can arrive
- * BEFORE it in the forest array and `delete` an entry that has not been added
- * yet, leaving the finding open forever. See own-chain.mjs.
- *
- * An unrelated segment's findings are not this chain's to resolve — the branch
- * that owns them prosecutes them as ITS own chain.
- *
- * @returns {{openFindings: Map<string, object>, deferredFindings: Map<string, object>, errors: string[]}} `errors` is
- *   non-empty when this checkout's own segment could not be identified. The
- *   caller must refuse rather than proceed on a partial replay: proceeding
- *   would seed FEWER open findings than really exist, which is exactly how a
- *   verified finding gets completed past.
- */
+function extractReproSpec(f) {
+  if (!f || typeof f !== 'object') return null;
+  const cmd = f.repro_cmd ?? f.verification?.repro_cmd ?? f.verification?.cmd ?? null;
+  if (!cmd) return null;
+  const expectFail = Boolean(f.repro_expect_fail ?? f.verification?.expect_fail ?? false);
+  const timeoutMs = f.repro_timeout_ms;
+  return { cmd, expectFail, timeoutMs };
+}
+
+function specDedupKey(spec) {
+  return `${spec.cmd}\u0000${spec.expectFail ? '1' : '0'}\u0000${spec.timeoutMs ?? ''}`;
+}
+
+function appendUniqueSpec(specs, spec) {
+  if (!spec) return specs;
+  const key = specDedupKey(spec);
+  if (specs.some((existing) => specDedupKey(existing) === key)) return specs;
+  return [...specs, spec];
+}
+
+function mergeOpenFinding(openFindings, identity, finding, { preserveFinding = false } = {}) {
+  const existing = openFindings.get(identity);
+  const specs = appendUniqueSpec(existing ? existing.specs : [], extractReproSpec(finding));
+  openFindings.set(identity, {
+    finding: preserveFinding && existing ? existing.finding : finding,
+    specs,
+  });
+}
+
+function cloneOpenFindings(openFindings) {
+  const cloned = new Map();
+  for (const [identity, entry] of openFindings.entries()) {
+    cloned.set(identity, { finding: entry.finding, specs: [...entry.specs] });
+  }
+  return cloned;
+}
+
+function reproSpecsFor(finding, openEntry = null) {
+  const claimSpec = extractReproSpec(finding);
+  if (finding.verified_status !== 'killed') {
+    return claimSpec ? [claimSpec] : [];
+  }
+  const baseSpecs = openEntry ? [...openEntry.specs] : [];
+  return appendUniqueSpec(baseSpecs, claimSpec);
+}
+
 function seedOpenFindingsFromManifest(dir, ticket, revision, cwd) {
   const openFindings = new Map();
   const deferredFindings = new Map();
@@ -266,14 +294,34 @@ function seedOpenFindingsFromManifest(dir, ticket, revision, cwd) {
     if (entry.ticket !== ticket || entry.revision !== revision || !entry.finding) continue;
     const type = entry.type ?? entry.gate;
     const identity = findingIdentity(entry.finding);
+    if (!identity) continue;
     if (type === 'p5-finding-verified' || type === 'p5-finding-needs-human') {
-      openFindings.set(identity, entry.finding);
-    }
-    if (type === 'p5-finding-killed' || type === 'p5-finding-deferred') {
+      mergeOpenFinding(openFindings, identity, entry.finding);
+    } else if (type === 'p5-finding-kill-refuted') {
+      mergeOpenFinding(openFindings, identity, entry.finding, { preserveFinding: true });
+      const merged = openFindings.get(identity);
+      const rv = entry.reproVerification;
+      const hasRvSpec = rv && merged?.specs.some(
+        (s) => s.cmd === rv.cmd && s.expectFail === Boolean(rv.expectFail),
+      );
+      if (!hasRvSpec && rv && typeof rv.cmd === 'string' && rv.cmd.length > 0 && rv.reproduced === true) {
+        merged.specs = appendUniqueSpec(merged.specs, {
+          cmd: rv.cmd,
+          expectFail: Boolean(rv.expectFail),
+          timeoutMs: undefined,
+        });
+      }
+    } else if (type === 'p5-finding-killed') {
       openFindings.delete(identity);
-    }
-    if (type === 'p5-finding-deferred') {
-      deferredFindings.set(identity, entry.finding);
+    } else if (type === 'p5-finding-deferred') {
+      const open = openFindings.get(identity) ?? openEntryIgnoringSeverity(openFindings, entry.finding);
+      const allowed = open
+        ? canDeferFinding(open.finding.severity, entry.finding.severity)
+        : canDeferFinding(entry.finding.severity, entry.finding.severity);
+      if (allowed) {
+        if (open) openFindings.delete(findingIdentity(open.finding));
+        deferredFindings.set(identity, entry.finding);
+      }
     }
   }
   return { openFindings, deferredFindings, errors: [] };
@@ -424,6 +472,8 @@ export function runProsecution(input, {
   key = null,
   publicKey,
   trustedDir,
+  observedEntries,
+  attestationStorePath,
   dir = ADLC_DIR,
   target = input?.target ?? 'working tree',
   base = 'main',
@@ -432,9 +482,20 @@ export function runProsecution(input, {
   cwd = process.cwd(),
   requireCrossModel = false,
   authorProvider,
+  verifyRepro: requireExecutedRepro = false,
+  unsafeNoSandbox = false,
+  reproTimeoutMs = 30000,
+  verifyReproFn = verifyRepro,
 } = {}) {
   ({ dir, cwd } = normalizeManifestDirAndCwd(dir, { cwd: cwd ?? process.cwd() }));
-  const errors = validateInput(input);
+  const lensErrors = [];
+  let customLensNames = [];
+  try {
+    customLensNames = loadCustomLenses({ cwd, dir }).map((l) => l.name);
+  } catch (err) {
+    lensErrors.push(`cannot load custom lenses: ${err.message}`);
+  }
+  const errors = [...lensErrors, ...validateInput(input, { customLenses: customLensNames })];
   if (!ticket) errors.push('ticket is required for P5 evidence');
   // FAIL CLOSED: a trust-root-tier prosecution cannot prove the reviewer was a
   // DISTINCT provider without knowing who the author is. The author identity must
@@ -442,6 +503,25 @@ export function runProsecution(input, {
   // never from the attestation (which the author fully controls).
   if (requireCrossModel && (typeof authorProvider !== 'string' || authorProvider.trim() === '')) {
     errors.push('trust-root-tier prosecution requires --author-provider (or ADLC_AUTHOR_PROVIDER) to anchor author identity for the cross-model gate');
+  }
+  let resolvedObservedEntries = observedEntries;
+  if (requireCrossModel && resolvedObservedEntries === undefined && attestationStorePath) {
+    let effectivePub = publicKey ?? null;
+    if (publicKey === undefined && trustedDir) {
+      const pubRes = readAdminPublicKey(trustedDir);
+      if (pubRes.status === 'error') {
+        errors.push(`${ADMIN_PUB_FILENAME}: ${pubRes.reason}`);
+      } else {
+        effectivePub = pubRes.publicKey;
+      }
+    }
+    if (errors.length === 0) {
+      try {
+        resolvedObservedEntries = readObservedAttestations(attestationStorePath, { key, publicKey: effectivePub });
+      } catch (err) {
+        errors.push(`attestation store unreadable: ${err.message}`);
+      }
+    }
   }
   const resolvedRevision = resolveProsecutionRevision({ cwd, dir, base, revision, input, inputPath });
   // #365 Decision 2 / AC15 — refuse to attest while an untracked-and-NOT-ignored file is
@@ -520,6 +600,95 @@ export function runProsecution(input, {
     return { status: 'op-error', exitCode: 1, errors: [usageConflict] };
   }
 
+  // Pre-append executable repro verification so operational or schema failures
+  // never pollute the append-only manifest.
+  const simOpen = cloneOpenFindings(openFindings);
+  const reproVerifications = new Map();
+  const refutedKills = new Set();
+  for (const [passIdx, pass] of input.passes.entries()) {
+    const passNo = passIdx + 1;
+    for (const [findingIdx, finding] of pass.findings.entries()) {
+      const identity = findingIdentity(finding);
+      const matchingOpen = simOpen.get(identity) ?? openEntryIgnoringSeverity(simOpen, finding);
+      const specs = reproSpecsFor(finding, matchingOpen);
+      const keyId = `${passIdx}:${findingIdx}`;
+      if (requireExecutedRepro && (finding.verified_status === 'verified' || finding.verified_status === 'killed') && specs.length === 0) {
+        return {
+          status: 'op-error',
+          exitCode: 1,
+          errors: [
+            `pass ${passNo} finding ${findingIdx + 1} (${finding.id}): --verify-repro requires an executable repro_cmd (prose-only verification is not accepted)`,
+          ],
+        };
+      }
+      if (specs.length > 0) {
+        let recordedVerification = null;
+        let firstRefutingVerification = null;
+        for (const spec of specs) {
+          const res = verifyReproFn({
+            cmd: spec.cmd,
+            expectFail: spec.expectFail,
+            timeoutMs: spec.timeoutMs ?? reproTimeoutMs,
+            root: cwd,
+            unsafeNoSandbox,
+          });
+          if (res.operationalError) {
+            return {
+              status: 'op-error',
+              exitCode: 1,
+              errors: [
+                `pass ${passNo} finding ${findingIdx + 1} (${finding.id}): verifyRepro operational failure: ${res.error || res.stderr}`,
+              ],
+            };
+          }
+          if (finding.verified_status === 'verified' && !res.reproduced) {
+            return {
+              status: 'op-error',
+              exitCode: 1,
+              errors: [
+                `pass ${passNo} finding ${findingIdx + 1} (${finding.id}): repro_cmd did not reproduce claimed verified finding (status ${res.status})`,
+              ],
+            };
+          }
+          const verificationRecord = {
+            cmd: spec.cmd,
+            expectFail: spec.expectFail,
+            reproduced: res.reproduced,
+            exitCode: res.exitCode,
+            status: res.status,
+            signal: res.signal ?? null,
+            sandbox: res.sandbox ?? 'none',
+          };
+          if (!recordedVerification) {
+            recordedVerification = verificationRecord;
+          }
+          if (finding.verified_status === 'killed' && res.reproduced) {
+            refutedKills.add(keyId);
+            if (!firstRefutingVerification) {
+              firstRefutingVerification = verificationRecord;
+            }
+          }
+        }
+        reproVerifications.set(keyId, firstRefutingVerification ?? recordedVerification);
+      }
+      if (finding.verified_status === 'verified' || finding.verified_status === 'needs-human') {
+        mergeOpenFinding(simOpen, identity, finding);
+      } else if (finding.verified_status === 'killed') {
+        if (refutedKills.has(keyId)) {
+          if (simOpen.has(identity) || !matchingOpen) {
+            mergeOpenFinding(simOpen, identity, finding, { preserveFinding: true });
+          }
+        } else {
+          simOpen.delete(identity);
+        }
+      } else if (finding.verified_status === 'deferred') {
+        if (!matchingOpen || canDeferFinding(matchingOpen.finding.severity, finding.severity)) {
+          if (matchingOpen) simOpen.delete(findingIdentity(matchingOpen.finding));
+        }
+      }
+    }
+  }
+
   for (const [index, pass] of input.passes.entries()) {
     const passNo = index + 1;
     writeEvidence('p5-pass-started', {
@@ -537,7 +706,17 @@ export function runProsecution(input, {
       bindingScope: 'ticket',
     }, dir, cwd, key);
 
-    for (const finding of pass.findings) {
+    let passBlockedDry = false;
+    for (const [findingIdx, finding] of pass.findings.entries()) {
+      const keyId = `${index}:${findingIdx}`;
+      const reproVerification = reproVerifications.get(keyId);
+      const identity = findingIdentity(finding);
+      const matchingOpen = openFindings.get(identity) ?? openEntryIgnoringSeverity(openFindings, finding);
+      const deferRejected = finding.verified_status === 'deferred'
+        && Boolean(matchingOpen)
+        && !canDeferFinding(matchingOpen.finding.severity, finding.severity);
+      const killRefuted = finding.verified_status === 'killed' && refutedKills.has(keyId);
+
       writeEvidence('p5-finding-raw', {
         ticket,
         target,
@@ -545,8 +724,43 @@ export function runProsecution(input, {
         pass: passNo,
         lens: pass.lens,
         finding,
+        ...(reproVerification ? { reproVerification } : {}),
         ...binding,
       }, dir, cwd, key);
+
+      if (deferRejected) {
+        passBlockedDry = true;
+        writeEvidence('p5-finding-defer-rejected', {
+          ticket,
+          target,
+          revision: resolvedRevision,
+          pass: passNo,
+          lens: pass.lens,
+          finding,
+          openSeverity: matchingOpen.finding.severity,
+          ...binding,
+        }, dir, cwd, key);
+        continue;
+      }
+
+      if (killRefuted) {
+        passBlockedDry = true;
+        writeEvidence('p5-finding-kill-refuted', {
+          ticket,
+          target,
+          revision: resolvedRevision,
+          pass: passNo,
+          lens: pass.lens,
+          finding,
+          reproVerification,
+          ...binding,
+        }, dir, cwd, key);
+        if (openFindings.has(identity) || !matchingOpen) {
+          mergeOpenFinding(openFindings, identity, finding, { preserveFinding: true });
+        }
+        continue;
+      }
+
       writeEvidence(`p5-finding-${finding.verified_status}`, {
         ticket,
         target,
@@ -554,24 +768,23 @@ export function runProsecution(input, {
         pass: passNo,
         lens: pass.lens,
         finding,
+        ...(reproVerification ? { reproVerification } : {}),
         ...binding,
       }, dir, cwd, key);
-    }
 
-    const result = classifyPass(pass);
-    for (const finding of pass.findings) {
-      const identity = findingIdentity(finding);
       if (finding.verified_status === 'verified' || finding.verified_status === 'needs-human') {
-        openFindings.set(identity, finding);
-      }
-      if (finding.verified_status === 'killed' || finding.verified_status === 'deferred') {
+        mergeOpenFinding(openFindings, identity, finding);
+      } else if (finding.verified_status === 'killed') {
         openFindings.delete(identity);
-      }
-      if (finding.verified_status === 'deferred') {
+      } else if (finding.verified_status === 'deferred') {
+        if (matchingOpen) openFindings.delete(findingIdentity(matchingOpen.finding));
         deferredFindings.set(identity, finding);
       }
     }
-    if (result.dry) {
+
+    const result = classifyPass(pass);
+    const passDry = result.dry && !passBlockedDry;
+    if (passDry) {
       consecutiveDry += 1;
       writeEvidence('p5-dry-pass', {
         ticket,
@@ -622,7 +835,7 @@ export function runProsecution(input, {
       revision: resolvedRevision,
       pass: passNo,
       lens: pass.lens,
-      dry: result.dry,
+      dry: passDry,
       verified: result.verified.length,
       killed: result.killed.length,
       needsHuman: result.needsHuman.length,
@@ -636,7 +849,7 @@ export function runProsecution(input, {
     passResults.push({
       pass: passNo,
       lens: pass.lens,
-      dry: result.dry,
+      dry: passDry,
       verified: result.verified.length,
       killed: result.killed.length,
       needsHuman: result.needsHuman.length,
@@ -654,7 +867,16 @@ export function runProsecution(input, {
     // Trust-root tier: a clean same-model P5 is not sufficient. Require a
     // cross-model adversarial approve from a DISTINCT provider, bound to this
     // revision. Missing -> gate-fail (exit 2), never a silent pass.
-    if (requireCrossModel && !hasCrossModelApprove({ dir, ticket, revision: resolvedRevision, authorProvider, key, publicKey, trustedDir })) {
+    if (requireCrossModel && !hasCrossModelApprove({
+      dir,
+      ticket,
+      revision: resolvedRevision,
+      authorProvider,
+      key,
+      publicKey,
+      trustedDir,
+      observedEntries: resolvedObservedEntries,
+    })) {
       writeEvidence('p5-cross-model-missing', {
         ticket,
         target,
@@ -716,7 +938,7 @@ export function runProsecution(input, {
     ticket,
     revision: resolvedRevision,
     passes: passResults,
-    openFindings: Array.from(openFindings.values()),
+    openFindings: Array.from(openFindings.values(), (entry) => entry.finding),
     deferredFindings: deferredList,
     deferredIds,
     message: openFindings.size > 0

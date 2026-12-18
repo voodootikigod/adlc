@@ -11,9 +11,11 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, renameSync, unlinkSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { TRUST_ROOTS } from '@adlc/core';
 import { tmp } from '@adlc/core/test-kit';
 import { ACTIVE_MANIFEST, ARCHIVE_MANIFEST, prettyCanonicalJson, sha256, storeHash, ticketFilename } from '@adlc/tickets';
+import { REPO_TRUST_ROOTS, buildGateArgs, isDirectEntry } from '../rails-guard-ci.mjs';
 
 // Per-test compatibility layer ensuring t.after lifecycle cleanup executes
 // across all supported Node >=18 runtimes (Node 18.0–18.12 lacked native TestContext.after).
@@ -568,6 +570,7 @@ test('trust root: PR edits deployed rails guard workflow while base rails exist 
 // regression in this repo's own --trust-root wiring or in the entries themselves.
 for (const path of [
   '.github/workflows/ci.yml',
+  '.github/workflows/cross-model-gate.yml',
   'scripts/check-reviewer-directed-comments.mjs',
   'scripts/test/check-reviewer-directed-comments.test.mjs',
   // #489: the toolkit-floor enforcement inputs and the preflight caller that
@@ -1674,3 +1677,59 @@ test('#141: an authorized trust-root RENAME between two trust roots is allowed (
   });
   assert.equal(status, 0);
 });
+
+test('wrapper: REPO_TRUST_ROOTS stays in exact lockstep with canonical TRUST_ROOTS.repoTrustRoots', () => {
+  assert.deepEqual(REPO_TRUST_ROOTS, TRUST_ROOTS.repoTrustRoots);
+  assert.ok(REPO_TRUST_ROOTS.includes('.github/workflows/cross-model-gate.yml'));
+});
+
+test('wrapper: buildGateArgs handles positional base, RAILS_BASE, flags, empty arg, and bootstrap', () => {
+  const trustFlags = REPO_TRUST_ROOTS.flatMap((p) => ['--trust-root', p]);
+  assert.deepEqual(buildGateArgs([], {}), ['--base', 'origin/main', ...trustFlags]);
+  assert.deepEqual(buildGateArgs([], { RAILS_BASE: 'origin/release' }), ['--base', 'origin/release', ...trustFlags]);
+  assert.deepEqual(buildGateArgs(['', '--json'], { RAILS_BASE: 'main' }), ['--base', 'main', '--json', ...trustFlags]);
+  assert.deepEqual(buildGateArgs([''], {}), ['--base', 'origin/main', ...trustFlags]);
+  assert.deepEqual(buildGateArgs(['main'], {}), ['--base', 'main', ...trustFlags]);
+  assert.deepEqual(buildGateArgs(['main', '--json'], {}), ['--base', 'main', '--json', ...trustFlags]);
+  assert.deepEqual(buildGateArgs(['--base', 'main', '--json'], {}), ['--base', 'main', '--json', ...trustFlags]);
+  assert.deepEqual(buildGateArgs(['bootstrap', '--base', 'main'], {}), ['bootstrap', '--base', 'main']);
+});
+
+test('wrapper: isDirectEntry handles undefined, symlinked entry, and unrelated script', (t) => {
+  const dir = tmp(t, 'adlc-rails-guard-ci-entry-');
+  const link = join(dir, 'rails-guard-ci-link.mjs');
+  symlinkSync(SCRIPT, link);
+  const scriptUrl = new URL('../rails-guard-ci.mjs', import.meta.url).href;
+  assert.equal(isDirectEntry(scriptUrl, undefined), false);
+  assert.equal(isDirectEntry(scriptUrl, SCRIPT), true);
+  assert.equal(isDirectEntry(scriptUrl, link), true);
+  assert.equal(isDirectEntry(scriptUrl, fileURLToPath(import.meta.url)), false);
+  assert.equal(isDirectEntry(scriptUrl, join(dir, 'nonexistent.mjs')), false);
+});
+
+test('wrapper: supports --base <ref> --json CLI invocation cleanly', (t) => {
+  const dir = tmp(t, 'adlc-rails-guard-ci-json-');
+  git(dir, ['init', '-b', 'main']);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  git(dir, ['config', 'user.name', 'Test']);
+  mkdirSync(join(dir, '.adlc'), { recursive: true });
+  writeFileSync(join(dir, '.adlc/tickets.json'), '{"tickets":[]}\n');
+  writeFileSync(join(dir, 'app.mjs'), 'export const x = 1;\n');
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-q', '-m', 'base']);
+
+  git(dir, ['checkout', '-q', '-b', 'feat']);
+  writeFileSync(join(dir, 'app.mjs'), 'export const x = 2;\n');
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-q', '-m', 'feat']);
+
+  const res = spawnSync(process.execPath, [SCRIPT, '--base', 'main', '--json'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, RAILS_BASE: '', BASE_REF: '', GITHUB_EVENT_PATH: '', ADLC_PR_REVIEWS: '' },
+  });
+  assert.equal(res.status, 0, `expected exit 0, stderr=${res.stderr}`);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.passed, true);
+});
+

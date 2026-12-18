@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// gen-routers.mjs — render the six ADLC phase-router files from the single canonical
+// gen-routers.mjs — render the seven ADLC phase-router files from the single canonical
 // source (router-model.mjs). Run on any change to the model; the committed router
 // files are drift-gated against this generator in scripts/test/router-drift.test.mjs
 // and in .github/workflows/router-drift.yml.
 //
-//   node scripts/router/gen-routers.mjs            # write the six router files
+//   node scripts/router/gen-routers.mjs            # write the seven router files
 //   node scripts/router/gen-routers.mjs --check    # exit non-zero if any file drifted
 //
 // Importable: generateAll() returns { relPath: content } WITHOUT writing, so the drift
@@ -34,7 +34,7 @@ export function renderHarness(harness) {
   return harness.frontmatter + body;
 }
 
-/** All six routers as { relPath: content } — no writes (used by the drift test). */
+/** All seven routers as { relPath: content } — no writes (used by the drift test). */
 export function generateAll() {
   const out = {};
   for (const harness of Object.values(routerModel.harnesses)) {
@@ -43,7 +43,7 @@ export function generateAll() {
   return out;
 }
 
-/** The six target paths, repo-relative. */
+/** The seven target paths, repo-relative. */
 export const TARGETS = Object.values(routerModel.harnesses).map((h) => h.path);
 
 function main(argv) {

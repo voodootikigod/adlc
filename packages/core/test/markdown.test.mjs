@@ -4,7 +4,7 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeFencedLines } from '../lib/markdown.mjs';
+import { computeFencedLines, matchFenceOpen } from '../lib/markdown.mjs';
 
 describe('computeFencedLines', () => {
   test('marks interior lines only, not the fence delimiters', () => {
@@ -48,5 +48,27 @@ describe('computeFencedLines', () => {
     // A CLOSED fence is unaffected by the flag.
     const closed = ['before', '```', 'a', '```', 'after'].join('\n');
     assert.deepEqual([...computeFencedLines(closed, { unclosedToEof: false })], [3]);
+  });
+
+  test('matchFenceOpen and computeFencedLines stay linear (<500ms) on 50KB CR and fence-run inputs', () => {
+    assert.deepEqual(matchFenceOpen('   ```js'), { char: '`', len: 3 });
+    assert.deepEqual(matchFenceOpen('~~~tilde`info'), { char: '~', len: 3 });
+    assert.equal(matchFenceOpen('    ```js'), null);
+    assert.equal(matchFenceOpen('``js'), null);
+    assert.equal(matchFenceOpen('```a\rb'), null);
+    assert.equal(matchFenceOpen('```a\u2028b'), null);
+    assert.equal(matchFenceOpen('~~~a\u2029b'), null);
+
+    for (const [label, fn] of [
+      ['50KB trailing-CR run', () => assert.equal(computeFencedLines(`${'\r'.repeat(50_000)}a`).size, 0)],
+      ['50KB backtick run + U+2028', () => assert.equal(computeFencedLines(`${'`'.repeat(50_000)}\u2028 x`).size, 0)],
+      ['50KB tilde run + U+2028', () => assert.equal(computeFencedLines(`${'~'.repeat(50_000)}\u2028 x`).size, 0)],
+      ['50KB matchFenceOpen backtick + CR', () => assert.equal(matchFenceOpen(`${'`'.repeat(50_000)}\rx`), null)],
+    ]) {
+      const t0 = performance.now();
+      fn();
+      const ms = performance.now() - t0;
+      assert.ok(ms < 500, `${label} took ${ms.toFixed(1)}ms (expected <500ms)`);
+    }
   });
 });

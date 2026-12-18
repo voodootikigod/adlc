@@ -75,4 +75,4 @@ jobs:
           # against exactly the snapshot that was checked out — no mixing a
           # branch ticket store with a main base ref.
           BASE_REF: HEAD
-        run: node scripts/ceremony-drift.mjs
+        run: node scripts/ceremony-drift.mjs --write

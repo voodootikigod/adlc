@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, delimiter, dirname, resolve } from 'node:path';
+import { buildTrustedChildEnv } from './adlc-state.mjs';
 
 const cache = new Map(); // dir -> { root, at }
 
@@ -88,8 +89,12 @@ export function resolveRepoRoot(dir, now = Date.now) {
   }
   let root = null;
   try {
+    const childEnv = buildTrustedChildEnv(process.env);
     root = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
-      encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'],
+      encoding: 'utf8',
+      env: childEnv,
+      timeout: 5_000,
+      stdio: 'pipe',
     }).trim() || null;
   } catch {
     root = null;

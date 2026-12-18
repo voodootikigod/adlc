@@ -21,7 +21,10 @@ import {
   tokenizeCommand,
 } from '@adlc/core';
 
-const FORBIDDEN_COMMANDS = new Set(['sh', 'bash', 'zsh', 'eval']);
+const FORBIDDEN_COMMANDS = new Set([
+  'sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'csh', 'tcsh', 'fish', 'ash',
+  'eval', 'env', 'cmd', 'powershell', 'pwsh',
+]);
 
 function buildMinimalReproEnv(baseEnv, isolatedHome) {
   const env = {
@@ -34,18 +37,22 @@ function buildMinimalReproEnv(baseEnv, isolatedHome) {
     TEMP: isolatedHome,
   };
   delete env.ADLC_MANIFEST_KEY;
+  delete env.ADLC_MANIFEST_PRIVATE_KEY;
+  delete env.ADLC_ADMIN_KEY;
   return env;
 }
 
-function opFailure(msg, status = null) {
+function opFailure(msg, status = null, extra = {}) {
   return {
     reproduced: false,
     exitCode: 1,
     operationalError: true,
     status,
+    ...(extra.signal !== undefined ? { signal: extra.signal } : {}),
+    ...(extra.sandbox !== undefined ? { sandbox: extra.sandbox } : {}),
     error: msg,
-    stdout: '',
-    stderr: `error: ${msg}`,
+    stdout: extra.stdout ?? '',
+    stderr: extra.stderr ?? `error: ${msg}`,
   };
 }
 
@@ -230,18 +237,42 @@ export function verifyRepro({
       encoding: 'utf8',
     });
 
+    const stderrText = res.stderr || '';
+    const stdoutText = res.stdout || '';
+    const extra = {
+      signal: res.signal ?? null,
+      sandbox: sandboxType ?? 'none',
+      stdout: stdoutText,
+    };
+
     if (res.error) {
       const isTimeout = res.error.code === 'ETIMEDOUT' || res.signal === 'SIGTERM';
       const msg = isTimeout ? `Command timed out after ${timeoutMs}ms` : res.error.message;
-      return opFailure(msg, res.status);
+      return opFailure(msg, res.status, extra);
     }
 
-    if (/^bwrap: execvp /m.test(res.stderr)) {
-      return opFailure(`Binary execution failed with status ${res.status}`, res.status);
+    if (sandboxType === 'bwrap' && /^bwrap: /m.test(stderrText) && res.status !== 0) {
+      return opFailure(`Sandbox execution failed (bwrap status ${res.status}): ${stderrText.trim()}`, res.status, extra);
+    }
+    if (sandboxType === 'sandbox-exec' && /^sandbox-exec: /m.test(stderrText) && res.status !== 0) {
+      return opFailure(`Sandbox execution failed (sandbox-exec status ${res.status}): ${stderrText.trim()}`, res.status, extra);
+    }
+    if (res.signal) {
+      return opFailure(`Command terminated by signal ${res.signal}`, res.status, extra);
     }
 
     const status = res.status;
-    const exitedZero = status === 0 && !res.signal;
+    if (status === null || status === undefined) {
+      return opFailure('Command exited without a numeric status', null, extra);
+    }
+    if (status === 126 || status === 127) {
+      return opFailure(`Binary execution failed with status ${status}`, status, extra);
+    }
+    if (status > 128) {
+      return opFailure(`Command terminated abnormally with signal-encoded status ${status}`, status, extra);
+    }
+
+    const exitedZero = status === 0;
     const reproduced = expectFail ? !exitedZero : exitedZero;
     const exitCode = reproduced ? 0 : 2;
 
@@ -250,10 +281,10 @@ export function verifyRepro({
       exitCode,
       operationalError: false,
       status,
-      signal: res.signal ?? null,
+      signal: null,
       sandbox: sandboxType ?? 'none',
-      stdout: res.stdout || '',
-      stderr: res.stderr || '',
+      stdout: stdoutText,
+      stderr: stderrText,
     };
   } finally {
     try {

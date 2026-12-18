@@ -62,7 +62,7 @@ export async function runRouter(opts = {}) {
     throw Object.assign(new Error(cpmResult.error), { isOpError: true });
   }
 
-  const priors = buildPriors(entries);
+  const priors = buildPriors(entries, { tickets: allTickets });
 
   // Assign routes
   const allAssignments = assignAll(tickets, cpmResult, priors, floor, { root });

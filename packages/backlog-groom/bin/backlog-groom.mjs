@@ -25,6 +25,7 @@ import { loadProfile, loadCache, saveCache, serialiseJson, baseProfileFromGit, l
 import { applyRun } from '../lib/apply.mjs';
 import { makeGhWriter, verifyRepoEnv } from '../lib/gh.mjs';
 import { makeReviewRunner, reviewerPair, buildActionArtifact, artifactName } from '../lib/gate.mjs';
+import { buildPromptOnlyOutput, renderPromptOnlyText } from '../lib/prompt-only.mjs';
 
 /**
  * The operational-error exit code, named once and used by BOTH exit paths.
@@ -87,15 +88,24 @@ try {
   opError(describeError(err, `could not read ${profilePath}`));
 }
 
-const cachePath = values.cache ?? '.adlc/backlog-groom-cache.json';
-const cache = values['no-cache'] ? null : loadCache(cachePath);
-
-// ---- --apply: the write path (§3.6-§3.8) -----------------------------------
-//
-// Deliberately a separate branch rather than a flag threaded through the read
-// run: the read path must stay reachable with no possibility of a write, so the
-// two never share a code path that a flag could flip.
-if (values.apply) {
+if (values['prompt-only']) {
+  if (values.apply) {
+    const applyArgError = validateApplyArgs(values);
+    if (applyArgError) opError(applyArgError);
+  }
+  let set = null;
+  if (values.set) {
+    try {
+      set = JSON.parse(readFileSync(values.set, 'utf8'));
+    } catch (err) {
+      opError(`could not read ${values.set}: ${err.message}`);
+    }
+  }
+  const output = buildPromptOnlyOutput({ set, profile, threshold });
+  if (values.json) console.log(serialiseJson(output).trimEnd());
+  else console.log(renderPromptOnlyText(output));
+  process.exitCode = 0;
+} else if (values.apply) {
   const applyArgError = validateApplyArgs(values);
   if (applyArgError) opError(applyArgError);
 
@@ -163,6 +173,7 @@ if (values.apply) {
   // and every one added later; the value lives on in `ledgerKey`, threaded
   // explicitly to the only code entitled to it.
   delete process.env.ADLC_MANIFEST_KEY;
+  delete process.env.ADLC_MANIFEST_PRIVATE_KEY;
   if (!ledgerKey) {
     console.error(
       'backlog-groom: no ADLC_MANIFEST_KEY is set, so no verdict can be signed — ' +
@@ -243,11 +254,13 @@ if (values.apply) {
   console.log(serialiseJson(applied).trimEnd());
   process.exitCode = 0;
 } else {
+  const cachePath = values.cache ?? '.adlc/backlog-groom-cache.json';
+  const cache = values['no-cache'] ? null : loadCache(cachePath);
 
-// No `judge` is wired here. Relation judgment is a model call the SKILL supplies
-// (§3.4); the CLI alone surfaces candidates and reports what the filter excluded,
-// so a bare CLI run never emits a relation it did not have judgment for.
-const result = groom({ profile, cache, io: {}, relationThreshold: threshold });
+  // No `judge` is wired here. Relation judgment is a model call the SKILL supplies
+  // (§3.4); the CLI alone surfaces candidates and reports what the filter excluded,
+  // so a bare CLI run never emits a relation it did not have judgment for.
+  const result = groom({ profile, cache, io: {}, relationThreshold: threshold });
 
 if (!result.ok) opError(result.unconsultable);
 

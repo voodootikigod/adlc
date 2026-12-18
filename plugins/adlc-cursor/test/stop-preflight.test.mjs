@@ -291,7 +291,7 @@ test('stopAudit ticket-scoping: a risk-gated path with an adversarial-review rec
     [(b, a) => b === 'git' && a[0] === 'rev-parse', { status: 1, stdout: '', stderr: '' }], // no base ⇒ skip merge-base
     [(b, a) => b === 'adlc' && a.includes('verify'), { status: 0, stdout: '', stderr: '' }],
     [(b, a) => b === 'adlc' && a.includes('show'),
-      { status: 0, stdout: JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T99' }] }), stderr: '' }],
+      { status: 0, stdout: JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T99', data: { verdict: 'approve' } }] }), stderr: '' }],
   ]);
   try {
     const res = stopAudit(root, { spawnImpl: impl, env: { ADLC_TICKET: 'T18' } });
@@ -312,7 +312,7 @@ test('stopAudit ticket-scoping: an adversarial-review record for the ACTIVE tick
     [(b, a) => b === 'git' && a[0] === 'rev-parse', { status: 1, stdout: '', stderr: '' }],
     [(b, a) => b === 'adlc' && a.includes('verify'), { status: 0, stdout: '', stderr: '' }],
     [(b, a) => b === 'adlc' && a.includes('show'),
-      { status: 0, stdout: JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T18' }] }), stderr: '' }],
+      { status: 0, stdout: JSON.stringify({ entries: [{ gate: 'adversarial-review', ticket: 'T18', data: { verdict: 'approve' } }] }), stderr: '' }],
   ]);
   try {
     const res = stopAudit(root, { spawnImpl: impl, env: { ADLC_TICKET: 'T18' } });

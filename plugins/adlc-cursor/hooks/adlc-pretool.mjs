@@ -31,7 +31,7 @@
 // tool_use_id. Session id from resolveSessionIdentity (session_id /
 // conversation_id / ADLC_CURSOR_SESSION_ID only).
 
-import { fileURLToPath } from 'node:url';
+import { isDirectEntry } from '@adlc/hook-engine';
 import { isAbsolute, join } from 'node:path';
 import { decide, envForCheckoutRoot, extractToolName, extractFilePaths, resolveOwningInternal } from './adlc-rails-guard.mjs';
 import { classifyTool, isShellTool } from '../rails-checker.mjs';
@@ -343,6 +343,6 @@ async function main() {
 }
 
 // Run as a hook only when invoked directly (tests import dispatch() instead).
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isDirectEntry(import.meta.url, process.argv[1])) {
   main();
 }

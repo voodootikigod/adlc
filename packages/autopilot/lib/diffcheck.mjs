@@ -136,7 +136,7 @@ async function checkTicketShards({ ctx, cwd, head, record, prefix, violations })
 
 async function checkManifestSegment({ ctx, cwd, baseOid, head, record, path, status, violations }) {
   if (status !== 'A' && status !== 'M') { violations.push({ path, code: 'manifest-segment-removed' }); return; }
-  const diff = await gitOut(ctx, cwd, ['diff', baseOid, head, '--', path]);
+  const diff = await gitOut(ctx, cwd, ['diff', '--text', '--no-ext-diff', '--no-textconv', '--no-color', baseOid, head, '--', path]);
   const written = new Set(record?.manifestLinesWritten ?? []);
   for (const raw of diff.split('\n')) {
     if (raw.startsWith('-') && !raw.startsWith('---')) {
@@ -186,7 +186,7 @@ export async function actualDiffCheck({ ctx, issue, record, baseOid, head, scope
   const range = `${baseOid}...${head}`;
 
   if (!active('diffcheck.skipSecretScan')) {
-    const secretHits = scanAddedLinesForSecrets(await gitOut(ctx, cwd, ['diff', range]), { secretValues: active('diffcheck.scanKeyOnly') ? [ctx.key] : (ctx.secretValues ?? [ctx.key]) });   // seam `diffcheck.scanKeyOnly`: only the manifest key is scanned for
+    const secretHits = scanAddedLinesForSecrets(await gitOut(ctx, cwd, ['diff', '--text', '--no-ext-diff', '--no-textconv', '--no-color', range]), { secretValues: active('diffcheck.scanKeyOnly') ? [ctx.key] : (ctx.secretValues ?? [ctx.key]) });   // seam `diffcheck.scanKeyOnly`: only the manifest key is scanned for
     if (secretHits.length) return { ok: false, code: 'secret-in-diff', paths: [...new Set(secretHits.map((h) => h.file))], violations: [], secretHits };
   }
 

@@ -22,9 +22,9 @@ Target ticket: the text after the command (default to the active ticket in
    `adlc flail-detector <log-file> --scope <glob> --record --ticket <id> --files <changed files>`. It flags repeated
    errors, scope violations, edit churn, and oversized logs — exit `2` means the
    build session itself is unhealthy; investigate before proceeding. On a clean
-   verdict, `--record` appends the `flail-check` manifest entry `adlc-runner
+   verdict, `--record` appends the `flail-check` manifest entry `adlc
    run p4` requires. `--files` hashes the changed files into the entry (use the same list you
-   pass to `p4-build` in the recording step below); `adlc-runner run p4` rejects a
+   pass to `p4-build` in the recording step below); `adlc run p4` rejects a
    `flail-check` that binds no files or whose files changed since, so re-run this step
    after any further edit.
 4. If any of the above fail, STOP — report the failures; the change is not
@@ -32,11 +32,11 @@ Target ticket: the text after the command (default to the active ticket in
 5. On success, record the build evidence:
    `adlc gate-manifest record p4-build --ticket <id> --files <changed files>
    --data '{"tests":"<command run>","result":"green","flail":"<verdict>"}'`.
-   (Note: `adlc-runner run p4` is a read-only ASSERTION requiring `p4-build`/
+   (Note: `adlc run p4` is a read-only ASSERTION requiring `p4-build`/
    `rails-check`/`flail-check` manifest entries — the `p4-build` record above
    and the `flail-check` record from step 3 cover two of the three; `rails-check`
    comes from `adlc rails-guard --record` at P3. With all three recorded for
-   this ticket, `adlc-runner run p4 --ticket <id>` should now exit 0.)
+   this ticket, `adlc run p4 --ticket <id>` should now exit 0.)
 
 ## Summarize
 Report each command's result, the flail verdict, and what was recorded. When

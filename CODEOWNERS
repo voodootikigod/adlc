@@ -78,3 +78,88 @@
 # The /tmp fixture-boundary guard: permanently locked, so a change to its
 # detector or its (empty) allowlist is a trust-root change.
 /scripts/test/tmp-fixture-boundary.test.mjs           @voodootikigod
+
+# Canonical trust-root surface (packages/core/trust-roots.json):
+# CODEOWNERS files, git/npm config, .adlc/ & runtime trust roots.
+/CODEOWNERS                                           @voodootikigod
+/.github/CODEOWNERS                                   @voodootikigod
+/docs/CODEOWNERS                                      @voodootikigod
+/.gitattributes                                       @voodootikigod
+/.gitignore                                           @voodootikigod
+/package-lock.json                                    @voodootikigod
+/.adlc/                                               @voodootikigod
+/.adlc/config.json                                    @voodootikigod
+/.adlc/lessons/                                       @voodootikigod
+/.adlc/lenses/                                        @voodootikigod
+/.booster/                                            @voodootikigod
+/.env.local                                           @voodootikigod
+/.env.local*                                          @voodootikigod
+
+# CI control plane and policy surfaces.
+/.github/workflows/                                   @voodootikigod
+/.github/workflows/adlc-rails-guard.yml               @voodootikigod
+/.github/workflows/cross-model-gate.yml               @voodootikigod
+/.github/actions/                                     @voodootikigod
+/docs/ci/required-gates.json                          @voodootikigod
+/docs/review-lenses/                                  @voodootikigod
+/skills/                                              @voodootikigod
+
+# Gate scripts and verification harnesses.
+/scripts/mutation-gate.mjs                            @voodootikigod
+/scripts/run-tests.mjs                                @voodootikigod
+/scripts/preflight-fast.mjs                           @voodootikigod
+/scripts/build-hooks.mjs                              @voodootikigod
+/scripts/build-cursor-mcp.mjs                         @voodootikigod
+/scripts/scan-findings-ledger.mjs                     @voodootikigod
+/scripts/guard-findings-ledger-append-only.mjs        @voodootikigod
+/scripts/run-lesson-checks.mjs                        @voodootikigod
+/scripts/check-doc-cli-truth.mjs                      @voodootikigod
+/scripts/lib/doc-cli-introspect.mjs                   @voodootikigod
+/scripts/gate-liveness.mjs                            @voodootikigod
+/scripts/test/rails-guard-workflow-hashes.json        @voodootikigod
+/scripts/test/codeowners-coverage.test.mjs            @voodootikigod
+
+# Enforcement, trust-root, and ticket-store producer packages.
+/packages/core/                                       @voodootikigod
+/packages/prosecute/                                  @voodootikigod
+/packages/gate-manifest/                              @voodootikigod
+/packages/build-gate/                                 @voodootikigod
+/packages/hollow-test/                                @voodootikigod
+/packages/hook-engine/                                @voodootikigod
+/packages/lesson-foundry/bin/ledger-guard.mjs         @voodootikigod
+/packages/lesson-foundry/lib/ledger-guard.mjs         @voodootikigod
+/packages/ticket-prune/                               @voodootikigod
+/packages/ticket-sync/                                @voodootikigod
+/packages/fleet/lib/ticket-prune/                     @voodootikigod
+/packages/fleet/lib/ticket-sync/                      @voodootikigod
+/packages/fleet/bin/ticket-prune.mjs                  @voodootikigod
+/packages/fleet/bin/ticket-sync.mjs                   @voodootikigod
+
+# Plugin enforcement cores across all harnesses.
+/plugins/adlc-pi/index.ts                             @voodootikigod
+/plugins/adlc-pi/lib/                                 @voodootikigod
+/plugins/adlc-opencode/index.mjs                      @voodootikigod
+/plugins/adlc-opencode/rails-checker.mjs              @voodootikigod
+/plugins/adlc-opencode/gate-bins.mjs                  @voodootikigod
+/plugins/adlc-opencode/lib/                           @voodootikigod
+/plugins/adlc-claude-code/hooks/                      @voodootikigod
+/plugins/adlc-claude-code/lib/                        @voodootikigod
+/plugins/adlc-claude-code/mcp/                        @voodootikigod
+/plugins/adlc-codex/hooks/                            @voodootikigod
+/plugins/adlc-codex/lib/                              @voodootikigod
+/plugins/adlc-codex/mcp/                              @voodootikigod
+/plugins/adlc-copilot/hooks/                          @voodootikigod
+/plugins/adlc-copilot/lib/                            @voodootikigod
+/plugins/adlc-copilot/mcp/                            @voodootikigod
+/plugins/adlc-cursor/rails-checker.mjs                @voodootikigod
+/plugins/adlc-cursor/constants.mjs                    @voodootikigod
+/plugins/adlc-cursor/hooks.json                       @voodootikigod
+/plugins/adlc-cursor/hooks/                           @voodootikigod
+/plugins/adlc-cursor/lib/                             @voodootikigod
+/plugins/adlc-cursor/bin/                             @voodootikigod
+/plugins/adlc-gemini/constants.mjs                    @voodootikigod
+/plugins/adlc-gemini/hooks.json                       @voodootikigod
+/plugins/adlc-gemini/hooks/                           @voodootikigod
+/plugins/adlc-gemini/bin/                             @voodootikigod
+/plugins/adlc-herdr/lib/                              @voodootikigod
+/plugins/adlc-herdr/bin/                              @voodootikigod

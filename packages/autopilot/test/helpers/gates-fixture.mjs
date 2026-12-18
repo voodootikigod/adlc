@@ -76,7 +76,7 @@ export function seedRealGateFixture(root) {
   for (const p of FIXTURE_PACKAGES) cpSync(join(REPO, 'packages', p), join(root, 'packages', p), { recursive: true, filter });
   mkdirSync(join(root, 'scripts'), { recursive: true });
   for (const s of ['rails-guard-ci.mjs', 'mutation-gate.mjs', 'preflight.mjs', 'toolkit-floor-check.mjs']) cpSync(join(REPO, 'scripts', s), join(root, 'scripts', s));
-  for (const s of ['run-tests.mjs', 'scan-findings-ledger.mjs', 'guard-findings-ledger-append-only.mjs', 'check-reviewer-directed-comments.mjs']) writeFileSync(join(root, 'scripts', s), STUB_GATE);
+  for (const s of ['run-tests.mjs', 'scan-findings-ledger.mjs', 'guard-findings-ledger-append-only.mjs', 'check-reviewer-directed-comments.mjs', 'run-lesson-checks.mjs']) writeFileSync(join(root, 'scripts', s), STUB_GATE);
   writeFiles(root, {
     'package.json': JSON.stringify({ name: 'fixture', version: '1.11.0', private: true, workspaces: ['packages/*'] }, null, 2) + '\n',
     '.gitignore': 'node_modules/\n',

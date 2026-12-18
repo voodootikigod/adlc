@@ -127,7 +127,7 @@ test('decideAdversarialReviewNotice: gated + an unrelated gate recorded → stil
 test('decideAdversarialReviewNotice: gated + adversarial-review recorded for THIS ticket → not needed', () => {
   const res = decideAdversarialReviewNotice({
     changedPaths: ['src/auth/login.mjs'],
-    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1' }],
+    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1', data: { verdict: 'approve' } }],
     ticketId: 'T1',
   });
   assert.equal(res.needed, false);
@@ -136,7 +136,7 @@ test('decideAdversarialReviewNotice: gated + adversarial-review recorded for THI
 test('decideAdversarialReviewNotice: gated + adversarial-review recorded for a DIFFERENT ticket → still needed', () => {
   const res = decideAdversarialReviewNotice({
     changedPaths: ['src/auth/login.mjs'],
-    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T2' }],
+    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T2', data: { verdict: 'approve' } }],
     ticketId: 'T1',
   });
   assert.equal(res.needed, true);
@@ -145,7 +145,7 @@ test('decideAdversarialReviewNotice: gated + adversarial-review recorded for a D
 test('decideAdversarialReviewNotice: gated + unscoped adversarial-review (no ticket and no files) → still needed (T-P10)', () => {
   const res = decideAdversarialReviewNotice({
     changedPaths: ['src/auth/login.mjs'],
-    manifestEntries: [{ gate: 'adversarial-review' }],
+    manifestEntries: [{ gate: 'adversarial-review', data: { verdict: 'approve' } }],
     ticketId: 'T1',
   });
   assert.equal(res.needed, true);
@@ -154,7 +154,7 @@ test('decideAdversarialReviewNotice: gated + unscoped adversarial-review (no tic
 test('decideAdversarialReviewNotice: gated + no active ticket resolved + ANY adversarial-review record exists → satisfies', () => {
   const res = decideAdversarialReviewNotice({
     changedPaths: ['src/auth/login.mjs'],
-    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T9' }],
+    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T9', data: { verdict: 'approve' } }],
     ticketId: null,
   });
   assert.equal(res.needed, false);
@@ -163,7 +163,7 @@ test('decideAdversarialReviewNotice: gated + no active ticket resolved + ANY adv
 test('decideAdversarialReviewNotice: gated + adversarial-review recorded with --files for a DIFFERENT path (same ticket) → still needed', () => {
   const res = decideAdversarialReviewNotice({
     changedPaths: ['src/auth/login.mjs'],
-    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1', files: { 'unrelated/file.mjs': 'deadbeef' } }],
+    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1', files: { 'unrelated/file.mjs': 'deadbeef' }, data: { verdict: 'approve' } }],
     ticketId: 'T1',
   });
   assert.equal(res.needed, true);
@@ -172,7 +172,7 @@ test('decideAdversarialReviewNotice: gated + adversarial-review recorded with --
 test('decideAdversarialReviewNotice: gated + adversarial-review recorded with --files for a DIFFERENT path, no ticket at all → still needed', () => {
   const res = decideAdversarialReviewNotice({
     changedPaths: ['src/auth/login.mjs'],
-    manifestEntries: [{ gate: 'adversarial-review', files: { 'unrelated/file.mjs': 'deadbeef' } }],
+    manifestEntries: [{ gate: 'adversarial-review', files: { 'unrelated/file.mjs': 'deadbeef' }, data: { verdict: 'approve' } }],
     ticketId: null,
   });
   assert.equal(res.needed, true);
@@ -181,7 +181,7 @@ test('decideAdversarialReviewNotice: gated + adversarial-review recorded with --
 test('decideAdversarialReviewNotice: gated + adversarial-review recorded with --files overlapping the gated path → not needed', () => {
   const res = decideAdversarialReviewNotice({
     changedPaths: ['src/auth/login.mjs'],
-    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1', files: { 'src/auth/login.mjs': 'deadbeef' } }],
+    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1', files: { 'src/auth/login.mjs': 'deadbeef' }, data: { verdict: 'approve' } }],
     ticketId: 'T1',
   });
   assert.equal(res.needed, false);
@@ -190,7 +190,7 @@ test('decideAdversarialReviewNotice: gated + adversarial-review recorded with --
 test('decideAdversarialReviewNotice: gated + adversarial-review recorded with an EMPTY --files map → falls back to ticket-only scoping (not needed)', () => {
   const res = decideAdversarialReviewNotice({
     changedPaths: ['src/auth/login.mjs'],
-    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1', files: {} }],
+    manifestEntries: [{ gate: 'adversarial-review', ticket: 'T1', files: {}, data: { verdict: 'approve' } }],
     ticketId: 'T1',
   });
   assert.equal(res.needed, false);

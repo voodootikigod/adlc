@@ -6,18 +6,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { DEFAULT_ANTHROPIC_MODELS, DEFAULT_OPENAI_MODELS } from './model-defaults.mjs';
 
-export const CLAUDE_CLI_MODELS = Object.freeze({
-  cheap: 'claude-haiku-4-5',
-  mid: 'claude-sonnet-4-6',
-  frontier: 'claude-opus-4-7',
-});
+export const CLAUDE_CLI_MODELS = DEFAULT_ANTHROPIC_MODELS;
 
-export const CODEX_CLI_MODELS = Object.freeze({
-  cheap: 'gpt-5-mini',
-  mid: 'gpt-5.1',
-  frontier: 'gpt-5.1',
-});
+export const CODEX_CLI_MODELS = DEFAULT_OPENAI_MODELS;
 
 export function normalizeCliAnthropicUsage(u) {
   if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
@@ -28,10 +21,21 @@ export function normalizeCliAnthropicUsage(u) {
   };
 }
 
+const MAX_TIMER_MS = 2_147_483_647;
+
 export function sanitizeProviderEnv(envSource = process.env) {
   const env = {};
   for (const [k, v] of Object.entries(envSource ?? {})) {
-    if (k === 'ADLC_MANIFEST_KEY' || k === 'ADLC_MANIFEST_PRIVATE_KEY' || k.startsWith('ADLC_ADMIN_')) continue;
+    if (
+      k === '__adlcCliSpawn' ||
+      typeof v !== 'string' ||
+      k === 'ADLC_MANIFEST_KEY' ||
+      k === 'ADLC_MANIFEST_PRIVATE_KEY' ||
+      k === 'ADLC_SIGNING_KEY' ||
+      k.startsWith('ADLC_ADMIN_')
+    ) {
+      continue;
+    }
     env[k] = v;
   }
   if (!env.HOME && process.env.HOME) env.HOME = process.env.HOME;
@@ -41,14 +45,18 @@ export function sanitizeProviderEnv(envSource = process.env) {
 
 function runCliCommand(bin, args, input, opts = {}) {
   const envSource = opts.env ?? process.env;
-  const isTest = envSource.NODE_ENV === 'test' || process.env.NODE_ENV === 'test';
+  const effectiveNodeEnv = Object.prototype.hasOwnProperty.call(envSource, 'NODE_ENV')
+    ? envSource.NODE_ENV
+    : process.env.NODE_ENV;
+  const isTest = effectiveNodeEnv === 'test';
   const spawnFn = isTest && typeof envSource.__adlcCliSpawn === 'function'
     ? envSource.__adlcCliSpawn
     : spawn;
 
   const env = sanitizeProviderEnv(envSource);
 
-  const timeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 120_000;
+  const rawTimeoutMs = Number.isFinite(opts?.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 120_000;
+  const timeoutMs = Math.min(rawTimeoutMs, MAX_TIMER_MS);
   const isolatedCwd = mkdtempSync(join(tmpdir(), 'adlc-cli-cwd-'));
   const cleanupCwd = () => {
     try {
@@ -87,36 +95,45 @@ function runCliCommand(bin, args, input, opts = {}) {
     const outDecoder = new StringDecoder('utf8');
     const errDecoder = new StringDecoder('utf8');
 
-    child.stdout.on('data', (d) => {
-      stdout += outDecoder.write(d);
-    });
-    child.stderr.on('data', (d) => {
-      stderr += errDecoder.write(d);
-    });
-
-    child.stdin.on('error', () => {});
-    child.stdin.end(input);
-
-    child.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanupCwd();
-      reject(err);
-    });
-
-    child.on('close', (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      cleanupCwd();
-      stdout += outDecoder.end();
-      stderr += errDecoder.end();
-      if (code !== 0) {
-        return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
+    try {
+      child.stdout.on('data', (d) => {
+        stdout += outDecoder.write(d);
+      });
+      child.stderr.on('data', (d) => {
+        stderr += errDecoder.write(d);
+      });
+      child.stdin.on('error', () => {});
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanupCwd();
+        reject(err);
+      });
+      child.on('close', (code, signal) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanupCwd();
+        stdout += outDecoder.end();
+        stderr += errDecoder.end();
+        if (code !== 0) {
+          return reject(new Error(`Process exited with code ${code ?? signal}: ${stderr || stdout}`));
+        }
+        resolve(stdout);
+      });
+      child.stdin.end(input);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        cleanupCwd();
+        reject(err);
       }
-      resolve(stdout);
-    });
+    }
   });
 }
 

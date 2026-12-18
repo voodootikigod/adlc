@@ -19,7 +19,7 @@
  * this for writes (see below), which is what keeps those lines intact on disk.
  */
 export function parseFrontmatter(content) {
-  const lines = content.split('\n');
+  const lines = String(content ?? '').split(/\r?\n/);
   if (lines[0] !== '---') {
     return { frontmatter: {}, body: content, hasFrontmatter: false };
   }
@@ -32,11 +32,18 @@ export function parseFrontmatter(content) {
   const fmLines = lines.slice(1, endIdx);
   const frontmatter = {};
   for (const line of fmLines) {
+    if (!line || /^\s/.test(line) || line.startsWith('#')) continue;
     const colonIdx = line.indexOf(':');
     if (colonIdx === -1) continue;
     const key = line.slice(0, colonIdx).trim();
+    if (!key || key.startsWith('-')) continue;
     const value = line.slice(colonIdx + 1).trim();
-    frontmatter[key] = value;
+    Object.defineProperty(frontmatter, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
 
   const body = lines.slice(endIdx + 1).join('\n');

@@ -206,3 +206,60 @@ test('non-string and empty input is returned unchanged', () => {
   assert.equal(maskRemovedSecrets(undefined), undefined);
   assert.equal(maskRemovedSecrets(null), null);
 });
+
+test('URL userinfo masking handles compound and punctuated prefixes, removed diff lines, and stays linear (<500ms) on 50x1998B hyphenated lines', () => {
+  for (const [input, expected] of [
+    ['git+https://bot:TopSecret99@github.com/org/repo.git', `git+https://bot:${MASKED_SECRET}@github.com/org/repo.git`],
+    ['https://alice:P4ssw0rd!@example.com/path', `https://alice:${MASKED_SECRET}@example.com/path`],
+    ['postgres://admin:S3cretPassw0rd@db:5432/x', `postgres://admin:${MASKED_SECRET}@db:5432/x`],
+    ['-https://user:s3cr3tpass@example.com/db', `-https://user:${MASKED_SECRET}@example.com/db`],
+    ['--https://user:s3cr3tpass@example.com/db', `--https://user:${MASKED_SECRET}@example.com/db`],
+    ['+https://user:s3cr3tpass@example.com/db', `+https://user:${MASKED_SECRET}@example.com/db`],
+    ['.https://user:s3cr3tpass@example.com/db', `.https://user:${MASKED_SECRET}@example.com/db`],
+    ['1-https://user:s3cr3tpass@example.com/db', `1-https://user:${MASKED_SECRET}@example.com/db`],
+    ['1.https://user:s3cr3tpass@example.com/db', `1.https://user:${MASKED_SECRET}@example.com/db`],
+  ]) {
+    assert.equal(maskSecretText(input), expected, input);
+  }
+
+  const removedDiff = fileDiff('cfg.yml', [
+    '--https://user:s3cr3tpass@example.com/db',
+    '-+postgres://admin:topsecret99@db.internal/prod',
+  ]);
+  const maskedDiff = maskRemovedSecrets(removedDiff);
+  assert.ok(!maskedDiff.includes('s3cr3tpass'), 'removed --https URL password must be masked');
+  assert.ok(!maskedDiff.includes('topsecret99'), 'removed -+postgres URL password must be masked');
+  assert.ok(maskedDiff.includes(`--https://user:${MASKED_SECRET}@example.com/db`));
+  assert.ok(maskedDiff.includes(`-+postgres://admin:${MASKED_SECRET}@db.internal/prod`));
+
+  const lines = Array.from({ length: 50 }, () => `-${'a-'.repeat(999)}`);
+  const diff = fileDiff('big.txt', lines);
+  const t0 = performance.now();
+  const masked = maskRemovedSecrets(diff);
+  const ms = performance.now() - t0;
+  assert.equal(masked, diff);
+  assert.ok(ms < 500, `50x1998B hyphenated removed lines took ${ms.toFixed(1)}ms (expected <500ms)`);
+});
+
+test('unquoted 64-char hex assignments and semicolon-terminated secrets are masked while preserving prefixes and base64 rules', () => {
+  const hex64 = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08';
+  const diff = fileDiff('cfg.env', [
+    `-key=${hex64}`,
+    `-k=${hex64};`,
+    `-foo=${hex64}`,
+    `-commit=${SHA};`,
+    '-Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==',
+    '-password=dGVzdA==',
+    '-val=Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7A1b==',
+  ]);
+  const lines = maskRemovedSecrets(diff).split('\n').slice(5);
+  assert.deepEqual(lines, [
+    `-key=${MASKED_SECRET}`,
+    `-k=${MASKED_SECRET};`,
+    `-foo=${MASKED_SECRET}`,
+    `-commit=${SHA};`,
+    `-Authorization: Basic ${MASKED_SECRET}`,
+    `-password=${MASKED_SECRET}`,
+    `-val=${MASKED_SECRET}==`,
+  ]);
+});

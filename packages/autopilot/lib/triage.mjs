@@ -72,17 +72,22 @@ function clarify({ findings, issueUrl, ticket = null }) {
   return { verdict: 'CLARIFY', findings, sentinel: clarifySentinel(findings), template, body: renderClarifyComment({ findings, template, issueUrl }), ticket };
 }
 
-/** ONE shaping call (§5.2) around the attempt ledger. Returns { ok, ticket } | { ok:false, reason }. */
-async function shapingCall({ ctx, n, url, title, body, bodyOnly, store, preModelCall }) {
-  if (store.shapingExcluded(n)) return { ok: false, reason: 'shaping-failed' };
-  if (preModelCall) { const g = await preModelCall('shaping'); if (g && g.ok === false) return { ok: false, reason: g.reason ?? 'model-call-refused' }; }
+/** Build the fenced shaping prompt for a redacted issue title and body. */
+export function buildShapingPrompt({ issueUrl, title, body, bodyOnly = false }) {
   // The fence label carries a per-call nonce: the tag derived from the capped LENGTH alone is
   // computable by whoever wrote the issue (codex r7 A3). Seam `triage.deterministicFence`.
   const label = active('triage.deterministicFence') ? 'github-issue' : `github-issue-${randomBytes(8).toString('hex')}`;
   // Head-biased (#1007): the title is literally the first line of this payload,
   // so tail truncation drops the one field that states what the issue IS.
   const fenced = fence(label, `Title: ${title}\n\n${body}`, ISSUE_BODY_FENCE_CAP, { bias: 'head' });
-  const prompt = SHAPING_PROMPT({ issueUrl: url, fencedBody: fenced, constraints: bodyOnly ? [...BODY_ONLY_CONSTRAINTS] : [] });
+  return SHAPING_PROMPT({ issueUrl, fencedBody: fenced, constraints: bodyOnly ? [...BODY_ONLY_CONSTRAINTS] : [] });
+}
+
+/** ONE shaping call (§5.2) around the attempt ledger. Returns { ok, ticket } | { ok:false, reason }. */
+async function shapingCall({ ctx, n, url, title, body, bodyOnly, store, preModelCall }) {
+  if (store.shapingExcluded(n)) return { ok: false, reason: 'shaping-failed' };
+  if (preModelCall) { const g = await preModelCall('shaping'); if (g && g.ok === false) return { ok: false, reason: g.reason ?? 'model-call-refused' }; }
+  const prompt = buildShapingPrompt({ issueUrl: url, title, body, bodyOnly });
   const attempt = store.beginAttempt(n, 'shaping'); // durable `started` BEFORE the spawn
   const cwd = join(ctx.paths.runDir(n), 'shaping');
   mkdirSync(cwd, { recursive: true });
@@ -110,7 +115,7 @@ async function shapingCall({ ctx, n, url, title, body, bodyOnly, store, preModel
  * @param p.preModelCall   optional async gate (quota sample) run before the shaping spawn
  * @returns PROCEED { ticket, evidence } | CLARIFY { findings, sentinel, template, body } | OPERATIONAL { reason }
  */
-export async function triage({ ctx, issue, revision = null, authorization = null, preModelCall = null, attempts = null, dryRun = false }) {
+export async function triage({ ctx, issue, revision = null, authorization = null, preModelCall = null, attempts = null, dryRun = false, promptOnly = false }) {
   const n = validateIssueNumber(issue?.number);
   const full = typeof issue.body === 'string' && typeof issue.title === 'string' ? { comments: undefined, ...issue } : await loadIssue({ ctx, number: n });
   const url = full.url ?? issueUrlFor(ctx, n);
@@ -132,6 +137,15 @@ export async function triage({ ctx, issue, revision = null, authorization = null
   }
   const criteria = block ? extractCriteriaSection(strippedBody) : { found: false, text: null };
   const blockFields = block ? { scope: block.scope ?? [], rails: block.rails ?? [], edges: block.edges ?? [], duration: block.duration, category: block.category } : null;
+  if (promptOnly) {
+    if (block && criteria.found && !active('triage.shapeTrustedBlock')) {
+      const trustedTicket = { title: `#${n}: ${title}`, body: `GitHub issue: ${url}\n${strippedBody}`, ...blockFields };
+      return { verdict: 'PROMPT_ONLY', mode: 'trusted-block', prompt: null, ticket: trustedTicket, issueUrl: url };
+    }
+    const bodyOnly = block !== null;
+    const prompt = buildShapingPrompt({ issueUrl: url, title, body: strippedBody, bodyOnly });
+    return { verdict: 'PROMPT_ONLY', mode: bodyOnly ? 'trusted-block+shaped-body' : 'shaping-call', prompt, issueUrl: url };
+  }
   let ticket; let mode; let attemptId = null;
   // Mutation seam `triage.shapeTrustedBlock`.
   if (block && criteria.found && !active('triage.shapeTrustedBlock')) {

@@ -234,12 +234,20 @@ describe('CLI compareSnapshots & end-to-end bin/behavior-diff.mjs', () => {
     assert.match(report, /stdout \(json\): 1 change:/);
     assert.match(report, /stderr: hash changed/);
 
-    // Error in both -> unreachable; error in one -> changed
+    // Same error in both -> unreachable; differing errors -> changed; error in one -> changed
     const errSnap1 = { capturedAt: '2026-01-01T00:00:00Z', commands: [{ id: 'dead', cmd: 'node', args: [], error: 'ENOENT' }] };
+    const errSnapSame = { capturedAt: '2026-01-01T00:00:00Z', commands: [{ id: 'dead', cmd: 'node', args: [], error: 'ENOENT' }] };
     const errSnap2 = { capturedAt: '2026-01-01T00:00:00Z', commands: [{ id: 'dead', cmd: 'node', args: [], error: 'timeout' }] };
-    const bothErrRes = compareSnapshots(errSnap1, errSnap2);
-    assert.equal(bothErrRes.unreachable.length, 1);
-    assert.equal(bothErrRes.unreachable[0].route, 'CMD dead');
+    const sameErrRes = compareSnapshots(errSnap1, errSnapSame);
+    assert.equal(sameErrRes.unreachable.length, 1);
+    assert.equal(sameErrRes.unreachable[0].route, 'CMD dead');
+    assert.equal(sameErrRes.unreachable[0].error, 'ENOENT');
+
+    const diffErrRes = compareSnapshots(errSnap1, errSnap2);
+    assert.equal(diffErrRes.unreachable.length, 0);
+    assert.equal(diffErrRes.changed.length, 1);
+    assert.equal(diffErrRes.changed[0].route, 'CMD dead');
+    assert.deepEqual(diffErrRes.changed[0].diffs, [{ field: 'error', before: 'ENOENT', after: 'timeout' }]);
 
     const oneErrRes = compareSnapshots(
       { capturedAt: '2026-01-01T00:00:00Z', commands: [{ ...baseRec, id: 'dead' }] },

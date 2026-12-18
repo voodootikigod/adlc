@@ -165,7 +165,7 @@ writer un-staled in the race window is never pruned.
 
 ## Relationship to sibling tools
 
-- **`@adlc/ticket-sync`** — writes/reads the active ticket store from an external
+- **`ticket-sync` (`@adlc/fleet` / `adlc ticket sync`)** — writes/reads the active ticket store from an external
   tracker; shares the same lock path so a sync and a prune never interleave.
 - **`model-ratchet` / `skill-rot`** — the other decay-driven, dry-run-by-default
   maintenance checks wired into `/adlc-maintain`; `ticket-prune` follows the

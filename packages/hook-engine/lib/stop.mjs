@@ -12,6 +12,7 @@ import { resolveKeyFromEnv } from '@adlc/tickets/lib/key-contract.mjs';
 import { discoverSegments, readAdminPublicKey, segmentPath } from '@adlc/tickets/lib/manifest-primitives.mjs';
 import { enclosingAdlcRoot, readActiveTicketRails } from './pretool.mjs';
 import { harvestTranscriptUsage } from './spend-harvest.mjs';
+import { filterVerifiedPassingEntries } from './verdict.mjs';
 
 export const MAX_MANIFEST_FILE_BYTES = 4 * 1024 * 1024;
 export const MAX_MANIFEST_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -177,23 +178,24 @@ export function hasManifestEvidence(
     }
   }
 
-  const matchingEntries = allEntries.filter((entry) => {
+  const signedEntries = allEntries.filter((entry) => {
     if (!verifyEntrySig(key, entry, { publicKey: effectivePublicKey })) return false;
     if (entry.data?.sessionTelemetry === true || typeof entry.data?.transcriptSha256 === 'string') return false;
-    if (gate && entry.gate !== gate) return false;
-    if (ticketId && entry.ticket !== ticketId) return false;
-    if (revision && entry.data?.revision !== revision) return false;
-    if (ticketHash) {
-      const entryHash = entry.data?.ticketHash ?? entry.data?.cache?.ticketHash ?? null;
-      if (entryHash !== ticketHash) return false;
-    }
     return true;
   });
 
+  const { passingEntries, revoked } = filterVerifiedPassingEntries(signedEntries, {
+    gate,
+    ticketId,
+    revision,
+    ticketHash,
+  });
+
   return {
-    found: matchingEntries.length > 0,
-    matchingEntries,
+    found: passingEntries.length > 0,
+    matchingEntries: passingEntries,
     manifestSegments: segments,
+    revoked,
     error: null,
   };
 }
@@ -260,7 +262,7 @@ export function evaluateStop(opts = {}) {
         ...(opts.publicKey !== undefined ? { publicKey: opts.publicKey } : {}),
         env,
       })
-    : { found: false, matchingEntries: [], manifestSegments: [], error: null };
+    : { found: false, matchingEntries: [], manifestSegments: [], revoked: false, error: null };
 
   const willBlock = Boolean(requireEvidence && (evidence.error || !evidence.found));
 
@@ -291,7 +293,9 @@ export function evaluateStop(opts = {}) {
     const ticketLabel = activeTicket?.id ? ` for ticket "${activeTicket.id}"` : '';
     const detail = evidence.error
       ? `cannot verify ${label} evidence: ${evidence.error}`
-      : `missing signed ${label} evidence in .adlc/manifest.jsonl or .adlc/manifest.d/${ticketLabel}`;
+      : evidence.revoked
+        ? `${label} evidence was revoked or recorded a failing verdict${ticketLabel}`
+        : `missing signed ${label} evidence in .adlc/manifest.jsonl or .adlc/manifest.d/${ticketLabel}`;
     return {
       decision: 'block',
       reason: detail,

@@ -21,7 +21,7 @@ It is opt-in. Nothing changes for a project that never runs it.
 ## Usage
 
 ```sh
-adlc decision evaluate --mode shadow --provider <ai-gateway|jev|mock> --model <id> --pack <pack-id> [--revision <rev>] [--ticket <id>] [--pr <number>] [--mock-response <file>] [--json]
+adlc decision evaluate --mode shadow --provider <ai-gateway|jev|mock> --model <id> --pack <pack-id> [--revision <rev>] [--ticket <id>] [--pr <number>] [--mock-response <file>] [--prompt-only] [--json]
 ```
 
 For example, an offline run against the shipped pack, joined to a ticket and PR:
@@ -39,6 +39,7 @@ adlc decision evaluate --mode shadow --provider mock --model mock-1 --pack chang
 | `--revision <rev>` | Revision whose change is described (default `HEAD`). |
 | `--ticket <id>`, `--pr <n>` | Join keys recorded with the run, so outcomes can be matched later. Never sent. |
 | `--mock-response <file>` | With `--provider mock`, the reply to return. |
+| `--prompt-only` | Emit the sanitized feature/question prompt without contacting a provider or writing `.adlc/decisions/runs.jsonl`. |
 | `--json` | Print the run record. |
 
 ## What leaves the machine

@@ -55,6 +55,7 @@ export const EXPECTED_GATES = Object.freeze([
   { name: 'findings-ledger', argv: ['node', 'scripts/scan-findings-ledger.mjs'] },
   { name: 'findings-append-only', argv: ['node', 'scripts/guard-findings-ledger-append-only.mjs', BASE_TOKEN] },
   { name: 'reviewer-directed-comments', argv: ['node', 'scripts/check-reviewer-directed-comments.mjs', BASE_TOKEN] },
+  { name: 'lesson-checks', argv: ['node', 'scripts/run-lesson-checks.mjs'] },
 ].map(Object.freeze));
 
 /** Parse `buildGates()` from the pinned script TEXT → [{ name, argv }] with `origin/{base}` for the template. */

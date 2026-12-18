@@ -33,6 +33,15 @@ export const TICKET_TRUST_ROOT_RAILS = Object.freeze([
   '.adlc/tickets/.store.json',
   '.adlc/tickets/**',
   '.adlc/current-ticket.json',
+  '.adlc/manifest.jsonl',
+  '.adlc/manifest.d/**',
+  '.adlc/admin.pub',
+  '.adlc/config.json',
+  '.gitattributes',
+]);
+export const MANIFEST_TRUST_ROOT_RAILS = Object.freeze([
+  '.adlc/manifest.jsonl',
+  '.adlc/manifest.d/**',
 ]);
 
 /** True when either supported ticket backend (or an explicit override) exists. */

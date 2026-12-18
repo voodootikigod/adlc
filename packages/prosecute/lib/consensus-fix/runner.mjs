@@ -8,7 +8,7 @@ import { takeSnapshot, restoreSnapshot, applyChanges } from './snapshot.mjs';
 import { totalHunkChangedLines } from './hunks.mjs';
 import { groupByChangeset, selectWinner, isAllDivergent } from './agreement.mjs';
 import { buildPrompt } from './prompt.mjs';
-import { extractJson } from '@adlc/core';
+import { extractJson, scrubHookSecrets } from '@adlc/core';
 
 /** How long an aborted command's process group gets after SIGTERM before SIGKILL. */
 export const ABORT_GRACE_MS = 2000;
@@ -52,6 +52,7 @@ export function runCommand(
     signal,
     platform = process.platform,
     spawnFn = spawn,
+    env = process.env,
     timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
     maxBuffer = DEFAULT_MAX_BUFFER_BYTES,
   } = {},
@@ -61,7 +62,11 @@ export function runCommand(
   }
   const { file, args } = shellInvocation(cmd, platform);
   return new Promise((resolvePromise) => {
-    const child = spawnFn(file, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnFn(file, args, {
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: scrubHookSecrets(env),
+    });
     const chunks = [];
     let byteLen = 0;
     let truncated = false;
@@ -83,10 +88,14 @@ export function runCommand(
     };
     child.stdout.on('data', appendChunk);
     child.stderr.on('data', appendChunk);
+    let terminating = false;
     const terminateGroup = () => {
-      killGroup(child.pid, 'SIGTERM');
-      escalation = setTimeout(() => killGroup(child.pid, 'SIGKILL'), ABORT_GRACE_MS);
-      escalation.unref?.();
+      if (terminating) return;
+      terminating = true;
+      if (child.pid) killGroup(child.pid, 'SIGTERM');
+      escalation = setTimeout(() => {
+        if (child.pid) killGroup(child.pid, 'SIGKILL');
+      }, ABORT_GRACE_MS);
     };
     const onAbort = () => terminateGroup();
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -96,7 +105,6 @@ export function runCommand(
         timedOut = true;
         terminateGroup();
       }, timeoutMs);
-      timer.unref?.();
     }
     let settled = false;
     const finish = (exitCode) => {
@@ -120,12 +128,12 @@ export function runCommand(
     child.on('close', (code) => {
       if (signal?.aborted) {
         // A group member may still hold a candidate file open; make sure none survive.
-        killGroup(child.pid, 'SIGKILL');
+        if (child.pid) killGroup(child.pid, 'SIGKILL');
         finish(ABORTED_EXIT_CODE);
         return;
       }
       if (timedOut) {
-        killGroup(child.pid, 'SIGKILL');
+        if (child.pid) killGroup(child.pid, 'SIGKILL');
         finish(TIMED_OUT_EXIT_CODE);
         return;
       }
@@ -170,9 +178,11 @@ function unlessAborted(promise, signal) {
  */
 function isWellFormedHunk(hunk) {
   return (
-    hunk && typeof hunk === 'object' &&
+    Boolean(hunk) && typeof hunk === 'object' && !Array.isArray(hunk) &&
     Number.isInteger(hunk.startLine) &&
     Number.isInteger(hunk.endLine) &&
+    hunk.startLine >= 1 &&
+    hunk.endLine >= hunk.startLine - 1 &&
     typeof hunk.replacement === 'string'
   );
 }
@@ -183,7 +193,7 @@ function isWellFormedHunk(hunk) {
  * Returns { valid: true, changes } or { valid: false, reason }.
  */
 export function validateCandidate(parsed, allowedPaths) {
-  if (!parsed || typeof parsed !== 'object') {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { valid: false, reason: 'response is not an object' };
   }
   if (!Array.isArray(parsed.changes)) {
@@ -198,8 +208,9 @@ export function validateCandidate(parsed, allowedPaths) {
     return { valid: false, reason: 'candidate proposes no changes' };
   }
   const allowedSet = new Set(allowedPaths);
+  const seenFiles = new Set();
   for (const change of parsed.changes) {
-    if (!change || typeof change !== 'object') {
+    if (!change || typeof change !== 'object' || Array.isArray(change)) {
       return { valid: false, reason: 'each change must be an object' };
     }
     if (typeof change.file !== 'string' || !Array.isArray(change.hunks)) {
@@ -208,11 +219,15 @@ export function validateCandidate(parsed, allowedPaths) {
     if (!allowedSet.has(change.file)) {
       return { valid: false, reason: `file "${change.file}" is not in the provided list` };
     }
+    if (seenFiles.has(change.file)) {
+      return { valid: false, reason: `duplicate change entry for file "${change.file}"` };
+    }
+    seenFiles.add(change.file);
     if (change.hunks.length === 0) {
       return { valid: false, reason: `file "${change.file}" has an empty "hunks" array` };
     }
     if (!change.hunks.every(isWellFormedHunk)) {
-      return { valid: false, reason: `file "${change.file}" has a malformed hunk (need integer startLine/endLine and string replacement)` };
+      return { valid: false, reason: `file "${change.file}" has a malformed hunk (need integer startLine >= 1, endLine >= startLine - 1, and string replacement)` };
     }
   }
   return { valid: true, changes: parsed.changes };
@@ -260,6 +275,7 @@ export async function runConsensusFix({
   completeFn,
   providerNames,
   railsCmd,
+  customLenses = [],
   onProgress = () => {},
   signal,
   runCommandFn = runCommand,
@@ -302,7 +318,7 @@ export async function runConsensusFix({
   onProgress(`Snapshot taken for ${files.length} file(s).`);
 
   // 3. Build prompt.
-  const prompt = buildPrompt({ testCmd, testOutput, snapshot });
+  const prompt = buildPrompt({ testCmd, testOutput, snapshot, customLenses });
 
   // 4. Fan completions: one per named provider family (--providers), or n
   //    resamples of the single auto-detected provider (default).

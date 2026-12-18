@@ -249,7 +249,7 @@ configured it exits `1`. Use the prompt-only flow instead:
 call, `adlc coldstart <id> --json` returns the same verdict as exit `0`/`2`; but
 prompt-only is the default in-Claude path.)
 
-`adlc-runner run p0` requires `--ticket <id>` — p0 is ticket-scoped, not a
+`adlc run p0` requires `--ticket <id>` — p0 is ticket-scoped, not a
 global presence check.
 
 ## 5. Summarize

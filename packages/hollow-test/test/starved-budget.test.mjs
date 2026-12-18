@@ -208,9 +208,9 @@ describe('CLI: every diff-derived file gets quota — unaffected by the starvati
   });
 });
 
-// ── AC3: a file with budget but no mutable lines still only warns ──────────
+// ── AC3: a file with budget but no mutable lines fails closed ────────────────
 
-describe('CLI: a file with quota but no mutable lines is unaffected (still a warning, not fatal)', () => {
+describe('CLI: a file with quota but no mutable lines fails closed (not a silent pass)', () => {
   let dir;
 
   before(() => {
@@ -222,15 +222,9 @@ describe('CLI: a file with quota but no mutable lines is unaffected (still a war
     writeFileSync(join(dir, 'test', 'a.test.mjs'), mathTest('add', 'a.mjs', 2, 3, 5));
     commitAll(dir, 'init');
 
-    // b.mjs changes but its body has nothing any mutation operator recognizes
-    // (verified against packages/core/lib/mutate.mjs's operator list) — a
-    // real "no mutable lines" case, distinct from starvation: with only 2
-    // files and --max 5, b.mjs DOES receive nonzero quota. a.mjs gets a real
-    // content change (a leading comment) so it also participates in the
-    // diff and contributes at least one real, killed mutant — otherwise
-    // results.length stays 0 and a DIFFERENT, already-existing check (#658,
-    // "diff-derived file(s) produced zero mutants OVERALL") fires instead of
-    // the one this test targets.
+    // b.mjs changes with real non-comment code whose body has nothing any
+    // mutation operator recognizes. With only 2 files and --max 5, b.mjs DOES
+    // receive nonzero quota while a.mjs produces killed mutants.
     writeFileSync(join(dir, 'src', 'a.mjs'), mathFileTouched('add', '+'));
     writeFileSync(join(dir, 'src', 'b.mjs'), [
       'export function announce() {',
@@ -245,17 +239,21 @@ describe('CLI: a file with quota but no mutable lines is unaffected (still a war
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('exits 0 and warns (not opError) about b.mjs having no mutable lines', () => {
+  it('exits 1 (opError) naming b.mjs as having no mutable lines, never a vacuous pass', () => {
     const result = runCli(
       ['--test-cmd', 'node --test test/*.test.mjs', '--base', 'HEAD~1', '--max', '5'],
       dir
     );
-    assert.equal(result.status, 0,
-      `Expected exit 0 (no-mutable-lines is non-fatal), got ${result.status}\n` +
+    assert.equal(result.status, 1,
+      `Expected exit 1 (no-mutable-lines fails closed), got ${result.status}\n` +
       `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
     assert.match(result.stderr, /no mutable lines/,
-      `Expected the no-mutable-lines warning, got: ${result.stderr}`);
+      `Expected the no-mutable-lines error, got: ${result.stderr}`);
+    assert.match(result.stderr, /b\.mjs/,
+      `Expected stderr to name b.mjs, got: ${result.stderr}`);
     assert.doesNotMatch(result.stderr, /received no mutation budget/,
       `Must not be classified as starved — it had budget, got: ${result.stderr}`);
+    assert.doesNotMatch(result.stdout, /All mutants killed/,
+      `Must not report a pass when b.mjs was never verified, got: ${result.stdout}`);
   });
 });

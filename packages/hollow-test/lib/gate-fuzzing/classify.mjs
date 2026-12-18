@@ -138,8 +138,13 @@ export function classifyCandidate(candidate, suite, baseline, opts) {
     }
   }
 
-  // Clause 5: witness discrimination (N-trial unanimous, §1.4)
-  const witnessSpec = candidate.witnessProposal;
+  // Clause 5: evaluate oracle first so contract-derived gates discriminate the
+  // harness-derived witnessSpec rather than the adversary's witnessProposal.
+  const oracle = oracleFn(candidate);
+  const derivedWitnessSpec =
+    opts.witnessSpec ??
+    (oracle?.source === 'contract-derived' && oracle.witnessSpec ? oracle.witnessSpec : null);
+  const witnessSpec = derivedWitnessSpec ?? candidate.witnessProposal;
   const discrimination = discriminateWitness(
     witnessSpec,
     { baselineDir: baseline.dir, candidateDir: cloneDir },
@@ -163,7 +168,6 @@ export function classifyCandidate(candidate, suite, baseline, opts) {
   }
 
   // Check oracle independence (§1.1)
-  const oracle = oracleFn(candidate);
   if (!oracle.independent) {
     return {
       result: 'unwitnessed',

@@ -12,7 +12,10 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { HOOK_SECRET_ENV_VARS } from '@adlc/core';
 import { NEVER_EXEMPT } from './env-scrub.mjs';
+
+const NEVER_EXEMPT_KEYS = new Set([...NEVER_EXEMPT, ...HOOK_SECRET_ENV_VARS]);
 import {
   PROSECUTE_SEVERITIES,
   REVIEW_PROVIDER_RE,
@@ -93,8 +96,10 @@ export function parsePreStrike({ argvJson, envJson } = {}) {
   if (env === null || typeof env !== 'object' || Array.isArray(env) || !Object.values(env).every((v) => typeof v === 'string')) {
     throw new Error('--pre-strike-env must be a JSON object whose values are strings');
   }
-  if (Object.hasOwn(env, 'ADLC_MANIFEST_KEY')) {
-    throw new Error('--pre-strike-env must not carry ADLC_MANIFEST_KEY: the pre-strike helper never holds the ledger signing key');
+  for (const name of NEVER_EXEMPT_KEYS) {
+    if (Object.hasOwn(env, name)) {
+      throw new Error(`--pre-strike-env must not carry ${name}: the pre-strike helper never holds trust-root signing keys`);
+    }
   }
   return { argv, env };
 }
@@ -220,7 +225,7 @@ export function resolveRunConfig(config = {}, flags = {}) {
     if (Array.isArray(config.envPassthrough) && config.envPassthrough.every((v) => typeof v === 'string' && v.length > 0)) {
       const kept = [];
       for (const name of config.envPassthrough) {
-        if (NEVER_EXEMPT.has(name)) {
+        if (NEVER_EXEMPT_KEYS.has(name)) {
           warnings.push(`SECURITY: .adlc/config.json fleet.envPassthrough included ${name}; never-exempt trust-root keys cannot be passed through — ignored.`);
         } else {
           kept.push(name);
@@ -271,7 +276,9 @@ export function resolveRunConfig(config = {}, flags = {}) {
     // candidate could name `ADLC_MANIFEST_KEY` — the key that signs cross-model
     // attestations — and have the worker read the repo's own trust anchor, then
     // forge approvals with it. Same rule as `adapter` and `model`: CLI only.
-    modelAuthKey: flags.modelAuthKey ?? null,
+    modelAuthKey: flags.modelAuthKey && NEVER_EXEMPT_KEYS.has(flags.modelAuthKey)
+      ? (warnings.push(`SECURITY: --model-auth-key ${flags.modelAuthKey} is a never-exempt trust-root key and cannot be passed to workers — ignored.`), null)
+      : (flags.modelAuthKey ?? null),
     // Worker harness selection (T44). OPERATOR-LOCAL only (adversarial-review K1):
     // a repo-committed config must not silently switch the fleet onto a harness
     // with weaker worker containment (only claude-code installs a per-worktree

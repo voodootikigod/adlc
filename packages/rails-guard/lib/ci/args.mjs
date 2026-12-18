@@ -7,11 +7,11 @@
 
 export const USAGE = `adlc rails-guard-ci — CI rail-freeze backstop
 
-  adlc rails-guard-ci [--base <ref>] [--trust-root <path>]…
+  adlc rails-guard-ci [--base <ref>] [--trust-root <path>]… [--json]
       Run the rail-freeze gate: deny a PR whose diff touches a frozen rail or an
       immutable trust root without the #141 authorization ceremony.
 
-  adlc rails-guard-ci bootstrap [--base <ref>]
+  adlc rails-guard-ci bootstrap [--base <ref>] [--json]
       Verify the repo is bootstrapped: base-branch acknowledgement, CODEOWNERS
       protection of the deployed workflow, config downgrade safety, and — in signed
       mode — the audited runner binary on the dedicated runner pool.
@@ -27,6 +27,7 @@ Options
                         the command line because the caller that supplies it is
                         itself a default trust root, so a PR cannot shrink the list
                         without tripping the ceremony.
+  --json                emit a single machine-readable JSON verdict on stdout
   -h, --help            show this help
 
 Exit codes: 0 pass · 1 operational error / unverifiable · 2 rail or trust root violated`;
@@ -53,25 +54,31 @@ export function parseArgs(argv, env = process.env) {
   const args = [...argv];
   const command = args[0] === 'bootstrap' ? args.shift() : 'rail-freeze';
   let base = null;
+  let json = false;
   const trustRoots = [];
+  const wantsJson = args.includes('--json');
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === '--help' || arg === '-h') return { command: 'help' };
+    if (arg === '--help' || arg === '-h') return { command: 'help', json: wantsJson };
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
     if (arg === '--base') {
-      if (args[i + 1] === undefined) return { command, error: '--base requires a ref' };
+      if (args[i + 1] === undefined) return { command, json: wantsJson, error: '--base requires a ref' };
       base = args[i + 1];
       i += 1;
       continue;
     }
     if (arg === '--trust-root') {
-      if (args[i + 1] === undefined) return { command, error: '--trust-root requires a path' };
+      if (args[i + 1] === undefined) return { command, json: wantsJson, error: '--trust-root requires a path' };
       trustRoots.push(args[i + 1]);
       i += 1;
       continue;
     }
-    return { command, error: `unrecognized argument: ${arg}` };
+    return { command, json: wantsJson, error: `unrecognized argument: ${arg}` };
   }
 
-  return { command, base: base ?? defaultBase(env), trustRoots };
+  return { command, base: base ?? defaultBase(env), trustRoots, json };
 }

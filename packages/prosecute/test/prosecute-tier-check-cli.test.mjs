@@ -549,10 +549,7 @@ describe('adlc-prosecute mirror-attestations + tier-check --attestation-store (#
     assert.ok(!existsSync(storePath), 'the store must not be created/modified from a broken-chain manifest');
   });
 
-  it('round-4 codex finding: a cross-author revision collision reports MISSING attestation, not truncation, in --attestation-store attribution', (t) => {
-    // Two unrelated PRs (author anthropic vs author openai) that happen to produce an
-    // identical tree — same baseTickets + same mutate() applied to a fresh scratch repo
-    // yields the same revision hash, since .adlc/manifest.jsonl is excluded from it.
+  it('cross-author approve-only collision reports MISSING attestation, while mirrored cross-author needs-attention revocation reports truncation', (t) => {
     const prA = scratchRepo(t, { baseTickets: [T({ rails: [] })], mutate: tierChange });
     const prB = scratchRepo(t, { baseTickets: [T({ rails: [] })], mutate: tierChange });
     const storeDir = attestationStoreDir(t);
@@ -561,23 +558,30 @@ describe('adlc-prosecute mirror-attestations + tier-check --attestation-store (#
     const revB = JSON.parse(runBin(['tier-check', '--base', 'main', '--author-provider', 'openai', '--dir', '.adlc', '--json'], prB.dir).stdout).revision;
     assert.equal(revA, revB, 'precondition: the two scratch repos must collide on revision for this test to be meaningful');
 
-    // PR A (author anthropic): approve, then revoke. Mirror both into the store.
+    // Step 1: PR A mirrors an approve only -> PR B (different author) reports missing, not truncation.
     runBin(['record-cross-model', '--ticket', 'T1', '--provider', 'openai', '--author-provider', 'anthropic', '--verdict', 'approve', '--revision', revA, '--dir', '.adlc'], prA.dir);
-    runBin(['record-cross-model', '--ticket', 'T1', '--provider', 'openai', '--author-provider', 'anthropic', '--verdict', 'needs-attention', '--revision', revA, '--dir', '.adlc'], prA.dir);
-    const mirrorResult = runBin(['mirror-attestations', '--attestation-store', storePath, '--dir', '.adlc'], prA.dir);
-    assert.equal(mirrorResult.status, 0);
-    assert.match(mirrorResult.stdout, /appended 2/);
+    const mirrorApprove = runBin(['mirror-attestations', '--attestation-store', storePath, '--dir', '.adlc'], prA.dir);
+    assert.equal(mirrorApprove.status, 0);
+    assert.match(mirrorApprove.stdout, /appended 1/);
 
-    // PR B (author openai): no attestation recorded at all yet — a completely
-    // ordinary, not-yet-reviewed trust-root PR from a DIFFERENT author.
     const prBResult = runBin(['tier-check', '--base', 'main', '--author-provider', 'openai', '--dir', '.adlc', '--attestation-store', storePath, '--json'], prB.dir);
     assert.equal(prBResult.status, 2);
     const prBJson = JSON.parse(prBResult.stdout);
-    assert.equal(prBJson.truncationDetected, false, 'PR B never truncated anything — author A\'s revocation is not about PR B');
+    assert.equal(prBJson.truncationDetected, false, 'a cross-author approve alone is not a revocation truncation on PR B');
 
     const prBText = runBin(['tier-check', '--base', 'main', '--author-provider', 'openai', '--dir', '.adlc', '--attestation-store', storePath], prB.dir);
     assert.match(prBText.stderr, /NO SIGNATURE-VERIFIED cross-model attestation/);
     assert.doesNotMatch(prBText.stderr, /ROLLBACK\/TRUNCATION DETECTED/);
+
+    // Step 2: PR A mirrors a needs-attention revocation -> PR B detects truncation (revocations are author-agnostic).
+    runBin(['record-cross-model', '--ticket', 'T1', '--provider', 'openai', '--author-provider', 'anthropic', '--verdict', 'needs-attention', '--revision', revA, '--dir', '.adlc'], prA.dir);
+    const mirrorRevoke = runBin(['mirror-attestations', '--attestation-store', storePath, '--dir', '.adlc'], prA.dir);
+    assert.equal(mirrorRevoke.status, 0);
+    assert.match(mirrorRevoke.stdout, /appended 1/);
+
+    const prBRevoked = runBin(['tier-check', '--base', 'main', '--author-provider', 'openai', '--dir', '.adlc', '--attestation-store', storePath, '--json'], prB.dir);
+    assert.equal(prBRevoked.status, 2);
+    assert.equal(JSON.parse(prBRevoked.stdout).truncationDetected, true, 'a mirrored needs-attention revocation must never be dropped by author scoping');
   });
 
   it('round-5 codex finding: a tampered store entry fails tier-check AND mirror-attestations closed, not silently ignored', (t) => {

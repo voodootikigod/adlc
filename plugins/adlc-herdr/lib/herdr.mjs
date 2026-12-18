@@ -4,6 +4,11 @@
 // binary resolution (HERDR_BIN_PATH or literal "herdr"), runtime failures
 // fail soft, malformed requests fail closed before anything spawns.
 import { execFile } from 'node:child_process';
+import {
+  buildTrustedChildEnv,
+  resolveTrustedBin,
+  resolveTrustedNodeInvocation,
+} from './adlc-state.mjs';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -44,8 +49,27 @@ function defaultExec(file, args, opts) {
  */
 export async function runHerdr(args, { env = process.env, exec = defaultExec, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const argv = herdrArgv(args, { env });
+  const childEnv = buildTrustedChildEnv(env);
+  let command = argv[0];
+  let execArgs = argv.slice(1);
+  if (exec === defaultExec) {
+    if (command === 'herdr') {
+      const resolved = resolveTrustedBin('herdr', env?.PATH);
+      if (!resolved) {
+        return { ok: false, code: 'ENOENT', stderr: '' };
+      }
+      command = resolved;
+    }
+    const inv = resolveTrustedNodeInvocation(command, execArgs);
+    command = inv.command;
+    execArgs = inv.args;
+  }
   try {
-    const { code, stdout, stderr } = await exec(argv[0], argv.slice(1), { timeout: timeoutMs, shell: false });
+    const { code, stdout, stderr } = await exec(command, execArgs, {
+      timeout: timeoutMs,
+      shell: false,
+      env: childEnv,
+    });
     if (code === 0) return { ok: true, stdout };
     return { ok: false, code, stderr };
   } catch (error) {

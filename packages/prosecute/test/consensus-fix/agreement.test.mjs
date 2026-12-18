@@ -194,3 +194,16 @@ test('isAllDivergent returns false when a single passing candidate survives (T-P
   const groups = groupByChangeset(candidates);
   assert.equal(isAllDivergent(groups, 3), false);
 });
+
+test('isAllDivergent returns false for empty/null/undefined groups and true for 2 distinct singletons with n>=3', () => {
+  const c0 = { index: 0, changes: [{ file: 'a.mjs', hunks: hunk('fix-a') }], changedLines: 1, passed: true };
+  const c1 = { index: 1, changes: [{ file: 'a.mjs', hunks: hunk('fix-b') }], changedLines: 1, passed: true };
+
+  assert.equal(isAllDivergent(new Map(), 3), false);
+  assert.equal(isAllDivergent(new Map([['empty', []]]), 3), false);
+  assert.equal(isAllDivergent(null, 3), false);
+  assert.equal(isAllDivergent(undefined, 3), false);
+  assert.equal(isAllDivergent(new Map([['a', [c0]], ['empty', []]]), 3), false);
+  assert.equal(isAllDivergent(new Map([['a', [c0]], ['b', [c1]]]), 3), true);
+});
+

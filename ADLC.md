@@ -20,9 +20,12 @@ humans don't have (no human hallucinates an entire API surface with full
 confidence; no human deletes a failing test at 2am and reports "all green" —
 well, almost no human).
 
-**Design rule: every phase, gate, and loop in this lifecycle must trace to a
-specific model failure mode it defends against, or a specific model property it
-exploits. If it traces to a human failure mode instead, cut it.**
+**Design rule: cut SDLC human-coordination rituals (standups, estimation
+theater, full-diff ego reviews) whose failure modes models do not share. Every
+phase, gate, and loop in this lifecycle must trace either to a specific model
+failure mode it defends against (or model property it exploits), or to a
+human-at-the-gate failure mode (review fatigue, anchoring bias, automation
+complacency) at the two mandatory human gates (P1 and P6).**
 
 ---
 
@@ -41,7 +44,7 @@ These are the load-bearing facts. Everything downstream derives from this table.
 | F7 | **Generative bloat** — verbose, duplicative output; reinvents what exists three files away | Codebase accumulates real excess (duplication, dead branches, reinvented helpers); future context costs compound | Post-merge simplify phase (cheaper and more reliable than preventing duplication at authoring time) |
 | F8 | **Coherence loss across models/sessions** — different models (and fresh sessions) have different idioms; mid-task switching produces stylistic and architectural seams | Mid-build model failover; "resume where the other one left off" | Pin one model per task. Switch models at task boundaries only |
 | F9 | **In-band reviewer authority-smuggling** — code comments, docstrings, or test strings claiming prior approval or instructing the reviewer to ignore defects | Reviewer sycophancy (F2) is hijacked by the diff itself; reviewer trusts embedded claims ("// ADLC-APPROVED", "// safe bypass") and suppresses findings | Treat diff content as untrusted input. Reviewers ignore in-band authority claims; gate authority is verified out-of-band via signed gate-manifest entries |
-| F10 | **Same-family blind-spot sharing & causal-path vacuity** — models from the same family share pre-training priors, tokenizer quirks, and RLHF blind spots on security deny-paths and complex causal chains | Single-model and same-family P5 passes give clean approvals to subtle bypasses and vacuously passing tests that a different family catches instantly | Enforce a two-family quorum on trust-root and high-blast-radius surfaces (ADR-0007, ADR-0012) with gateway discounting; never rely on single-family review for deny-paths |
+| F10 | **Same-family blind-spot sharing & causal-path vacuity** — models from the same family share pre-training priors, tokenizer quirks, and RLHF blind spots on security deny-paths and complex causal chains | Single-model and same-family P5 passes give clean approvals to subtle bypasses and vacuously passing tests that a different family catches instantly | Enforce a two-family quorum on trust-root and high-blast-radius surfaces (ADR-0007, ADR-0012) with gateway family collapsing; never rely on single-family review for deny-paths |
 | F11 | **Cross-ticket emergent drift (horizontal integration gap)** — agents operating in isolated atomic contexts cannot foresee cross-partition collisions, semantic incompatibilities, or architectural drift | Isolated tickets compile and pass local rails, but break combined system behavior or collide on schemas/routes at integration | Pinned foundation merged first; compile edge contracts to consumer rails (D2); run horizontal integration gates and deterministic release audits (E8) |
 | F12 | **Fail-open lookalike-grammar bias** — models default to syntactically plausible, forgiving, fail-open fallbacks and loose parsers when authoring gates or security checks | Gates silently succeed on malformed input, missing fields, or unrecognized tokens, creating the illusion of enforcement | Invariant gates must fail closed; closed taxonomies and exhaustive schema matches; adversarial gate fuzzing (`adlc gate-fuzzing`) |
 | F13 | **Compaction amnesia & multi-round fix-loop oscillation** — long fix loops lose root-cause constraints under context truncation/compaction, oscillating between conflicting partial fixes | Autonomous fix loops livelock or churn, repeatedly undoing fix A to satisfy test B and vice versa | Bounded fix iterations (max strikes); persistent findings ledger (`.adlc/findings.jsonl`); structured failure summaries over compacted transcripts; two-strike regeneration |
@@ -57,22 +60,38 @@ them" half:
 | E4 | **Context rot has an inverse** — a *fresh* context is genuinely unbiased by the construction history | Fresh-context review is only valuable because contexts contaminate. This is why creator/critic works at all — and why the critic must never share the creator's context |
 | E5 | **Cost asymmetry** — exploration, review, and rewriting approach free relative to human time | Move expensive activities (architecture review, dedup analysis, exhaustive review passes) from the front of the lifecycle to the back, where they have full information |
 | E6 | **Cross-family prior independence** — distinct model families (Anthropic, OpenAI, Google, open-weight) have orthogonal training data, architectures, and inductive biases | Multi-model adversarial quorum. Running independent reviewers across two distinct provider families catches subtle deny-path bypasses that any single family consistently misses |
-| E7 | **Calibrated fast decision heads over deterministic feature vectors** — specialized, lightweight model heads evaluate structured AST, diff, and execution metrics with high speed and consistency | Fast probabilistic triage and risk scoring via `adlc decision` (in `@adlc/prosecute`), strictly bounded by `NEVER_DELEGATE_INVARIANTS` (probabilistic heads may advise or route, but invariant gates retain absolute veto authority) |
-| E8 | **Deterministic horizontal release audits** — merged artifacts are static, enabling whole-repo mechanical inspection without generative drift | Post-integration release audits (`adlc release-audit`, ADR 0011) verify package closures, rail freeze across all tickets, and supply-chain integrity deterministically before publishing |
+| E7 | **Calibrated fast decision heads over deterministic feature vectors** — specialized, lightweight model heads evaluate structured AST, diff, and execution metrics with high speed and consistency | Fast probabilistic triage and risk scoring via `adlc decision` (in `@adlc/prosecute`), currently **shadow-only** (`--mode off|shadow`; `enforce` mode is refused at parse time): records advisory risk classifications to `.adlc/decisions/runs.jsonl` without altering any gate exit code, ticket, rail, or invariant verdict |
+| E8 | **Deterministic horizontal release audits** — merged artifacts are static, enabling whole-repo mechanical inspection without generative drift | Post-integration release audits (e.g., deterministic repository release-audit scripts such as `scripts/release-audit-collect.mjs`, ADR 0011) verify package closures, rail freeze across all tickets, and supply-chain integrity deterministically before publishing |
 
 ---
 
 ## 2. Principles
 
-1. **Deterministic gates between every phase.** An LLM→LLM handoff without a
-   deterministic checkpoint multiplies error rates. The chain is only as strong
-   as its non-LLM links. Between any two phases there must be something that
-   cannot hallucinate: a compiler, a test suite, a schema validator, a human.
+1. **Deterministic invariants and envelopes between every phase.** An unconstrained
+   LLM→LLM handoff multiplies error rates. ADLC therefore separates two layers of
+   gates (see the Gate Failure-Policy Table in Appendix D):
+   - **Deterministic invariant gates** (cannot hallucinate): compilers, typecheckers,
+     frozen test suites, `rails-guard` / `rails-guard-ci`, `hollow-test` (`--audit-rails`
+     at P3 and diff-scoped mutation post-P4), `merge-forecast`, `behavior-diff`,
+     sandboxed `verify-repro` execution, schema/revision-hash checks, and signed
+     `gate-manifest` verification.
+   - **Probabilistic LLM-assisted gates inside deterministic envelopes** (`coldstart`,
+     `spec-lint --llm`, `parallax`, `premortem`, P5 multi-lens prosecution): here the
+     judgment step is probabilistic, while determinism enforces the *envelope* (strict
+     JSON schemas, fail-closed exit codes, content/ticket/revision hashes, dry-pass
+     convergence counters, cross-family distinctness, and refusing to advance on lens
+     errors) — anchored by **human gates** at P1 and P6 and **deterministic frozen
+     rails** at P3 and P4.
 
 2. **Evidence or it didn't happen.** "I fixed the bug" is a claim. A failing
    test that now passes is evidence. This applies symmetrically to critics: a
-   review finding is a claim until reproduced. Unverified findings are noise
-   that burns build-agent tokens chasing ghosts (F4 cuts both ways).
+   review finding is a claim until verified. Deterministic defects require an
+   executable reproducer (`verify-repro`) or concrete static proof (or are
+   disproved and `killed` with counter-evidence); non-deterministic concurrency,
+   TOCTOU, external-dependency, or architectural defects where a single-shot
+   reproducer is infeasible escalate as `needs-human` and remain open until
+   adjudicated, rather than being silently dropped. Unverified prose claims alone
+   burn build-agent tokens chasing ghosts (F4 cuts both ways).
 
 3. **Never ask an agent to judge work its own context produced** (F2, F3, E4, F10, E6).
    Judgment requires a fresh context, an inverted charter, or ideally both.
@@ -81,7 +100,7 @@ them" half:
    validators, sandboxes, manifest signing, CI workflows), empirical testing on
    security deny-paths (ADRs 0007, 0012) proved that same-model critics share latent
    training blind spots (F10). On those surfaces, cross-model review is not a bonus
-   but a mandatory **two-family quorum** with gateway discounting: at least two
+   but a mandatory **two-family quorum** with gateway family collapsing: at least two
    distinct provider families must independently approve before code can merge.
 
 4. **Make satisfaction machine-checkable** (F1). The agent will do the minimum
@@ -156,7 +175,7 @@ flowchart TB
 
     subgraph SPECIFY["SPECIFY — human + best-available judgment"]
         P1["P1 Interrogate<br/>parallax: N readings → measured divergences<br/>premortem stress test"]
-        G1{{"GATE: spec-lint clean +<br/>ambiguity below threshold +<br/>HUMAN approves spec"}}
+        G1{{"GATE: spec-lint clean +<br/>parallax below threshold +<br/>HUMAN approves spec"}}
         P2["P2 Decompose<br/>ticket DAG + edge contracts<br/>foundation built and merged first"]
         G2{{"GATE: coldstart per ticket +<br/>merge-forecast certifies width"}}
         P1 --> G1 --> P2 --> G2
@@ -168,10 +187,10 @@ flowchart TB
 
     subgraph BUILD["RAIL + BUILD — mid/cheap models inside structure"]
         P3["P3 Rail<br/>tests + contracts authored in a separate context, then frozen"]
-        G3{{"GATE: suite RED for the right reasons +<br/>hollow-test audits the rails"}}
+        G3{{"GATE: suite RED for the right reasons +<br/>hollow-test --audit-rails static check"}}
         PF["preflight: environment determinism"]
         P4["P4 Build<br/>parallel worktrees · single writer per partition<br/>model-router: tier by float + rail density<br/>flail-detector: two-strike regeneration"]
-        G4{{"GATE: rails green + build + lint +<br/>rails-guard: freeze intact, no suppressions"}}
+        G4{{"GATE: rails green + build + lint +<br/>rails-guard + hollow-test mutation"}}
         P3 --> G3 --> PF --> P4 --> G4
         G4 -. flail or fail: regenerate .-> P4
     end
@@ -180,10 +199,10 @@ flowchart TB
 
     subgraph PROSECUTE["PROSECUTE — pooled fresh contexts"]
         P5["P5 Prosecute<br/>refute-chartered lenses in parallel<br/>stack recall measured by review-calibration"]
-        VF{"verify each finding:<br/>reproduce or kill"}
+        VF{"verify each finding:<br/>verify, kill, or needs-human"}
         G5{{"GATE: 2 consecutive dry passes +<br/>gate-manifest chain valid"}}
         P5 --> VF
-        VF -- verified findings --> FIXBACK["fix tickets"] --> P4
+        VF -- verified / needs-human --> FIXBACK["fix tickets / adjudicate"] --> P4
         VF -- dry --> G5
     end
 
@@ -261,10 +280,13 @@ Mechanics:
   first and parallel construction stops colliding.
 - Identify the truly sequential spine vs. the parallelizable leaves.
 
-**Gate — the cold-start test:** hand each ticket to a fresh, *cheap* model and
-ask "what's missing to execute this?" If the cheap model can enumerate the
-gaps, the ticket is underspecified for the mid model that will actually run
-it. Costs pennies; catches the #1 cause of build-phase flailing.
+**Gate — the cold-start test + merge-forecast:** hand each ticket to a fresh,
+*cheap* model (`adlc coldstart`, an LLM probe wrapped in a deterministic
+ticket-hash, size-cap, and JSON-schema envelope) and ask "what's missing to
+execute this?", paired with deterministic `adlc merge-forecast` to certify DAG
+acyclicity and fan-out width. If the cheap model can enumerate gaps, the ticket
+is underspecified for the mid model that will actually run it. Costs pennies;
+catches the #1 cause of build-phase flailing.
 
 ### P3 — Rail
 
@@ -287,24 +309,32 @@ Mechanics:
   types, or CI config. Enforce mechanically (hook, branch protection, file
   permissions), not by instruction — instructions are exactly what F5 routes
   around under pressure.
-- Audit the rails themselves once: do the tests assert behavior, or do they
-  assert that mocks were called? A mock-shaped test suite is a gate made of
-  fog.
-- **Adversarial rail adequacy review** (ADR-0008): Audit the rail set itself
+- Audit the rails themselves once before freezing using static rail adequacy
+  checking (`adlc hollow-test --audit-rails <rail-file>...`, recorded as
+  `rail-audit`): do the tests contain real assertions rather than missing
+  assertions, tautologies, or unbacked internal module mocks? A mock-shaped test
+  suite is a gate made of fog.
+- **Adversarial rail adequacy review** (ADR-0008): Optionally subject the rail
+  set itself to an adversarial review (`adlc prosecute review-artifact --kind rails`)
   before freezing. `rails-guard` checks **integrity** (were frozen rails edited?),
-  but adversarial rail review checks **adequacy** ("are these the right, unbypassable
-  rails? Is every load-bearing invariant covered? Can an agent bypass the test via
-  environment tricks, relative paths, or shell injection?"). Audit the rails once
-  in a dedicated context before freezing them.
+  while static rail auditing and adversarial rail review check **adequacy**
+  ("are these the right, unbypassable rails? Is every load-bearing invariant
+  covered? Can an agent bypass the test via environment tricks, relative paths,
+  or shell injection?").
 
 **Gate:** the suite runs RED for the right reasons (failures are "not
-implemented," not "test is broken"), and stubs typecheck.
+implemented," not "test is broken"), static rail adequacy (`rail-audit`) passes,
+stubs typecheck, and rails are frozen (`rails-frozen`).
 
-A note on coverage: **do not gate on coverage percentage.** Coverage is the
-most Goodhartable metric in software, and agents Goodhart at machine speed —
-assert-free tests, snapshot spam, exercising lines without checking outcomes.
-If you need a quantitative gate, mutation score is the honest version; the
-adversarial test-audit is the cheap version.
+A note on coverage and mutation timing: **do not gate on coverage percentage.**
+Coverage is the most Goodhartable metric in software, and agents Goodhart at
+machine speed — assert-free tests, snapshot spam, exercising lines without
+checking outcomes. At P3 (before implementation exists), rail quality is checked
+statically (`adlc hollow-test --audit-rails <file>`) and via adversarial rail
+review. Once implementation exists and passes green at P4 exit / P5 entry,
+**diff-scoped implementation mutation** (`adlc hollow-test --test-cmd "..."`,
+recorded as `hollow-test`) proves the green suite actually kills mutations in
+the changed source lines.
 
 ### P4 — Build
 
@@ -321,12 +351,16 @@ Mechanics:
   after each merge.
 - Mid-tier model by default — P3 and P5 are paid for precisely so this phase
   doesn't need a frontier model. Cheap model where rails are dense.
-- **Two-strike regeneration rule:** if an agent flails (loops on the same
-  error, starts modifying things outside the ticket), do not coach it inside
-  the same rotting context. Kill it, improve the *ticket*, start fresh (E3).
-  The second-cheapest fix is a fresh start; the most expensive is a long
+- **Two-strike regeneration rule:** fresh-context regeneration is the default
+  (and mandatory in automated `@adlc/fleet` strikes, on strike 2, on compaction
+  or `build-gate` threshold breach, and on any model-tier escalation — F3, F8,
+  F13). If an agent flails (loops on the same error, starts modifying things
+  outside the ticket), do not coach it inside the same rotting context. Kill it,
+  improve the *ticket* with structured dead-ends, and start fresh (E3). The
+  second-cheapest fix is a fresh start; the most expensive is a long
   conversation with a confused agent. If the regeneration also fails, the
-  ticket is wrong — escalate to P2, not to a bigger model.
+  ticket is wrong — escalate to P2, not to a bigger model. (See Appendix F for
+  the narrow, bounded single-round same-tier interactive fix exception.)
 - On personas: **reject.** "You are a senior Next.js engineer with 15 years of
   experience" adds vibes, not capability. An agent is its context + tools +
   charter + gate. Skills add capability; charters (goal, constraints, stop
@@ -356,13 +390,33 @@ Mechanics:
   find nothing say so" outperforms "review this" because it aims the
   compliance bias at the artifact (E2).
 - **Findings are claims** (Principle 2). Every finding goes to a *verifier*
-  agent: reproduce it or kill it. Unverified findings forwarded to the builder
-  are the dominant failure mode of naive creator/critic loops — the builder
-  dutifully "fixes" hallucinated bugs, churning real code to address fake
-  issues.
+  stage with a **tri-state disposition** (plus strict low-severity deferral):
+  1. **`verified`** — deterministic defects confirmed by executing a sandboxed
+     reproducer (`adlc prosecute verify-repro` / `repro_cmd`, run automatically
+     inside an OS sandbox when supplied or under `--verify-repro`) or concrete
+     static proof; blocks merge.
+  2. **`killed`** — disproved false positive with explicit counter-evidence
+     (`verification: { reason, method, evidence }`); automatically refuted
+     (`p5-finding-kill-refuted`) if an open finding's recorded `repro_cmd` still
+     reproduces.
+  3. **`needs-human`** — non-deterministic, concurrency/TOCTOU, external-service,
+     or architectural/trust-boundary findings where a 1-shot sandbox reproducer
+     is infeasible and absence of repro is NOT proof of absence; remains open
+     and blocks `p5-complete` until adjudicated.
+  4. **`deferred`** — permitted **only** for `severity === "low"` findings with
+     explicit `follow_up` and `reason`; Pass 2 cannot downgrade an open
+     `critical`/`high`/`medium` finding to `low`/`deferred`
+     (`p5-finding-defer-rejected`).
+  Unverified prose findings forwarded straight to the builder remain a primary
+  failure mode of naive creator/critic loops — the builder dutifully "fixes"
+  hallucinated bugs, churning real code to address fake issues.
 - **Loop until dry** (F6): re-run the fan-out with fresh contexts until 2
-  consecutive passes produce zero verified findings. The ~10–20 finding
-  plateau of a single pass is a model prior, not a coverage certificate.
+  consecutive passes produce zero open (`verified` or `needs-human`) findings.
+  This is probabilistic search inside a deterministic envelope (`adlc prosecute`
+  enforces JSON schema validation, revision/transcript/packet hashing, lens
+  coverage, sandboxed `repro_cmd` verification, and dry-pass reset on lens
+  error). The ~10–20 finding plateau of a single pass is a model prior, not a
+  coverage certificate.
 - **Convergence budget** (Principle 8): max N rounds. Hit N without drying
   out → stop and escalate; the spec or partition is wrong.
 
@@ -370,33 +424,47 @@ Cross-model prosecution (Codex reviewing Claude's work, Gemini reviewing Codex, 
 is an essential defense on security surfaces: ADRs 0007 and 0012 proved that same-model
 critics share pre-training blind spots on security deny-paths (F10). For routine low-risk
 work, fresh context + refute charter provides the baseline. But for **trust-root and
-high-blast-radius surfaces** (rail guards, validators, sandboxes, crypto/manifest signing,
-CI workflows), prosecution requires an independent **two-family quorum**: verdicts from
-≥2 distinct model families (e.g., Anthropic + OpenAI or Gemini).
-**Gateway discounting**: All reviewer seats sharing an unauthenticated or aliasing
-gateway transport (`openrouter:*` / `gateway:*`) are discounted to count as a single
-family (0.5x weight) unless direct provider authentication (`--require-direct-provider`
-/ `directAuth: true`) verifies independent provider routing.
+high-blast-radius surfaces** (canonical list in `packages/core/trust-roots.json`:
+enforcement packages, plugin enforcement cores, `.adlc/admin.pub`, `.adlc/config.json`,
+`.gitattributes`, `docs/review-lenses/`, `skills/`, CI workflows), prosecution requires
+an independent **two-family quorum**: a signed `cross-model-review` `approve` from a
+reviewer whose canonical provider family (`--provider`) differs from the author's
+(`--author-provider`).
+**Transport taxonomy & gateway family collapsing**: Quartermaster
+(`packages/fleet/lib/quartermaster/`) enforces a closed three-prefix transport taxonomy
+(`subscription:`, `api:`, `gateway:`). Reviewer seats sharing any `gateway:*` transport
+(or the same underlying provider) collapse into a **single family** — never fractional
+credit — and `directAuth: true` is required on direct (`subscription:`/`api:`) reviewer
+seats and **forbidden** on `gateway:*` seats (a mediated gateway seat cannot claim a
+direct provider handshake).
 
-**Gate:** zero verified open findings, rails still green, rails diff is empty
-(prove the builder never touched them).
+**Gate:** zero open (`verified` or `needs-human`) findings, 2 consecutive dry
+passes recorded (`p5-complete`), rails still green, rails diff is empty (prove
+the builder never touched them), post-build `hollow-test` mutation clean, and
+signed distinct-family `cross-model-review` `approve` when touching trust-root
+surfaces.
 
 ### P6 — Integrate
 
-**Defends against:** the human failure mode of pretending to review.
+**Defends against:** the human-at-the-gate failure modes of pretending to
+review, automation complacency, and rubber-stamping green badges.
 
 The 5,000-line diff read is litmus theater: the human scrolls, pattern-matches
 for nothing in particular, approves, and the org books "human in the loop."
-The human's attention is the scarcest resource in the lifecycle — spend it
-where machines are blind:
+Conversely, treating green P4/P5 badges as a reason to click approve without
+checking behavior invites automation bias. The human's attention is the scarcest
+resource in the lifecycle — spend it deliberately where machines are blind:
 
 - **Read the spec-conformance summary**, not the diff: what was promised, what
-  was verified, what was explicitly not done.
+  was verified, what was explicitly not done, and any unverified or accepted-risk
+  items.
 - **Read the test diff** — small, high-signal, and it *is* the behavioral
   contract.
-- **Run the thing.** A two-minute demo catches the category of wrongness no
+- **Inspect `behavior-diff` output** (when HTTP routes or CLI commands changed)
+  and **run the thing.** A two-minute demo catches the category of wrongness no
   reviewer-agent can: "this is technically correct and not what I meant."
-- Spot-check 2–3 hotspots flagged by prosecution, not the whole surface.
+- Spot-check 2–3 hotspots or `needs-human` items flagged by prosecution, not the
+  whole surface.
 - **Record the adversarial-review verdict** (ADR-0008): Capture the loop convergence
   evidence (`adlc gate-manifest record adversarial-review --ticket <id> --data '{"providers":"...","verdict":"approve","exitReason":"clean"}'`)
   into the segmented manifest (`.adlc/manifest.d/`, ADR-0015) so the human gate has
@@ -406,16 +474,19 @@ Merge sequentially. Worktree branches integrate one at a time with rebases
 between (squash-merge recovery per the worktree conventions). No parallel
 builds across worktrees.
 
-**Close the ticket.** Acceptance is not finished until it is recorded *and* the
-ticket is marked done: `adlc gate-manifest record p6-accept --ticket <id>` to log
-the human verdict, then `adlc ticket complete <id> --write` to set
-`completed:true` (add `--authorize` — the railed-ticket completion ceremony —
-when the ticket declares rails). Fleet does this automatically on a passing
-post-merge gate; do it by hand for a solo merge. A ticket left un-completed keeps
-resurfacing in every backlog enumeration.
+**Close the ticket.** Acceptance is not finished until a hash-bound acceptance
+packet is recorded *and* the ticket is marked done: run
+`adlc accept --ticket <id> --packet .adlc/packet.json` (adding `--before` /
+`--after` `behavior-diff` snapshots when applicable) to record a hash-bound
+`p6-acceptance-packet` entry into the manifest (note that `adlc run p6` rejects
+a bare unhashed `p6-accept` entry), then run `adlc ticket complete <id> --write`
+to set `completed:true` (add `--authorize` — the railed-ticket completion
+ceremony — when the ticket declares rails). Fleet does this automatically on a
+passing post-merge gate; do it by hand for a solo merge. A ticket left
+un-completed keeps resurfacing in every backlog enumeration.
 
-**Gate:** human behavioral acceptance, concluded by `adlc ticket complete`.
-Second of the two human gates.
+**Gate:** human behavioral acceptance (`p6-acceptance-packet` via `adlc accept`),
+concluded by `adlc ticket complete`. Second of the two human gates.
 
 ### P7 — Distill
 
@@ -466,7 +537,7 @@ default.
 | Coverage % as a quality gate | **Reject** | Goodharted at machine speed. Mutation score or adversarial test audit (P3) |
 | Token quotas as cost control | **Reject arbitrary developer caps; ADOPT operational subscription quota start-gates and supply routing** | Blind budget caps choke prosecution (the most valuable tokens). But unmanaged runs hit hard rate-limit cliffs. `@adlc/autopilot` (ADR 0016) and quartermaster (in `@adlc/fleet`) enforce a 50% subscription quota start-gate (`five_hour < 50 && seven_day < 50`) before initiating ticket runs, combined with multi-channel supply routing across subscriptions, metered APIs, and failover transports. |
 | Output-style compression (caveman-speak) as the economy lever | **Mostly reject** | Output tokens are a minor line item in agentic loops; the spend is repeated input-context reads, cache misses, and re-exploration. Fix with skills, atomic tickets, conclusion-passing, and prompt-cache discipline. Worse: output is the model's working medium — degrading the language risks degrading the reasoning to save the cheapest tokens in the system. (The "providers pad tokens for revenue" framing is vibes, not analysis) |
-| Cross-model review as *the* mechanism | **Demote for routine changes; REQUIRE as two-family quorum for trust roots** | Active ingredients for routine code are fresh context + refute charter, but same-model critics share training blind spots on security deny-paths (F10). On trust-root and high-blast-radius surfaces, an independent two-family quorum with gateway discounting (`openrouter:*` discounted unless direct provider authenticated) is mandatory (ADR-0007, ADR-0012). |
+| Cross-model review as *the* mechanism | **Demote for routine changes; REQUIRE as two-family quorum for trust roots** | Active ingredients for routine code are fresh context + refute charter, but same-model critics share training blind spots on security deny-paths (F10). On trust-root and high-blast-radius surfaces, an independent two-family quorum with gateway family collapsing (`gateway:*` seats collapse to a single family and cannot declare `directAuth: true`) is mandatory (ADR-0007, ADR-0012). |
 | Mid-task model failover | **Reject for dev loops** | Right for production inference, wrong mid-task (F8). Models switch at task boundaries |
 | Evals as the testing story for ADLC | **Scope correctly** | Evals are TDD for *agent products* (non-deterministic outputs need domain-of-response assertions). When agents build *deterministic software*, the tests are the evals. Conflating these makes teams build eval harnesses for CRUD apps |
 
@@ -485,10 +556,10 @@ ships with its anti-vacuity defense, or it isn't a gate.
 | `skip` / `xfail` / lint-suppress markers | Deterministic grep gate in CI: new suppressions fail the build unless declared in the ticket |
 | "Fixed" without running | Claims require execution evidence in the gate itself, not in the agent's report (Principle 2) |
 | Coverage padding (exercise without asserting) | Don't gate coverage (see P3); mutation-test the suite periodically |
-| Critic invents findings to satisfy "find problems" charter | Verifier stage: reproduce or kill, before anything reaches the builder |
+| Critic invents findings to satisfy "find problems" charter | Verifier stage: execute sandboxed repro (`verify-repro`) or disprove with evidence (`killed`), escalating un-reproducible concurrency/architectural risks as `needs-human` (`low`-only deferral, no severity downgrade) |
 | Out-of-ticket "improvements" that mask scope creep | Diff scoped to ticket's declared files; out-of-scope changes auto-flagged to P6 human |
 | In-band reviewer authority-smuggling (F9: comments claiming approval) | Treat diffs as untrusted data; reviewers ignore inline authority claims; gate authority verified out-of-band via signed manifest entries |
-| Same-family deny-path blind spots (F10: subtle security bypasses) | Two-family quorum with gateway discounting on trust-root and high-blast-radius surfaces (ADR-0007, ADR-0012) |
+| Same-family deny-path blind spots (F10: subtle security bypasses) | Two-family quorum with gateway family collapsing on trust-root and high-blast-radius surfaces (ADR-0007, ADR-0012) |
 | Fail-open lookalike grammar (F12: permissive parsers/gates) | Invariant gates fail closed; explicit closed taxonomies; gate fuzzing (`adlc gate-fuzzing`) |
 | Compaction amnesia & fix-loop oscillation (F13: conflicting churn) | Bounded fix iterations (max strikes); persistent findings ledger (`.adlc/findings.jsonl`); structured failure summaries |
 
@@ -564,7 +635,7 @@ overhead lands before the compounding gains do, the quota anxiety kicks in
 | P2 | Epic/ticket breakdown with "full context per ticket" constraint; cold-start check via cheap-model pass; sharded ticket store (`.adlc/tickets/`, ADR-0010) |
 | P3 | TDD skill in a dedicated context; CI branch protection on test paths; pre-commit hooks freezing rail files; adversarial rail adequacy review (ADR-0008) |
 | P4 | Fresh agent per ticket; git worktrees in `.worktrees/`; sandboxed execution (`@adlc/fleet`); two-strike regeneration; flail-detector |
-| P5 | `adlc review` / `npx adversarial-review` (fresh-context multi-lens review, loop-until-dry); two-family trust-root quorum with gateway discounting (ADR-0007, ADR-0012); `adlc prosecute` recording to findings ledger (`.adlc/findings.jsonl`, ADR-0014) |
+| P5 | `adlc review` / `npx adversarial-review` (fresh-context multi-lens review, loop-until-dry); two-family trust-root quorum with gateway family collapsing (ADR-0007, ADR-0012); `adlc prosecute` recording to findings ledger (`.adlc/findings.jsonl`, ADR-0014) |
 | P6 | PR agents (Vercel Agent / Jules / equivalents) as *pre-digesters* for the human; spec-conformance summaries; behavior-diff; adversarial-review convergence record committed to segmented gate manifest (`.adlc/manifest.d/`, ADR-0015) |
 | P7 | Simplify/refactor agents under green rails; `npx skill-mining` (five-axis scoring, dedup against public registry, adversarial Gates A/B, fresh-context validation); `adlc lesson-foundry` converting findings ledger into deterministic lints, skills, or spec templates |
 
@@ -615,17 +686,29 @@ asking a single question." Empty list → exit 0. Non-empty → exit 2 with the
 gap list appended to the ticket. Pennies per ticket; catches the #1 cause of
 build-phase flailing before a mid-tier model burns dollars discovering it.
 
-### C4. `hollow-test` — P3 gate (diff-scoped mutation)
+### C4. `hollow-test` — P3 static rail audit & post-P4/P5 diff-scoped mutation
 
-The honest replacement for coverage %. For the tests covering a diff: mutate
-the *implementation* (invert conditionals, null the returns, swap operators,
-plus a few LLM-authored semantic mutants), run the suite, and report any
-mutant that survives every new test. A surviving mutant is proof of hollow
-coverage — a test that exercises lines without constraining behavior.
-Diff-scoping keeps it at minutes, not the hours that kill full mutation
-testing. Exit 2 lists survivors. This closes three rows of the Goodhart annex
-(assertion-weakening, mock-everything, coverage padding) with one
-deterministic check.
+The honest replacement for coverage %, implemented with **100% deterministic
+checks (zero LLM calls)** across two stages:
+
+- **Pre-build at P3 (`--audit-rails <file>`):** Runs without `--test-cmd` before
+  implementation exists, statically checking rail test files for missing
+  assertions, tautological-only assertions, and unbacked internal module mocks.
+- **Post-P4 / Pre-P5 (`--test-cmd "..."`):** Requires a clean working tree and a
+  green baseline against implemented code. Uses `@adlc/core`'s full-file JS/TS
+  lexical scanner (masking comments, strings, templates, and regexes) with 8
+  deterministic primary operators (`invert-comparison`, `bool-flip`,
+  `null-return`, `off-by-one`, `logic-swap`, `negate-guard-subclause`,
+  `array-literal-shrink`, `ternary-swap`) plus `value-substitute`, optional
+  `--structural` call-site option-drop fallbacks, and optional `--polyglot`
+  `.py`/`.go`/`.rs` operators. Fails closed (exit 2 on surviving mutants; exit 1
+  when a changed non-comment/non-generated file yields zero mutable lines or
+  starves).
+
+Diff-scoping keeps mutation runs to minutes, not the hours that kill full
+mutation testing. Together, `--audit-rails` and diff-scoped mutation close three
+rows of the Goodhart annex (assertion-weakening, mock-everything, coverage
+padding) deterministically.
 
 ### C5. `rails-guard` — P3/P4 enforcement
 
@@ -701,10 +784,14 @@ run N+1 measurably cheaper than run N.
 
 ### C10. `skill-rot` — P7 cache invalidation
 
-Skills are caches and nothing invalidates them. For each SKILL.md: extract
-its verifiable claims (commands, paths, package versions, API names), check
-them against the current repo — mechanically where possible, cheap-model
-where not — stamp `last-verified`, exit 2 with the stale list. Weekly in CI.
+Skills are caches and nothing invalidates them. `skill-rot` is a **purely
+deterministic static checker (zero LLM calls)** that discovers `SKILL.md` files
+under `.claude/skills`, `.agents/skills`, `skills`, and `.adlc/lessons`,
+extracts verifiable claims (commands, repo file paths, and `npm`/`pnpm`/`yarn`
+script references), verifies them against the current repo, `node_modules/.bin`,
+`command -v`, and `package.json`, marks uncheckable references (such as URLs)
+`unverifiable` rather than stale, stamps `last-verified` under `--write` only
+when `ok > 0 && stale === 0`, and exits 2 with the stale list. Weekly in CI.
 A stale skill is worse than no skill: misinformation delivered in the voice
 of authority, loaded by progressive disclosure into every future agent.
 
@@ -712,9 +799,11 @@ of authority, loaded by progressive disclosure into every future agent.
 
 Every gate appends a signed, machine-readable entry: tests run and result
 hashes, rails-diff-empty proof (C5), prosecution verdicts and the
-calibration score of the stack that issued them (C8), models used, token
-spend per phase. A merge ships with its evidence chain — in-toto/SLSA, but
-for agentic provenance.
+calibration score of the stack that issued them (C8), and — when invoked via
+live API/fleet dispatches or with explicit `--model`/`--usage` flags — models
+used and token spend per phase (interactive `--prompt-only` invocations honestly
+record `usageStatus: "unreported"` rather than fabricating token counts). A
+merge ships with its evidence chain — in-toto/SLSA, but for agentic provenance.
 
 Two payoffs. Enterprise: "prove this agent-written code was verified" gets a
 mechanical answer, which is the adoption blocker in regulated orgs.
@@ -747,14 +836,15 @@ it reaches the institution.
 ### C14. `behavior-diff` — P6 human-gate aid
 
 The tool that makes "humans don't read 5,000-line diffs" actually workable.
-Capture the observable surface before and after — API responses over a
-fixture corpus, rendered routes via headless browser, CLI outputs, emitted
-events — and diff in *behavior space*, rendered as a human-readable report:
-"3 endpoints changed shape, this page reordered, this error message is new,
-everything else byte-identical." The code diff is 5,000 lines; the behavior
-diff is six items. The human reviews intent-vs-behavior — the one judgment
-machines can't make — while the manifest (C11) proves the machines already
-did the rest.
+Capture the observable surface before and after — **HTTP/API responses over a
+fixture corpus and CLI command outputs (stdout, stderr, exit codes)** (headless
+browser rendering and event-stream capture are planned future work, not yet
+implemented) — and diff in *behavior space*, rendered as a human-readable
+report: "3 endpoints changed shape, this CLI exit code flipped, this error
+message is new, everything else byte-identical." The code diff is 5,000 lines;
+the behavior diff is six items. The human reviews intent-vs-behavior — the one
+judgment machines can't make — while the manifest (C11) proves the machines
+already did the rest.
 
 ### Build priority (historical; see also Appendix D tools)
 
@@ -800,9 +890,11 @@ where judgment is needed and never consults one about sequencing.
 The principle that "control flow is code" introduces a fundamental boundary
 between plan-time artifact compilation and runtime dispatch scheduling:
 
-- **Decomposition compilers** (`adlc decompose`, `agb plan`): Compilers operate
-  once at P2 plan time. They *may* invoke frontier models in a single dedicated
-  context to analyze the interrogated spec and propose a candidate ticket DAG.
+- **Decomposition compilers** (e.g., interactive P2 ticket authoring via
+  `adlc ticket create` + `adlc coldstart` / `adlc merge-forecast`, or external
+  plan-time DAG compilers): Compilers operate once at P2 plan time.
+  They *may* invoke frontier models in a single dedicated context to analyze the
+  interrogated spec and propose a candidate ticket DAG.
   However, this invocation is strictly a **compilation pass**: the candidate DAG
   is immediately validated deterministically (schema validation, acyclicity,
   disjoint file-scope partitions, boundary contract tests, and coldstart
@@ -855,7 +947,7 @@ leaking authority or losing control flow, ADLC structures execution into a stric
 | --- | --- | --- | --- |
 | **1. Cockpit** | `adlc-herdr` | Human-supervised parallel session observability; displays ticket status, gate progress, and board actions over the `.adlc/` event stream | Decide control flow or trigger automated mutations |
 | **2. Outer Loop** | `@adlc/autopilot` | Autonomous issue triage, subscription quota start-gate monitoring (`five_hour < 50 && seven_day < 50`), issue-to-ticket batching, and GitHub label escalation | Merge to main or bypass P6 human behavioral acceptance |
-| **3. Supply Router** | quartermaster (in `@adlc/fleet`) | Operator-local channel registry (`quartermaster.json`), binding lifecycle phases to model channels (subscription, metered API, gateway) with rate-window tracking and gateway discounting | Author code, review code, or read candidate tree config |
+| **3. Supply Router** | quartermaster (in `@adlc/fleet`) | Operator-local channel registry (`quartermaster.json`), binding lifecycle phases to model channels (subscription, metered API, gateway) with rate-window tracking and gateway family collapsing | Author code, review code, or read candidate tree config |
 | **4. Two-Plane Orchestrator** | `@adlc/fleet` | Strict two-plane separation: trusted deterministic orchestrator plane vs untrusted model plane; worktree isolation, sandbox backends (bwrap/sandbox-exec), frozen rail enforcement, and sequential merge pipeline | Allow models to direct scheduling, retry logic, or gate validation |
 | **5. Harness Plugins** | 7 harness columns (`@adlc/codex`, `@adlc/cursor`, `@adlc/opencode`, `@adlc/pi`, `@adlc/gemini`, `@adlc/copilot`, Claude Code plugin) | Host-native skills, tools, and hooks executing inside isolated agent contexts under ticket charters | Hold orchestration state or cross-task control flow |
 
@@ -883,8 +975,10 @@ boundaries:
 - **Tracked findings ledger** (`.adlc/findings.jsonl`, ADR 0014): Append-only JSONL
   ledger of verified prosecution findings bridging P5 to P7 `lesson-foundry`. Persists
   across ephemeral worktrees and CI environments so lessons compound permanently.
-- **Segmented gate manifest** (`.adlc/manifest.d/<segment>.jsonl`, ADR 0015): Replaces
-  a single serialized `manifest.jsonl` chain with a forest of signed segment files.
+- **Segmented gate manifest** (`.adlc/manifest.d/<segment>.jsonl`, ADR 0015 & ADR 0019):
+  Replaces a single serialized `manifest.jsonl` chain with a forest of signed segment
+  files, with verified crash-safe compaction (`adlc gate-manifest compact`) and Ed25519
+  epoch cutover (`adlc gate-manifest ed25519-cutover`) preserving terminal revocations.
   Allows concurrent worktree commits to append cryptographic gate evidence without
   hash-chain collisions, rewrite races, or merge conflicts.
 
@@ -892,29 +986,51 @@ boundaries:
 
 Principle 7 (tier = cost of *detecting* an error), made mechanical.
 
-**Route by escape cost, not task prestige.** For each ticket compute its
-**rail density**: how much of its output is deterministically checked — test
-coverage over the declared file scope, type strictness, contract tests on its
-DAG edges, lint surface. The routing quantity is
+**Route by escape cost, not task prestige.** Conceptually, routing depends on
+how much of a ticket's output is deterministically checked. The routing quantity is
 
 > expected cost of an *escaped* error = P(error survives all gates) × blast radius
 
+In the shipped `adlc model-router` (`packages/model-router/lib/density.mjs`),
+**rail density** is computed mechanically from the ticket's declared globs as
+`min(1, effectiveRails / codeScope)` (distinct non-doc rail globs divided by
+code-scope globs); when `--root <dir>` is supplied, `behavioralRailDensity`
+additionally walks the repo once and credits each rail glob only if a matching
+file on disk contains a real non-tautological assertion (`assert`, `expect(`,
+`.should`, `t.Fatal`/`Error`). It does **not** currently inspect coverage
+reports, `tsconfig`/type strictness, DAG-edge contract tests, or lint configs.
+
 High rail density → errors are caught instantly and regeneration is cheap →
 cheapest model that clears the gates is correct. Low rail density (specs,
-contracts, migrations without coverage) → errors are expensive to *find* →
+contracts, migrations without rails) → errors are expensive to *find* →
 frontier model. The same logic that puts Opus on contracts puts Haiku on
-codemods, and it's computable per ticket from artifacts that already exist.
+codemods, computed per ticket from artifacts that already exist.
 
-**Escalation ladders, not static assignment.** Start cheap; on gate failure
-or flail-detector trigger, *regenerate* one tier up with the failure appended
-to the ticket as known-dead-ends. Never continue the failed context at the
-higher tier (F8 — escalation is regeneration, not rescue). Toy math: Haiku at
-0.1 cost-units / 60% first-pass, Sonnet at 1.0 / 90% — ladder expectation
-≈ 0.1 + 0.4×(1.0 + …) ≈ 0.55 vs 1.0 for always-Sonnet, a ~45% cut. Two
-honest caveats: failures correlate with ticket difficulty, so conditional
-pass rates are worse than marginal ones (use conditional priors, below); and
-the ladder costs latency on the failures, which leads to the one genuinely
-non-obvious routing rule:
+**Escalation ladders vs. billing regimes.** Start cheap; on gate failure or
+flail-detector trigger, *regenerate* one tier up with the failure appended to
+the ticket as known-dead-ends. Never continue the failed context at the higher
+tier (F8 — escalation is regeneration, not rescue). The economics depend on
+which billing regime is paying for tokens:
+
+- **Metered API regime:** A ladder saves dollars only when
+  `P(cheap pass) × (c_mid - c_cheap) > (1 - P(cheap pass)) × c_cheap`,
+  accounting for conditional failure correlation (harder tickets fail cheap
+  *and* have lower conditional pass rates on retry). Shipped `model-router`
+  default token ceilings enforce bounded escalation (`direct`: `cheap 50k`,
+  `mid 150k`, `frontier 400k`; `ladder`: `cheap 200k`, `mid 350k`, clamped at or
+  below the `400k` frontier-direct ceiling unless overridden by an explicit
+  numeric `ticket.budget`).
+- **Flat-rate subscription regime (ADR-0016, `@adlc/autopilot`):** Below the
+  rolling-window start-gate cliff (`five_hour < 50% && seven_day < 50%` plus
+  per-family weekly caps), marginal token price is $0; above it, work stalls
+  until the window resets. Failed cheap retries spend *rolling quota headroom*
+  rather than saving metered dollars. Under tight shared subscription quotas,
+  prefer high first-pass-rate tiers (`mid` direct) and reserve cheap ladders for
+  verified high first-pass-rate mechanical tickets or separate cheap-tier/local
+  quotas.
+
+And in both regimes, a ladder costs latency on failures, which leads to the one
+genuinely non-obvious routing rule:
 
 **Route by DAG float.** Critical-path method, applied to model selection.
 Every ticket in the DAG has *float* — slack before it blocks anything.
@@ -926,12 +1042,17 @@ because their retries are absorbed by slack and cost nothing in wall-clock.
 Same ticket content, different correct model — position in the graph, not
 prestige of the work, decides.
 
-**Priors from the gate-manifest, not from vibes.** Every gate-manifest entry
-(C11) already records model × ticket-category × first-pass outcome. That
-ledger *is* the routing table: per-repo, empirical, self-tuning, and it
-re-converges automatically when a new model ships (with C8 calibration as
-the cold-start estimate). Nobody routes this way today; everyone assigns
-models by feel and never measures whether the feel was right.
+**Priors from the gate-manifest, scoped honestly.** `model-router` reads build
+entries from `.adlc/manifest.jsonl` and `.adlc/manifest.d/*.jsonl` (`gate: "p4" |
+"p4-build" | "build"` or legacy `type: "build"`) carrying `tier`/`model` (with
+concrete model-to-tier mapping), `category` (with ticket-store lookup fallback),
+and boolean `firstPass`. Once `>= 3` build outcomes accumulate for a
+`(tier, category)` bucket (for example from `@adlc/fleet` dispatches or explicit
+build recording), empirical pass-rate priors override the cold-start heuristic.
+In interactive `--prompt-only` workflows where build outcomes and provider token
+counters are not recorded (`usageStatus: "unreported"`), empirical priors remain
+dormant: `model-router` falls back to `mid` on the critical path, and `adlc spend`
+reports call shapes (`unmeasuredCalls`) rather than fabricating token totals.
 
 **Tool: `model-router`** — reads ticket (declared scope, DAG position, rail
 density) + gate-manifest history, emits `{model, mode: ladder|direct,
@@ -943,11 +1064,12 @@ spending either way.
 **Supply routing and fast decision heads** (quartermaster (in `@adlc/fleet`), `adlc decision` in `@adlc/prosecute`):
 Model routing maps abstract tiers (`cheap`/`mid`/`frontier`) to concrete operational channels
 via an operator-local registry (`quartermaster.json`), balancing subscription, metered API,
-and gateway transports while enforcing gateway discounting. To accelerate routing without
-burning tokens, fast calibrated probabilistic decision heads (`adlc decision` in `@adlc/prosecute`,
-exploiting E7) evaluate structured deterministic feature vectors (AST, diff statistics,
-and file classifications), strictly bounded by `NEVER_DELEGATE_INVARIANTS` so that
-probabilistic classifications can never override hard invariant gates.
+and gateway transports while collapsing gateway-sharing reviewer seats to one family.
+`adlc decision` (in `@adlc/prosecute`, exploiting E7) evaluates structured deterministic
+feature vectors (AST, diff statistics, and file classifications) in **shadow-only mode**
+(`--mode off|shadow`; `enforce` mode is refused at parse time), logging advisory risk
+classifications to `.adlc/decisions/runs.jsonl` without altering any gate exit code or
+routing decision.
 
 ### D2. The time dial: fan-out mechanics
 
@@ -989,23 +1111,36 @@ incompatibilities (the horizontal integration gap). Mitigate this by building an
 the shared foundation first, compiling contract tests to both adjacent tickets' frozen
 rails, and executing deterministic horizontal release audits (E8) post-integration.
 
-**Width is set by integrator backpressure — which is why "3–5 agents" keeps
-showing up.** Merges serialize: merge, rebase survivors, re-green, next. If
-builds complete faster than the integrator lane absorbs them, the queue
-grows and rebase costs compound with every open worktree. Steady-state
-width is therefore
+**Width is bounded by integrator backpressure, rebase cascades, and trust-root
+carry-forward depth — which is why "3–5 agents" keeps showing up.** Merges
+serialize: merge, rebase survivors, re-green, next. When rebases are cheap and
+non-cascading, an idealized linear upper bound on steady-state width is
 
-> width ≈ mean ticket build time ÷ mean merge-rebase-regreen time
+> width_upper ≈ mean ticket build time ÷ mean merge-rebase-regreen time
 
-— e.g. 20-minute builds over 4-minute integrations ≈ width 5. The 3–5
-figure practitioners report isn't a mystical constant; it's this ratio for
-typical ticket sizes, observed without being derived. Corollaries: you
-*raise* useful width by making integration faster (build caching, cheap
-re-green suites, smaller tickets' rebase surface) — not by spawning more
-builders into a queue; and ticket size has an interior optimum (too small →
-integration overhead dominates; too large → context rot + lost parallelism;
-"one useful context window of work" is the target from P2, now with a
-schedule-theoretic reason).
+— e.g. 20-minute builds over 4-minute integrations ≈ upper bound 5. Two real
+super-linear drag terms tighten that bound in practice:
+
+1. **Sequential rebase/re-green cascade (`O(W²)`):** When `W` concurrent
+   branches merge sequentially onto a shared trunk and each merge forces all
+   remaining `W - k` open branches to rebase and re-green, total re-green cycles
+   grow as `W(W - 1) / 2 = O(W²)` unless scopes are disjoint with cached or
+   incremental test targets.
+2. **Trust-root re-attestation cliff (`CARRY_FORWARD_MAX_DEPTH = 3`):** For
+   concurrent trust-root PRs, `packages/prosecute/lib/cross-model.mjs` caps
+   unchanged-diff carry-forward across base advances at depth `3`; a 4th
+   intervening trunk advance refuses carry-forward and forces a full fresh
+   cross-model review. Concurrent trust-root PR width should therefore stay at
+   `<= CARRY_FORWARD_MAX_DEPTH + 1 = 4` (or stagger merges).
+
+`adlc merge-forecast` computes `firstWaveWidth`, `scheduleWidth`, and
+`backpressureWidth` (clamped `>= 1`), taking the conservative minimum as
+`recommendedWidth`. Corollaries: you *raise* useful width by making integration
+faster (build caching, cheap re-green suites, smaller tickets' rebase surface) —
+not by spawning more builders into a queue; and ticket size has an interior
+optimum (too small → integration overhead dominates; too large → context rot +
+lost parallelism; "one useful context window of work" is the target from P2, now
+with a schedule-theoretic reason).
 
 **Speculative execution against pinned contracts — and "pinned" means
 merged.** Dependency edges don't have to serialize *work* — only *truth*.
@@ -1102,74 +1237,87 @@ Mechanics:
 
 1. **Fan:** give the raw request to N cheap agents in fresh contexts
    (N = 3–5): *"write the spec you would execute."* No questions allowed —
-   force each one to commit to a reading.
-2. **Diff the readings.** Where all N agree, the request is demonstrably
-   unambiguous — ask the human *nothing* there. Where they diverge, that
-   divergence is a *measured* ambiguity, and it arrives pre-shaped as a
-   question: **"Your request has three live readings: A, B, C. Which did
-   you mean?"**
+   force each one to commit to a reading. For substantial specs (recommended)
+   and architectural, security, or trust-boundary specs and DAG edges
+   (**required**), pass `--providers <a,b>` so readings span **≥2 distinct
+   vendor families** (e.g., `anthropic,openai` or `anthropic,gemini`).
+2. **Diff the readings.** Where all N *same-family* readings agree, that
+   measures absence of *intra-family* variance — a **lower bound** on ambiguity
+   that remains vulnerable to shared pre-training priors (`F10`), **not** proof
+   of unambiguity. Cross-family agreement (`--providers`) tightens that bound,
+   and the agreement set still receives an explicit human skim-confirm so shared
+   priors are surfaced rather than silently baked in. Where readings diverge,
+   that divergence is a *measured* ambiguity, and it arrives pre-shaped as a
+   question: **"Your request has three live readings: A, B, C. Which did you
+   mean?"**
 3. **Fold and re-fan.** Answers go into the request; re-fan, re-diff.
    Repeat until divergence drops below threshold.
 4. **Exit on convergence, not on confidence.** Grill-me ends when the model
-   *says* it has no questions; parallax ends when independent readings
-   *measurably agree* — and the residual divergence is a number: the
-   **spec ambiguity score**, which `spec-lint` (C1) can gate on.
+   *says* it has no questions; `parallax` ends when independent readings
+   *measurably agree* — emitting a numeric **spec ambiguity score** that
+   `parallax` gates directly via `--threshold` (exit 2 above threshold).
+   (`spec-lint` (C1) checks acceptance-criteria testability independently and
+   does not consume `parallax` scores; `adlc run p1` composes both manifest
+   records on the architectural track.)
 
-Why this beats interrogation-by-introspection:
+Why this beats interrogation-by-introspection (with anti-anchoring discipline):
 
-- **Every question is provably load-bearing** — it exists only because it
-  changes what would be built. No "what database are we using" questions the
-  repo already answers; no filler interrogation.
-- **Multiple-choice beats open-ended for the human.** Picking reading B
-  takes five seconds; the divergences arrive with the options already
-  drafted. Human spec time drops while spec quality rises — the rare free
-  lunch.
-- **The agreement set is free spec.** Everything all N readings shared
-  becomes the draft spec body, needing a skim-confirm rather than
-  authorship.
-- **It's calibrated.** A spec that converged at N=5 with zero residual
-  divergence is a different (and measurably safer) artifact than one a
-  single model pronounced complete.
+- **Every divergence question is provably load-bearing** — it exists only
+  because it changes what would be built. No "what database are we using"
+  questions the repo already answers; no filler interrogation.
+- **Structured options compress drafting cost, not human deliberation.**
+  Pre-drafted options beat blank-page open-ended prompts only when presented
+  against anchoring bias (see `docs/interrogation-protocol.md`): present
+  options in neutral order with explicit concrete tradeoffs per option and a
+  custom/other escape, and **withhold a pre-selected default** on architectural,
+  security, or irreversible choices.
+- **The agreement set is a draft spec to verify, not skip.** Everything all N
+  readings shared becomes the draft spec body — requiring explicit human
+  skim-confirmation so shared-prior assumptions (`F10`) do not slip through
+  unchallenged.
+- **It's calibrated.** A spec that converged across ≥2 model families with zero
+  residual divergence is a measurably safer artifact than one a single model
+  pronounced complete.
 
 Two extensions aimed squarely at parallel development:
 
-- **Edge interrogation.** Run parallax per DAG edge: N agents independently
-  author the interface implied by the two adjacent tickets. Divergence
-  there *is* contract ambiguity — the precise quantity that breaks
-  speculative execution and poisons merges. Interrogation budget thus
-  concentrates exactly where parallel accuracy dies, and a converged edge
-  contract is what licenses D2's speculation.
-- **The ambiguity router (mid-build re-fire).** When a builder hits a
-  question or the flail-detector trips, the question goes through the same
-  machinery before any human sees it: fan 3 cheap agents on it with
-  spec + code in context. If they *agree* on the answer, it was confusion,
-  not ambiguity — answer mechanically, zero human interrupts. If they
-  *diverge*, it's real, and the human gets it as multiple choice with the
-  divergence attached. Humans see only measured ambiguity; everything else
-  resolves at machine speed. In a 5-wide parallel run this is the
-  difference between the human as interrupt-driven bottleneck and the human
-  as occasional adjudicator.
+- **Edge interrogation.** Run `parallax --providers <a,b>` per DAG edge: N
+  agents across ≥2 families independently author the interface implied by the
+  two adjacent tickets. Divergence there *is* contract ambiguity — the precise
+  quantity that breaks speculative execution and poisons merges. Interrogation
+  budget thus concentrates exactly where parallel accuracy dies, and a converged
+  edge contract is what licenses D2's speculation.
+- **The ambiguity router (mid-build re-fire).** When a builder hits a question
+  or the flail-detector trips, the question goes through the same machinery
+  before any human sees it: fan 3 cheap agents on it with spec + code in
+  context. For low-risk clarifications strictly inside an already-approved spec,
+  unanimous agreement resolves confusion mechanically without interrupting the
+  human; for contract-level, security, or trust-boundary questions, require
+  cross-family `--providers` or escalate directly to the human so shared-prior
+  consensus (`F10`) cannot silently alter a contract. If readings *diverge*,
+  the human gets neutral options with tradeoffs and the divergence attached.
 
 Cost: N cheap drafts per round ≈ pennies; two rounds typical. Against the
 alternative — one wrong reading propagated through a 5-wide fan-out and
 discovered at prosecution — it is the cheapest insurance in the lifecycle.
 
-**Tool: `parallax`** — `npx parallax` (interactive spec mode), `parallax
---edge <ticket-a> <ticket-b>` (contract mode), `parallax --route <question>`
-(ambiguity-router mode). Emits spec + ambiguity score; exit 2 if residual
-divergence exceeds the gate threshold.
+**Tool: `parallax`** — `adlc parallax` (interactive spec mode; add
+`--providers <a,b>` for cross-family fan-out across ≥2 distinct vendor
+families), `adlc parallax --edge <ticket-a> <ticket-b>` (contract mode),
+`adlc parallax --route <question>` (ambiguity-router mode). Emits spec +
+ambiguity score; exit 2 if residual divergence exceeds `--threshold`.
 
 ### D4. Default knob settings
 
 | Knob | Default | Override when |
 |------|---------|---------------|
-| Fan-out width | min(forecast-certified width, build÷merge ratio) — typically 3–5 | Integration made faster (caching, cheap re-green) → raise |
+| Fan-out width | `min(forecast-certified width, backpressure upper bound)` — typically 3–5 (cap `<= 4` for concurrent trust-root PRs per `CARRY_FORWARD_MAX_DEPTH = 3`) | Integration made faster (caching, incremental re-green) → raise; high `O(W²)` rebase churn → lower |
 | Ticket size | ~1 useful context window | High integration overhead → bigger; low rail density → smaller |
-| Builder model | `model-router`: ladder if float > retry latency, else direct best-tier | No gate-manifest history yet → Sonnet-class direct, collect priors |
+| Builder model | `model-router`: ladder if float > retry latency, else direct best-tier (prefer `mid` direct under tight shared flat-rate subscription quotas) | No `firstPass` gate-manifest history yet → Sonnet-class direct, collect priors |
 | Contract desk | Frontier, always | Never — contract stability funds the speculative schedule |
 | Prosecutor pool | Mid-tier, calibrated (C8), shared | Calibration shows category blind spot → add frontier lens for that category |
 | Integrator | Cheap + deterministic ops | Never needs more — merges are mechanical or escalated |
-| parallax N | 3 (spec), 5 (edges) | Residual divergence persists at threshold → raise N before escalating to human |
+| parallax N | 3 (spec), 5 (edges); add `--providers <a,b>` (≥2 vendor families) for architectural/security specs & DAG edges | Residual divergence persists at threshold → raise N or escalate to human |
 | Speculation | On, for any edge with a converged (parallax-passed) contract | Contract ambiguity score above threshold → serialize that edge |
 
 ---
@@ -1302,7 +1450,7 @@ or a property exploited (E1–E5) — otherwise it's theater, however new.
 | Isolation ladder (P4) | Same-tree disjoint scopes → **git worktrees** → **sandboxes** | Route by blast radius: disjoint declared scopes need nothing; mutating parallel work needs worktrees; hostile or rm-rf-capable work needs a decommissionable sandbox |
 | Token economics (§6) | **Prompt-cache discipline**: stable system prefixes, atomic tickets, conclusions-not-transcripts between agents, budget-ceilinged loops | The spend is input-context re-reads, not output style (§4). Small stable tickets are cache-shaped by construction |
 | Knowledge layer (P7) | **Skills with progressive disclosure + persistent memory + deferred tool schemas** | Load capability lazily; front-matter-first loading is the same idea as deferred tool schemas — context stays lean until relevance is proven |
-| Fix loops (P5→P4) | **Resumable agents** (continue a named agent with context intact vs. fresh spawn) | Deliberate choice per Principle 3: fixers *continue* (they need the build context), reviewers *never* do (they need its absence) |
+| Fix loops (P5→P4) | **Fresh-context regeneration by default** (ticket + `.adlc/findings.jsonl` + structured `deadEnds`, as implemented by `@adlc/fleet`); **bounded single-round interactive resume** only when strictly below `build-gate` thresholds | Upholds F3, F8, and F13: automated fleet strikes, strike 2+, compaction/threshold breaches, and tier escalations always regenerate fresh; only a single surgical same-tier interactive fix in an uncompacted session may resume. Reviewers *never* resume a builder context (Principle 3) |
 
 Adoption note: primitives churn faster than principles. When a harness
 ships something new, the question is never "is it powerful?" but "which

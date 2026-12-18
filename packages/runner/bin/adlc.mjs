@@ -53,6 +53,7 @@ Exit codes:
 `);
 }
 
+function main() {
 if (values.version) {
   console.log(PKG.version);
   process.exit(0);
@@ -64,14 +65,14 @@ const phase = positionals[1];
 if (values.help) {
   if (verb === 'record') {
     console.log('adlc-runner record — record runner attestation evidence (reserved for signed runner pool)');
-    process.exit(0);
+    return;
   }
   if (verb === 'upgrade') {
     console.log('adlc-runner upgrade — upgrade runner binary/config (reserved for signed runner pool)');
-    process.exit(0);
+    return;
   }
   help();
-  process.exit(0);
+  return;
 }
 if (verb === 'accept') {
   const result = recordAcceptancePacket({
@@ -90,7 +91,7 @@ if (verb === 'accept') {
   } else {
     opError(reasonList('P6 acceptance refused:', result.errors));
   }
-  process.exit(result.exitCode);
+  return result.exitCode;
 }
 
 if (verb === 'triage') {
@@ -116,7 +117,7 @@ if (verb === 'triage') {
     console.log(`  fresh context required: ${result.requireFreshContext}`);
     console.log(`  required gates: ${result.requiredGates.join(', ')}`);
   }
-  process.exit(0);
+  return;
 }
 
 if (verb === 'simplify') {
@@ -138,7 +139,7 @@ if (verb === 'simplify') {
       console.log(`  core reinvention (${item.helper}): ${item.file}:${item.line}`);
     }
   }
-  process.exit(0);
+  return;
 }
 
 if (verb !== 'run' || !phase) {
@@ -160,7 +161,7 @@ const result = assertPhase(phase, {
 if (result.operational) {
   if (values.json) {
     printJson(result);
-    process.exit(1);
+    return 1;
   }
   opError(reasonList(`adlc ${phase}: cannot check evidence:`, result.errors));
 }
@@ -197,4 +198,7 @@ if (values.json) {
   }
 }
 
-process.exit(result.ok ? 0 : 2);
+return result.ok ? 0 : 2;
+}
+
+process.exitCode = main();

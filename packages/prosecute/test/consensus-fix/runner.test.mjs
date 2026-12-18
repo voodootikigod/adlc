@@ -593,10 +593,9 @@ test('runConsensusFix: unanimous empty-changeset candidates do not win consensus
   // No winner is ever selected from zero survivors.
   assert.equal(result.selectionResult, null);
   assert.equal(result.groups.size, 0);
-  // Vacuously all-divergent (no group has more than one member) — the CLI
-  // reads this as "nothing to apply, escalate" rather than declaring a
-  // false unanimous consensus.
-  assert.equal(result.allDivergent, true);
+  // Zero survivors is a gate failure (handled via survivors.length === 0 and
+  // selectionResult === null), NOT all-divergent spec ambiguity.
+  assert.equal(result.allDivergent, false);
 
   assert.equal(readFileSync(f, 'utf8'), 'original', 'source must be untouched');
 });

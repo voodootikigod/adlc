@@ -2,26 +2,39 @@
 // Handles both plain-text logs and JSONL logs.
 // Returns { lines: string[], bytes: number }
 
+const STRING_KEYS = new Set(['content', 'text', 'message', 'stdout', 'stderr', 'output']);
+
 /**
  * Recursively extract string values from keys: content, text, message in an object.
  * Returns all found string values (depth-first).
  */
-function extractStrings(obj) {
-  if (typeof obj === 'string') return [obj];
-  if (!obj || typeof obj !== 'object') return [];
-  const KEYS = ['content', 'text', 'message', 'stdout', 'stderr', 'output'];
-  const results = [];
-  for (const key of Object.keys(obj)) {
-    if (KEYS.includes(key)) {
-      if (typeof obj[key] === 'string') {
-        results.push(obj[key]);
-      } else {
-        results.push(...extractStrings(obj[key]));
+function extractStrings(obj, results = []) {
+  if (typeof obj === 'string') {
+    results.push(obj);
+    return results;
+  }
+  if (!obj || typeof obj !== 'object') return results;
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i++) {
+      const val = obj[i];
+      if (val && typeof val === 'object') {
+        extractStrings(val, results);
       }
-    } else if (obj[key] && typeof obj[key] === 'object') {
+    }
+    return results;
+  }
+  for (const key of Object.keys(obj)) {
+    const val = obj[key];
+    if (STRING_KEYS.has(key)) {
+      if (typeof val === 'string') {
+        results.push(val);
+      } else {
+        extractStrings(val, results);
+      }
+    } else if (val && typeof val === 'object') {
       // Only recurse into non-target keys when the value is an object,
       // never extract bare strings from non-target keys.
-      results.push(...extractStrings(obj[key]));
+      extractStrings(val, results);
     }
   }
   return results;
@@ -130,11 +143,19 @@ function tryParseJson(line) {
  * @param {string} content - Raw file content
  * @returns {{ lines: string[], bytes: number }}
  */
+function appendSplitLines(text, lines) {
+  for (const line of text.split(/\r?\n/)) {
+    if (line.length > 0) lines.push(line);
+  }
+}
+
 function appendEventLines(obj, lines) {
   for (const fp of extractFileTargets(obj)) {
     lines.push(`Writing ${fp}`);
   }
-  lines.push(...extractStrings(obj));
+  for (const text of extractStrings(obj)) {
+    appendSplitLines(text, lines);
+  }
 }
 
 export function parseLog(content) {
@@ -148,14 +169,14 @@ export function parseLog(content) {
         if (item && typeof item === 'object') {
           appendEventLines(item, lines);
         } else if (typeof item === 'string') {
-          lines.push(item);
+          appendSplitLines(item, lines);
         }
       }
       return { lines, bytes };
     }
   }
 
-  const rawLines = content.split('\n');
+  const rawLines = content.split(/\r?\n/);
   const nonEmpty = rawLines.filter((l) => l.trim().length > 0);
 
   // Detect JSONL: try to parse each non-empty line; if majority parse, it's JSONL

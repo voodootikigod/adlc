@@ -10,12 +10,15 @@ description: Verifies the checkable claims inside SKILL.md files still hold agai
 ## What it defends against
 
 Skills are caches, and a stale cache delivers misinformation with the authority
-of an expert. That is worse than no skill at all. `skill-rot` walks each `SKILL.md`,
-extracts the claims it can actually check (command names, file paths, and
-`npm`/`npx`/`pnpm`/`yarn` script references), and verifies them against the
-repo. Verifiable-but-failing claims are `stale` and fail the gate; claims it
-cannot adjudicate (URLs, missing `package.json`) are `unverifiable` and never
-counted against you. Skills with zero checkable claims are reported as `[NO-CLAIMS]` and are never stamped under `--write`. A skill whose claims are all unverifiable is reported as `[UNVERIFIED]`, is not counted clean, and is never stamped. Run it weekly in CI to keep the skill corpus honest.
+of an expert. That is worse than no skill at all. `skill-rot` is a purely deterministic
+static checker (zero LLM calls): it walks each `SKILL.md`, extracts the claims it can
+actually check (command names, file paths, and `npm`/`pnpm`/`yarn` script references —
+`npx` is intentionally excluded), and verifies them against the repo. Verifiable-but-failing
+claims are `stale` and fail the gate; claims it cannot adjudicate (URLs, missing
+`package.json`) are `unverifiable` and never counted against you. Skills with zero
+checkable claims are reported as `[NO-CLAIMS]` and are never stamped under `--write`. A
+skill whose claims are all unverifiable is reported as `[UNVERIFIED]`, is not counted
+clean, and is never stamped. Run it weekly in CI to keep the skill corpus honest.
 
 ## Usage
 
@@ -24,7 +27,7 @@ adlc skill-rot [path ...] [--write] [--json]
 ```
 
 Positional paths override the default search roots (`.claude/skills`,
-`.agents/skills`, `skills`), which are searched only when they exist.
+`.agents/skills`, `skills`, `.adlc/lessons`), which are searched only when they exist.
 
 Symlinked skill directories and symlinked `SKILL.md` files are followed, with cycle detection preventing infinite recursion on recursive symlink graphs. Directories named `node_modules` or `.git` below a search root are skipped. A symlink resolving into one is skipped during default discovery and is an operational error (exit 1) when you pass explicit paths; name the target path to check it.
 

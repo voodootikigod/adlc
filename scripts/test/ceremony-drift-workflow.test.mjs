@@ -73,3 +73,7 @@ test('runs are serialized so overlapping triggers cannot duplicate the tracker',
   assert.match(WF, /concurrency:/);
   assert.match(WF, /group:\s*ceremony-drift/);
 });
+
+test('scheduled workflow opts into live GitHub mutations via explicit --write', () => {
+  assert.match(WF, /run:\s*node scripts\/ceremony-drift\.mjs --write\s*$/m);
+});

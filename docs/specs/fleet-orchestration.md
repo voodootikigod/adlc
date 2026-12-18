@@ -317,7 +317,7 @@ run.
   config — plugins, MCP servers, hooks. v1 constrains the surface at dispatch
   (e.g. `--strict-mcp-config` / an explicit tool disallow list for MCP and
   network tools, per the flags available in the installed CLI, pinned in ADR
-  0010) so an unattended worker cannot reach mail/calendar/network tools that
+  0017) so an unattended worker cannot reach mail/calendar/network tools that
   happen to be connected interactively.
 - **Scrubbed environment (adversarial-review F2, split per K2)**: allowlisted
   gate commands (`npm test`, etc.) execute arbitrary code *by design*, so their
@@ -444,7 +444,7 @@ executes arbitrary code, **the repo-command plane runs inside an OS sandbox**
   directory inside the worktree**, never the operator's real home. A test that
   tries to exfiltrate, to read host credentials, or to write outside the worktree
   is contained, not merely detected after the fact.
-- **Mechanism (pinned in ADR 0010, zero-dep)**: a `Sandbox` abstraction with a
+- **Mechanism (pinned in ADR 0017, zero-dep)**: a `Sandbox` abstraction with a
   detected backend that provides BOTH network and filesystem isolation — Linux
   `bwrap` (bubblewrap: network namespace + fine-grained worktree binds), macOS
   `sandbox-exec` (Seatbelt profile). Plain `unshare --net` is **deliberately not
@@ -766,10 +766,10 @@ Mirrors ticket T42; each criterion is independently verifiable.
 - AC6 (no regression): repo root `npm test` stays green and
   `git diff --name-only main...HEAD` is a subset of T42's scope. VERIFY: run
   both commands.
-- AC7 (ADR): `docs/adr/0010-adlc-fleet-orchestration.md` pins the §0 decisions
+- AC7 (ADR): `docs/adr/0017-adlc-fleet-orchestration.md` pins the §0 decisions
   with a `## Threat Model` section. VERIFY:
-  `grep -l "WorkerAdapter" docs/adr/0010-adlc-fleet-orchestration.md` and
-  `grep -c "## Threat Model" docs/adr/0010-adlc-fleet-orchestration.md` ≥ 1.
+  `grep -l "WorkerAdapter" docs/adr/0017-adlc-fleet-orchestration.md` and
+  `grep -c "## Threat Model" docs/adr/0017-adlc-fleet-orchestration.md` ≥ 1.
 - AC8 (protected-path integrity, adversarial-review F1 + N4): `node --test packages/fleet/test/protected-paths.test.mjs`
   passes — it (i) writes a manifest control file (`.claude/settings.local.json`
   or `.adlc/fleet-status.json`) inside a stub worktree that does NOT appear in

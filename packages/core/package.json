@@ -34,6 +34,7 @@
     "./revision": "./lib/revision.mjs",
     "./tickets": "./lib/tickets.mjs",
     "./mutate": "./lib/mutate.mjs",
+    "./trust-roots.json": "./trust-roots.json",
     "./test-kit": {
       "types": "./lib/test-kit.d.mts",
       "default": "./lib/test-kit.mjs"
@@ -42,6 +43,7 @@
   "files": [
     "index.mjs",
     "index.d.ts",
+    "trust-roots.json",
     "lib/",
     "README.md",
     "LICENSE"

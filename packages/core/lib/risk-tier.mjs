@@ -2,29 +2,11 @@
 // risk-tier.mjs — deterministic (no-LLM) risk-tier path-pattern matcher, per
 // ADR-0007 §1 / ADR-0008's coverage map. Pure, no I/O: given repo-relative
 // changed paths (and, for the notice decision, already-loaded gate-manifest
-// entries), decide whether a change is "risk-gated" — i.e. whether ADR-0007's
-// operator-invoked adversarial-review practice applies — and whether that
-// practice has already been satisfied for the current ticket/revision.
-//
-// This is the mechanical trigger primitive for voodootikigod/adlc#59: the six
-// risk categories are the same ones ADR-0005/0007/0008 already named as the
-// trust-boundary trigger; nothing here invents a new policy, it just makes the
-// existing one checkable without a human remembering to run the CLI.
-//
-// Copied by scripts/ticket-readers/generate.mjs into plugin hooks that cannot
-// resolve @adlc/core at runtime. `plugins/adlc-opencode/lib/session-hooks.mjs`
-// imports this module directly.
+// entries), decide whether a change is "risk-gated" and whether an approving,
+// unrevoked adversarial-review record satisfies it.
 
 import { globMatch } from './generated-glob-match.mjs';
 
-/**
- * ADR-0007 §1 risk-tier categories → representative path glob patterns (the
- * `globMatch` glob dialect: '*' within a segment, '**' across segments).
- * Deliberately a conservative FLOOR, not an exhaustive classifier: false
- * negatives are expected and operator judgment still applies on anything this
- * misses; the goal is a deterministic mechanical trigger for the categories
- * ADR-0007/0008 already named, not a perfect-recall path classifier.
- */
 export const RISK_TIER_PATTERNS = Object.freeze({
   'auth-trust-boundary': Object.freeze([
     '**/auth/**', '**/authn/**', '**/authz/**', '**/oauth/**', '**/sso/**',
@@ -53,13 +35,8 @@ export const RISK_TIER_PATTERNS = Object.freeze({
   ]),
 });
 
-/**
- * Classify ONE repo-relative path against every risk tier.
- * @param {string} path
- * @returns {{tier: string, pattern: string}|null} the first matching tier/pattern, or null.
- */
-export function matchRiskTier(path) {
-  const norm = String(path).split('\\').join('/');
+function matchNormalizedRiskTier(norm) {
+  if (!norm) return null;
   for (const [tier, patterns] of Object.entries(RISK_TIER_PATTERNS)) {
     for (const pattern of patterns) {
       if (globMatch(pattern, norm)) return { tier, pattern };
@@ -68,12 +45,16 @@ export function matchRiskTier(path) {
   return null;
 }
 
-/**
- * Classify a SET of changed paths.
- * @param {string[]} [paths]
- * @returns {{gated: boolean, matches: Array<{path: string, tier: string, pattern: string}>}}
- *   `gated` is true iff at least one path matched at least one risk tier.
- */
+export function matchRiskTier(path) {
+  const raw = String(path ?? '');
+  const posixHit = matchNormalizedRiskTier(normalizeRelPath(raw, { convertBackslashes: false }));
+  if (posixHit) return posixHit;
+  if (raw.includes('\\')) {
+    return matchNormalizedRiskTier(normalizeRelPath(raw, { convertBackslashes: true }));
+  }
+  return null;
+}
+
 export function classifyRiskTier(paths) {
   const matches = [];
   for (const path of paths ?? []) {
@@ -83,87 +64,194 @@ export function classifyRiskTier(paths) {
   return { gated: matches.length > 0, matches };
 }
 
-/**
- * Does a manifest entry's recorded `files` map (from `gate-manifest record
- * ... --files a,b,c`, see packages/gate-manifest/lib/record.mjs) overlap the
- * currently gated paths? An entry with NO `files` recorded (the common case
- * today — the documented `--evidence`-only recording convention in
- * docs/toolkit.md doesn't require `--files`) is neither confirmed nor refuted
- * by this check, so it's treated as "not scoped either way" (returns true —
- * falls back to ticket-only scoping in decideAdversarialReviewNotice). An
- * entry that DOES record files but shares none with the current gated
- * matches was demonstrably reviewing a different changeset, so it must not
- * silently satisfy this one.
- * @param {object} entry
- * @param {Array<{path: string}>} matches
- * @returns {boolean}
- */
-function filesOverlapOrUnscoped(entry, matches) {
-  const files = entry && entry.files;
-  if (!files || typeof files !== 'object') return true;
-  const recorded = Object.keys(files);
-  if (recorded.length === 0) return true;
-  const gatedPaths = new Set(matches.map((m) => m.path));
-  return recorded.some((p) => gatedPaths.has(p));
+const REVOKING_STATUSES = new Set([
+  'fail', 'failed', 'error', 'blocked', 'reject', 'rejected',
+  'needs-attention', 'revoked', 'no-ship', 'deny', 'denied',
+]);
+
+function hasOwn(obj, key) {
+  return Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key));
 }
 
-/**
- * The hook-mode decision: given the changed paths and the (already-loaded)
- * gate-manifest entries, decide whether a mechanical adversarial-review notice
- * is warranted. Pure — callers own the I/O (git diffing, `adlc gate-manifest
- * show`), which is what makes this directly unit-testable against a mocked
- * manifest state.
- *
- * A recorded `adversarial-review` entry satisfies the requirement when: the
- * active ticket is unknown (any record counts — nothing to scope it to); the
- * entry itself has no ticket recorded (an untargeted/global review still
- * counts); or the entry's ticket matches the active ticket. It does NOT
- * satisfy the requirement when the entry is recorded against a DIFFERENT
- * ticket than the one currently active.
- *
- * The manifest has no field naming which commit/diff a review covered, so
- * ticket-scoping alone can't tell a review of THIS change apart from a stale
- * or unrelated review recorded under the same (or no) ticket — see
- * filesOverlapOrUnscoped's doc comment. As an ADDITIONAL (never looser)
- * constraint on top of the ticket rule above: when an entry carries a
- * `files` map (i.e. it was recorded with `--files`), that map must overlap
- * the currently gated paths to count; entries recorded without `--files`
- * are unaffected and keep falling back to ticket-only scoping, so existing
- * recording conventions (docs/toolkit.md) keep working unchanged.
- *
- * @param {object} [opts]
- * @param {string[]} [opts.changedPaths]
- * @param {object[]} [opts.manifestEntries]  parsed gate-manifest entries ({gate, ticket, files, ...})
- * @param {string|null} [opts.ticketId]  the active ticket id, or null if none resolved
- * @returns {{needed: boolean, matches: Array<{path: string, tier: string, pattern: string}>}}
- */
-function hasApprovingVerdict(entry) {
-  const verdict = entry && entry.data && typeof entry.data === 'object' && Object.prototype.hasOwnProperty.call(entry.data, 'verdict')
-    ? entry.data.verdict
-    : entry && Object.prototype.hasOwnProperty.call(entry, 'verdict')
-      ? entry.verdict
-      : undefined;
-  return verdict === undefined || verdict === 'approve';
+function isPlainRecord(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function normalizeRelPath(p, { convertBackslashes = false } = {}) {
+  let raw = String(p ?? '').trim();
+  if (convertBackslashes) raw = raw.replace(/\\/g, '/');
+  if (!raw) return '';
+  const absolute = raw.startsWith('/');
+  const stack = [];
+  for (const seg of raw.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      } else if (!absolute) {
+        stack.push('..');
+      }
+      continue;
+    }
+    stack.push(seg);
+  }
+  const joined = stack.join('/');
+  return absolute ? `/${joined}` : joined;
+}
+
+function canonicalMatchKey(p) {
+  const raw = String(p ?? '');
+  const posixNorm = normalizeRelPath(raw, { convertBackslashes: false });
+  if (!raw.includes('\\')) return posixNorm;
+  if (matchNormalizedRiskTier(posixNorm) || raw.split(/[\\/]/).includes('..')) {
+    return posixNorm;
+  }
+  return normalizeRelPath(raw, { convertBackslashes: true });
+}
+
+function extractDataFileList(filesVal) {
+  if (Array.isArray(filesVal)) {
+    return filesVal.filter((f) => typeof f === 'string' && f.trim() !== '');
+  }
+  if (isPlainRecord(filesVal)) {
+    return Object.keys(filesVal);
+  }
+  return null;
+}
+
+function filesOverlapOrUnscoped(entry, matches) {
+  const gatedPaths = new Set(matches.map((m) => canonicalMatchKey(m.path)));
+  const dataObj = isPlainRecord(entry?.data) ? entry.data : null;
+  if (dataObj && hasOwn(dataObj, 'files')) {
+    const dataFiles = extractDataFileList(dataObj.files);
+    if (!dataFiles || dataFiles.length === 0) return false;
+    if (!dataFiles.some((p) => gatedPaths.has(canonicalMatchKey(p)))) return false;
+  }
+  const files = entry && entry.files;
+  if (files === undefined || files === null) return true;
+  if (!isPlainRecord(files)) return false;
+  const recorded = Object.keys(files);
+  if (recorded.length === 0) return true;
+  return recorded.some((p) => gatedPaths.has(canonicalMatchKey(p)));
 }
 
 function entryIsScoped(entry) {
   const hasTicket = typeof entry?.ticket === 'string' && entry.ticket.trim() !== '';
-  const hasFiles = Boolean(entry?.files && typeof entry.files === 'object' && Object.keys(entry.files).length > 0);
-  return hasTicket || hasFiles;
+  const hasFiles = isPlainRecord(entry?.files) && Object.keys(entry.files).length > 0;
+  const dataObj = isPlainRecord(entry?.data) ? entry.data : null;
+  const dataFiles = dataObj && hasOwn(dataObj, 'files') ? extractDataFileList(dataObj.files) : null;
+  const hasDataFiles = Array.isArray(dataFiles) && dataFiles.length > 0;
+  return hasTicket || hasFiles || hasDataFiles;
 }
 
-export function decideAdversarialReviewNotice({ changedPaths = [], manifestEntries = [], ticketId = null } = {}) {
+function entryMatchesScope(entry, ticketId, matches) {
+  if (!entry || typeof entry !== 'object' || entry.gate !== 'adversarial-review') return false;
+  if (!entryIsScoped(entry)) return false;
+  const activeTicket = typeof ticketId === 'string' ? ticketId.trim() : '';
+  const entryTicket = typeof entry.ticket === 'string' ? entry.ticket.trim() : '';
+  if (activeTicket && entryTicket && entryTicket !== activeTicket) return false;
+  return filesOverlapOrUnscoped(entry, matches);
+}
+
+function hasRevokingSignal(obj) {
+  if (!isPlainRecord(obj)) return false;
+  if (hasOwn(obj, 'verdict') && obj.verdict !== 'approve') return true;
+  if (obj.pass === false || obj.passed === false || obj.ok === false) return true;
+  if (obj.revoked === true || obj.blocked === true) return true;
+  if (typeof obj.status === 'string' && REVOKING_STATUSES.has(obj.status.trim().toLowerCase())) {
+    return true;
+  }
+  return false;
+}
+
+function hasExplicitApprovalSignal(obj) {
+  if (!isPlainRecord(obj)) return false;
+  if (obj.verdict === 'approve') return true;
+  if (obj.pass === true || obj.passed === true || obj.ok === true) return true;
+  return false;
+}
+
+function classifyEntryVerdict(entry, requireExplicitVerdict) {
+  const hasDataProp = hasOwn(entry, 'data') && entry.data !== undefined;
+  const dataObj = isPlainRecord(entry.data) ? entry.data : null;
+
+  if (hasRevokingSignal(dataObj) || hasRevokingSignal(entry)) return 'revoked';
+  if (hasDataProp && !dataObj) {
+    if (entry.data === false) return 'revoked';
+    if (typeof entry.data === 'string' && REVOKING_STATUSES.has(entry.data.trim().toLowerCase())) {
+      return 'revoked';
+    }
+    return 'unapproved';
+  }
+  if (hasExplicitApprovalSignal(dataObj) || hasExplicitApprovalSignal(entry)) {
+    return 'explicit-approve';
+  }
+  if (hasDataProp) return 'unapproved';
+  if (
+    hasOwn(entry, 'pass') ||
+    hasOwn(entry, 'passed') ||
+    hasOwn(entry, 'ok') ||
+    hasOwn(entry, 'status') ||
+    hasOwn(entry, 'revoked') ||
+    hasOwn(entry, 'blocked')
+  ) {
+    return 'unapproved';
+  }
+  return requireExplicitVerdict ? 'unapproved' : 'legacy-approve';
+}
+
+function entryRevision(entry) {
+  const dataRev = isPlainRecord(entry?.data) && typeof entry.data.revision === 'string'
+    ? entry.data.revision.trim()
+    : '';
+  if (dataRev) return dataRev;
+  return typeof entry?.revision === 'string' ? entry.revision.trim() : '';
+}
+
+export function decideAdversarialReviewNotice({
+  changedPaths = [],
+  manifestEntries = [],
+  ticketId = null,
+  requireExplicitVerdict = true,
+} = {}) {
   const { gated, matches } = classifyRiskTier(changedPaths);
   if (!gated) return { needed: false, matches: [] };
 
-  const hasRecord = (manifestEntries ?? []).some(
-    (e) =>
-      e &&
-      e.gate === 'adversarial-review' &&
-      hasApprovingVerdict(e) &&
-      entryIsScoped(e) &&
-      (!ticketId || !e.ticket || e.ticket === ticketId) &&
-      filesOverlapOrUnscoped(e, matches)
-  );
-  return { needed: !hasRecord, matches };
+  let approved = false;
+  let revoked = false;
+  let revokedUnscoped = false;
+  const revokedRevisions = new Set();
+  const seenRevisions = new Set();
+
+  for (const entry of manifestEntries ?? []) {
+    if (!entryMatchesScope(entry, ticketId, matches)) continue;
+    const kind = classifyEntryVerdict(entry, requireExplicitVerdict);
+    if (kind === 'revoked') {
+      revoked = true;
+      approved = false;
+      for (const seenRev of seenRevisions) revokedRevisions.add(seenRev);
+      const rev = entryRevision(entry);
+      if (rev !== '') {
+        revokedRevisions.add(rev);
+      } else {
+        revokedUnscoped = true;
+      }
+    } else if (kind === 'explicit-approve') {
+      const nextRev = entryRevision(entry);
+      if (nextRev !== '' && revokedRevisions.has(nextRev)) continue;
+      if (!revoked) {
+        approved = true;
+        if (nextRev !== '') seenRevisions.add(nextRev);
+      } else if (nextRev !== '' && !revokedRevisions.has(nextRev)) {
+        revoked = false;
+        revokedUnscoped = false;
+        approved = true;
+        seenRevisions.add(nextRev);
+      }
+    } else if (kind === 'legacy-approve') {
+      if (!revoked && !revokedUnscoped) approved = true;
+    }
+  }
+
+  return { needed: !approved, matches };
 }

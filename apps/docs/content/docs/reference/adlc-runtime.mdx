@@ -97,10 +97,10 @@ rail edit.
 | --- | --- |
 | `ADLC_TICKET` | Sets the active ticket id, overriding / cross-checked against `current-ticket.json`. A disagreement fails closed. |
 | `ADLC_TICKET_STORE` | Overrides the canonical ticket-store path. `ADLC_TICKETS` remains a 1.x compatibility alias. |
-| `ADLC_P4_ENFORCEMENT` | In-session rail enforcement is active only when set to `1`. Otherwise the harness hooks are advisory and the CI gate remains authoritative. |
-| `ADLC_PROVIDER` | Forces the LLM provider (`anthropic`, `openai`, `gemini`, `agy`) for LLM-backed tools. |
+| `ADLC_P4_ENFORCEMENT` | In-session enforcement is on by default on 6 of 7 harnesses (Codex, Copilot, OpenCode, and Cursor opt down via `ADLC_P4_ENFORCEMENT=0`; Claude Code and Pi enforce whenever active rails exist); only Gemini requires opt-in `ADLC_P4_ENFORCEMENT=1`. The CI gate (`rails-guard-ci`) remains authoritative across all harnesses. |
+| `ADLC_PROVIDER` | Forces the LLM provider (`anthropic`, `openai`, `gemini`, `agy`, `claude-cli`, `codex-cli`) for LLM-backed tools. |
 | `ADLC_MODEL_CHEAP` / `ADLC_MODEL_MID` / `ADLC_MODEL_FRONTIER` | Override the model id resolved for each tier. |
-| `ADLC_MANIFEST_KEY` | Enables HMAC signing and verification of manifest ledger entries. |
+| `ADLC_MANIFEST_KEY` / `ADLC_MANIFEST_PRIVATE_KEY` | Enables HMAC (`ADLC_MANIFEST_KEY`) or Ed25519 (`ADLC_MANIFEST_PRIVATE_KEY`, paired with `.adlc/admin.pub`) signing and verification of manifest ledger entries. |
 | `ADLC_RAILS_BYPASS` / `ADLC_BUILD_GATE_BYPASS` | Explicit, recorded bypasses of the rail / build gate (durably logged to the manifest). |
 
 ## Related

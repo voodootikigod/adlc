@@ -1,8 +1,7 @@
 // Mode implementations for parallax: spec, edge, route.
-// These functions handle the LLM orchestration; they are async and have side
-// effects (network calls). Pure logic lives in prompts.mjs and scoring.mjs.
+// Handles LLM orchestration (single-provider `fan` and cross-family `fanProviders`).
 
-import { fan, complete, extractJson } from '@adlc/core';
+import { fan, fanProviders, complete, extractJson } from '@adlc/core';
 import {
   buildSpecReaderPrompt,
   buildDivergencePrompt,
@@ -11,14 +10,11 @@ import {
   buildRouteJudgePrompt,
 } from './prompts.mjs';
 import { computeScore, normalizeDivergences } from './scoring.mjs';
+import { parseProvidersFlag, expandProviderFanList, resolveProviderFamily } from './providers.mjs';
 
 /**
  * Parse raw fan results into readings, collecting per-call errors.
- * Tolerates per-call failures; returns { readings, errors }.
  * Pure function — testable without network.
- *
- * @param {Array<{ok: boolean, value?: string, error?: string}>} fanResults
- * @returns {{ readings: object[], errors: string[] }}
  */
 export function parseFanResults(fanResults) {
   const readings = [];
@@ -40,10 +36,6 @@ export function parseFanResults(fanResults) {
 
 /**
  * Parse raw route fan results (plain text answers), collecting per-call errors.
- * Pure function — testable without network.
- *
- * @param {Array<{ok: boolean, value?: string, error?: string}>} fanResults
- * @returns {{ rawAnswers: string[], errors: string[] }}
  */
 export function parseFanAnswers(fanResults) {
   const rawAnswers = [];
@@ -58,25 +50,7 @@ export function parseFanAnswers(fanResults) {
   return { rawAnswers, errors };
 }
 
-/**
- * Validate a divergence-analysis payload (issue #705).
- *
- * The mid-tier divergence call is asked for `{agreements: [...], divergences:
- * [...]}`, but `extractJson` succeeds on ANY JSON — a refusal object, a
- * truncated `{}`, a bare array, a `{result: ...}` wrapper. Reading those two
- * fields with `?? []` turned every one of them into "zero divergences, zero
- * agreements", which computeScore reports as 0 and the gate reports as PASS.
- * Nothing downstream could tell "the readings converged" from "the analysis
- * produced nothing measurable".
- *
- * So: a payload that does not actually carry both arrays is an OPERATIONAL
- * failure (the caller turns this into exit 1), never a score.
- *
- * Pure: returns a reason string when the payload is unusable, else null.
- *
- * @param {unknown} result
- * @returns {string|null}
- */
+/** Validate a divergence-analysis payload (issue #705). */
 export function divergencePayloadError(result) {
   const expected = 'expected {agreements:[...], divergences:[...]}';
   if (result === null || typeof result !== 'object' || Array.isArray(result)) {
@@ -89,20 +63,7 @@ export function divergencePayloadError(result) {
   return `divergence analysis returned an off-schema payload (${expected}; ${missing.join(' and ')} missing or not an array)`;
 }
 
-/**
- * Validate the route-mode equivalence judge's payload.
- *
- * `equivalent` decides pass() vs gateFail(), and with --questions-json an
- * equivalent verdict is emitted as an empty frontier. It must therefore be a
- * real boolean: coercing a string such as "false" or a refusal object's
- * field would turn an unreadable verdict into a pass. Each branch must also
- * carry what the CLI renders for it (a non-empty answer, or at least one
- * string variant), so a verdict that cannot be shown is an operational error
- * rather than an empty answer or an unmeasured divergence.
- *
- * @param {unknown} result - Parsed judge output.
- * @returns {string|null} An error message, or null when the payload is well-formed.
- */
+/** Validate the route-mode equivalence judge's payload. */
 export function judgePayloadError(result) {
   const prefix = 'route judge returned an off-schema payload';
   if (result === null || typeof result !== 'object' || Array.isArray(result)) {
@@ -121,35 +82,13 @@ export function judgePayloadError(result) {
   return listed ? null : `${prefix} (equivalent:false needs a non-empty array of string variants)`;
 }
 
-/** Short, non-throwing description of an off-schema value for an error message. */
 function describe(value) {
   if (value === null) return 'null';
   if (Array.isArray(value)) return 'an array';
   return typeof value;
 }
 
-/**
- * Validate the effective fan width (issue #706).
- *
- * Sampling diversity is this tool's whole instrument: the score is
- * divergences / (divergences + agreements) across N independent readings. A
- * fan that silently shrinks — rate limit, timeout, off-schema JSON — measures
- * a SMALLER sample, which yields a systematically lower ambiguity score, i.e.
- * it biases toward exit 0. Parking the failures in a `warnings` array a machine
- * consumer is free to ignore is not a signal.
- *
- * So a verdict is refused when fewer readings survived than were requested,
- * unless the operator opted in with --allow-partial-fan.
- *
- * Pure: returns a reason string when the fan is too narrow to certify, else null.
- *
- * @param {object} params
- * @param {number} params.requested   readings asked for (--n)
- * @param {number} params.used        readings that survived parsing
- * @param {string[]} [params.errors]  the per-call failures, for the message
- * @param {boolean} [params.allowPartialFan]
- * @returns {string|null}
- */
+/** Validate the effective fan width (issue #706). */
 export function fanWidthError({ requested, used, errors = [], allowPartialFan = false }) {
   if (allowPartialFan) return null;
   if (used >= requested) return null;
@@ -162,35 +101,16 @@ export function fanWidthError({ requested, used, errors = [], allowPartialFan = 
 
 /**
  * Resolve the LLM callables the modes use.
- *
- * Production always gets the real `fan`/`complete` from @adlc/core. Two seams
- * exist so the orchestration itself — not just the pure predicates above — can
- * be exercised without a provider:
- *
- *   1. `deps` — an explicit `{fan, complete}` pair passed by a unit test.
- *   2. ADLC_GATE_MOCK_RESPONSE — honored ONLY when NODE_ENV === 'test', the
- *      same TEST-ONLY contract packages/coldstart/lib/gate.mjs documents, so
- *      CLI integration tests can drive full output and exit-code paths. In any
- *      non-test run the variable is IGNORED and the real LLM path is taken;
- *      ambient, agent-controlled env data must never be able to manufacture a
- *      passing gate. scripts/run-tests.mjs scrubs it from every segment that
- *      does not set it inline.
- *
- * The mock fails closed exactly like the real path: an unparseable or
- * shape-deviant mock is an unreadable analysis, not an empty one.
- *
- * @param {{fan?: Function, complete?: Function}} [deps]
- * @param {object} [env]
- * @returns {{fan: Function, complete: Function}}
+ * Accepts explicit `{ fan | fanProviders, complete }`, test-only ADLC_GATE_MOCK_RESPONSE,
+ * or production `{ fan, fanProviders, complete }` from `@adlc/core`.
  */
 export function resolveDeps(deps, env = process.env) {
-  if (deps?.fan && deps?.complete) return deps;
+  if ((deps?.fan || deps?.fanProviders) && deps?.complete) return deps;
   const mockEnv = env.ADLC_GATE_MOCK_RESPONSE;
   if (mockEnv !== undefined && env.NODE_ENV === 'test') return buildMockDeps(mockEnv);
-  return { fan, complete };
+  return { fan, fanProviders, complete };
 }
 
-/** Parse the TEST-ONLY mock payload into a {fan, complete} pair, failing closed. */
 function buildMockDeps(raw) {
   let parsed;
   try {
@@ -212,35 +132,76 @@ function buildMockDeps(raw) {
     async fan() {
       return parsed.fan;
     },
+    async fanProviders(_opts, providerNames) {
+      return parsed.fan.map((r, i) => ({ ...r, provider: r.provider ?? providerNames[i] }));
+    },
     async complete() {
       return JSON.stringify(single);
     },
   };
 }
 
+function survivingFamiliesFor(providersList, tier, env) {
+  return [...new Set(providersList.map((p) => resolveProviderFamily(p, { tier, env })).filter(Boolean))].sort();
+}
+
 /**
- * Run the shared divergence analysis over N fan readings.
- *
- * Refuses (throws, which the CLI surfaces as exit 1) rather than scoring when
- * the fan shrank below the requested width (#706) or the divergence payload is
- * off-schema (#705). The absolute >=2 floor remains the innermost guard: two
- * readings are the minimum a comparison can be drawn from at all.
- *
- * @param {string} fanPrompt - The prompt sent to each fan agent.
- * @param {object} opts - { n, tier, divergenceTier, allowPartialFan, deps }
- * @returns {Promise<{ agreements, divergences, score, readings, errors, requested, used }>}
+ * Run the shared divergence analysis over N fan readings (single-provider or cross-family).
  */
 export async function runDivergenceAnalysis(
   fanPrompt,
-  { n = 3, tier = 'cheap', divergenceTier = 'mid', allowPartialFan = false, onCompleteMeta, deps } = {}
+  {
+    n,
+    tier = 'cheap',
+    divergenceTier = 'mid',
+    allowPartialFan = false,
+    providers,
+    onCompleteMeta,
+    deps,
+    env = process.env,
+  } = {}
 ) {
-  const llm = resolveDeps(deps);
+  const llm = resolveDeps(deps, env);
   const metaOpt = onCompleteMeta !== undefined ? { onCompleteMeta } : {};
-  const fanResults = await llm.fan({ prompt: fanPrompt, tier, ...metaOpt }, n);
+  const crossFamilyRequested = Array.isArray(providers) && providers.length > 0;
 
-  const { readings, errors } = parseFanResults(fanResults);
+  let requested;
+  let fanResults;
+  let fanList = null;
+  let validated = null;
 
-  const widthError = fanWidthError({ requested: n, used: readings.length, errors, allowPartialFan });
+  if (crossFamilyRequested) {
+    validated = parseProvidersFlag(providers.join(','), { tier, env });
+    fanList = expandProviderFanList(validated.providers, n);
+    requested = fanList.length;
+    if (typeof llm.fanProviders !== 'function') {
+      throw new Error('cross-family parallax requires fanProviders');
+    }
+    fanResults = await llm.fanProviders({ prompt: fanPrompt, tier, ...metaOpt }, fanList, env);
+  } else {
+    requested = n ?? 3;
+    fanResults = await llm.fan({ prompt: fanPrompt, tier, ...metaOpt }, requested, env);
+  }
+
+  const readings = [];
+  const errors = [];
+  const survivingProviders = [];
+  for (let i = 0; i < fanResults.length; i++) {
+    const result = fanResults[i];
+    if (!result.ok) {
+      errors.push(result.error);
+      continue;
+    }
+    try {
+      const parsed = extractJson(result.value);
+      readings.push(parsed);
+      if (crossFamilyRequested) survivingProviders.push(result.provider ?? fanList[i]);
+    } catch (err) {
+      errors.push(`parse error: ${err.message}`);
+    }
+  }
+
+  const widthError = fanWidthError({ requested, used: readings.length, errors, allowPartialFan });
   if (widthError) throw new Error(widthError);
 
   if (readings.length < 2) {
@@ -249,9 +210,26 @@ export async function runDivergenceAnalysis(
     );
   }
 
-  // Run divergence analysis with mid-tier
+  let survivingFamilies = null;
+  let judgeProviderOpt = {};
+  if (crossFamilyRequested) {
+    survivingFamilies = survivingFamiliesFor(survivingProviders, tier, env);
+    if (survivingFamilies.length < 2) {
+      throw new Error(
+        `cross-family parallax collapsed to ${survivingFamilies.length} surviving vendor family ` +
+        `(${survivingFamilies.join(', ') || 'none'}); refusing single-family convergence`
+      );
+    }
+    judgeProviderOpt = { provider: survivingProviders[0] ?? validated.providers[0] };
+  }
+
   const divergencePrompt = buildDivergencePrompt(readings);
-  const divergenceRaw = await llm.complete({ prompt: divergencePrompt, tier: divergenceTier, ...metaOpt });
+  const divergenceRaw = await llm.complete({
+    prompt: divergencePrompt,
+    tier: divergenceTier,
+    ...judgeProviderOpt,
+    ...metaOpt,
+  }, env);
   const divergenceResult = extractJson(divergenceRaw);
 
   const payloadError = divergencePayloadError(divergenceResult);
@@ -265,27 +243,27 @@ export async function runDivergenceAnalysis(
   }
   const score = computeScore(divergences.length, agreements.length);
 
-  return { agreements, divergences, score, readings, errors, requested: n, used: readings.length };
+  return {
+    agreements,
+    divergences,
+    score,
+    readings,
+    errors,
+    requested,
+    used: readings.length,
+    ...(crossFamilyRequested
+      ? { providers: fanList, families: survivingFamilies, crossFamily: true }
+      : {}),
+  };
 }
 
-/**
- * SPEC MODE: fan N cheap agents on the feature request, then divergence-analyse.
- * @param {string} request - Feature request text.
- * @param {object} opts - { n, tier, allowPartialFan, deps }
- * @returns {Promise<{ agreements, divergences, score, readings, errors, requested, used }>}
- */
+/** SPEC MODE: fan agents on the feature request, then divergence-analyse. */
 export async function runSpecMode(request, opts = {}) {
   const fanPrompt = buildSpecReaderPrompt(request, { repoFacts: opts.repoFacts });
   return runDivergenceAnalysis(fanPrompt, opts);
 }
 
-/**
- * EDGE MODE: fan N cheap agents on the pair of tickets, then divergence-analyse.
- * @param {object} ticketA
- * @param {object} ticketB
- * @param {object} opts - { n, tier, allowPartialFan, repoFacts, onCompleteMeta, deps }
- * @returns {Promise<{ agreements, divergences, score, readings, errors, requested, used }>}
- */
+/** EDGE MODE: fan agents on the pair of tickets, then divergence-analyse. */
 export async function runEdgeMode(ticketA, ticketB, opts = {}) {
   const fanPrompt = buildEdgePrompt(ticketA, ticketB, {
     bodyCap: opts.bodyCap,
@@ -294,31 +272,57 @@ export async function runEdgeMode(ticketA, ticketB, opts = {}) {
   return runDivergenceAnalysis(fanPrompt, opts);
 }
 
-/**
- * ROUTE MODE: fan N cheap agents to answer the question, then judge equivalence.
- *
- * The same shrunken-fan refusal applies here (#706): "the answers agreed" is
- * the passing branch, and fewer answers means fewer chances to disagree, so a
- * narrowed sample biases this gate toward exit 0 exactly as it does the
- * divergence score.
- *
- * @param {string} question
- * @param {Array<{path: string, content: string}>} contextFiles
- * @param {object} opts - { n, tier, contextCap, allowPartialFan, repoFacts, onCompleteMeta, deps }
- * @returns {Promise<{ equivalent, answer, variants, rawAnswers, errors, requested, used }>}
- */
+/** ROUTE MODE: fan agents to answer the question, then judge equivalence. */
 export async function runRouteMode(question, contextFiles = [], opts = {}) {
-  const { n = 3, tier = 'cheap', allowPartialFan = false, repoFacts, onCompleteMeta, deps } = opts;
-  const { contextCap } = opts;
-  const llm = resolveDeps(deps);
+  const {
+    n,
+    tier = 'cheap',
+    allowPartialFan = false,
+    providers,
+    repoFacts,
+    onCompleteMeta,
+    deps,
+    contextCap,
+    env = process.env,
+  } = opts;
+  const llm = resolveDeps(deps, env);
   const metaOpt = onCompleteMeta !== undefined ? { onCompleteMeta } : {};
+  const crossFamilyRequested = Array.isArray(providers) && providers.length > 0;
 
   const answerPrompt = buildRouteAnswerPrompt(question, contextFiles, { contextCap, repoFacts });
-  const fanResults = await llm.fan({ prompt: answerPrompt, tier, ...metaOpt }, n);
 
-  const { rawAnswers, errors } = parseFanAnswers(fanResults);
+  let requested;
+  let fanResults;
+  let fanList = null;
+  let validated = null;
 
-  const widthError = fanWidthError({ requested: n, used: rawAnswers.length, errors, allowPartialFan });
+  if (crossFamilyRequested) {
+    validated = parseProvidersFlag(providers.join(','), { tier, env });
+    fanList = expandProviderFanList(validated.providers, n);
+    requested = fanList.length;
+    if (typeof llm.fanProviders !== 'function') {
+      throw new Error('cross-family parallax requires fanProviders');
+    }
+    fanResults = await llm.fanProviders({ prompt: answerPrompt, tier, ...metaOpt }, fanList, env);
+  } else {
+    requested = n ?? 3;
+    fanResults = await llm.fan({ prompt: answerPrompt, tier, ...metaOpt }, requested, env);
+  }
+
+  const rawAnswers = [];
+  const errors = [];
+  const survivingProviders = [];
+  for (let i = 0; i < fanResults.length; i++) {
+    const result = fanResults[i];
+    if (!result.ok) {
+      errors.push(result.error);
+    } else {
+      rawAnswers.push(result.value);
+      if (crossFamilyRequested) survivingProviders.push(result.provider ?? fanList[i]);
+    }
+  }
+
+  const widthError = fanWidthError({ requested, used: rawAnswers.length, errors, allowPartialFan });
   if (widthError) throw new Error(widthError);
 
   if (rawAnswers.length < 2) {
@@ -327,8 +331,26 @@ export async function runRouteMode(question, contextFiles = [], opts = {}) {
     );
   }
 
+  let survivingFamilies = null;
+  let judgeProviderOpt = {};
+  if (crossFamilyRequested) {
+    survivingFamilies = survivingFamiliesFor(survivingProviders, tier, env);
+    if (survivingFamilies.length < 2) {
+      throw new Error(
+        `cross-family parallax collapsed to ${survivingFamilies.length} surviving vendor family ` +
+        `(${survivingFamilies.join(', ') || 'none'}); refusing single-family convergence`
+      );
+    }
+    judgeProviderOpt = { provider: survivingProviders[0] ?? validated.providers[0] };
+  }
+
   const judgePrompt = buildRouteJudgePrompt(question, rawAnswers);
-  const judgeRaw = await llm.complete({ prompt: judgePrompt, tier, ...metaOpt });
+  const judgeRaw = await llm.complete({
+    prompt: judgePrompt,
+    tier,
+    ...judgeProviderOpt,
+    ...metaOpt,
+  }, env);
   const judgeResult = extractJson(judgeRaw);
 
   const payloadError = judgePayloadError(judgeResult);
@@ -340,7 +362,10 @@ export async function runRouteMode(question, contextFiles = [], opts = {}) {
     variants: judgeResult.variants ?? [],
     rawAnswers,
     errors,
-    requested: n,
+    requested,
     used: rawAnswers.length,
+    ...(crossFamilyRequested
+      ? { providers: fanList, families: survivingFamilies, crossFamily: true }
+      : {}),
   };
 }

@@ -21,12 +21,19 @@ import { ADLC_DIR, ledgerPath } from '@adlc/core';
 import { validateKeyParam } from '@adlc/tickets/lib/key-contract.mjs';
 import { isSegmentedRepo } from './lineage.mjs';
 import { segmentDirPath, discoverSegments, readRawLines } from './forest.mjs';
-import { verifyEntrySig } from './sign.mjs';
+import {
+  ADMIN_PUB_FILENAME,
+  SIG_ALG_ED25519,
+  assertEd25519KeyMatchesAdminPub,
+  isEd25519PrivateKey,
+  readAdminPublicKey,
+  verifyEntrySig,
+} from './sign.mjs';
 import { appendManifestEntry } from './record.mjs';
 
 const sha256 = (input) => createHash('sha256').update(input).digest('hex');
 
-const RESERVED = new Set(['seq', 'prev', 'sig', 'sigVersion', 'segment', 'anchor', 'branch']);
+const RESERVED = new Set(['seq', 'prev', 'sig', 'sigVersion', 'sigAlg', 'segment', 'anchor', 'branch']);
 
 /** The complete field set a V1 signature covers (sign.mjs canonicalEntryBytes'
  *  v1 branch): anything else on a v1-signed entry is UNAUTHENTICATED, and
@@ -123,6 +130,11 @@ export function planMigrateBranch(dir = ADLC_DIR, {
       return { decision: 'refuse-symlink', reason: `${path} is a symlink — salvage refuses to read or write through repository-controlled links` };
     }
   }
+  const adminPub = readAdminPublicKey(dir);
+  if (adminPub.status === 'error') {
+    throw new Error(`${ADMIN_PUB_FILENAME}: ${adminPub.reason}`);
+  }
+  assertEd25519KeyMatchesAdminPub(dir, signingKey);
 
   // Salvage is a POST-cutover tool: the working repo must already be
   // segmented (the rebase brought over the marker/cutover), or there is no
@@ -201,6 +213,25 @@ export function planMigrateBranch(dir = ADLC_DIR, {
     prevLine = line;
   }
 
+  if (!isEd25519PrivateKey(signingKey)) {
+    if (workingLines.some((line) => parse(line)?.sigAlg === SIG_ALG_ED25519)) {
+      return {
+        decision: 'refuse-tampered',
+        reason: 'working root manifest contains Ed25519 entries; refusing to salvage with an HMAC key — configure ADLC_MANIFEST_PRIVATE_KEY',
+      };
+    }
+    const { valid: existingSegs } = discoverSegments(dir);
+    for (const segName of existingSegs) {
+      const segLines = readRawLines(`${segmentDirPath(dir)}/${segName}`);
+      if (segLines.some(({ line }) => parse(line)?.sigAlg === SIG_ALG_ED25519)) {
+        return {
+          decision: 'refuse-tampered',
+          reason: `manifest forest already contains Ed25519 entries in ${segName}; refusing to salvage with an HMAC key — configure ADLC_MANIFEST_PRIVATE_KEY`,
+        };
+      }
+    }
+  }
+
   // Authenticate what is being salvaged. TAMPERED (present-but-invalid sig)
   // always refuses — --attest-unsigned admits only genuinely UNSIGNED
   // entries, with disclosure, mirroring repair-chain's posture.
@@ -211,8 +242,11 @@ export function planMigrateBranch(dir = ADLC_DIR, {
       unsigned.push({ index, seq: entry.seq ?? null });
       continue;
     }
-    if (!verifyEntrySig(signingKey, entry)) {
+    if (!verifyEntrySig(signingKey, entry, { publicKey: adminPub.publicKey })) {
       return { decision: 'refuse-tampered', reason: `source entry seq ${entry.seq ?? '?'} carries a signature that does not verify under the key — tampered evidence is never salvaged` };
+    }
+    if (entry.sigAlg === SIG_ALG_ED25519 && !isEd25519PrivateKey(signingKey)) {
+      return { decision: 'refuse-tampered', reason: `source entry seq ${entry.seq ?? '?'} is Ed25519-signed and cannot be re-signed with an HMAC key` };
     }
     if (entry.sigVersion !== 2) {
       // v1 signs a FIXED subset; any other field on the entry was never

@@ -5,11 +5,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ADMIN_PUB_FILENAME,
+  ED25519_EPOCH_CHECKPOINT_GATE,
+  ED25519_EPOCH_CHECKPOINT_VERSION,
   segmentPath,
   lineagePath,
   discoverSegments,
   canonicalEntryBytes,
   entrySigValid,
+  isEd25519PrivateKey,
   isSegmentedRepo,
   generateSegmentUlid,
   deriveSlug,
@@ -21,12 +24,17 @@ import {
   recoverOpenSegment,
   resolveOpenSegment,
   normalizeManifestDirAndCwd,
+  validateEd25519EpochCheckpointData,
+  buildEd25519EpochCheckpointData,
+  writeEd25519EpochCheckpoint,
   verifyChain,
   verifyManifestForest,
 } from './manifest-primitives.mjs';
 
 export {
   ADMIN_PUB_FILENAME,
+  ED25519_EPOCH_CHECKPOINT_GATE,
+  ED25519_EPOCH_CHECKPOINT_VERSION,
   segmentPath,
   lineagePath,
   discoverSegments,
@@ -43,6 +51,9 @@ export {
   recoverOpenSegment,
   resolveOpenSegment,
   normalizeManifestDirAndCwd,
+  validateEd25519EpochCheckpointData,
+  buildEd25519EpochCheckpointData,
+  writeEd25519EpochCheckpoint,
   verifyChain,
   verifyManifestForest,
 };
@@ -60,7 +71,7 @@ function parseLines(lines) {
 
 function chainIsIntact(lines, key = null, { anchorOnFirst = false, publicKey = null } = {}) {
   return verifyChain(
-    lines.map((line) => ({ line })),
+    lines.map((line, i) => ({ line, lineNo: i + 1 })),
     { key, publicKey, requireSignatures: false, anchorOnFirst },
   ).valid;
 }
@@ -99,7 +110,9 @@ export function readOwnChains(dir, { cwd, allowRecovery = false, key = null, pub
     }
     effectivePublicKey = adminPub.publicKey;
   }
-  const hasVerifier = key !== null || effectivePublicKey !== null;
+  const hasHmacKey = key !== null && !isEd25519PrivateKey(key);
+  const hasEd25519Verifier = effectivePublicKey !== null || isEd25519PrivateKey(key);
+  const hasVerifier = hasHmacKey || hasEd25519Verifier;
   const rootRaw = readRawLines(join(dir, 'manifest.jsonl'));
   // Root and a token-matched (peeked) segment are not identity-ambiguous the
   // way a RECOVERED segment is — root is canonically root, and the local
@@ -123,15 +136,27 @@ export function readOwnChains(dir, { cwd, allowRecovery = false, key = null, pub
   // exists."
   let rootLines = rootRaw;
   if (hasVerifier) {
-    if (!chainIsIntact(rootRaw, key, { publicKey: effectivePublicKey })) {
+    const rootCheck = verifyChain(
+      rootRaw.map((line, i) => ({ line, lineNo: i + 1 })),
+      { key, publicKey: effectivePublicKey, requireSignatures: false, anchorOnFirst: false },
+    );
+    if (!rootCheck.valid) {
       throw new Error('root manifest failed chain or signature verification — refusing to trust it');
     }
     rootLines = signedEntriesOnly(rootRaw, key, effectivePublicKey);
     // Empty is not "unsigned" — a rootless segmented repo genuinely has
     // nothing in root, which is not a forgery risk (nothing to distrust);
     // only a NON-EMPTY chain with zero validly-signed entries is the concern.
+    // Under an Ed25519-only verifier (key: null + admin.pub, or an Ed25519
+    // private key), a frozen legacy HMAC root carries sig fields (`sawSigField`)
+    // and passed structural + monotonicity verification; never return those
+    // unverified entries (`rootLines` stays `[]`), while still refusing any
+    // 100%-unsigned root (`!sawSigField`) or HMAC-keyed 0-verified root.
     if (rootRaw.length > 0 && rootLines.length === 0) {
-      throw new Error('root manifest has no signed entries — cannot authenticate it with the available key, refusing to trust it');
+      const isUnverifiableLegacyHmacRoot = !hasHmacKey && hasEd25519Verifier && rootCheck.sawSigField;
+      if (!isUnverifiableLegacyHmacRoot) {
+        throw new Error('root manifest has no signed entries — cannot authenticate it with the available key, refusing to trust it');
+      }
     }
   }
   const root = parseLines(rootLines);

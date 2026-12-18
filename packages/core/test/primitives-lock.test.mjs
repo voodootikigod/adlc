@@ -245,3 +245,52 @@ test('redactSecrets: derives rules from secret-shapes (inline assignments, priva
   // Case-sensitive AWS key prefix must not false-positive on lowercase
   assert.equal(redactSecrets('akia1234567890abcdef'), 'akia1234567890abcdef');
 });
+
+test('acquireDirLock sleeps delayMs between retries when held and handles delayMs=0 without waiting', (t) => {
+  const dir = tmp(t, 'lock-retry-delay-');
+  const lockDir = join(dir, 'held.lock');
+  mkdirSync(lockDir);
+  writeFileSync(
+    join(lockDir, 'owner.json'),
+    JSON.stringify({
+      pid: 4242,
+      pidStartTime: 'start-4242',
+      hostname: 'host-a',
+      token: 'held-token',
+      createdAt: 1_000,
+    }),
+  );
+
+  const t0 = performance.now();
+  assert.throws(
+    () =>
+      acquireDirLock(lockDir, {
+        staleMs: 60_000,
+        retries: 2,
+        delayMs: 30,
+        host: 'host-a',
+        now: () => 2_000,
+        isPidAlive: () => true,
+        procStartTime: () => 'start-4242',
+      }),
+    (err) => err.code === 'EEXIST',
+  );
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed >= 45, `expected >= 45ms retry backoff, got ${elapsed.toFixed(1)}ms`);
+
+  assert.throws(
+    () =>
+      acquireDirLock(lockDir, {
+        staleMs: 60_000,
+        retries: 1,
+        delayMs: 0,
+        host: 'host-a',
+        now: () => 2_000,
+        isPidAlive: () => true,
+        procStartTime: () => 'start-4242',
+      }),
+    (err) => err.code === 'EEXIST',
+  );
+  rmSync(lockDir, { recursive: true, force: true });
+});
+

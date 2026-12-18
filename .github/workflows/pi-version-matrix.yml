@@ -35,7 +35,9 @@ jobs:
           node-version: 22
 
       - name: Install
-        run: npm install
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild esbuild sharp msgpackr-extract protobufjs @google/genai
 
       - name: pi deny proof — pinned vs latest
         run: node scripts/pi-version-matrix.mjs

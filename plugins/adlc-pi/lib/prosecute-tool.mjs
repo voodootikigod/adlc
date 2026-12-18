@@ -14,6 +14,7 @@
 
 import { isAbsolute, join } from 'node:path';
 import { loadTickets, maskRemovedSecrets } from '@adlc/core';
+import { buildTrustedChildEnv } from '@adlc/hook-engine';
 import { prosecute, defaultRunLens, renderSummary } from './prosecutor.mjs';
 import { resolvePiPeer } from './pi-resolve.mjs';
 
@@ -49,9 +50,9 @@ function enforcementBroken(active) {
 }
 
 /** merge-base of HEAD and main (spec default base); '' if it cannot resolve. */
-async function mergeBaseWithMain(pi, root) {
+async function mergeBaseWithMain(pi, root, env = process.env) {
   try {
-    const res = await pi.exec('git', ['merge-base', 'HEAD', 'main'], { cwd: root });
+    const res = await pi.exec('git', ['merge-base', 'HEAD', 'main'], { cwd: root, env: buildTrustedChildEnv(env) });
     const ref = (res?.stdout ?? '').trim();
     return ref;
   } catch {
@@ -67,7 +68,7 @@ async function mergeBaseWithMain(pi, root) {
  * resolves to a real commit via `git rev-parse --verify`. Anything else is
  * rejected loudly; the caller falls back to the trusted merge-base default.
  */
-export async function validateBaseRef(pi, root, base) {
+export async function validateBaseRef(pi, root, base, env = process.env) {
   if (typeof base !== 'string') return null;
   const trimmed = base.trim();
   if (trimmed === '') return null;
@@ -77,7 +78,7 @@ export async function validateBaseRef(pi, root, base) {
     throw new Error(`adlc_prosecute: refusing suspicious base ref "${base}"`);
   }
   try {
-    const res = await pi.exec('git', ['rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`], { cwd: root });
+    const res = await pi.exec('git', ['rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`], { cwd: root, env: buildTrustedChildEnv(env) });
     const sha = (res?.stdout ?? '').trim();
     if (res?.code === 0 && /^[0-9a-f]{7,40}$/.test(sha)) return sha;
   } catch { /* fall through to reject */ }
@@ -86,7 +87,7 @@ export async function validateBaseRef(pi, root, base) {
 
 // Keep `git diff` output plain whatever the user's git config says: a colored or
 // external-driver diff is not the format maskRemovedSecrets parses.
-const PLAIN_DIFF = ['--no-color', '--no-ext-diff'];
+const PLAIN_DIFF = ['--text', '--no-color', '--no-ext-diff', '--no-textconv'];
 
 /**
  * The diff under prosecution: `git diff <base> HEAD --`. Empty when no base.
@@ -98,10 +99,10 @@ const PLAIN_DIFF = ['--no-color', '--no-ext-diff'];
  * trailing `--` pathspec terminator is defense-in-depth so nothing downstream
  * can be misread as an option.
  */
-async function collectDiff(pi, root, base) {
+async function collectDiff(pi, root, base, env = process.env) {
   const args = base ? ['diff', base, 'HEAD', ...PLAIN_DIFF, '--'] : ['diff', 'HEAD', ...PLAIN_DIFF, '--'];
   try {
-    const res = await pi.exec('git', args, { cwd: root });
+    const res = await pi.exec('git', args, { cwd: root, env: buildTrustedChildEnv(env) });
     return maskRemovedSecrets(res?.stdout ?? '');
   } catch (err) {
     throw new Error(`could not collect the diff (git ${args.join(' ')}): ${err.message}`);
@@ -154,10 +155,10 @@ export function makeProsecuteExecute({ pi, getActive, getCwd, env = process.env,
     // absent/blank falls back to the trusted merge-base. Never let raw model
     // text reach `git diff` as an argument (F1).
     const base = (typeof params.base === 'string' && params.base.trim())
-      ? await validateBaseRef(pi, root, params.base)
-      : await mergeBaseWithMain(pi, root);
+      ? await validateBaseRef(pi, root, params.base, env)
+      : await mergeBaseWithMain(pi, root, env);
     const ticket = resolveTicketContext({ requestedId: params.ticket, active, env, root });
-    const diff = await collectDiff(pi, root, base);
+    const diff = await collectDiff(pi, root, base, env);
 
     if (signal?.aborted) throw new Error('adlc_prosecute aborted before it started');
 

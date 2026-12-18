@@ -31,6 +31,14 @@
         "contexts": [
           "mutation-gate"
         ]
+      },
+      "mutation-gate-plan": {
+        "blocking": false,
+        "why": "plans mutation-gate shards; aggregated into the blocking mutation-gate job"
+      },
+      "mutation-gate-shard": {
+        "blocking": false,
+        "why": "executes sharded mutation-gate legs; aggregated into the blocking mutation-gate job"
       }
     },
     ".github/workflows/cross-model-gate.yml": {

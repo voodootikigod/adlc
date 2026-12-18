@@ -59,6 +59,7 @@
     "@adlc/core": "^1.13.0",
     "@adlc/flail-detector": "^1.13.0",
     "@adlc/gate-manifest": "^1.13.0",
+    "@adlc/hook-engine": "^1.13.0",
     "@adlc/rails-guard": "^1.13.0",
     "@adlc/tickets": "^1.13.0"
   },

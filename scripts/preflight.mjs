@@ -25,7 +25,8 @@
 // Everything here is hermetic.
 
 import { spawnSync, execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkGlobal as checkToolkitFloor } from './toolkit-floor-check.mjs';
 
 /** Base branch name (not a ref) — `--base <name>`, default `main`. */
@@ -75,6 +76,11 @@ export function buildGates(base) {
       why: 'no added comment instructs a future reviewer how to classify a finding (round-reference + classification phrase)',
       argv: ['node', ['scripts/check-reviewer-directed-comments.mjs', `origin/${base}`]],
     },
+    {
+      name: 'lesson-checks',
+      why: 'committed P7 lesson checks (.adlc/lessons/check-*.mjs) pass',
+      argv: ['node', ['scripts/run-lesson-checks.mjs']],
+    },
   ];
 }
 
@@ -88,6 +94,12 @@ const GATES = buildGates(BASE);
  * script exists to close.
  */
 export function refreshBase(base = BASE, run = defaultFetch) {
+  const raw = String(base ?? '');
+  const branch = raw.startsWith('origin/') ? raw.slice('origin/'.length) : raw;
+  if (!branch || branch.startsWith('-')) {
+    console.error(`preflight: invalid base ref ${JSON.stringify(base)} — refusing to fetch.`);
+    return false;
+  }
   try {
     run(base);
     return true;
@@ -102,49 +114,71 @@ function defaultFetch(base) {
   execFileSync('git', ['fetch', '--no-tags', 'origin', `${base}:refs/remotes/origin/${base}`], { stdio: 'pipe' });
 }
 
+export function isDirectEntry(metaUrl = import.meta.url, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(argv1);
+  } catch {
+    return metaUrl === pathToFileURL(argv1).href;
+  }
+}
+
+/**
+ * Execute an ordered gate list, failing closed on spawn error, signal kill
+ * (`r.status === null` -> exit 1, never 0), or non-zero exit status.
+ */
+export function runGateList(gates, { spawn = spawnSync, log = console.log, error = console.error } = {}) {
+  for (const [i, gate] of gates.entries()) {
+    log(`── [${i + 1}/${gates.length}] ${gate.name} — ${gate.why}`);
+    const [cmd, args] = gate.argv;
+    const bin = cmd === 'node' ? process.execPath : cmd;
+    const r = spawn(bin, args, { stdio: 'inherit' });
+
+    if (r.error) {
+      error(`\npreflight: FAILED to run ${gate.name}: ${r.error.message}`);
+      return 1;
+    }
+    if (r.signal || r.status !== 0) {
+      const exitCode = r.status || 1;
+      const detail = r.signal ? `signal ${r.signal}` : `exit ${r.status}`;
+      error(`\n✖ preflight: ${gate.name} FAILED (${detail}) — this gate blocks the PR.`);
+      if (gate.name === 'rail-freeze') {
+        error('  Note: this is STRICTER than `adlc rails-guard`. As well as frozen-rail');
+        error('  edits it rejects any change to an existing ticket in .adlc/tickets.json.');
+        error('  A ticket id claimed by another branch is the usual cause — re-read the');
+        error('  store after fetching and pick a genuinely free id.');
+      }
+      return exitCode;
+    }
+    log(`✔ ${gate.name}\n`);
+  }
+  return 0;
+}
+
 // Importable for tests; only the direct invocation runs the gates.
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (!isMain) { /* imported — expose the helpers above without running anything */ }
-else main();
+if (isDirectEntry()) {
+  main();
+}
 
 function main() {
-console.log(`preflight: running the ${GATES.length} gates that block a PR (base: origin/${BASE})\n`);
+  console.log(`preflight: running the ${GATES.length} gates that block a PR (base: origin/${BASE})\n`);
 
-// Precondition, not a gate: with the repo in segmented-manifest (forest) mode,
-// a stale GLOBAL adlc CLI predates the forest contract — the oldest write
-// evidence to the frozen manifest root and only discover it at PR time. Fail
-// here, before any gate runs, with the floor from scripts/toolkit-floor.json.
-// A missing global adlc passes — in-tree code is what the gates below run.
-const floor = checkToolkitFloor(process.cwd());
-if (!floor.ok) {
-  console.error(floor.message);
-  process.exit(1);
-}
-
-if (!refreshBase()) process.exit(1);
-
-const started = Date.now();
-for (const [i, gate] of GATES.entries()) {
-  console.log(`── [${i + 1}/${GATES.length}] ${gate.name} — ${gate.why}`);
-  const [cmd, args] = gate.argv;
-  const r = spawnSync(cmd, args, { stdio: 'inherit' });
-
-  if (r.error) {
-    console.error(`\npreflight: FAILED to run ${gate.name}: ${r.error.message}`);
+  // Precondition, not a gate: with the repo in segmented-manifest (forest) mode,
+  // a stale GLOBAL adlc CLI predates the forest contract — the oldest write
+  // evidence to the frozen manifest root and only discover it at PR time. Fail
+  // here, before any gate runs, with the floor from scripts/toolkit-floor.json.
+  // A missing global adlc passes — in-tree code is what the gates below run.
+  const floor = checkToolkitFloor(process.cwd());
+  if (!floor.ok) {
+    console.error(floor.message);
     process.exit(1);
   }
-  if (r.status !== 0) {
-    console.error(`\n✖ preflight: ${gate.name} FAILED (exit ${r.status}) — this gate blocks the PR.`);
-    if (gate.name === 'rail-freeze') {
-      console.error('  Note: this is STRICTER than `adlc rails-guard`. As well as frozen-rail');
-      console.error('  edits it rejects any change to an existing ticket in .adlc/tickets.json.');
-      console.error('  A ticket id claimed by another branch is the usual cause — re-read the');
-      console.error('  store after fetching and pick a genuinely free id.');
-    }
-    process.exit(r.status);
-  }
-  console.log(`✔ ${gate.name}\n`);
-}
 
-console.log(`✔ preflight: all ${GATES.length} PR-blocking gates passed in ${Math.round((Date.now() - started) / 1000)}s`);
+  if (!refreshBase()) process.exit(1);
+
+  const started = Date.now();
+  const code = runGateList(GATES);
+  if (code !== 0) process.exit(code);
+
+  console.log(`✔ preflight: all ${GATES.length} PR-blocking gates passed in ${Math.round((Date.now() - started) / 1000)}s`);
 }

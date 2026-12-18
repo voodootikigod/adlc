@@ -91,10 +91,11 @@ function typeOf(val) {
  */
 export function diffJson(before, after) {
   const allChanges = [];
-  collectChanges(before, after, '', allChanges, undefined);
+  collectChanges(before, after, '', allChanges, MAX_PATHS + 1);
   const total = allChanges.length;
   const capped = total > MAX_PATHS;
-  return { changes: allChanges.slice(0, MAX_PATHS), capped, total };
+  const changes = capped ? allChanges.slice(0, MAX_PATHS) : allChanges;
+  return { changes, capped, total };
 }
 
 export const diffBodies = diffJson;

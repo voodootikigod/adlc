@@ -30,16 +30,22 @@ package.json template:
 
 ## Hard rules
 
-1. **Zero runtime dependencies.** Node 18+ built-ins and `@adlc/core` only.
-   Import core via relative path: `import { … } from '../../core/index.mjs'`.
+1. **Zero external runtime dependencies.** Node 18+ built-ins and internal
+   `@adlc/*` workspace packages only. Import internal workspace packages by
+   their `@adlc/*` package specifier (e.g. `import { … } from '@adlc/core'`) and
+   declare every direct workspace dependency in `package.json` — never use
+   relative cross-package paths.
 2. **Shared helpers live in core.** When a second package needs a helper,
    promote it into `packages/core/` and import it from there: never keep a
    copy, and never re-implement something core already exports. An addition
    to core ships with a test in `packages/core/test/` and a declaration in
    `packages/core/index.d.ts`, and adds no runtime dependency to core.
-   Dependencies point one way: core imports only `@adlc/tickets`, and
-   `@adlc/gate-manifest` imports core. A helper that needs a package which
-   imports core is promoted into that package instead, on the same terms.
+   Dependencies form a strict acyclic DAG: `@adlc/tickets` is the leaf (no
+   workspace deps), `@adlc/core` depends only on `@adlc/tickets`, and
+   higher-layer enforcement, runtime, and orchestration packages
+   (`@adlc/gate-manifest`, `@adlc/hook-engine`, `@adlc/fleet`, `@adlc/autopilot`,
+   etc.) import only lower-layer `@adlc/*` packages. A helper that needs a
+   higher-layer package is promoted into that layer instead, on the same terms.
 
    **A defect in a core primitive is fixed in core**, not worked around
    locally: a local patch leaves every other caller broken. Worked example —
@@ -75,7 +81,7 @@ package.json template:
 9. **Error handling:** no silent swallowing. Operational failures →
    `opError` with a clear message. Partial data (e.g. skipped ledger
    lines) → surface in output.
-10. **File size:** keep files under 400 lines; split `lib/` by concern.
+10. **File size:** keep production `.mjs` files under `bin/` and `lib/` under 400 lines; split `lib/` by concern.
 11. **README is part of the tool.** Usage examples, every flag, exit code
     semantics, which ADLC phase (P0–P7 / D1–D3) it serves, and its
     relationship to sibling tools.
@@ -86,8 +92,9 @@ package.json template:
 the tool's REAL output through the REAL gate** — not a re-encoding of the gate's
 rule, the actual gate binary/script on the actual committed diff.
 
-Worked example (#104): `ticket-prune` (the PRODUCER) tombstones a shipped ticket
-by adding `completed: true` to `.adlc/tickets.json`, and `scripts/rails-guard-ci.mjs`
+Worked example (#104, originally targeting legacy `.adlc/tickets.json`, now
+sharded under `.adlc/tickets/`): `ticket-prune` (the PRODUCER) tombstones a shipped ticket
+by adding `completed: true` to the ticket store, and `scripts/rails-guard-ci.mjs`
 (the CONSUMER gate) exempts *exactly* an add-only `completed: true` on a rails-less
 base ticket. The two predicates were encoded INDEPENDENTLY, in different packages,
 with no shared test — so `ticket-prune --write` could emit a PR the very gate it
@@ -95,8 +102,8 @@ exists to satisfy would DENY (it rewrote a pre-existing `completed: false` → `
 a mutation the add-only gate rejects). Only cross-model review, reasoning across both
 files, caught it. A deterministic round-trip test would have caught it for free.
 
-How to write one (see `packages/ticket-prune/test/roundtrip.test.mjs` and
-`packages/ticket-sync/test/roundtrip.test.mjs`):
+How to write one (see `packages/fleet/test/ticket-prune/roundtrip.test.mjs` and
+`packages/fleet/test/ticket-sync/roundtrip.test.mjs`):
 
 1. In a `mkdtempSync` scratch git repo, commit a base, branch, and run the REAL
    producer (`ticket-prune --write` / ticket-sync `pull --write`) so it writes its
@@ -109,8 +116,8 @@ How to write one (see `packages/ticket-prune/test/roundtrip.test.mjs` and
 The **requirement** is the round-trip pattern itself, and it is enforced by **review**.
 As a backstop, `scripts/test/roundtrip-coverage.test.mjs` is a **best-effort heuristic
 tripwire**, NOT a formal proof: it lexically scans `packages/*/` for genuine
-`.adlc/tickets.json` writers (bare `'.adlc/tickets.json'` and segmented
-`join(x,'.adlc','tickets.json')` spellings, gated on a `{ tickets }` envelope write)
+ticket-store writers (both sharded `.adlc/tickets/` writers and legacy `.adlc/tickets.json`
+spellings gated on a `{ tickets }` envelope write)
 and FAILS if any lacks a test that BOTH names `rails-guard-ci` AND spawns a subprocess.
 It catches the common in-repo spellings; a fully-indirected writer (path assembled by a
 helper in another file, exotic serialization, a wrapper that hides the primitive) can
@@ -121,9 +128,11 @@ is present rather than relying on the tripwire alone.
 
 ## Shared data (read via core, never reinvent)
 
-- Tickets: `.adlc/tickets.json` — `loadTickets()` from core. Schema in
-  `packages/core/lib/tickets.mjs` header.
-- Ledgers: `.adlc/<name>.jsonl` — `appendEntry/readEntries`. Well-known:
+- Tickets: sharded `.adlc/tickets/` (`packages/tickets/schemas/ticket.schema.json`,
+  with legacy 1.x `.adlc/tickets.json` fallback) — `loadTickets()` from `@adlc/core`
+  or `@adlc/tickets`.
+- Ledgers: `.adlc/<name>.jsonl` (and segmented `.adlc/manifest.d/*.jsonl` forest per
+  ADR-0015 & ADR-0019) — `appendEntry/readEntries`. Well-known:
   `manifest` (gate entries), `findings` (prosecution findings:
   `{ ts, tool, file, line, category, severity, desc, verdict }`).
 - Foundation rails: tickets may carry `rails` paths — these are read-only
@@ -136,5 +145,5 @@ is present rather than relying on the tripwire alone.
 ```
 
 Common flags where applicable: `--base <ref>` (git base, default HEAD),
-`--tickets <path>` (default .adlc/tickets.json), `--json`, `--prompt-only`,
-`--n <int>` (fan width), `--tier cheap|mid|frontier`.
+`--ticket-store <path>` (default `.adlc/tickets/`, legacy alias `--tickets <path>`),
+`--json`, `--prompt-only`, `--n <int>` (fan width), `--tier cheap|mid|frontier`.

@@ -145,10 +145,13 @@ export function revalidateAction(action, { fetchIssue, profile, io = {} } = {}) 
   // grooming leaves the repository untouched, so generatedFor still matches
   // while the verdict was formed from text that no longer exists. REQUIRED, not
   // checked-when-present: a set that omits it would otherwise skip the check.
-  if (!action.updatedAt) {
+  if (typeof action.updatedAt !== 'string' || action.updatedAt.trim() === '') {
     return { ok: false, reason: `the set declares no updatedAt for issue #${action.number}, so its issue revision cannot be checked` };
   }
-  if (issue.updatedAt && issue.updatedAt !== action.updatedAt) {
+  if (typeof issue.updatedAt !== 'string' || issue.updatedAt.trim() === '') {
+    return { ok: false, reason: `re-read issue #${action.number} declares no updatedAt, so its issue revision cannot be checked` };
+  }
+  if (issue.updatedAt !== action.updatedAt) {
     return { ok: false, reason: `issue #${action.number} changed since the set was generated (${action.updatedAt} → ${issue.updatedAt})` };
   }
 

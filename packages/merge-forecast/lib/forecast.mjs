@@ -210,17 +210,21 @@ export async function runForecast(opts) {
     0
   );
 
-  // BackpressureWidth
+  // BackpressureWidth — finite positive timings only; always at least 1 so a
+  // slow merge queue recommends serial execution (1), never halting dispatch (0).
   const backpressureWidth =
-    buildMin !== null && mergeMin !== null && mergeMin > 0
-      ? Math.round(buildMin / mergeMin)
+    typeof buildMin === 'number' && Number.isFinite(buildMin) && buildMin > 0 &&
+    typeof mergeMin === 'number' && Number.isFinite(mergeMin) && mergeMin > 0
+      ? Math.max(1, Math.round(buildMin / mergeMin))
       : null;
 
-  // RecommendedWidth
+  // RecommendedWidth — 0 only when wave 1 itself is empty; otherwise >= 1.
   const candidates = [firstWaveWidth];
   if (backpressureWidth !== null) candidates.push(backpressureWidth);
-  if (width !== null) candidates.push(width);
-  const recommendedWidth = Math.min(...candidates);
+  if (typeof width === 'number' && Number.isFinite(width)) {
+    candidates.push(Math.max(1, Math.floor(width)));
+  }
+  const recommendedWidth = firstWaveWidth === 0 ? 0 : Math.max(1, Math.min(...candidates));
 
   const signalsEvaluated = {
     scopeOverlap: true,

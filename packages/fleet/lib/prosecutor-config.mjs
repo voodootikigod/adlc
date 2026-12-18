@@ -13,6 +13,8 @@
 //     injection) and a repo-committed `reviewProvider` cannot force same-family self-review
 //     against the resolved builder harness/model.
 
+import { normalizeProviderFamily } from '@adlc/core';
+
 export const PROSECUTE_SEVERITIES = Object.freeze(['low', 'medium', 'high', 'critical']);
 const REPO_ALLOWED_FAIL_ON = new Set(['low', 'medium']);
 
@@ -23,84 +25,31 @@ function isNonEmptySafeString(value) {
   return typeof value === 'string' && value.length > 0 && !value.includes('\0');
 }
 
-/** Infer the canonical model family (`anthropic` | `openai` | `google` | null) of a provider name. */
-export function inferProviderFamily(provider) {
-  if (typeof provider !== 'string' || provider.length === 0) return null;
-  const p = provider.trim().toLowerCase();
-  if (
-    p === 'claude' ||
-    p === 'claude-code' ||
-    p === 'anthropic' ||
-    p.startsWith('claude-') ||
-    p.startsWith('anthropic.') ||
-    p.startsWith('anthropic_') ||
-    p.startsWith('anthropic/') ||
-    p.startsWith('anthropic:')
-  ) {
-    return 'anthropic';
-  }
-  if (
-    p === 'codex' ||
-    p === 'openai' ||
-    p === 'chatgpt' ||
-    p === 'o1' ||
-    p === 'o3' ||
-    p === 'o4' ||
-    p.startsWith('gpt-') ||
-    p.startsWith('chatgpt-') ||
-    p.startsWith('o1-') ||
-    p.startsWith('o3-') ||
-    p.startsWith('o4-') ||
-    p.startsWith('openai.') ||
-    p.startsWith('openai_') ||
-    p.startsWith('openai/') ||
-    p.startsWith('openai:') ||
-    p.startsWith('codex-') ||
-    p.startsWith('codex_')
-  ) {
-    return 'openai';
-  }
-  if (
-    p === 'gemini' ||
-    p === 'google' ||
-    p === 'vertex' ||
-    p === 'vertexai' ||
-    p === 'agy' ||
-    p === 'jetski' ||
-    p.startsWith('gemini-') ||
-    p.startsWith('google.') ||
-    p.startsWith('google_') ||
-    p.startsWith('google/') ||
-    p.startsWith('google:')
-  ) {
-    return 'google';
-  }
-  return null;
+/**
+ * Infer the canonical model family (`anthropic` | `openai` | `google` | null) of a provider name.
+ * Delegates to `@adlc/core`'s canonical normalizer so ambiguous multi-family routers
+ * (bare `agy`, `jetski`, `antigravity` without `model`) fail closed (`null`).
+ */
+export function inferProviderFamily(provider, { model } = {}) {
+  const family = normalizeProviderFamily(provider, { model });
+  return family || null;
 }
 
 /** Infer the canonical model family (`anthropic` | `openai` | `google` | null) of a builder. */
 export function inferBuilderFamily({ adapter, model, provider } = {}) {
-  if (typeof model === 'string' && model.length > 0) {
-    const m = model.trim().toLowerCase();
-    if (m === 'opus' || m === 'sonnet' || m === 'haiku' || m.includes('claude') || m.includes('anthropic')) {
-      return 'anthropic';
-    }
-    if (
-      m.includes('gpt-') ||
-      m.includes('chatgpt') ||
-      m.includes('codex') ||
-      m.includes('openai') ||
-      /(?:^|[/:._-])o[134](?:$|[/:._-])/.test(m)
-    ) {
-      return 'openai';
-    }
-    if (m.includes('gemini') || m.includes('google')) {
-      return 'google';
-    }
+  if (typeof model === 'string' && model.trim().length > 0) {
+    const fromModel = normalizeProviderFamily(model);
+    if (fromModel) return fromModel;
   }
-  const fromProvider = inferProviderFamily(provider);
-  if (fromProvider) return fromProvider;
-  return inferProviderFamily(adapter);
+  if (typeof provider === 'string' && provider.trim().length > 0) {
+    const fromProvider = normalizeProviderFamily(provider, { model });
+    if (fromProvider) return fromProvider;
+  }
+  if (typeof adapter === 'string' && adapter.trim().length > 0) {
+    const fromAdapter = normalizeProviderFamily(adapter, { model });
+    if (fromAdapter) return fromAdapter;
+  }
+  return null;
 }
 
 /** Validate operator CLI flags (`--adlc-bin`, `--review-bin`, `--review-provider`, `--prosecute-fail-on`). */

@@ -10,7 +10,10 @@
 //
 // The inline-assignment pattern captures its `name =` prefix in group 1 so a mask
 // can keep the name and replace only the value; `.test()` callers ignore groups.
-export const INLINE_ASSIGNMENT = /\b((?:api[-_]?key|secret|passwd|password|token|access[-_]?key)\b\s*[:=]\s*)\S{8,}/i;
+// Bounded prefix matches env-var spellings such as ADLC_MANIFEST_KEY=... and
+// ADLC_MANIFEST_PRIVATE_KEY=... in linear time without backtracking.
+export const INLINE_ASSIGNMENT =
+  /\b((?:[A-Za-z0-9_]{0,48}_)?(?:api[-_]?key|secret|passwd|password|token|access[-_]?key|manifest[-_]?key|private[-_]?key|signing[-_]?key|admin[-_]?key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^\s"'\\]{8,}/i;
 
 export const SECRET_PATTERNS = [
   [/\bAKIA[0-9A-Z]{16}\b/, 'an AWS access key id'],
@@ -18,13 +21,15 @@ export const SECRET_PATTERNS = [
   [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/, 'a GitHub token'],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/, 'a GitHub fine-grained token'],
   [/\bglpat-[A-Za-z0-9_-]{20,}\b/, 'a GitLab token'],
+  [/\bsk-ant-[A-Za-z0-9_-]{20,}\b/, 'an Anthropic API key'],
   [/\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/, 'an OpenAI API key'],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}\b/, 'a Slack token'],
   [/\bAIza[0-9A-Za-z_-]{35}\b/, 'a Google API key'],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'a private key block'],
   [/\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/i, 'a bearer token'],
   [INLINE_ASSIGNMENT, 'an inline credential assignment'],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, 'a JWT'],
+  [/\bed25519-priv:[A-Za-z0-9+/_-]{16,}={0,2}/i, 'an ADLC Ed25519 private key'],
+  [/\beyJ[A-Za-z0-9_-]{10,256}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/, 'a JWT'],
 ];
 
 // Shannon entropy (bits/char) of a token — high for random secrets, low for prose.
@@ -37,7 +42,7 @@ function tokenEntropy(s) {
 }
 
 // Splits text into the candidate tokens isRandomSecretToken judges.
-export const TOKEN_SEPARATORS = /[\s"'`(){}\[\],:]+/;
+export const TOKEN_SEPARATORS = /[\s"'`(){}\[\],:;=]+/;
 
 // A long, high-entropy, mixed-case+digit run with no whitespace is almost certainly a
 // key/token, not curated prose. Deliberately conservative — hex-only runs (git shas,

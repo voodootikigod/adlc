@@ -3,7 +3,7 @@
 // subagentStart: defense-in-depth P5 allowlist (authoritative path is preToolUse).
 // subagentStop: observational only (marker cleared by /adlc-prosecute via runId).
 
-import { fileURLToPath } from 'node:url';
+import { isDirectEntry } from '@adlc/hook-engine';
 import { decideP5SubagentPolicy } from '../lib/p5-subagent-policy.mjs';
 
 async function readStdin() {
@@ -57,6 +57,6 @@ async function main() {
   process.stdout.write(JSON.stringify(handleSubagentStart(payload, { env: process.env })));
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isDirectEntry(import.meta.url, process.argv[1])) {
   main();
 }

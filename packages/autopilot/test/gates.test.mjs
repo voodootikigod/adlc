@@ -52,6 +52,7 @@ export async function ac20_gateSpawnsCarryBaseOid() {
     assert.deepEqual(f.gates.map((g) => innerOf(g.args).slice(1)), [
       ['scripts/run-tests.mjs'], ['scripts/rails-guard-ci.mjs', `refs/remotes/origin/${f.baseOid}`], ['scripts/mutation-gate.mjs', `refs/remotes/origin/${f.baseOid}`, '--max', '12'],
       ['scripts/scan-findings-ledger.mjs'], ['scripts/guard-findings-ledger-append-only.mjs', `refs/remotes/origin/${f.baseOid}`], ['scripts/check-reviewer-directed-comments.mjs', `refs/remotes/origin/${f.baseOid}`],
+      ['scripts/run-lesson-checks.mjs'],
     ], 'every individually invoked gate carries the recorded baseOid verbatim, in the pinned order');
     assert.ok(f.gates.every((g) => innerOf(g.args)[0] === f.ctx.pinned.node), 'each gate runs the pinned node');
     assert.equal(f.gates.some((g) => g.args.includes('scripts/preflight.mjs')), false, 'no scripts/preflight.mjs spawn without the R13 flags');
@@ -95,7 +96,7 @@ export async function ac135_trackingRefVerified() {
   try {
     await f.prepare();
     const ok = await f.run();
-    assert.equal(ok.ok, true); assert.ok(seen.length === 6 && seen.every((v) => v === f.baseOid), 'inside every clone the tracking ref equals baseOid before the gate runs');
+    assert.equal(ok.ok, true); assert.ok(seen.length === EXPECTED_GATES.length && seen.every((v) => v === f.baseOid), 'inside every clone the tracking ref equals baseOid before the gate runs');
     assert.ok(f.gates.every((g) => innerOf(g.args).some((a) => a === `refs/remotes/origin/${f.baseOid}`) || !innerOf(g.args).some((a) => a.startsWith('refs/'))), 'the base argument is the 40-hex OID ref');
     for (const g of f.gates) assert.equal(existsSync(chdirOf(g.args)), false, 'each clone (and its ref) is removed afterwards');
     move = f.attestedHead; f.gates.length = 0;
@@ -161,7 +162,7 @@ export async function ac149_gatesSandboxedArgv() {
       for (const k of ['SSH_AUTH_SOCK', 'GH_TOKEN', 'GITHUB_TOKEN', 'ADLC_MANIFEST_KEY']) assert.equal(g.env[k], undefined, `env lacks ${k}`);
       assert.ok(g.env.HOME.startsWith(join(f.ctx.paths.runDir(ISSUE), 'gate-home-')), 'synthetic empty HOME');
     }
-    assert.equal(new Set(refsSeen.map((r) => r.clone)).size, 6, 'six gates, six distinct clone paths');
+    assert.equal(new Set(refsSeen.map((r) => r.clone)).size, EXPECTED_GATES.length, 'seven gates, seven distinct clone paths');
     const expected = `refs/heads/${BRANCH} ${f.attestedHead}\nrefs/remotes/origin/${f.baseOid} ${f.baseOid}`;
     assert.ok(refsSeen.every((r) => r.refs === expected), "every clone's for-each-ref equals the mirror's two refs");
     for (const [what, act, reason] of [

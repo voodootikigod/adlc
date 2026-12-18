@@ -38,8 +38,9 @@ export function recordVerdict({
   dir = '.adlc',
   key,
 } = {}) {
+  const normalizedKey = typeof key === 'string' && key.length > 0 ? key : null;
   const recordFn = ({ gate, ticket: t, rawData, dir: d }) =>
-    record({ gate, ticket: t, rawData, rawFiles: specPath, dir: d, key });
+    record({ gate, ticket: t, rawData, rawFiles: specPath, dir: d, key: normalizedKey });
   return recordPromptOnlyVerdict({ gate: 'parallax', ticket, verdict, extra, dir, recordFn });
 }
 

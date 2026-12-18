@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ARCHIVE_DIRECTORY, ARCHIVE_MANIFEST } from './constants.mjs';
 import { prettyCanonicalJson, sha256, ticketHash } from './canonical.mjs';
@@ -17,6 +17,15 @@ function validateArchivePath(root, path) {
 }
 
 function ensureArchive(path) {
+  let stat = null;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+    throw invalid('UNSAFE_STORE_PATH', `${path} must be a real directory`);
+  }
   if (!existsSync(path)) {
     durableMkdir(path);
     durableWrite(join(path, '.store.json'), prettyCanonicalJson(ARCHIVE_MANIFEST));

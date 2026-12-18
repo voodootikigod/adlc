@@ -15,6 +15,10 @@ import { parseJson } from './git.mjs';
 // pure over Maps of data. rails-guard already depends on @adlc/gate-manifest.
 import { verifyChain } from '@adlc/gate-manifest/lib/verify.mjs';
 import { resolveAnchor, detectAnchorCycle } from '@adlc/gate-manifest/lib/forest.mjs';
+import {
+  assertEntriesEd25519Signed,
+  validateEpochCheckpointEntriesInMemory,
+} from './manifest-ed25519.mjs';
 
 /**
  * The COMMITTED content of `.adlc/manifest.jsonl` at HEAD.
@@ -317,7 +321,11 @@ export function baseForestBytes(git, trustedBase) {
  * bytes as a byte prefix. Byte-level for the same non-injective-utf8 reason
  * as assertAppendOnly; per-file because each segment is its own chain.
  */
-export function validateSegmentAppendOnly(baseSegments, headSegments, { forestAuth = null } = {}) {
+export function validateSegmentAppendOnly(
+  baseSegments,
+  headSegments,
+  { forestAuth = null, publicKey = null, headRootBytes = null } = {},
+) {
   for (const [name, baseBytes] of baseSegments) {
     const headBytes = headSegments.get(name);
     if (headBytes === undefined) {
@@ -329,10 +337,14 @@ export function validateSegmentAppendOnly(baseSegments, headSegments, { forestAu
     if (headBytes.length === baseBytes.length) continue; // untouched: validated when it landed
     // §9.2's letter is byte-prefix only, but a corrupt continuation landing
     // at merge makes every keyed reader fail the whole forest closed — the
-    // early catch is the gate's job. Full-chain keyless verify plus §4.3
-    // contiguity, only for segments this PR actually extended.
+    // early catch is the gate's job. Full-chain verify plus §4.3 contiguity,
+    // only for segments this PR actually extended.
     const text = headBytes.toString('utf8');
-    const chain = verifyChain(numberedLines(text), { key: null, requireSignatures: false, anchorOnFirst: true });
+    const chain = verifyChain(numberedLines(text), {
+      key: null,
+      publicKey,
+      anchorOnFirst: true,
+    });
     if (!chain.valid) {
       deny(`.adlc/manifest.d/${name} appended entries do not chain-verify: ${chain.message}`);
     }
@@ -345,9 +357,18 @@ export function validateSegmentAppendOnly(baseSegments, headSegments, { forestAu
       }
       expectedSeq += 1;
     }
-    if (forestAuth === 'keyed') {
-      const baseLineCount = manifestRawLines(baseBytes.toString('utf8')).length;
-      assertEntriesCarrySigs(manifestRawLines(text).slice(baseLineCount), `.adlc/manifest.d/${name} continuation`);
+    const baseLineCount = manifestRawLines(baseBytes.toString('utf8')).length;
+    const appendedRaw = manifestRawLines(text).slice(baseLineCount);
+    if (publicKey !== null) {
+      assertEntriesEd25519Signed(appendedRaw, `.adlc/manifest.d/${name} continuation`, publicKey);
+      validateEpochCheckpointEntriesInMemory({
+        entries: appendedRaw.map(tryParse).filter(Boolean),
+        label: `.adlc/manifest.d/${name} continuation`,
+        headRootBytes,
+        headSegments,
+      });
+    } else if (forestAuth === 'keyed') {
+      assertEntriesCarrySigs(appendedRaw, `.adlc/manifest.d/${name} continuation`);
     }
   }
 }
@@ -441,7 +462,13 @@ function assertSealCutoverSignatureShape(entry, label) {
  * keyless author can fake it wholesale, which is §9.1's stated containment
  * tradeoff, not a gap in this check.
  */
-export function validateSealCutoverAppend(baseText, headText, headBytes = Buffer.from(headText, 'utf8'), baseBytes = Buffer.from(baseText, 'utf8')) {
+export function validateSealCutoverAppend(
+  baseText,
+  headText,
+  headBytes = Buffer.from(headText, 'utf8'),
+  baseBytes = Buffer.from(baseText, 'utf8'),
+  { publicKey = null } = {},
+) {
   const baseRaw = manifestRawLines(baseText);
   const headRaw = manifestRawLines(headText);
   const appendedRaw = headRaw.slice(baseRaw.length);
@@ -469,6 +496,9 @@ export function validateSealCutoverAppend(baseText, headText, headBytes = Buffer
     assertSealCutoverSignatureShape(entry, `seal entry ${i + 1}`);
   }
   assertSealCutoverSignatureShape(cut, 'the cutover entry');
+  if (publicKey !== null) {
+    assertEntriesEd25519Signed(appendedRaw, 'seal+cutover root append', publicKey);
+  }
   if (typeof cut.data?.reason !== 'string' || cut.data.reason.length < 8) {
     deny('the cutover entry must carry an operator reason of at least 8 characters');
   }
@@ -541,7 +571,16 @@ export function validateSealCutoverAppend(baseText, headText, headBytes = Buffer
  * WHOLE region must be a valid seal+cutover set. Migration evidence keeps
  * its existing, separately-validated path.
  */
-export function assertRootTransition({ basePresent, baseBytes, headPresent, headBytes, migration, baseMarkerPresent = false }) {
+export function assertRootTransition({
+  basePresent,
+  baseBytes,
+  headPresent,
+  headBytes,
+  migration,
+  baseMarkerPresent = false,
+  publicKey = null,
+  headSegments = null,
+}) {
   if (!basePresent) return; // creation rules live in verifyManifest's un-seeded branch, unchanged
   if (!headPresent) deny('.adlc/manifest.jsonl exists at base but is absent at HEAD');
 
@@ -562,9 +601,18 @@ export function assertRootTransition({ basePresent, baseBytes, headPresent, head
 
   assertAppendOnly(headBytes, baseBytes);
   const headText = headBytes.toString('utf8');
-  const appended = manifestRawLines(headText).slice(baseRaw.length).map(tryParse);
+  const appendedRaw = manifestRawLines(headText).slice(baseRaw.length);
+  const appended = appendedRaw.map(tryParse);
   if (appended.some((entry) => isCutoverEntry(entry) || isSealEntry(entry))) {
-    validateSealCutoverAppend(baseText, headText, headBytes, baseBytes);
+    validateSealCutoverAppend(baseText, headText, headBytes, baseBytes, { publicKey });
+  } else if (publicKey !== null && appendedRaw.length > 0) {
+    assertEntriesEd25519Signed(appendedRaw, '.adlc/manifest.jsonl append', publicKey);
+    validateEpochCheckpointEntriesInMemory({
+      entries: appended.filter(Boolean),
+      label: '.adlc/manifest.jsonl append',
+      headRootBytes: headBytes,
+      headSegments,
+    });
   }
   if (migration?.verified) {
     validateMigrationEvidence(baseText, headText, migration.storeHash, migration.archiveHash);
@@ -613,7 +661,15 @@ function firstAnchorOf(text) {
  * anchor-position rules, signature checks left to keyed readers — §9.1's
  * containment note, applied to segments.
  */
-export function validateNewSegments({ headSegments, baseSegmentNames, baseRootPresent, headRootText, forestAuth = null }) {
+export function validateNewSegments({
+  headSegments,
+  baseSegmentNames,
+  baseRootPresent,
+  headRootText,
+  headRootBytes = null,
+  forestAuth = null,
+  publicKey = null,
+}) {
   // Case-collision guard spans the ENTIRE head set (base names included):
   // grammar forbids uppercase slugs, so a collision implies a grammar break
   // somewhere, but the check must not depend on that coupling surviving.
@@ -687,17 +743,23 @@ export function validateNewSegments({ headSegments, baseSegmentNames, baseRootPr
       deny(`.adlc/manifest.d/${name} violates the segment filename grammar (spec §4.2)`);
     }
     const text = headSegments.get(name).toString('utf8');
-    const chain = verifyChain(numberedLines(text), { key: null, requireSignatures: false, anchorOnFirst: true });
+    const rawLines = manifestRawLines(text);
+    const chain = verifyChain(numberedLines(text), {
+      key: null,
+      publicKey,
+      requireSignatures: publicKey !== null,
+      anchorOnFirst: true,
+      allowPreEd25519Only: false,
+    });
     if (!chain.valid) {
       deny(`.adlc/manifest.d/${name} does not chain-verify: ${chain.message}`);
     }
-    // §4.3: seq starts at 1 and increases strictly BY 1. The shared
-    // verifyChain enforces monotonicity, not contiguity (a 1,5 gap passes
-    // it); tightening that helper is outside this ticket's scope, so the
-    // gate holds new segments to the spec here. (The shared looseness is a
-    // gate-manifest follow-up, recorded in the PR.)
+    if (publicKey !== null && chain.firstNonEd25519 !== null) {
+      deny(`.adlc/manifest.d/${name} contains non-Ed25519 entry at seq ${chain.firstNonEd25519.seq} — base .adlc/admin.pub requires Ed25519 signatures on all new segments`);
+    }
+    // §4.3: seq starts at 1 and increases strictly BY 1.
     let expectedSeq = 1;
-    for (const raw of manifestRawLines(text)) {
+    for (const raw of rawLines) {
       const entry = tryParse(raw);
       if (entry === null) continue; // verifyChain already accepted the chain; unparseable lines cannot occur past it
       if (entry.seq !== expectedSeq) {
@@ -710,8 +772,16 @@ export function validateNewSegments({ headSegments, baseSegmentNames, baseRootPr
     if (chain.firstAnchor === null && baseRootPresent) {
       deny(`.adlc/manifest.d/${name} anchor rejected: anchor: null is not permitted once a root exists`);
     }
-    if (forestAuth === 'keyed') {
-      assertEntriesCarrySigs(manifestRawLines(text), `.adlc/manifest.d/${name}`, { firstMustBeV2: true });
+    if (publicKey !== null) {
+      assertEntriesEd25519Signed(rawLines, `.adlc/manifest.d/${name}`, publicKey);
+      validateEpochCheckpointEntriesInMemory({
+        entries: rawLines.map(tryParse).filter(Boolean),
+        label: `.adlc/manifest.d/${name}`,
+        headRootBytes: headRootBytes ?? (headRootText !== null && headRootText !== undefined ? Buffer.from(headRootText, 'utf8') : Buffer.alloc(0)),
+        headSegments,
+      });
+    } else if (forestAuth === 'keyed') {
+      assertEntriesCarrySigs(rawLines, `.adlc/manifest.d/${name}`, { firstMustBeV2: true });
     }
   }
 }

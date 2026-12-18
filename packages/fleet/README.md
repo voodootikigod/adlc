@@ -8,7 +8,7 @@ integration branch — with **deterministic control flow** (ADLC D0: control flo
 is code, judgment is models). No LLM call decides ordering, retries, or merges.
 
 Design contract: [`docs/specs/fleet-orchestration.md`](../../docs/specs/fleet-orchestration.md)
-· decisions & threat model: [`docs/adr/0010-adlc-fleet-orchestration.md`](../../docs/adr/0010-adlc-fleet-orchestration.md).
+· decisions & threat model: [`docs/adr/0017-adlc-fleet-orchestration.md`](../../docs/adr/0017-adlc-fleet-orchestration.md).
 
 ## What it does
 

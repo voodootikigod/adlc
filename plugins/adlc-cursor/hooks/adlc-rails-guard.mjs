@@ -21,9 +21,27 @@
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, resolve, relative, dirname, basename, join } from 'node:path';
 import { realpathSync, existsSync } from 'node:fs';
-import { checkRail, classifyTool, isShellTool, railPreconditions } from '../rails-checker.mjs';
+import {
+  checkRail,
+  classifyTool,
+  isDeleteOrMoveTool,
+  isNonFsUiTool,
+  isShellTool,
+  isSmuggleCheckedUiTool,
+  railPreconditions,
+} from '../rails-checker.mjs';
 import { normalizeRootPath } from '../lib/workspace-resolve.mjs';
-import { findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout } from '@adlc/core';
+import { canonicalizePath, extractAllToolWorkdirs, findInnermostCheckoutRoot, inspectGitCheckout, preferInnermostCheckout } from '@adlc/core';
+import {
+  checkLinkedWorktreeTarget,
+  decodeFileUriOrPath,
+  discoverLinkedWorktrees,
+  envForLinkedWorktree,
+  EXTENDED_FILE_PATH_KEYS,
+  isDirectEntry,
+  resolveKernelDir,
+  resolveTargetPathCandidates,
+} from '../lib/hook-engine-bridge.mjs';
 
 /** Best-effort realpath; falls back to the lexical path (a write may create it). */
 function realOr(p) {
@@ -38,16 +56,7 @@ function realOr(p) {
  * checker's resolveRailPath strategy.
  */
 function realpathDeepest(absPath) {
-  if (existsSync(absPath)) return realOr(absPath);
-  const tail = [];
-  let cur = absPath;
-  while (!existsSync(cur)) {
-    const parent = dirname(cur);
-    if (parent === cur) break; // reached filesystem root
-    tail.unshift(basename(cur));
-    cur = parent;
-  }
-  return tail.length ? resolve(realOr(cur), ...tail) : realOr(cur);
+  return canonicalizePath(absPath);
 }
 
 // Field names Cursor (and sibling agents) have used for the tool name, the tool
@@ -55,7 +64,7 @@ function realpathDeepest(absPath) {
 // is pinned against a real payload in ADR 0006 (Unverified).
 const TOOL_NAME_KEYS = ['tool_name', 'toolName', 'tool', 'name'];
 const INPUT_BAG_KEYS = ['tool_input', 'toolInput', 'input', 'args', 'arguments', 'params', 'parameters'];
-const PATH_KEYS = ['file_path', 'filePath', 'path', 'notebook_path', 'notebookPath', 'target_file', 'targetFile', 'target', 'target_path', 'targetPath'];
+const PATH_KEYS = EXTENDED_FILE_PATH_KEYS;
 const ROOT_KEYS = ['workspace_roots', 'workspaceRoots', 'workspace_root', 'workspaceRoot', 'project_root', 'projectRoot', 'cwd', 'root'];
 
 function firstString(obj, keys) {
@@ -94,45 +103,75 @@ function collectPatchPaths(text, out) {
   }
 }
 
+const PATH_KEY_SET = new Set(PATH_KEYS.map((k) => k.toLowerCase()));
+const BATCH_KEY_SET = new Set([...BATCH_KEYS, 'paths', 'file_paths', 'filePaths'].map((k) => k.toLowerCase()));
+const PATCH_TEXT_KEY_SET = new Set(PATCH_TEXT_KEYS.map((k) => k.toLowerCase()));
+const INPUT_BAG_KEY_SET = new Set(INPUT_BAG_KEYS);
+const URI_KEY_RE = /^(?:uri|file_?uri)$/i;
+
 /**
- * EVERY file path a structured edit would touch — the scalar path keys at the top
- * level and in each input bag, PLUS any per-item paths nested in `edits[]`/`files[]`
- * (MultiEdit / batch shapes). Returns a de-duplicated array; the gate checks every
- * one. Missing this is a bypass: a MultiEdit payload carries no top-level path.
+ * EVERY file path a structured edit would touch — walking scalar path/URI keys,
+ * batch edit lists, nested objects/arrays up to depth 5, and inline apply_patch
+ * strings across top-level payload and each input bag. Returns a de-duplicated
+ * array; the gate checks every one.
  */
 export function extractFilePaths(payload) {
   const out = new Set();
-  // Collect EVERY path-key value on an object — not just the first. A rename/move
-  // payload carries a source AND a destination (path + target_path); checking only
-  // the first would miss a frozen rail hidden in the second slot.
-  const addEveryPathKey = (obj) => {
-    if (!obj || typeof obj !== 'object') return;
-    for (const k of PATH_KEYS) {
-      const v = obj[k];
-      if (typeof v === 'string' && v.trim()) out.add(v);
-      else if (Array.isArray(v)) for (const e of v) if (typeof e === 'string' && e.trim()) out.add(e);
+  const seen = new Set();
+  const addPath = (raw) => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    out.add(decodeFileUriOrPath(raw));
+  };
+  const addUri = (raw) => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    const trimmed = raw.trim();
+    if (/^file:\/\//i.test(trimmed) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+      out.add(decodeFileUriOrPath(trimmed));
     }
   };
-  const addScalars = (obj) => {
-    if (!obj || typeof obj !== 'object') return;
-    addEveryPathKey(obj);
-    for (const bk of BATCH_KEYS) {
-      const arr = obj[bk];
-      if (!Array.isArray(arr)) continue;
-      for (const el of arr) {
-        if (typeof el === 'string' && el.trim()) out.add(el);
-        else if (el && typeof el === 'object') addEveryPathKey(el);
-      }
+  const walk = (node, depth, skipBags = false) => {
+    if (!node || typeof node !== 'object' || depth > 5 || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const el of node) walk(el, depth + 1);
+      return;
     }
-    // apply_patch-style payloads name their targets inside a patch/command string.
-    for (const tk of PATCH_TEXT_KEYS) {
-      const v = obj[tk];
-      if (typeof v === 'string' && v.includes('*** ')) collectPatchPaths(v, out);
+    for (const [k, v] of Object.entries(node)) {
+      if (skipBags && INPUT_BAG_KEY_SET.has(k)) continue;
+      const kl = k.toLowerCase();
+      if (PATH_KEY_SET.has(kl)) {
+        if (typeof v === 'string' && v.trim()) addPath(v);
+        else if (Array.isArray(v)) {
+          for (const el of v) {
+            if (typeof el === 'string' && el.trim()) addPath(el);
+            else if (el && typeof el === 'object') walk(el, depth + 1);
+          }
+        } else if (v && typeof v === 'object') walk(v, depth + 1);
+      } else if (URI_KEY_RE.test(k)) {
+        if (typeof v === 'string' && v.trim()) addUri(v);
+        else if (Array.isArray(v)) {
+          for (const el of v) {
+            if (typeof el === 'string' && el.trim()) addUri(el);
+            else if (el && typeof el === 'object') walk(el, depth + 1);
+          }
+        } else if (v && typeof v === 'object') walk(v, depth + 1);
+      } else if (BATCH_KEY_SET.has(kl) && Array.isArray(v)) {
+        for (const el of v) {
+          if (typeof el === 'string' && el.trim()) addPath(el);
+          else if (el && typeof el === 'object') walk(el, depth + 1);
+        }
+      } else if (PATCH_TEXT_KEY_SET.has(kl) && typeof v === 'string' && v.includes('*** ')) {
+        collectPatchPaths(v, out);
+      } else if (v && typeof v === 'object') {
+        walk(v, depth + 1);
+      }
     }
   };
   if (payload && typeof payload === 'object') {
-    addScalars(payload);
-    for (const bagKey of INPUT_BAG_KEYS) addScalars(payload[bagKey]);
+    walk(payload, 0, true);
+    for (const bagKey of INPUT_BAG_KEYS) {
+      if (payload[bagKey] && typeof payload[bagKey] === 'object') walk(payload[bagKey], 0, false);
+    }
   }
   return [...out];
 }
@@ -168,7 +207,24 @@ export function absoluteRoot(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!isAbsolute(trimmed)) return null;
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) {
+    return normalizeRootPath(resolveKernelDir(trimmed));
+  }
   return normalizeRootPath(trimmed);
+}
+
+function extractPayloadWorkdirs(payload, fallbackBase) {
+  const out = [];
+  if (!payload || typeof payload !== 'object') return out;
+  for (const bagKey of INPUT_BAG_KEYS) {
+    const bag = payload[bagKey];
+    if (!bag || typeof bag !== 'object') continue;
+    for (const wd of extractAllToolWorkdirs(bag)) {
+      const resolved = resolveKernelDir(wd, fallbackBase ?? process.cwd());
+      if (resolved && !out.includes(resolved)) out.push(resolved);
+    }
+  }
+  return out;
 }
 
 /**
@@ -193,6 +249,18 @@ const EXPLICIT_WORKSPACE_KEYS = ['workspace_roots', 'workspaceRoots', 'workspace
 
 function hasExplicitWorkspaceDeclaration(payload) {
   return Boolean(firstString(payload, EXPLICIT_WORKSPACE_KEYS));
+}
+
+function explicitWorkspaceRoots(payload) {
+  const raw = [];
+  if (payload && typeof payload === 'object') {
+    for (const k of EXPLICIT_WORKSPACE_KEYS) {
+      const v = payload[k];
+      if (typeof v === 'string') raw.push(v);
+      else if (Array.isArray(v)) for (const e of v) if (typeof e === 'string') raw.push(e);
+    }
+  }
+  return raw.map(absoluteRoot).filter((r) => r != null);
 }
 
 function hasLocalDefaultTicketStore(dir) {
@@ -324,9 +392,11 @@ export function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
 
 export function resolveOwningInternal(payload, filePath, fallback, env = process.env) {
   const roots = candidateRoots(payload);
+  const explicitRoots = explicitWorkspaceRoots(payload);
+  const effectiveRoots = explicitRoots.length > 0 ? explicitRoots : roots;
   const rawStoreOverride = env?.ADLC_TICKET_STORE ?? env?.ADLC_TICKETS ?? null;
   const cwdOnlyRoot = roots.length > 0 && !hasExplicitWorkspaceDeclaration(payload);
-  const base = roots[0] ?? fallback ?? hostProjectRoot(env);
+  const base = effectiveRoots[0] ?? fallback ?? hostProjectRoot(env);
   const absFile = !filePath
     ? undefined
     : isAbsolute(filePath) ? resolve(filePath) : (base != null ? resolve(base, filePath) : undefined);
@@ -335,35 +405,177 @@ export function resolveOwningInternal(payload, filePath, fallback, env = process
     const safeOverride = sanitizeDiscoveryStoreOverride(rawStoreOverride, chosen, chosen);
     return findInnermostCheckoutRoot(chosen, { storeOverride: safeOverride, preserveSpelling: true }) ?? chosen;
   };
-  if (absFile) {
+  const rawPayloadCwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : null;
+  const payloadCwd = absoluteRoot(rawPayloadCwd)
+    ?? (rawPayloadCwd && base != null ? normalizeRootPath(resolveKernelDir(rawPayloadCwd, base)) : null);
+  const rawCands = [];
+  const anchorBases = [];
+  const xwtAnchorBases = [];
+  let primaryKernelAbs = null;
+  let primaryLexAbs = null;
+  let subKernelAbs = null;
+  let subKernelEscapedViaSymlink = false;
+  const extraWorkdirKernels = [];
+
+  if (filePath && (isAbsolute(filePath) || base != null)) {
+    const primaryAnchor = base ?? dirname(filePath);
+    anchorBases.push(primaryAnchor);
+    const primaryRes = resolveTargetPathCandidates(filePath, primaryAnchor);
+    primaryKernelAbs = primaryRes.kernelAbs || null;
+    primaryLexAbs = primaryRes.abs || null;
+    if (primaryKernelAbs) rawCands.push(primaryKernelAbs);
+    rawCands.push(...primaryRes.candidates);
+
+    const subCandidates = [];
+    if (!isAbsolute(filePath) && payloadCwd && base != null && payloadCwd !== base) {
+      if (
+        contains(base, payloadCwd) &&
+        preferInnermostCheckout(base, [payloadCwd], { requireStore: false, preserveSpelling: true }) === base
+      ) {
+        subCandidates.push({ dir: payloadCwd, isWorkdir: false });
+      } else {
+        xwtAnchorBases.push(payloadCwd);
+        const cwdRes = resolveTargetPathCandidates(filePath, payloadCwd);
+        if (cwdRes.kernelAbs) extraWorkdirKernels.push(cwdRes.kernelAbs);
+        rawCands.push(...cwdRes.candidates);
+      }
+    }
+    if (!isAbsolute(filePath)) {
+      for (const wd of extractPayloadWorkdirs(payload, payloadCwd ?? base)) {
+        if (wd === primaryAnchor) continue;
+        if (
+          base != null &&
+          contains(base, wd) &&
+          preferInnermostCheckout(base, [wd], { requireStore: false, preserveSpelling: true }) === base
+        ) {
+          if (!subCandidates.some((s) => s.dir === wd)) subCandidates.push({ dir: wd, isWorkdir: true });
+        } else {
+          xwtAnchorBases.push(wd);
+          const wdRes = resolveTargetPathCandidates(filePath, wd);
+          if (wdRes.kernelAbs) extraWorkdirKernels.push(wdRes.kernelAbs);
+          rawCands.push(...wdRes.candidates);
+        }
+      }
+    }
+    for (const { dir } of subCandidates) {
+      anchorBases.push(dir);
+      const subRes = resolveTargetPathCandidates(filePath, dir);
+      if (subRes.kernelAbs) {
+        rawCands.push(subRes.kernelAbs);
+        if (!subKernelAbs) {
+          subKernelAbs = subRes.kernelAbs;
+        }
+        if (effectiveRoots.length > 0 && !effectiveRoots.some((r) => contains(climbIfCwdOnly(r), subRes.kernelAbs))) {
+          subKernelEscapedViaSymlink = true;
+          extraWorkdirKernels.push(subRes.kernelAbs);
+        }
+      }
+      rawCands.push(...subRes.candidates);
+    }
+  }
+
+  const targetCandidates = [...new Set(rawCands.filter(Boolean))];
+  if (targetCandidates.length > 0) {
     const upgradeWorktree = (chosen) => {
       const climbed = climbIfCwdOnly(chosen);
+      const expanded = [...new Set(targetCandidates.flatMap((p) => [p, realpathDeepest(p)]))];
       return (
-        preferInnermostCheckout(climbed, [absFile], {
+        preferInnermostCheckout(climbed, expanded, {
           storeOverride: storeOverrideForNestedProbe(rawStoreOverride, climbed),
           allowFileStart: true,
           preserveSpelling: true,
         }) ?? climbed
       );
     };
-    const owning = roots
-      .map((raw) => climbIfCwdOnly(raw))
-      .filter((raw) => contains(raw, absFile))
-      .map((raw) => ({ raw, real: realpathDeepest(resolve(raw)) }))
-      .sort((a, b) => b.real.length - a.real.length)[0];
-    if (owning) return { root: upgradeWorktree(owning.raw), absFile, outerRoot: owning.raw };
+    const climbedRoots = effectiveRoots.map((raw) => climbIfCwdOnly(raw));
+    const bestRootContaining = (targetPath) =>
+      climbedRoots
+        .filter((raw) => contains(raw, targetPath))
+        .map((raw) => ({ raw, real: realpathDeepest(resolve(raw)) }))
+        .sort((a, b) => b.real.length - a.real.length)[0] ?? null;
+
+    const escapingExtraKernel = extraWorkdirKernels.find(
+      (k) => !climbedRoots.some((r) => contains(r, k)),
+    ) ?? null;
+
+    let owning = null;
+    if (!subKernelEscapedViaSymlink && !escapingExtraKernel) {
+      if (primaryKernelAbs) {
+        owning = bestRootContaining(primaryKernelAbs);
+        if (!owning && subKernelAbs && primaryKernelAbs === primaryLexAbs) {
+          owning = bestRootContaining(subKernelAbs);
+        }
+      } else {
+        owning = climbedRoots
+          .filter((raw) => targetCandidates.some((c) => contains(raw, c)))
+          .map((raw) => ({ raw, real: realpathDeepest(resolve(raw)) }))
+          .sort((a, b) => b.real.length - a.real.length)[0] ?? null;
+      }
+    }
+
+    if (owning) {
+      return {
+        root: upgradeWorktree(owning.raw),
+        absFile,
+        outerRoot: owning.raw,
+        candidates: targetCandidates,
+        anchorBases,
+        xwtAnchorBases,
+      };
+    }
+
     const climbedBase = climbIfCwdOnly(base);
-    if (fallback == null && climbedBase != null && !contains(climbedBase, absFile)) return { root: null, absFile, outerRoot: null };
-    if (climbedBase != null) return { root: upgradeWorktree(climbedBase), absFile, outerRoot: climbedBase };
+    const kernelTargets = [...new Set([escapingExtraKernel, primaryKernelAbs, subKernelAbs, ...extraWorkdirKernels].filter(Boolean))];
+    const effectiveKernelTargets = kernelTargets.length > 0 ? kernelTargets : targetCandidates;
+    const baseContainsKernel = climbedBase != null && !escapingExtraKernel && !subKernelEscapedViaSymlink && (
+      primaryKernelAbs
+        ? contains(climbedBase, primaryKernelAbs) || (Boolean(subKernelAbs) && primaryKernelAbs === primaryLexAbs && contains(climbedBase, subKernelAbs))
+        : targetCandidates.some((c) => contains(climbedBase, c))
+    );
+    const kernelEscaped = (climbedRoots.length > 0 && !owning) || (climbedBase != null && !baseContainsKernel);
+
+    if (climbedBase != null && kernelEscaped) {
+      const searchRoots = [...new Set([climbedBase, ...climbedRoots].filter(Boolean))];
+      let linkedOwner = null;
+      for (const sr of searchRoots) {
+        linkedOwner = discoverLinkedWorktrees(sr).find((wt) =>
+          effectiveKernelTargets.some((c) => contains(wt, c))
+        ) ?? null;
+        if (linkedOwner) break;
+      }
+      if (linkedOwner) {
+        return {
+          root: linkedOwner,
+          absFile,
+          outerRoot: climbedBase,
+          candidates: targetCandidates,
+          anchorBases,
+          xwtAnchorBases,
+        };
+      }
+    }
+    if (fallback == null && climbedBase != null && kernelEscaped) {
+      return { root: null, absFile, outerRoot: null, candidates: targetCandidates, anchorBases, xwtAnchorBases };
+    }
+    if (climbedBase != null) {
+      return {
+        root: upgradeWorktree(climbedBase),
+        absFile,
+        outerRoot: climbedBase,
+        candidates: targetCandidates,
+        anchorBases,
+        xwtAnchorBases,
+      };
+    }
   }
   const climbedForBase = base != null ? climbIfCwdOnly(base) : null;
   const resolvedBase = climbedForBase != null
-    ? (preferInnermostCheckout(climbedForBase, [payload?.cwd], {
+    ? (preferInnermostCheckout(climbedForBase, [payloadCwd ?? payload?.cwd], {
         storeOverride: storeOverrideForNestedProbe(rawStoreOverride, climbedForBase),
         preserveSpelling: true,
       }) ?? climbedForBase)
     : null;
-  return { root: resolvedBase, absFile, outerRoot: climbedForBase };
+  return { root: resolvedBase, absFile, outerRoot: climbedForBase, candidates: targetCandidates, anchorBases, xwtAnchorBases };
 }
 
 export function resolveOwning(payload, filePath, fallback, env = process.env) {
@@ -418,35 +630,59 @@ export function decide(payload, { root, env = process.env } = {}) {
     const tool = extractToolName(payload);
     const filePaths = extractFilePaths(payload);
     if (!filePaths.length) {
-      // No path we could see. Allow read-only tools AND shell/terminal tools — the
-      // latter run a Turing-complete command (e.g. `npm test`) and are intentionally
-      // not rail-gated in-session; their writes fall to the CI gate. Denying them
-      // would break the normal P4 build/test workflow. But a structured MUTATING (or
-      // unrecognized) tool that reached the guard with an unparseable target under
-      // active enforcement is opaque: fail CLOSED rather than wave it through (e.g. a
-      // patch format we don't parse).
-      // Classify FIRST. Read-only tools and genuine shell/terminal tools are NEVER
-      // rail-gated in-session and must be exempt unconditionally — a no-path shell
-      // command (`npm test`) or a read-only search has to run even if some *other*
-      // workspace root has a broken/conflicting ticket state. Only a structured
-      // mutator (mutating classification ALWAYS wins, so `terminal_edit` can't
-      // masquerade as shell) or an unrecognized non-shell tool is "opaque".
       const cls = classifyTool(tool);
-      const opaque = cls === 'mutating' || (cls === 'other' && !isShellTool(tool));
-      if (!opaque) return { permission: 'allow' };
+      const isUiTool = isSmuggleCheckedUiTool(tool);
+      const cleanUiTool = isUiTool && isNonFsUiTool(tool, payload);
 
-      // Opaque mutator with no inspectable path. It gives NO ownership signal, so in
-      // a multi-root workspace we can't tell which root it targets: evaluate EVERY
-      // candidate root via the shared railPreconditions and take the strictest
-      // outcome — any 'deny' (conflict/corrupt) → deny; else any 'active' root → deny
-      // (can't verify it against that root's frozen rails); else (all inactive) allow.
+      // Pathless pure-read tools (and clean pathless todo_write/create_diagram) and shell tools
+      // are allowed without requiring root preconditions.
+      if (cls === 'readonly' && (!isUiTool || cleanUiTool)) {
+        return { permission: 'allow' };
+      }
+      if (cls === 'other' && isShellTool(tool)) {
+        return { permission: 'allow' };
+      }
+
       const declared = candidateRoots(payload);
       const rawStoreOverride = env?.ADLC_TICKET_STORE ?? env?.ADLC_TICKETS ?? null;
       const cwdOnly = declared.length > 0 && !hasExplicitWorkspaceDeclaration(payload);
       const host = hostProjectRoot(env);
       const rawRoots = root != null ? [root] : declared.length ? declared : host != null ? [host] : [];
-      if (!rawRoots.length) return unresolvedRootVerdict(tool, env);
-      const rootPairs = rawRoots.map((r) => {
+
+      // Genuine NON_FS_UI_TOOL_NAMES enforcement: a clean pathless/workdir-less UI
+      // tool (update_steps, task_boundary, enter_plan_mode, exit_plan_mode) is
+      // allowed when no workspace root AND no ADLC_TICKET is bound (whereas an
+      // unknown non-UI tool fails closed via unresolvedRootVerdict).
+      if (!rawRoots.length) {
+        if (cleanUiTool && !env?.ADLC_TICKET) {
+          return { permission: 'allow' };
+        }
+        return unresolvedRootVerdict(tool, env);
+      }
+
+      const rawPayloadCwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : null;
+      const resolvedPayloadCwd =
+        root == null && rawPayloadCwd
+          ? normalizeRootPath(resolveKernelDir(rawPayloadCwd, rawRoots[0]))
+          : null;
+      const explicitRoots = explicitWorkspaceRoots(payload);
+      const climbedCwd = resolvedPayloadCwd
+        ? (findInnermostCheckoutRoot(resolvedPayloadCwd, {
+            storeOverride: sanitizeDiscoveryStoreOverride(rawStoreOverride, resolvedPayloadCwd, resolvedPayloadCwd),
+            preserveSpelling: true,
+          }) ?? resolvedPayloadCwd)
+        : null;
+      const climbedPayloadCwd =
+        climbedCwd &&
+        !(
+          explicitRoots.some((er) => contains(er, resolvedPayloadCwd)) &&
+          !explicitRoots.some((er) => contains(er, climbedCwd))
+        )
+          ? climbedCwd
+          : null;
+      const effectiveRawRoots =
+        climbedPayloadCwd && !rawRoots.includes(climbedPayloadCwd) ? [...rawRoots, climbedPayloadCwd] : rawRoots;
+      const rootPairs = effectiveRawRoots.map((r) => {
         const climbed =
           root == null && cwdOnly
             ? (findInnermostCheckoutRoot(r, {
@@ -455,7 +691,7 @@ export function decide(payload, { root, env = process.env } = {}) {
               }) ?? r)
             : r;
         const chosen =
-          preferInnermostCheckout(climbed, [payload?.cwd], {
+          preferInnermostCheckout(climbed, [resolvedPayloadCwd ?? absoluteRoot(payload?.cwd) ?? payload?.cwd], {
             storeOverride: storeOverrideForNestedProbe(rawStoreOverride, climbed),
             preserveSpelling: true,
           }) ?? climbed;
@@ -483,6 +719,37 @@ export function decide(payload, { root, env = process.env } = {}) {
             `(Shell commands are allowed in-session and gated by the CI rail-freeze check instead.)`,
         };
       }
+      if (!cleanUiTool && env?.ADLC_P4_ENFORCEMENT !== '0') {
+        const wtEnv = envForLinkedWorktree(env);
+        const seenWts = new Set();
+        for (const { root: r, outerRoot } of rootPairs) {
+          for (const anchor of [r, outerRoot]) {
+            if (!anchor) continue;
+            for (const wt of discoverLinkedWorktrees(anchor)) {
+              const realWt = realpathDeepest(resolve(wt));
+              if (seenWts.has(realWt)) continue;
+              seenWts.add(realWt);
+              const wtPre = railPreconditions({ root: wt, env: wtEnv });
+              if (wtPre.state === 'deny') {
+                return {
+                  permission: 'deny',
+                  user_message: `ADLC rails-guard: blocked "${tool || 'unknown'}" — ${wtPre.reason}`,
+                  agent_message: `The linked worktree rail trust state failed closed: ${wtPre.reason}. Fix the ticket/rail state rather than working around the guard.`,
+                };
+              }
+              if (wtPre.state === 'active') {
+                return {
+                  permission: 'deny',
+                  user_message: `ADLC rails-guard: blocked "${tool || 'unknown'}" — a structured mutating tool with no verifiable target path while linked worktree enforcement is active`,
+                  agent_message:
+                    `A structured mutating tool (or disqualified UI tool) reached the rail guard while a linked worktree has active frozen rails, ` +
+                    `but exposed no inspectable file path, so it cannot be verified against the frozen rails and is denied.`,
+                };
+              }
+            }
+          }
+        }
+      }
       return { permission: 'allow' };
     }
 
@@ -490,25 +757,153 @@ export function decide(payload, { root, env = process.env } = {}) {
     // if ANY is a frozen rail. Resolve the owning root AND the absolute path per
     // path (multi-root safe) — pass the ABSOLUTE path to checkRail so it never
     // re-joins a primary-root-relative path against a different owning root.
-    // A read-only tool is never rail-gated, so it needs no root.
-    if (classifyTool(tool) === 'readonly') return { permission: 'allow' };
-    const owners = filePaths.map((filePath) => ({
-      filePath,
-      owned: root != null ? { root, absFile: undefined, outerRoot: root } : resolveOwningInternal(payload, filePath, undefined, env),
-    }));
+    // A pure read-only tool is never rail-gated, unless a smuggle-checked UI tool
+    // carries file paths (which must be rail-checked!).
+    if (classifyTool(tool) === 'readonly' && !isSmuggleCheckedUiTool(tool)) {
+      return { permission: 'allow' };
+    }
+    const checkAncestorDir = isDeleteOrMoveTool(tool) || isSmuggleCheckedUiTool(tool);
+    const rawPayloadCwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : null;
+    const payloadCwd = absoluteRoot(rawPayloadCwd)
+      ?? (rawPayloadCwd && root != null ? normalizeRootPath(resolveKernelDir(rawPayloadCwd, root)) : null);
+    const explicitDeclared = explicitWorkspaceRoots(payload);
+    const declaredRoots = root == null && explicitDeclared.length > 0 ? explicitDeclared : candidateRoots(payload);
+    const owners = filePaths.map((filePath) => {
+      if (root != null) {
+        const explicitBases = [root];
+        if (!isAbsolute(filePath) && payloadCwd && payloadCwd !== root) {
+          explicitBases.push(payloadCwd);
+        }
+        if (!isAbsolute(filePath)) {
+          for (const wd of extractPayloadWorkdirs(payload, payloadCwd ?? root)) {
+            if (!explicitBases.includes(wd)) explicitBases.push(wd);
+          }
+        }
+        const explicitCandidates = [
+          ...new Set(explicitBases.flatMap((b) => resolveTargetPathCandidates(filePath, b).candidates)),
+        ];
+        return {
+          filePath,
+          owned: {
+            root,
+            absFile: undefined,
+            outerRoot: root,
+            candidates: explicitCandidates,
+            anchorBases: explicitBases,
+            xwtAnchorBases: payloadCwd && payloadCwd !== root && !contains(root, payloadCwd) ? [payloadCwd] : [],
+          },
+        };
+      }
+      return { filePath, owned: resolveOwningInternal(payload, filePath, undefined, env) };
+    });
     if (owners.some(({ owned }) => owned.root == null)) return unresolvedRootVerdict(tool, env);
     for (const { filePath, owned } of owners) {
       const targetEnv = envForCheckoutRoot(owned.root, owned.outerRoot, env);
-      const verdict = checkRail({ filePath: owned.absFile ?? filePath, tool, root: owned.root, env: targetEnv });
-      if (verdict.decision === 'deny') {
-        return {
-          permission: 'deny',
-          user_message: `ADLC rails-guard: blocked edit to ${verdict.reason}`,
-          agent_message:
-            `This path is a FROZEN ADLC rail: ${verdict.reason}. ` +
-            `Do not edit it during the active build. If the rail must change, update the ticket spec ` +
-            `and re-freeze — do not work around the guard.`,
+      const candsToCheck = owned.candidates?.length ? owned.candidates : [owned.absFile ?? filePath];
+      for (const cand of candsToCheck) {
+        const verdict = checkRail({
+          filePath: cand,
+          tool,
+          root: owned.root,
+          baseDir: owned.anchorBases?.[0] ?? owned.root,
+          env: targetEnv,
+          checkAncestorDir,
+        });
+        if (verdict.decision === 'deny') {
+          return {
+            permission: 'deny',
+            user_message: `ADLC rails-guard: blocked edit to ${verdict.reason}`,
+            agent_message:
+              `This path is a FROZEN ADLC rail: ${verdict.reason}. ` +
+              `Do not edit it during the active build. If the rail must change, update the ticket spec ` +
+              `and re-freeze — do not work around the guard.`,
+          };
+        }
+      }
+      if (declaredRoots.length > 0) {
+        const realOwned = realpathDeepest(resolve(owned.root));
+        const seenSibs = new Set([realOwned]);
+        for (const sibRoot of declaredRoots) {
+          const realSib = realpathDeepest(resolve(sibRoot));
+          if (seenSibs.has(realSib)) continue;
+          seenSibs.add(realSib);
+          const ownedNestedInSib = contains(sibRoot, owned.root);
+          for (const cand of candsToCheck) {
+            if (!contains(sibRoot, cand)) continue;
+            if (ownedNestedInSib && contains(owned.root, cand)) continue;
+            const sibVerdict = checkRail({
+              filePath: cand,
+              tool,
+              root: sibRoot,
+              baseDir: sibRoot,
+              env: envForCheckoutRoot(sibRoot, sibRoot, env),
+              checkAncestorDir,
+            });
+            if (sibVerdict.decision === 'deny') {
+              return {
+                permission: 'deny',
+                user_message: `ADLC rails-guard: blocked edit to ${sibVerdict.reason}`,
+                agent_message:
+                  `This path is a FROZEN ADLC rail: ${sibVerdict.reason}. ` +
+                  `Do not edit it during the active build. If the rail must change, update the ticket spec ` +
+                  `and re-freeze — do not work around the guard.`,
+              };
+            }
+          }
+        }
+      }
+      if (env?.ADLC_P4_ENFORCEMENT !== '0') {
+        const realOwnedRoot = realpathDeepest(resolve(owned.root));
+        const seenWts = new Set([realOwnedRoot]);
+        const candidateWts = [];
+        const addWt = (wt) => {
+          if (!wt) return;
+          const realWt = realpathDeepest(resolve(wt));
+          if (seenWts.has(realWt)) return;
+          seenWts.add(realWt);
+          candidateWts.push(wt);
         };
+        for (const wt of discoverLinkedWorktrees(owned.root)) addWt(wt);
+        if (owned.outerRoot && owned.outerRoot !== owned.root) {
+          addWt(owned.outerRoot);
+          for (const wt of discoverLinkedWorktrees(owned.outerRoot)) addWt(wt);
+        }
+        const wtEnv = envForLinkedWorktree(env);
+        const linkedActiveRoots = [];
+        for (const wt of candidateWts) {
+          const wtPre = railPreconditions({ root: wt, env: wtEnv });
+          if (wtPre.state === 'active') {
+            linkedActiveRoots.push({ root: wt, rails: wtPre.rails, ticketId: wtPre.activeId });
+          } else if (wtPre.state === 'deny') {
+            linkedActiveRoots.push({ root: wt, rails: [], error: wtPre.reason });
+          }
+        }
+        if (linkedActiveRoots.length > 0) {
+          const checkBases = [...new Set([
+            ...(owned.anchorBases?.length ? owned.anchorBases : [owned.root]),
+            ...(!isAbsolute(filePath) && payloadCwd ? [payloadCwd] : []),
+            ...(owned.xwtAnchorBases ?? []),
+          ].filter(Boolean))];
+          for (const baseDir of checkBases) {
+            const wtHit = checkLinkedWorktreeTarget(filePath, {
+              baseDir,
+              currentRoot: owned.root,
+              checkAncestorDir,
+              linkedActiveRoots,
+            });
+            if (wtHit.hit) {
+              const reason = wtHit.error
+                ?? (wtHit.worktreeAncestor
+                  ? `ancestor directory of linked worktree "${wtHit.linkedWorktree}" with active frozen rails${wtHit.ticketId ? ` (active ticket ${wtHit.ticketId})` : ''}`
+                  : `frozen rail "${wtHit.rail}" in linked worktree "${wtHit.linkedWorktree}"${wtHit.ticketId ? ` (active ticket ${wtHit.ticketId})` : ''}`);
+              return {
+                permission: 'deny',
+                user_message: `ADLC rails-guard: blocked edit to ${reason}`,
+                agent_message: `This path targets a frozen rail or active linked worktree: ${reason}. Do not work around the guard.`,
+              };
+            }
+          }
+        }
       }
     }
     return { permission: 'allow' };
@@ -572,9 +967,8 @@ async function main() {
 // Run as a hook only when invoked directly (tests import `decide` instead, and
 // bundled hooks inline this module without invoking its standalone entrypoint).
 if (
-  process.argv[1] &&
-  fileURLToPath(import.meta.url) === process.argv[1] &&
-  process.argv[1].endsWith('adlc-rails-guard.mjs')
+  isDirectEntry(import.meta.url, process.argv[1]) &&
+  basename(realOr(fileURLToPath(import.meta.url))) === 'adlc-rails-guard.mjs'
 ) {
   main();
 }

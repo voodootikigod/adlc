@@ -1,3 +1,5 @@
+import { canDeferFinding } from '@adlc/core';
+
 const STATUSES = new Set(['verified', 'killed', 'needs-human', 'deferred']);
 const SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
 // Core prosecutor lenses (correctness/security/contract/diff/tests) plus legacy
@@ -144,11 +146,34 @@ export function validateFinding(finding, passIndex, findingIndex) {
   if (!STATUSES.has(finding.verified_status)) {
     errors.push(`${prefix}: verified_status must be one of ${Array.from(STATUSES).join(', ')}`);
   }
+  if (finding.repro_cmd !== undefined && !isNonEmptyString(finding.repro_cmd)) {
+    errors.push(`${prefix}: repro_cmd must be a non-empty string when present`);
+  }
+  if (finding.repro_expect_fail !== undefined && typeof finding.repro_expect_fail !== 'boolean') {
+    errors.push(`${prefix}: repro_expect_fail must be a boolean when present`);
+  }
+  if (
+    finding.repro_timeout_ms !== undefined &&
+    (!Number.isInteger(finding.repro_timeout_ms) || finding.repro_timeout_ms <= 0)
+  ) {
+    errors.push(`${prefix}: repro_timeout_ms must be a positive integer when present`);
+  }
+  if (finding.verification && typeof finding.verification === 'object' && !Array.isArray(finding.verification)) {
+    if (finding.verification.repro_cmd !== undefined && !isNonEmptyString(finding.verification.repro_cmd)) {
+      errors.push(`${prefix}: verification.repro_cmd must be a non-empty string when present`);
+    }
+    if (finding.verification.cmd !== undefined && !isNonEmptyString(finding.verification.cmd)) {
+      errors.push(`${prefix}: verification.cmd must be a non-empty string when present`);
+    }
+    if (finding.verification.expect_fail !== undefined && typeof finding.verification.expect_fail !== 'boolean') {
+      errors.push(`${prefix}: verification.expect_fail must be a boolean when present`);
+    }
+  }
   if (finding.verified_status === 'killed') {
     errors.push(...validateProof(finding.verification, `${prefix}: verification`, ['reason', 'method', 'evidence']));
   }
   if (finding.verified_status === 'deferred') {
-    if (finding.severity !== 'low') {
+    if (!canDeferFinding(finding.severity, finding.severity)) {
       errors.push(`${prefix}: deferred status is only allowed for severity "low"`);
     }
     if (!isNonEmptyString(finding.follow_up)) {
@@ -161,12 +186,17 @@ export function validateFinding(finding, passIndex, findingIndex) {
   return errors;
 }
 
-export function validateInput(input) {
+export function validateInput(input, { customLenses = [] } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return ['input must be a JSON object'];
   }
   if (!Array.isArray(input.passes)) return ['passes must be an array'];
   if (input.passes.length === 0) return ['passes must contain at least one pass'];
+
+  const allowedLenses = new Set(LENSES);
+  for (const name of Array.isArray(customLenses) ? customLenses : []) {
+    if (isNonEmptyString(name)) allowedLenses.add(name);
+  }
 
   const errors = [];
   errors.push(...validateProof(input.provenance, 'provenance', ['reviewer', 'session', 'command', 'transcript']));
@@ -190,8 +220,8 @@ export function validateInput(input) {
       errors.push(`pass ${passIndex + 1}: pass must be an object`);
       continue;
     }
-    if (!LENSES.has(pass.lens)) {
-      errors.push(`pass ${passIndex + 1}: lens must be one of ${Array.from(LENSES).join(', ')}`);
+    if (!allowedLenses.has(pass.lens)) {
+      errors.push(`pass ${passIndex + 1}: lens must be one of ${Array.from(allowedLenses).join(', ')}`);
     }
     if (!Array.isArray(pass.findings)) {
       errors.push(`pass ${passIndex + 1}: findings must be an array`);

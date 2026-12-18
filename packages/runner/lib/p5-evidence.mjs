@@ -1,7 +1,20 @@
-import { resolveChangeSetRevision, resolveRevision, sha256 } from '@adlc/core';
+import { ADLC_DIR, resolveChangeSetRevision, resolveRevision, sha256 } from '@adlc/core';
 import { existsSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
-import { LegacyTicketStore, loadTicketSnapshot } from '@adlc/tickets';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { LegacyTicketStore, loadTicketSnapshot, normalizeManifestDirAndCwd } from '@adlc/tickets';
+
+export function resolveRunnerDirAndCwd(dir = ADLC_DIR, cwd) {
+  const effectiveDir = dir || ADLC_DIR;
+  if (cwd !== undefined && cwd !== null) {
+    return normalizeManifestDirAndCwd(effectiveDir, { cwd });
+  }
+  const resolvedDir = resolve(effectiveDir);
+  const deriveCwdFromDir =
+    basename(resolvedDir) === ADLC_DIR || existsSync(join(dirname(resolvedDir), '.git'));
+  return normalizeManifestDirAndCwd(effectiveDir, {
+    cwd: deriveCwdFromDir ? undefined : process.cwd(),
+  });
+}
 
 export function entryType(entry) {
   return entry?.type ?? entry?.gate;
@@ -49,11 +62,11 @@ export function p5ReviewPacketPaths(entry, cwd) {
   ].filter((path) => path && isEvidencePath(cwd, path));
 }
 
-export function transcriptIntegrityErrors(entry) {
+export function transcriptIntegrityErrors(entry, cwd = process.cwd()) {
   const transcript = entry?.transcript;
   if (!transcript?.path || !transcript?.hash) return [];
   try {
-    const content = readFileSync(transcript.path);
+    const content = readFileSync(resolve(cwd, transcript.path));
     if (sha256(content) === transcript.hash) return [];
     return [`P5 evidence is stale: transcript hash changed after prosecution: ${transcript.path}`];
   } catch (err) {
@@ -61,12 +74,12 @@ export function transcriptIntegrityErrors(entry) {
   }
 }
 
-export function p5ArtifactIntegrityError(label, artifact) {
+export function p5ArtifactIntegrityError(label, artifact, cwd = process.cwd()) {
   if (!artifact?.path || !artifact?.hash) {
     return `P5 evidence is incomplete: ${label} missing path/hash`;
   }
   try {
-    const content = readFileSync(artifact.path);
+    const content = readFileSync(resolve(cwd, artifact.path));
     if (sha256(content) === artifact.hash) return null;
     return `P5 evidence is stale: ${label} hash changed after prosecution: ${artifact.path}`;
   } catch (err) {
@@ -74,7 +87,7 @@ export function p5ArtifactIntegrityError(label, artifact) {
   }
 }
 
-export function reviewPacketIntegrityErrors(entry, expectedRevision = entry?.revision) {
+export function reviewPacketIntegrityErrors(entry, expectedRevision = entry?.revision, cwd = process.cwd()) {
   if (!entry?.reviewPacket || typeof entry.reviewPacket !== 'object') {
     return ['P5 evidence is incomplete: p5-complete missing reviewPacket'];
   }
@@ -82,21 +95,21 @@ export function reviewPacketIntegrityErrors(entry, expectedRevision = entry?.rev
   if (entry.reviewPacket.cleanWorktree !== expectedRevision) {
     errors.push(`P5 evidence is incomplete: reviewPacket cleanWorktree does not match ${expectedRevision}`);
   }
-  const promptError = p5ArtifactIntegrityError('reviewPacket.prompt', entry.reviewPacket.prompt);
+  const promptError = p5ArtifactIntegrityError('reviewPacket.prompt', entry.reviewPacket.prompt, cwd);
   if (promptError) errors.push(promptError);
-  const inputsError = p5ArtifactIntegrityError('reviewPacket.inputs', entry.reviewPacket.inputs);
+  const inputsError = p5ArtifactIntegrityError('reviewPacket.inputs', entry.reviewPacket.inputs, cwd);
   if (inputsError) errors.push(inputsError);
   return errors;
 }
 
-export function historicalTranscriptIntegrityErrors(entries, assertedEntry, ticket, cwd) {
+export function historicalTranscriptIntegrityErrors(entries, assertedEntry, ticket, cwd = process.cwd()) {
   if (!assertedEntry?.transcript?.path) return [];
   const assertedPath = resolve(cwd, assertedEntry.transcript.path);
   return entries
     .filter((entry) => entry !== assertedEntry)
     .filter((entry) => entryType(entry) === 'p5-complete' && matchesTicket(entry, ticket))
     .filter((entry) => entry.transcript?.path && resolve(cwd, entry.transcript.path) !== assertedPath)
-    .flatMap((entry) => transcriptIntegrityErrors(entry));
+    .flatMap((entry) => transcriptIntegrityErrors(entry, cwd));
 }
 
 export function ticketDefinitionBinding(cwd, ticket, dir) {

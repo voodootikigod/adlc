@@ -4,7 +4,7 @@
 // diagnostics. Read-only; never fails the build (there is no "wrong"
 // spend shape a gate should block on — this is a report, not a gate).
 
-import { parseArgs, pass, printJson, ADLC_DIR } from '@adlc/core';
+import { parseArgs, printJson, ADLC_DIR } from '@adlc/core';
 import { loadSpend, renderSpendReport } from '../lib/spend.mjs';
 
 const USAGE = 'usage: adlc-spend [--ticket id] [--dir path] [--json]';
@@ -31,4 +31,4 @@ if (flags.json) {
   for (const line of renderSpendReport(aggregate)) console.log(line);
 }
 
-pass();
+process.exitCode = 0;

@@ -126,16 +126,24 @@ test('hasCrossModelApproveForRevision anchors strictly to canonical vendor famil
     assert.equal(gate('openai'), false, 'reviewer family equals the run author');
     assert.equal(gate('google'), false, 'attestation was recorded for a different author family');
 
-    // Observed-attestation scoping uses canonical family normalization too.
-    const foreign = {
+    // Observed-attestation scoping uses canonical family normalization for approves,
+    // while observed needs-attention revocations remain author-agnostic and fail closed.
+    const foreignApprove = {
       seq: 99, gate: 'cross-model-review', ticket: 'T1', ts: new Date().toISOString(), files: {}, prev: null,
+      data: { revision: 'rev-1', provider: 'openai', authorProvider: 'agy:Gemini 2.5 Pro', verdict: 'approve' },
+    };
+    foreignApprove.sig = signEntry(KEY, foreignApprove);
+    assert.equal(gate('anthropic', [foreignApprove]), true, 'foreign-author approve is scoped out when the author is configured');
+    assert.equal(scopeObservedEntriesToAuthor([foreignApprove], 'gemini-2.5-pro').length, 1);
+    assert.equal(scopeObservedEntriesToAuthor([foreignApprove], '').length, 0);
+    assert.equal(scopeObservedEntriesToAuthor([foreignApprove], 'agy').length, 0);
+
+    const foreignRevoke = {
+      seq: 100, gate: 'cross-model-review', ticket: 'T1', ts: new Date().toISOString(), files: {}, prev: null,
       data: { revision: 'rev-1', provider: 'openai', authorProvider: 'agy:Gemini 2.5 Pro', verdict: 'needs-attention' },
     };
-    foreign.sig = signEntry(KEY, foreign);
-    assert.equal(gate('anthropic', [foreign]), true, 'foreign-author entry is scoped out when the author is configured');
-    assert.equal(scopeObservedEntriesToAuthor([foreign], 'gemini-2.5-pro').length, 1);
-    assert.equal(scopeObservedEntriesToAuthor([foreign], '').length, 0);
-    assert.equal(scopeObservedEntriesToAuthor([foreign], 'agy').length, 0);
+    foreignRevoke.sig = signEntry(KEY, foreignRevoke);
+    assert.equal(gate('anthropic', [foreignRevoke]), false, 'cross-author observed needs-attention revocation fails closed');
   });
 });
 

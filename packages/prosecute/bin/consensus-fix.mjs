@@ -28,11 +28,8 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   parseArgs,
-  pass,
-  gateFail,
   opError,
   printJson,
-  promptOnly,
   isDirty,
   complete,
   resolveModel,
@@ -49,6 +46,7 @@ import { buildPrompt } from '../lib/consensus-fix/prompt.mjs';
 import { takeSnapshot, restoreSnapshot, writeFileAtomic, applyWinner } from '../lib/consensus-fix/snapshot.mjs';
 import { applyHunks } from '../lib/consensus-fix/hunks.mjs';
 import { formatReport, formatJson } from '../lib/consensus-fix/format.mjs';
+import { loadCustomLenses } from '../lib/lenses.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -67,6 +65,7 @@ const { values } = parseArgs({
   },
 });
 
+async function main() {
 // Validate required args.
 if (!values['test-cmd']) opError('--test-cmd is required');
 if (!values['files']) opError('--files is required');
@@ -175,6 +174,13 @@ const fanWidth = providerNames ? providerNames.length : n;
 
 assertFilesContainedAndUnrailed(filePaths);
 
+let customLenses = [];
+try {
+  customLenses = loadCustomLenses();
+} catch (err) {
+  opError(`could not load custom lenses: ${err.message}`);
+}
+
 // --prompt-only: build and print prompts without running LLM.
 if (values['prompt-only']) {
   let snapshot;
@@ -188,9 +194,13 @@ if (values['prompt-only']) {
     testCmd,
     testOutput: '<test output will appear here>',
     snapshot,
+    customLenses,
   });
-  promptOnly(Array.from({ length: fanWidth }, () => prompt));
-  // promptOnly exits 0
+  for (let i = 0; i < fanWidth; i += 1) {
+    if (fanWidth > 1) console.log(`--- prompt ${i + 1} of ${fanWidth} ---`);
+    console.log(prompt);
+  }
+  return 0;
 }
 
 // Safety: refuse dirty tree unless --allow-dirty.
@@ -288,6 +298,7 @@ try {
     n,
     tier,
     providerNames,
+    customLenses,
     completeFn,
     signal: abortController.signal,
     onProgress: (msg) => {
@@ -364,10 +375,12 @@ if (values['json']) {
 }
 
 // Exit codes.
-if (survivors.length === 0) {
-  gateFail('no candidates survived — gate fails');
+process.off('SIGINT', handleSignal);
+process.off('SIGTERM', handleSignal);
+process.off('SIGHUP', handleSignal);
+if (survivors.length === 0) { console.error('no candidates survived — gate fails'); return 2; }
+if (allDivergent) { console.error('all-divergent: spec ambiguity — escalate'); return 2; }
+return 0;
 }
-if (allDivergent) {
-  gateFail('all-divergent: spec ambiguity — escalate');
-}
-pass();
+
+process.exitCode = await main();

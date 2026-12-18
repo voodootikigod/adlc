@@ -135,6 +135,7 @@ function populateClone(candidate, cloneDir, { repoRoot, sandboxType, unsafeNoSan
       timeout,
       maxEnvScanDirs,
       envMaskCache,
+      ...(spawnFn ? { spawn: spawnFn } : {}),
     });
     setupResults.push({
       step: step.join(' '),

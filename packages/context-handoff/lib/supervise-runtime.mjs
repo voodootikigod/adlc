@@ -80,8 +80,19 @@ export function childArgv({ sessionId, prompt, args = [] }) {
  * not once at startup — a scrub that lives in the caller is a scrub the second
  * spawn can forget.
  */
-export function nodeSpawner({ command, args = [], cwd, env, spawnFn = nodeSpawn, onSpawn = null }) {
-  const detached = process.platform !== 'win32';
+export function nodeSpawner({
+  command,
+  args = [],
+  cwd,
+  env,
+  spawnFn = nodeSpawn,
+  onSpawn = null,
+  isTty = Boolean(process.stdin?.isTTY || process.stdout?.isTTY),
+}) {
+  // Detach into its own process group only when non-interactive (headless/CI/pipes).
+  // Under an interactive TTY, detaching moves the child out of the foreground terminal
+  // process group and triggers SIGTTIN/SIGTTOU stop signals on TTY reads/writes.
+  const detached = process.platform !== 'win32' && !isTty;
   return ({ sessionId, prompt }) => {
     const child = spawnFn(command, childArgv({ sessionId, prompt, args }), {
       cwd,

@@ -1,4 +1,4 @@
-# ADR 0010: A first-party `curl | sh` installer — accepted trust-root, with controls
+# ADR 0018: A first-party `curl | sh` installer — accepted trust-root, with controls
 
 **Status:** **Accepted.** `curl -fsSL https://www.agenticlifecycle.ai/install.sh | sh`
 is the documented, preferred one-command install for the ADLC toolkit and every
@@ -17,6 +17,7 @@ below.
 
 **Date:** 2026-07-25
 **Deciders:** Chris Williams
+**Formerly:** ADR 0010 (renumbered to resolve numbering collision with `0010-sharded-ticket-store.md`; historical completed ticket I2 retains the original number)
 
 > Related: [ADR-0009](./0009-universal-install-via-plugins.md) accepted the
 > supply-chain exposure of `npx plugins add voodootikigod/adlc`. This ADR does

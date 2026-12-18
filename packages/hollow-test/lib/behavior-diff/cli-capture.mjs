@@ -100,7 +100,12 @@ export function validateCommandsConfig(commands, baseCwd = process.cwd()) {
 /**
  * Capture a single CLI command entry via shell-free spawn.
  */
-export async function captureCommand(entry, defaultTimeoutMs = DEFAULT_CLI_TIMEOUT_MS, baseCwd = process.cwd()) {
+export async function captureCommand(
+  entry,
+  defaultTimeoutMs = DEFAULT_CLI_TIMEOUT_MS,
+  baseCwd = process.cwd(),
+  { spawnFn = spawn } = {},
+) {
   const id = typeof entry?.id === 'string' ? entry.id.trim() : String(entry?.id ?? '');
   const cmd = typeof entry?.cmd === 'string' ? entry.cmd.trim() : String(entry?.cmd ?? '');
   const args = Array.isArray(entry?.args) ? entry.args.map(String) : [];
@@ -120,16 +125,20 @@ export async function captureCommand(entry, defaultTimeoutMs = DEFAULT_CLI_TIMEO
   return new Promise((resolvePromise) => {
     let settled = false;
     let timedOut = false;
+    let timer = null;
     const finish = (record) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
       resolvePromise(record);
     };
 
     let child;
     try {
-      child = spawn(cmd, args, {
+      child = spawnFn(cmd, args, {
         shell: false,
         cwd: resolvedCwd,
         env: sanitizeCandidateEnv(process.env),
@@ -140,7 +149,7 @@ export async function captureCommand(entry, defaultTimeoutMs = DEFAULT_CLI_TIMEO
       return;
     }
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       timedOut = true;
       try { child.kill('SIGKILL'); } catch {}
       try { child.stdin?.destroy(); } catch {}
@@ -148,7 +157,6 @@ export async function captureCommand(entry, defaultTimeoutMs = DEFAULT_CLI_TIMEO
       try { child.stderr?.destroy(); } catch {}
       finish({ id, cmd, args, error: `timeout after ${timeoutMs}ms` });
     }, timeoutMs);
-    timer.unref?.();
 
     const outChunks = [];
     let outLen = 0;

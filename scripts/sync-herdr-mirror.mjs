@@ -46,18 +46,21 @@ export function mirrorBanner() {
  * links (`./x`) are left untouched. Pure.
  */
 export function transformReadme(text) {
-  const body = String(text)
-    // inline links: [text](../path)
-    .replace(
-      /\]\((?:\.\.\/)+([^)]+)\)/g,
-      `](https://github.com/${MONOREPO}/blob/main/$1)`,
-    )
-    // reference-style definitions: [label]: ../path  (preserve the whitespace,
-    // and match only the URL token so an optional "title" after it is left alone)
-    .replace(
-      /\]:(\s*)(?:\.\.\/)+(\S+)/g,
-      `]:$1https://github.com/${MONOREPO}/blob/main/$2`,
-    );
+  const raw = String(text);
+  const lastClose = raw.lastIndexOf(')');
+  // inline links: [text](../path) — slice at last ')' so repeated unclosed '](../' stays O(N)
+  const inlineTransformed = lastClose < 0
+    ? raw
+    : raw.slice(0, lastClose + 1).replace(
+        /\]\((?:\.\.\/)+(?!\.\.\/(?!\)))([^)]+)\)/g,
+        `](https://github.com/${MONOREPO}/blob/main/$1)`,
+      ) + raw.slice(lastClose + 1);
+  // reference-style definitions: [label]: ../path  (preserve the whitespace,
+  // and match only the URL token so an optional "title" after it is left alone)
+  const body = inlineTransformed.replace(
+    /\]:(\s*)(?:\.\.\/)+(\S+)/g,
+    `]:$1https://github.com/${MONOREPO}/blob/main/$2`,
+  );
   return mirrorBanner() + body;
 }
 
@@ -146,6 +149,10 @@ export function syncMirror({ repoRoot, targetDir }) {
   // schedule), a lateral-movement path into the mirror repo. The mirror is a
   // read-only artifact: it must carry none of its own CI. Strip it unconditionally.
   rmSync(join(targetDir, '.github'), { recursive: true, force: true });
+  // Strip monorepo-only source tree (`lib/src/`): it imports `../../../../packages/...`
+  // which cannot resolve outside the monorepo; the self-contained compiled bundle
+  // `lib/adlc-state.mjs` is the runtime artifact that ships.
+  rmSync(join(targetDir, 'lib', 'src'), { recursive: true, force: true });
   // Carry the monorepo LICENSE over (the plugin dir has none of its own).
   const license = join(repoRoot, 'LICENSE');
   if (existsSync(license)) cpSync(license, join(targetDir, 'LICENSE'));

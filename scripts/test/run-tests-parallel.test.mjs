@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveTestConcurrency, runSegmentsPool, packageSegments, MAX_DEFAULT_CONCURRENCY } from '../run-tests.mjs';
-import { buildFastPreflightGates, runFastPreflight } from '../preflight-fast.mjs';
+import { buildFastPreflightGates, refreshBase, runFastPreflight } from '../preflight-fast.mjs';
 
 test('resolveTestConcurrency respects ADLC_TEST_CONCURRENCY and caps default at MAX_DEFAULT_CONCURRENCY', () => {
   assert.equal(MAX_DEFAULT_CONCURRENCY, 6);
@@ -60,17 +60,21 @@ test('preflight-fast runs sub-second static gates before run-tests and mutation-
     'findings-ledger',
     'findings-append-only',
     'reviewer-directed-comments',
+    'lesson-checks',
     'tests',
     'mutation-gate',
   ]);
+  assert.deepEqual(gates[0].argv, ['node', ['scripts/toolkit-floor-check.mjs', 'global']]);
   assert.deepEqual(gates[1].argv, ['node', ['scripts/rails-guard-ci.mjs', 'origin/main']]);
   assert.deepEqual(gates[3].argv, ['node', ['scripts/guard-findings-ledger-append-only.mjs', 'origin/main']]);
   assert.deepEqual(gates[4].argv, ['node', ['scripts/check-reviewer-directed-comments.mjs', 'origin/main']]);
+  assert.deepEqual(gates[5].argv, ['node', ['scripts/run-lesson-checks.mjs']]);
 
   const ran = [];
   let observedCwd = null;
   const res = runFastPreflight({
     base: 'origin/main',
+    refresh: () => true,
     spawn: (_bin, args, opts) => {
       observedCwd = opts.cwd;
       ran.push(args[0]);
@@ -88,11 +92,58 @@ test('preflight-fast runs sub-second static gates before run-tests and mutation-
   const staticOk = runFastPreflight({
     base: 'origin/main',
     staticOnly: true,
+    refresh: () => true,
     spawn: (_bin, args) => {
       staticRan.push(args[0]);
       return { status: 0 };
     },
   });
   assert.equal(staticOk.ok, true);
-  assert.equal(staticRan.length, 5);
+  assert.equal(staticRan.length, 6);
+  assert.equal(staticRan[5], 'scripts/run-lesson-checks.mjs');
+});
+
+test('preflight-fast refreshes base before running gates, supports noFetch, and fails closed on signal exits', () => {
+  const fetched = [];
+  assert.equal(refreshBase('origin/main', (branch) => fetched.push(branch)), true);
+  assert.equal(refreshBase('main', (branch) => fetched.push(branch)), true);
+  assert.deepEqual(fetched, ['main', 'main']);
+  assert.equal(refreshBase('origin/--evil', () => { throw new Error('must not run'); }), false);
+  assert.equal(refreshBase('origin/main', () => { throw new Error('offline'); }), false);
+  assert.equal(refreshBase('HEAD'), true);
+  assert.equal(refreshBase('--flag'), false);
+
+  let spawned = 0;
+  const failedRefresh = runFastPreflight({
+    base: 'origin/main',
+    refresh: () => false,
+    spawn: () => { spawned += 1; return { status: 0 }; },
+  });
+  assert.deepEqual(failedRefresh, { ok: false, failedGate: 'refresh-base', status: 1 });
+  assert.equal(spawned, 0, 'must not spawn gates after a failed base refresh');
+
+  let refreshCalled = false;
+  const skippedRefresh = runFastPreflight({
+    base: 'origin/main',
+    staticOnly: true,
+    noFetch: true,
+    refresh: () => { refreshCalled = true; return false; },
+    spawn: () => ({ status: 0 }),
+  });
+  assert.equal(skippedRefresh.ok, true);
+  assert.equal(refreshCalled, false);
+
+  const killed = runFastPreflight({
+    base: 'origin/main',
+    noFetch: true,
+    spawn: () => ({ status: null, signal: 'SIGKILL' }),
+  });
+  assert.deepEqual(killed, { ok: false, failedGate: 'toolkit-floor', status: 1, signal: 'SIGKILL' });
+
+  const zeroWithSignal = runFastPreflight({
+    base: 'origin/main',
+    noFetch: true,
+    spawn: () => ({ status: 0, signal: 'SIGTERM' }),
+  });
+  assert.deepEqual(zeroWithSignal, { ok: false, failedGate: 'toolkit-floor', status: 1, signal: 'SIGTERM' });
 });

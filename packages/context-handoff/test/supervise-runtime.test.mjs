@@ -7,7 +7,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -154,16 +154,30 @@ test('a spawned handle settles on exit, on error, and swallows a kill that canno
   assert.match(settled.error.message, /ENOENT/, 'a command that never started must settle, not hang the loop');
 });
 
-test('handle.kill forwards a REAL child process\'s answer, so the already-gone guard is reachable', LOOP_TEST, async () => {
+test('handle.kill forwards a REAL child process\'s answer, so the already-gone guard is reachable', LOOP_TEST, async (t) => {
   // The production proof. Everything above this runs against a stub, and a stub
   // is exactly what hid this: the wrapper discarded child.kill()'s return, so
   // it always yielded undefined, and terminateChild's `=== false` guard could
   // never fire outside a test. Node's own contract — true for a live child,
   // false for a reaped one — is what the guard is written against, so it is
   // verified here against node rather than assumed.
+  let command = process.execPath;
+  let args = ['-e', 'setInterval(() => {}, 1000)'];
+  if (process.platform !== 'win32') {
+    const binDir = mkdtempSync(join(tmpdir(), 'supervise-live-child-'));
+    t.after(() => rmSync(binDir, { recursive: true, force: true }));
+    const wrapper = join(binDir, 'live-child.sh');
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 1000)"\n`,
+    );
+    chmodSync(wrapper, 0o755);
+    command = wrapper;
+    args = [];
+  }
   const spawn = nodeSpawner({
-    command: process.execPath,
-    args: ['-e', 'setInterval(() => {}, 1000)'],
+    command,
+    args,
     cwd: process.cwd(),
     env: process.env,
   });

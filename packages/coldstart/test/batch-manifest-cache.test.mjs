@@ -86,12 +86,13 @@ test('checkAll loads the manifest forest exactly once across N tickets (O(T + M)
   assert.equal(res.length, 9);
   for (let i = 0; i < 5; i++) {
     assert.equal(res[i].cached, true);
-    assert.equal(res[i].cacheSkipped, 1);
+    assert.equal(res[i].cacheSkipped, i === 0 ? 1 : 0);
   }
   for (let i = 5; i < 8; i++) {
     assert.equal(res[i].cached, false);
-    assert.equal(res[i].cacheSkipped, 1);
+    assert.equal(res[i].cacheSkipped, 0);
   }
+  assert.equal(res.reduce((sum, r) => sum + r.cacheSkipped, 0), 1);
   assert.equal(res[8].oversize, true);
   assert.deepEqual(auditedIds, ['T-6', 'T-7', 'T-8']);
 });

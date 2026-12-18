@@ -38,7 +38,8 @@ export function recordVerdict({
   dir = '.adlc',
   key,
 } = {}) {
+  const normalizedKey = typeof key === 'string' && key.length > 0 ? key : null;
   const recordFn = ({ gate, ticket: t, rawData, dir: d }) =>
-    record({ gate, ticket: t, rawData, dir: d, key });
+    record({ gate, ticket: t, rawData, dir: d, key: normalizedKey });
   return recordPromptOnlyVerdict({ gate: 'coldstart', ticket, verdict, extra, dir, recordFn });
 }

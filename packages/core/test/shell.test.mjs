@@ -124,11 +124,12 @@ test('write option smuggled inside quotes: git diff "--output=x" (regression)', 
   // read back as read-only even though the option is real.
   assert.equal(shellHasWriteOption('git diff "--output=.adlc/handoffs/x"'), true);
   assert.equal(shellHasWriteOption("git diff '--output=.adlc/handoffs/x'"), true);
-  // readOnly stays true here by design — the ladder's deny condition is
-  // `readOnly && writeOption`, not `readOnly && !writeOption`; a caller must
-  // check both fields, which is exactly the smuggling case this classifies.
+  // classifyShellCommand enforces that readOnly is never true when writeOption
+  // is true, while shellIsPositivelyReadOnly still recognises the base command
+  // so callers inspecting both flags can emit an output-option diagnostic.
+  assert.equal(shellIsPositivelyReadOnly('git diff "--output=.adlc/handoffs/x"'), true);
   const c = classifyShellCommand('git diff "--output=.adlc/handoffs/x"');
-  assert.equal(c.readOnly, true);
+  assert.equal(c.readOnly, false);
   assert.equal(c.writeOption, true);
 });
 

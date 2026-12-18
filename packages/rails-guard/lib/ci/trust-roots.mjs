@@ -6,6 +6,8 @@
 // through the #141 ceremony (label + non-author CODEOWNER approval) or the
 // protected-base admin path.
 
+import { TRUST_ROOTS } from '@adlc/core';
+
 /**
  * The set every repo gets, with no configuration.
  *
@@ -38,6 +40,7 @@ export const DEFAULT_IMMUTABLE_TRUST_ROOTS = Object.freeze([
   '.adlc/config.json',
   '.adlc/admin.pub',
   '.adlc/tickets/.store.json',
+  '.gitattributes',
   // The DEPLOYED workflow — the file that actually runs this gate in the consuming repo.
   '.github/workflows/adlc-rails-guard.yml',
   'CODEOWNERS',
@@ -45,17 +48,13 @@ export const DEFAULT_IMMUTABLE_TRUST_ROOTS = Object.freeze([
   'docs/CODEOWNERS',
   'docs/ci/rails-guard.yml',
   'scripts/rails-guard-ci.mjs',
-  // The gate's own sources. `lib/ci/**` is a directory glob, not a file list, so a NEW
-  // file added under it is frozen the moment it exists — a list would have to be
-  // remembered, and not having to remember is the point of #140.
+  'packages/core/trust-roots.json',
+  'packages/core/lib/trust-roots.mjs',
+  // The gate's own sources: directory globs freeze any new file added under them.
   'packages/rails-guard/lib/ci/**',
+  'packages/rails-guard/lib/**',
   'packages/rails-guard/bin/rails-guard-ci.mjs',
   'packages/rails-guard/lib/trust-root-authorization.mjs',
-  // The enforcement bin the gate spawns to render the final verdict. The in-gate freeze
-  // CANNOT be transitively complete: that bin delegates to packages/rails-guard/lib/**
-  // (check.mjs -> rails.mjs / suppressions.mjs), which uses @adlc/tickets for the
-  // base-vs-head comparisons. That engine rests on branch-protection CODEOWNERS review,
-  // the same merge gate this whole ceremony rests on. (See #326.)
   'packages/rails-guard/bin/rails-guard.mjs',
 ]);
 
@@ -79,7 +78,7 @@ export const DEFAULT_IMMUTABLE_TRUST_ROOTS = Object.freeze([
  */
 export function resolveImmutableTrustRoots({ additional = [], verifiedMigration = false, bootstrapped = true } = {}) {
   if (!bootstrapped) return [];
-  const roots = DEFAULT_IMMUTABLE_TRUST_ROOTS
+  const roots = TRUST_ROOTS.immutableDefaults
     .filter((path) => !(verifiedMigration && path === '.adlc/tickets/.store.json'))
     .concat(additional.filter((path) => typeof path === 'string' && path.trim()));
   return [...new Set(roots)];

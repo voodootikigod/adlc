@@ -16,11 +16,21 @@ import { LABEL_FOR_STATE } from './records.mjs';
 import { buildContext } from './context.mjs';
 import { loadDenylist } from './selection.mjs';
 import { runIssue, resumeRun, RESUME_ACTIONS } from './run.mjs';
+import { SHAPING_PROMPT } from './shaping-prompt.mjs';
 import { registerSeams, active as seam } from './mutations.mjs';
 
 registerSeams(['loop.capBeforeResume', 'loop.dryRunClaimsComplete', 'loop.dryRunOmitsWorktreeItem', 'loop.ignoreRecoveryActions', 'loop.leakDryRunSsh', 'loop.fixedRest', 'loop.maintainWithoutDenylist', 'loop.dryRunSkipsQuotaGate']);
 
 export const REST_DEFAULT_MS = 10 * 60_000;
+
+/** Map a run/resume outcome state to the CLI exit code (0 ok, 1 operational, 2 gate refused). */
+export function runResultExitCode(result) {
+  if (Number.isInteger(result?.exitCode)) return result.exitCode;
+  const state = result?.state;
+  if (state === 'failed' || state === 'orphan' || state === 'unchanged') return 1;
+  if (state === 'blocked' || state === 'oid-mismatch' || state === 'ci-red') return 2;
+  return 0;
+}
 
 /** One iteration. Returns { outcome, exitCode, document }. */
 export async function iterate({ ctx, deps, pinnedIssue = null, force = false }) {
@@ -84,7 +94,7 @@ export async function iterate({ ctx, deps, pinnedIssue = null, force = false }) 
     out.document.run = result;
     await digest.postDigest({ ctx, record: ctx.records.load(resumable.issue), issue: resumable.issue, outcome: result });
     out.outcome = `resumed:${result.state}`;
-    out.exitCode = result.state === 'blocked' ? 2 : 0;
+    out.exitCode = runResultExitCode(result);
     return out;
   }
 
@@ -112,6 +122,11 @@ export async function iterate({ ctx, deps, pinnedIssue = null, force = false }) 
     await triage.clarifyEffects({ ctx, issue, sentinel: verdict.sentinel, body: verdict.body });
     return sleep('clarify');
   }
+  if (verdict.verdict !== 'PROCEED') {
+    out.exitCode = 1;
+    out.document.error = verdict.reason ?? verdict.verdict ?? 'triage-failed';
+    return sleep(`operational:${verdict.reason ?? 'triage-failed'}`);
+  }
   // After PROCEED, before dispatch: cache the ticket and re-check quota.
   q = await quota.sample({ ordinal: status.incrementStarts(), fresh: true });
   if (!q.ok) { await deps.cacheShapedTicket({ ctx, issue, ticket: verdict.ticket, revision: sel.revision }); return sleep(`quota:${q.reason}`); }
@@ -121,12 +136,33 @@ export async function iterate({ ctx, deps, pinnedIssue = null, force = false }) 
   out.document.run = result;
   await digest.postDigest({ ctx, record: ctx.records.load(issue), issue, outcome: result });
   out.outcome = result.state;
-  out.exitCode = result.state === 'blocked' ? 2 : 0;
+  out.exitCode = runResultExitCode(result);
   return out;
 }
 
 async function dryRunPlan({ ctx, deps, pinnedIssue, force, out }) {
   const { selection, triage } = deps;
+  if (ctx.local?.promptOnly) {
+    const sel = await selection.select({ ctx, pinned: pinnedIssue, force });
+    out.document.selection = sel;
+    out.document.promptOnly = true;
+    out.outcome = 'prompt-only';
+    if (sel.picked) {
+      const v = await triage.triage({
+        ctx, issue: sel.issue, authorization: sel.authorization, revision: sel.revision, dryRun: true, promptOnly: true,
+      });
+      out.document.verdict = v.verdict;
+      out.document.prompt = v.prompt ?? null;
+      if (v.ticket) out.document.ticket = v.ticket;
+      out.exitCode = v.verdict === 'PROMPT_ONLY' ? 0 : (v.verdict === 'CLARIFY' ? 2 : 1);
+      out.text = v.prompt ?? (v.verdict === 'PROMPT_ONLY' ? JSON.stringify(v.ticket, null, 2) : `triage ${sel.picked}: ${v.verdict}`);
+    } else if (pinnedIssue != null) {
+      out.exitCode = 2; out.document.excludedBy = sel.excludedRule;
+    } else {
+      out.document.prompt = null;
+    }
+    return out;
+  }
   // Mutation seam `loop.dryRunOmitsWorktreeItem`: the plan hides that fleet's dry run needs a worktree.
   if (!seam('loop.dryRunOmitsWorktreeItem')) out.document.incomplete.push('fleet-dry-run-needs-worktree');
   const sel = await selection.select({ ctx, pinned: pinnedIssue, force });
@@ -162,7 +198,7 @@ export async function runOnce({ flags, env, cwd, deps: overrides = {} }) {
   const local = resolveOperatorLocal(flags, env);
   if (local.issue != null) validateIssueNumber(local.issue, 'issue');
   if (flags.force && local.issue == null) throw new InputError('force', '--force requires --issue');
-  const ctx = await buildContext({ flags, env, cwd, local, dryRun: local.dryRun, overrides });
+  const ctx = await buildContext({ flags, env, cwd, local, dryRun: local.dryRun || local.promptOnly, overrides });
   let lock = null;
   if (!ctx.dryRun) {
     try { lock = acquireLock(ctx.paths.adlc, { self: selfIdentity(), probes: defaultProbes(), now: ctx.now }); }
@@ -171,7 +207,7 @@ export async function runOnce({ flags, env, cwd, deps: overrides = {} }) {
   }
   try {
     const it = await iterate({ ctx, deps: ctx.deps, pinnedIssue: local.issue != null ? validateIssueNumber(local.issue) : null, force: local.force });
-    return { exitCode: it.exitCode, document: it.document, text: `adlc-autopilot: ${it.outcome}` };
+    return { exitCode: it.exitCode, document: it.document, text: it.text ?? `adlc-autopilot: ${it.outcome}` };
   } finally {
     if (lock) lock.release();
     await ctx.cleanupIteration?.();
@@ -263,6 +299,13 @@ export async function quotaCommand({ flags, env, cwd, deps: overrides = {} }) {
 
 export async function triageCommand({ flags, env, cwd, deps: overrides = {} }) {
   const local = resolveOperatorLocal(flags, env);
+  if (local.promptOnly && (flags.issue === undefined || flags.issue === null)) {
+    const prompt = SHAPING_PROMPT({
+      issueUrl: 'https://github.com/<owner>/<repo>/issues/<n>',
+      fencedBody: '<fenced redacted issue title and body>',
+    });
+    return { exitCode: 0, document: { ok: true, promptOnly: true, mode: 'template', prompt }, text: prompt };
+  }
   const n = validateIssueNumber(flags.issue, 'issue');
   const ctx = await buildContext({ flags, env, cwd, local, dryRun: true, overrides });
   try {
@@ -270,8 +313,16 @@ export async function triageCommand({ flags, env, cwd, deps: overrides = {} }) {
     ctx.baseOid = await ctx.deps.preflight.resolveBaseline(ctx);
     const sel = await ctx.deps.selection.select({ ctx, pinned: n });
     if (!sel.picked) return { exitCode: 2, document: { issue: n, excludedBy: sel.excludedRule }, text: `issue ${n} excluded: ${sel.excludedRule}` };
+    if (local.promptOnly) {
+      const v = await ctx.deps.triage.triage({
+        ctx, issue: sel.issue, authorization: sel.authorization, revision: sel.revision, dryRun: true, promptOnly: true,
+      });
+      const exitCode = v.verdict === 'PROMPT_ONLY' ? 0 : (v.verdict === 'CLARIFY' ? 2 : 1);
+      const text = v.prompt ?? (v.verdict === 'PROMPT_ONLY' ? JSON.stringify(v.ticket, null, 2) : `triage ${n}: ${v.verdict}`);
+      return { exitCode, document: { ...v, promptOnly: true }, text };
+    }
     const v = await ctx.deps.triage.triage({ ctx, issue: sel.issue, authorization: sel.authorization, revision: sel.revision, dryRun: true, preModelCall: quotaGateForModelCalls(ctx) });
-    return { exitCode: v.verdict === 'PROCEED' ? 0 : 2, document: v, text: `triage ${n}: ${v.verdict}` };
+    return { exitCode: v.verdict === 'PROCEED' ? 0 : (v.verdict === 'OPERATIONAL' ? 1 : 2), document: v, text: `triage ${n}: ${v.verdict}` };
   } finally { await releaseDryRun(ctx); }
 }
 
@@ -279,14 +330,20 @@ export async function resetCommand({ flags, env, cwd, deps: overrides = {} }) {
   const local = resolveOperatorLocal(flags, env);
   const n = validateIssueNumber(flags.issue, 'issue');
   const ctx = await buildContext({ flags, env, cwd, local, dryRun: false, overrides });
-  const lock = acquireLock(ctx.paths.adlc, { self: selfIdentity(), probes: defaultProbes(), now: ctx.now });
-  ctx.lock = lock;
+  let lock = null;
   try {
+    try { lock = acquireLock(ctx.paths.adlc, { self: selfIdentity(), probes: defaultProbes(), now: ctx.now }); }
+    catch (e) { if (e instanceof LockHeldError) return { exitCode: 1, document: { ok: false, code: 'lock-held' }, text: 'adlc-autopilot: lock-held' }; throw e; }
+    ctx.lock = lock;
     await ctx.deps.preflight.phaseA(ctx);
     const r = await ctx.modules.reset.resetCommand({ ctx, issue: n, confirmDelete: flags.confirmDelete ?? null, deleteRemote: flags.deleteRemote, attempts: flags.attempts });
+    const exitCode = r.exitCode ?? (r.ok ? 0 : 2);
     const printed = Array.isArray(r.printed) ? r.printed.join('\n') : '';
-    return { exitCode: r.exitCode ?? (r.ok ? 0 : 2), document: r, text: [r.exitCode === 0 ? `reset ${n}: ${r.code ?? 'ok'}` : `reset ${n} refused: ${r.code}`, printed].filter(Boolean).join('\n') };
-  } finally { lock.release(); }
+    return { exitCode, document: r, text: [exitCode === 0 ? `reset ${n}: ${r.code ?? 'ok'}` : `reset ${n} refused: ${r.code}`, printed].filter(Boolean).join('\n') };
+  } finally {
+    if (lock) lock.release();
+    await ctx.cleanupIteration?.();
+  }
 }
 
 export async function initCommand({ flags, env, cwd, deps: overrides = {} }) {

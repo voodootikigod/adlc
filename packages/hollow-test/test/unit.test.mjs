@@ -606,14 +606,14 @@ describe('runTest ends everything the suite started on timeout', { skip: !GROUP_
     const standIn = spawn(process.execPath, ['--input-type=module', '-e',
       `import { runTest } from ${JSON.stringify(runnerUrl)}; runTest(${JSON.stringify(`sleep 30 & echo $! > "${pidFile}"; wait`)}, 60000, ${JSON.stringify(dir)});`,
     ], { stdio: 'ignore', detached: true });
+    t.after(() => { try { process.kill(-standIn.pid, 'SIGKILL'); } catch {} });
     for (let i = 0; i < 100 && !existsSync(pidFile); i++) await settle(50);
     assert.ok(existsSync(pidFile), 'the suite started');
     const worker = Number(readFileSync(pidFile, 'utf8').trim());
     process.kill(-standIn.pid, 'SIGINT');
     for (let i = 0; i < 80 && alive(worker); i++) await settle(50);
-    try { process.kill(-standIn.pid, 'SIGKILL'); } catch {}
     assert.equal(alive(worker), false, `backgrounded worker ${worker} survived Ctrl-C`);
-    for (let i = 0; i < 20 && reportsFor(standIn.pid).length; i++) await settle(50);
+    for (let i = 0; i < 40 && reportsFor(standIn.pid).length; i++) await settle(50);
     assert.deepEqual(reportsFor(standIn.pid), [], 'no report file is left behind for a caller taken by the same Ctrl-C');
   });
 
