@@ -271,6 +271,12 @@ test('SEGMENTS includes hook-bundle drift check command', () => {
   assert.equal(hookDrift[1], 'node scripts/build-hooks.mjs --check');
 });
 
+test('SEGMENTS includes e2e-audit verification suite command', () => {
+  const e2eAudit = SEGMENTS.find(([name]) => name === 'e2e-audit');
+  assert.ok(e2eAudit, 'expected e2e-audit segment');
+  assert.equal(e2eAudit[1], 'node test/e2e-audit/run.mjs --target . --tier all --concurrency 2');
+});
+
 test('packageSegments discovers nested test/<subtool>/*.test.mjs globs and skips non-test subdirs', () => {
   const tree = {
     packages: [{ name: 'prosecute', isDirectory: () => true }],

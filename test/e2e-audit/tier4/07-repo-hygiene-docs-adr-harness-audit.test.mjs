@@ -182,7 +182,7 @@ describe('Tier 4 — Scenario 7: Repo Hygiene, CI Hardening, ADRs, Docs & Harnes
     const ghStub = join(binDir, 'gh');
     writeFileSync(
       ghStub,
-      `#!${process.execPath}\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(ghLog)}, process.argv.slice(2).join(' ') + '\\n');\nprocess.exit(1);\n`,
+      `#!${process.execPath}\nconst { appendFileSync } = require('node:fs');\nappendFileSync(${JSON.stringify(ghLog)}, process.argv.slice(2).join(' ') + '\\n');\nprocess.exit(1);\n`,
       'utf8',
     );
     chmodSync(ghStub, 0o755);

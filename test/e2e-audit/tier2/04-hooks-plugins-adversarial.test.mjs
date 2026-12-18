@@ -50,7 +50,7 @@ function createTrustedAdlcStub(prefix) {
   const adlcPath = join(binDir, 'adlc');
   const stubCode = [
     `#!${process.execPath}`,
-    `import { appendFileSync } from 'node:fs';`,
+    `const { appendFileSync } = require('node:fs');`,
     `const keys = ${JSON.stringify(SECRET_KEYS)};`,
     `const leaked = keys.filter((k) => typeof process.env[k] === 'string' && process.env[k].length > 0);`,
     `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ argv: process.argv.slice(2), leaked }) + '\\n', 'utf8');`,
