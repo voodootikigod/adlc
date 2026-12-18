@@ -285,6 +285,7 @@ export const SEGMENTS = [
     ['herdr', 'node --test plugins/adlc-herdr/test/*.test.mjs'],
     ['docs app', 'node --test apps/docs/test/*.test.mjs'],
   ]),
+  ['e2e-audit', 'node test/e2e-audit/run.mjs --target . --tier all --concurrency 2'],
 ];
 
 function runSegmentAsync(command, env) {
