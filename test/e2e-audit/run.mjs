@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Target-parameterized opaque-box E2E test runner for ADLC audit remediation.
-// Usage: node e2e-audit/run.mjs --target <worktree> [--tier <1|2|3|4|all>] [--json]
+// Usage: node test/e2e-audit/run.mjs --target <worktree> [--tier <1|2|3|4|all>] [--json]
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -22,7 +22,7 @@ function getDefaultConcurrency() {
 
 function printHelp() {
   const defaultConcurrency = getDefaultConcurrency();
-  console.log(`Usage: node e2e-audit/run.mjs [options]
+  console.log(`Usage: node test/e2e-audit/run.mjs [options]
 
 Options:
   --target <path>       Target ADLC worktree/checkout (env: ADLC_E2E_TARGET, default: cwd)

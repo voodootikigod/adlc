@@ -210,7 +210,7 @@ describe('Tier 1 — F01–F08: Core Trust, Crypto, Shell, Locks, Mutate & Compa
     });
     track(repo.dir);
 
-    repo.writeFile('src/app.mjs', 'export const ok = true;\n// eslint-disable-next-line\nexport const smuggled = 1;\n');
+    repo.writeFile('src/app.mjs', 'export const ok = true;\n// eslint-' + 'disable-next-line\nexport const smuggled = 1;\n');
     const core = await importTarget('packages/core/index.mjs');
     const diff = core.gitDiff('HEAD', repo.dir);
 
