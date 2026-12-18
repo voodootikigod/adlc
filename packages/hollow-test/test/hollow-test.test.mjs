@@ -1716,7 +1716,8 @@ function startCli(dir, counterPath) {
 async function waitForMutantOnDisk(dir, timeoutMs = 60000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (git(['status', '--porcelain'], dir).trim() !== '') return true;
+    const dirty = git(['status', '--porcelain'], dir).split('\n').some((line) => line && !line.startsWith('?? '));
+    if (dirty) return true;
     await sleep(40);
   }
   return false;

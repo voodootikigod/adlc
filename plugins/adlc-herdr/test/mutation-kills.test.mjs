@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnHook } from './helpers/run-hook.mjs';
 
 const ACTION_BIN = fileURLToPath(new URL('../bin/action.mjs', import.meta.url));
 const REPO_ROOT_LIB = pathToFileURL(fileURLToPath(new URL('../lib/repo-root.mjs', import.meta.url))).href;
@@ -40,7 +41,7 @@ exit 0
     chmodSync(fakeHerdr, 0o755);
     symlinkSync(findSystemGit(), join(binDir, 'git'));
 
-    const res = spawnSync(process.execPath, [ACTION_BIN], {
+    const res = spawnHook([ACTION_BIN], {
       encoding: 'utf8',
       env: {
         ...process.env,
@@ -64,8 +65,7 @@ exit 0
     const nonGit = mkdtempSync(join(tmpdir(), 'herdr-nongit-'));
     t.after(() => rmSync(nonGit, { recursive: true, force: true }));
 
-    const res = spawnSync(
-      process.execPath,
+    const res = spawnHook(
       [
         '--input-type=module',
         '-e',
@@ -91,8 +91,7 @@ exit 0
     writeFileSync(fakeGit, '#!/bin/sh\necho /poisoned/root\n');
     chmodSync(fakeGit, 0o755);
 
-    const res = spawnSync(
-      process.execPath,
+    const res = spawnHook(
       [
         '--input-type=module',
         '-e',

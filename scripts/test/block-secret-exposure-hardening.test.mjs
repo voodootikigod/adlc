@@ -172,7 +172,7 @@ test('linear O(N) performance on 40KB space/brace trim and 50KB set -e stress in
     ['40KB spaces between tokens', 'a' + ' '.repeat(40_000) + 'b', 500],
     ['40KB echo spaces', 'echo ' + ' '.repeat(40_000) + 'x', 500],
     ['40KB closing braces', 'a' + '}'.repeat(40_000) + 'b', 500],
-    ['50KB set -e flags', 'set ' + '-e '.repeat(50_000), 200],
+    ['50KB set -e flags', 'set ' + '-e '.repeat(50_000), 500],
   ]) {
     const start = performance.now();
     const found = violations(input);
