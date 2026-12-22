@@ -195,8 +195,8 @@ export function releaseMain(
     return 1;
   }
 
-  // 4. Fail closed on missing publish provenance metadata.
-  const metadataProblems = findPublishMetadataProblems({ packagesDir, pluginsDir });
+  // 4. Fail closed on missing publish provenance metadata (publishConfig is enforced when publishing).
+  const metadataProblems = findPublishMetadataProblems({ packagesDir, pluginsDir, checkPublishConfig: publish });
   if (metadataProblems.length > 0) {
     console.error(`publish metadata invalid — aborting (npm provenance would 422 mid-publish):\n  ${metadataProblems.join('\n  ')}`);
     return 1;

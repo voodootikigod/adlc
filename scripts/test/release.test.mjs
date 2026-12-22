@@ -467,6 +467,32 @@ test('releaseMain --publish fails closed and publishes NOTHING when a target lac
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('releaseMain enforces publishConfig on --publish while bare bumps check repository.url only', () => {
+  const { root, packagesDir, pluginsDir } = makeRepo();
+  try {
+    const repository = { type: 'git', url: 'git+https://github.com/voodootikigod/adlc.git' };
+    writeFileSync(join(packagesDir, 'core', 'package.json'), JSON.stringify({
+      name: '@adlc/core', version: '1.0.0', repository,
+    }, null, 2) + '\n');
+    const published = [];
+    const rcPublish = releaseMain(['1.2.0', '--publish'], {
+      root, packagesDir, pluginsDir,
+      regenerateLockfile() {},
+      publishImpl: (_dir, name) => published.push(name),
+      packImpl: () => JSON.stringify([{ files: [{ path: 'package.json' }] }]),
+    });
+    assert.equal(rcPublish, 1);
+    assert.equal(published.length, 0);
+
+    const rcBump = releaseMain(['1.2.0'], {
+      root, packagesDir, pluginsDir,
+      regenerateLockfile() {},
+      packImpl: () => JSON.stringify([{ files: [{ path: 'package.json' }] }]),
+    });
+    assert.equal(rcBump, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // ---- T-01KZGT27XA: publish order must be DEPENDENCY order --------------------
 // publishTargets documented "dependency order" while implementing directory
 // order. npm publish does not validate dependencies, so a complete run hides
