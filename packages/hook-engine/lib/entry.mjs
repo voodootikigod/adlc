@@ -2,7 +2,7 @@
 // resolution/spawning shared across @adlc/hook-engine and all 8 plugins.
 
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
@@ -238,11 +238,13 @@ export function resolveTrustedAdlcCommand({
       return null;
     }
     try {
-      if (existsSync(trimmed) && !statSync(trimmed).isFile()) {
+      if (!statSync(trimmed).isFile()) {
         return null;
       }
-    } catch {
-      return null;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        return null;
+      }
     }
     return trimmed;
   }

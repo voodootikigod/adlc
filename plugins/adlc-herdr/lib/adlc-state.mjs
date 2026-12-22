@@ -1,7 +1,7 @@
 // plugins/adlc-herdr/lib/src/adlc-state.mjs
 import {
   readFileSync,
-  existsSync as existsSync2,
+  existsSync,
   rmSync as rmSync2,
   mkdtempSync as mkdtempSync2,
   openSync as openSync3,
@@ -220,7 +220,7 @@ function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync2, existsSync, lstatSync as lstatSync3, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { closeSync as closeSync2, lstatSync as lstatSync3, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
 import { delimiter, dirname as dirname3, isAbsolute as isAbsolute2, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2416,7 +2416,7 @@ function nameFromSortKey(key) {
 function ledgerSources(repoRoot) {
   const sources = [];
   const root = join4(repoRoot, ".adlc", "manifest.jsonl");
-  if (existsSync2(root)) sources.push(root);
+  if (existsSync(root)) sources.push(root);
   const segmentDir = join4(repoRoot, ".adlc", "manifest.d");
   const names = readdirBounded(segmentDir, MAX_LEDGER_SEGMENTS).filter((name) => SEGMENT_FILE_RE.test(name)).filter((name) => isRegularFile(join4(segmentDir, name))).map(segmentSortKey).sort().map(nameFromSortKey);
   for (const name of names) sources.push(join4(segmentDir, name));
@@ -2462,7 +2462,7 @@ function storeCacheKey(repoRoot) {
   let mtime = 0;
   for (const p of [join4(repoRoot, ".adlc", "tickets"), join4(repoRoot, ".adlc", "tickets.json")]) {
     try {
-      if (existsSync2(p)) {
+      if (existsSync(p)) {
         mtime = statSync3(p).mtimeMs;
         break;
       }

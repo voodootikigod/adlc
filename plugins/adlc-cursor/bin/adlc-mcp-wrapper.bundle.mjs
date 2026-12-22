@@ -13,7 +13,7 @@ import { spawn as spawn3 } from "node:child_process";
 import { createInterface as createInterface2 } from "node:readline";
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync9, existsSync as existsSync13, lstatSync as lstatSync12, openSync as openSync9, readSync as readSync5, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { closeSync as closeSync9, lstatSync as lstatSync12, openSync as openSync9, readSync as readSync5, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
 import { delimiter, dirname as dirname12, isAbsolute as isAbsolute6, resolve as resolve6 } from "node:path";
 
 // packages/core/lib/cli-providers.mjs
@@ -5737,7 +5737,7 @@ var SOURCE_MCP_BUILD_METADATA = Object.freeze({
 var MCP_BUILD_METADATA = typeof define_ADLC_MCP_BUILD_METADATA_default === "undefined" ? SOURCE_MCP_BUILD_METADATA : Object.freeze(define_ADLC_MCP_BUILD_METADATA_default);
 
 // plugins/adlc-cursor/lib/workspace-resolve.mjs
-import { existsSync as existsSync14, mkdirSync as mkdirSync6, readFileSync as readFileSync11, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync13, mkdirSync as mkdirSync6, readFileSync as readFileSync11, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
 import { dirname as dirname13, isAbsolute as isAbsolute7, join as join17, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/constants.mjs
@@ -5759,7 +5759,7 @@ function normalizeRootPath(raw) {
   if (win) p = `${win[1]}:\\${win[2].replace(/\//g, "\\")}`;
   p = normalize2(p);
   try {
-    if (existsSync14(p)) return pathResolve(p);
+    if (existsSync13(p)) return pathResolve(p);
   } catch {
   }
   return isAbsolute7(p) ? p : null;
@@ -5768,7 +5768,7 @@ function isAdlcBearing(root, env = process.env) {
   if (!root) return false;
   const override = env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null;
   if (ticketStoreExists(root, override)) return true;
-  return existsSync14(join17(root, ".adlc", "tickets.json")) || existsSync14(join17(root, ".adlc", "tickets")) || existsSync14(join17(root, ".adlc", "ticket-transactions"));
+  return existsSync13(join17(root, ".adlc", "tickets.json")) || existsSync13(join17(root, ".adlc", "tickets")) || existsSync13(join17(root, ".adlc", "ticket-transactions"));
 }
 function classifyRoot(root, env = process.env) {
   let snapshot;

@@ -3,7 +3,7 @@
 // plugins/adlc-codex/hooks/src/adlc-lifecycle.mjs
 import { createHash as createHash2 } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync as existsSync3, mkdirSync, readFileSync, realpathSync as realpathSync3, writeFileSync } from "node:fs";
+import { existsSync as existsSync2, mkdirSync, readFileSync, realpathSync as realpathSync3, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname as dirname5, join as join5, resolve as resolve2 } from "node:path";
 
@@ -741,7 +741,7 @@ function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, existsSync as existsSync2, lstatSync as lstatSync4, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { closeSync as closeSync3, lstatSync as lstatSync4, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
 import { delimiter, dirname as dirname4, isAbsolute as isAbsolute3, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2790,11 +2790,13 @@ function resolveTrustedAdlcCommand({
       return null;
     }
     try {
-      if (existsSync2(trimmed2) && !statSync2(trimmed2).isFile()) {
+      if (!statSync2(trimmed2).isFile()) {
         return null;
       }
-    } catch {
-      return null;
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        return null;
+      }
     }
     return trimmed2;
   }
@@ -2905,7 +2907,7 @@ var SPAWN_TIMEOUT_MS = 5e3;
 var GIT_SCAN_DEADLINE_MS = 5e3;
 var MIN_SPAWN_TIMEOUT_MS = 1;
 function verifyOutput(root, payload = {}, env = process.env) {
-  if (!existsSync3(join5(root, ".adlc"))) return null;
+  if (!existsSync2(join5(root, ".adlc"))) return null;
   const command = resolveTrustedAdlcCommand({
     env,
     explicitCommand: env.ADLC_CLI_COMMAND,
@@ -2918,7 +2920,7 @@ function verifyOutput(root, payload = {}, env = process.env) {
   }
   const childEnv = buildTrustedChildEnv(env, { keyed: true });
   const tp = payload?.transcript_path ?? payload?.transcriptPath;
-  if (typeof tp === "string" && tp.trim() !== "" && (existsSync3(join5(root, ".adlc", "manifest.jsonl")) || existsSync3(join5(root, ".adlc", "manifest.d")))) {
+  if (typeof tp === "string" && tp.trim() !== "" && (existsSync2(join5(root, ".adlc", "manifest.jsonl")) || existsSync2(join5(root, ".adlc", "manifest.d")))) {
     try {
       const ticketId = resolveActiveTicketIdAdvisory(root, env);
       const sessionId = payload?.session_id ?? payload?.sessionId;
@@ -3008,14 +3010,14 @@ function resolveActiveTicketIdAdvisory(root, env = process.env) {
   return resolved.value?.id ?? null;
 }
 function stopReview(root, { spawnImpl = spawnSync, env = process.env, base, resolveTrustedBinaryImpl = resolveTrustedBinary } = {}) {
-  if (!existsSync3(join5(root, ".adlc"))) return { skipped: true, warning: null };
+  if (!existsSync2(join5(root, ".adlc"))) return { skipped: true, warning: null };
   const changed = gitChangedPaths(root, { spawnImpl, base, env });
   if (changed.length === 0) return { skipped: false, warning: null };
   const { gated } = classifyRiskTier(changed);
   if (!gated) return { skipped: false, warning: null };
   const ticketId = resolveActiveTicketIdAdvisory(root, env);
   let manifestEntries = [];
-  const hasManifest = existsSync3(join5(root, ".adlc", "manifest.jsonl")) || existsSync3(join5(root, ".adlc", "manifest.d"));
+  const hasManifest = existsSync2(join5(root, ".adlc", "manifest.jsonl")) || existsSync2(join5(root, ".adlc", "manifest.d"));
   if (hasManifest) {
     const command = resolveTrustedAdlcCommand({
       env,
@@ -3065,9 +3067,9 @@ function enclosingAdlcRoot(startDir, env = process.env, maxLevels = 64) {
   const start = dir;
   for (let i = 0; i < maxLevels; i += 1) {
     const atHome = dir === home;
-    const examine = !atHome || dir === start || existsSync3(join5(dir, ".git"));
+    const examine = !atHome || dir === start || existsSync2(join5(dir, ".git"));
     if (examine && ticketStoreExists(dir, env)) return dir;
-    if (existsSync3(join5(dir, ".git"))) return null;
+    if (existsSync2(join5(dir, ".git"))) return null;
     const parent = dirname5(dir);
     if (parent === dir || atHome) return null;
     dir = parent;

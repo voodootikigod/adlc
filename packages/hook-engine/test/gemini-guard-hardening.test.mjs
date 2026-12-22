@@ -57,6 +57,9 @@ test('resolveTrustedAdlcCommand validates override paths strictly', (t) => {
   // Existing directory rejected (must be a file)
   assert.equal(resolveTrustedAdlcCommand({ env: { ADLC_CLI_COMMAND: subDir } }), null);
 
+  // Non-directory parent (ENOTDIR) rejected
+  assert.equal(resolveTrustedAdlcCommand({ env: { ADLC_CLI_COMMAND: `${validFile}/child` } }), null);
+
   // Non-existent absolute path without traversal passes validation
   const missingFile = join(dir, 'nonexistent-adlc');
   assert.equal(resolveTrustedAdlcCommand({ env: { ADLC_CLI_COMMAND: missingFile } }), missingFile);

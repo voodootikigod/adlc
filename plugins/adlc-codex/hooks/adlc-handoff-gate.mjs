@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // plugins/adlc-codex/hooks/src/adlc-handoff-gate.mjs
-import { existsSync as existsSync6, readFileSync as readFileSync3, realpathSync as realpathSync6, opendirSync as opendirSync2, lstatSync as lstatSync6, openSync as openSync5, fstatSync as fstatSync4, closeSync as closeSync5, constants } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync3, realpathSync as realpathSync6, opendirSync as opendirSync2, lstatSync as lstatSync6, openSync as openSync5, fstatSync as fstatSync4, closeSync as closeSync5, constants } from "node:fs";
 import { isAbsolute as isAbsolute7, relative as relative4, resolve as resolve5, join as join8, basename, extname, dirname as dirname8 } from "node:path";
 import { pathToFileURL as pathToFileURL3, fileURLToPath as fileURLToPath4 } from "node:url";
 
@@ -118,7 +118,7 @@ function scrubHookSecretsInPlace(env = process.env, names = HOOK_SECRET_ENV_VARS
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync2, existsSync as existsSync2, lstatSync as lstatSync4, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync2, lstatSync as lstatSync4, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
 import { delimiter, dirname as dirname4, isAbsolute as isAbsolute4, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2909,7 +2909,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 // plugins/adlc-codex/hooks/handoff-resolve.mjs
 import { createRequire } from "node:module";
-import { existsSync as existsSync3 } from "node:fs";
+import { existsSync as existsSync2 } from "node:fs";
 import { delimiter as delimiter2, dirname as dirname5, join as join5 } from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from "node:url";
 var SPEC = "@adlc/context-handoff";
@@ -2962,13 +2962,13 @@ function resolveFromGlobalInstall(opts) {
     for (const segments of GLOBAL_PACKAGE_LAYOUTS) {
       const pkgDir = join5(dir, ...segments);
       const manifest = join5(pkgDir, "package.json");
-      if (!existsSync3(manifest)) continue;
+      if (!existsSync2(manifest)) continue;
       try {
         return createRequire(manifest).resolve(SPEC);
       } catch {
       }
       const entry = join5(pkgDir, "lib", "index.mjs");
-      if (existsSync3(entry)) return entry;
+      if (existsSync2(entry)) return entry;
     }
   }
   return null;
@@ -2999,7 +2999,7 @@ function resolveContextHandoffEntry({
   for (const anchor of anchors) {
     if (seen.has(anchor)) continue;
     seen.add(anchor);
-    if (!existsSync3(anchor)) continue;
+    if (!existsSync2(anchor)) continue;
     try {
       const req = createRequire(anchor);
       return req.resolve(SPEC);
@@ -3012,7 +3012,7 @@ function resolveContextHandoffEntry({
   for (const start of starts) {
     for (const dir of walkUp(start)) {
       const entry = join5(dir, "node_modules", "@adlc", "context-handoff", "lib", "index.mjs");
-      if (existsSync3(entry)) return entry;
+      if (existsSync2(entry)) return entry;
     }
   }
   return resolveFromGlobalInstall({ env, execPath });
@@ -3028,12 +3028,12 @@ async function loadContextHandoff(opts = {}) {
 }
 
 // plugins/adlc-codex/hooks/src/adlc-build-gate.mjs
-import { existsSync as existsSync5, readFileSync as readFileSync2, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, realpathSync as realpathSync5 } from "node:fs";
+import { existsSync as existsSync4, readFileSync as readFileSync2, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, realpathSync as realpathSync5 } from "node:fs";
 import { spawnSync } from "node:child_process";
 
 // scripts/ticket-readers/read-only-loader.mjs
 import { createHash } from "node:crypto";
-import { existsSync as existsSync4, lstatSync as lstatSync5, openSync as openSync3, fstatSync as fstatSync2, readSync as readSync3, closeSync as closeSync3, opendirSync, constants as fsConstants2 } from "node:fs";
+import { existsSync as existsSync3, lstatSync as lstatSync5, openSync as openSync3, fstatSync as fstatSync2, readSync as readSync3, closeSync as closeSync3, opendirSync, constants as fsConstants2 } from "node:fs";
 import { dirname as dirname6, isAbsolute as isAbsolute5, join as join6 } from "node:path";
 var MAX_STORE_FILE_BYTES = 8 * 1024 * 1024;
 var MAX_STORE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -3212,8 +3212,8 @@ function loadDirectory(path) {
 }
 function ticketStoreExists(root = ".", env = process.env) {
   const override = env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS;
-  if (override) return existsSync4(isAbsolute5(override) ? override : join6(root, override));
-  return existsSync4(join6(root, ".adlc/tickets.json")) || existsSync4(join6(root, ".adlc/tickets/.store.json"));
+  if (override) return existsSync3(isAbsolute5(override) ? override : join6(root, override));
+  return existsSync3(join6(root, ".adlc/tickets.json")) || existsSync3(join6(root, ".adlc/tickets/.store.json"));
 }
 function loadTicketStoreReadOnly({ root = ".", env = process.env } = {}) {
   const override = env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS;
@@ -3223,8 +3223,8 @@ function loadTicketStoreReadOnly({ root = ".", env = process.env } = {}) {
   }
   const legacy = join6(root, ".adlc/tickets.json");
   const directory = join6(root, ".adlc/tickets");
-  const hasLegacy = existsSync4(legacy);
-  const hasDirectory = existsSync4(join6(directory, ".store.json"));
+  const hasLegacy = existsSync3(legacy);
+  const hasDirectory = existsSync3(join6(directory, ".store.json"));
   if (hasLegacy === hasDirectory) throw new Error(hasLegacy ? "both legacy and directory ticket stores exist" : "no supported ticket store found");
   return hasLegacy ? loadLegacy(legacy) : loadDirectory(directory);
 }
@@ -3364,7 +3364,7 @@ function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd } =
 function decide({ ticket, transcriptPath, bypassRequested }) {
   const { tier, signals } = computeRiskTier(ticket);
   if (tier !== "high") return { decision: "allow", reason: `ticket risk tier is '${tier}'` };
-  if (!transcriptPath || !existsSync5(transcriptPath)) {
+  if (!transcriptPath || !existsSync4(transcriptPath)) {
     return { decision: "deny", reason: `active ticket is high-risk (${signals.join(", ")}) but no readable transcript_path was supplied \u2014 the context-fitness signal cannot be verified, failing closed` };
   }
   const sessionBytes = fileSize(transcriptPath);
@@ -3436,7 +3436,7 @@ function collectDynamicTargets(value, baseDir, rootPayload = value, out = [], se
   return out;
 }
 function hasLocalDefaultTicketStore(dir) {
-  return existsSync5(join7(dir, ".adlc", "tickets", ".store.json")) || existsSync5(join7(dir, ".adlc", "tickets.json"));
+  return existsSync4(join7(dir, ".adlc", "tickets", ".store.json")) || existsSync4(join7(dir, ".adlc", "tickets.json"));
 }
 function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDir) {
   if (typeof rawOverride !== "string" || !rawOverride.trim()) return null;
@@ -3472,7 +3472,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
       const resolvedBase = resolve4(baseCwd);
       if (isPathInside(resolvedBase, boundary)) {
         const fromBase = resolve4(resolvedBase, trimmed2);
-        if (isPathInside(fromBase, boundary) && existsSync5(fromBase)) {
+        if (isPathInside(fromBase, boundary) && existsSync4(fromBase)) {
           return fromBase;
         }
       }
@@ -3483,7 +3483,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
     return isPathInside(resolve4(boundary, trimmed2), boundary) ? trimmed2 : null;
   }
   const atStart = resolve4(resolvedStart, trimmed2);
-  if (existsSync5(atStart) && !isPathInside(atStart, resolvedStart)) return null;
+  if (existsSync4(atStart) && !isPathInside(atStart, resolvedStart)) return null;
   return trimmed2;
 }
 function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
@@ -3506,12 +3506,12 @@ function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
       if (isAbsolute6(trimmed2)) continue;
       const fromCheckout = resolve4(checkoutRoot, trimmed2);
       if (isPathInside(fromCheckout, checkoutRoot)) {
-        if (!existsSync5(fromCheckout) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync5(resolve4(process.cwd(), trimmed2))) {
+        if (!existsSync4(fromCheckout) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync4(resolve4(process.cwd(), trimmed2))) {
           next[key] = resolve4(process.cwd(), trimmed2);
         }
         continue;
       }
-      if (isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync5(resolve4(process.cwd(), trimmed2))) {
+      if (isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync4(resolve4(process.cwd(), trimmed2))) {
         next[key] = resolve4(process.cwd(), trimmed2);
       } else if (localStorePresent) {
         delete next[key];
@@ -3519,7 +3519,7 @@ function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
     }
     return next;
   }
-  if (!sameAsPrimary && (!isPathInside(checkoutRoot, outerRoot) || existsSync5(join7(checkoutRoot, ".adlc", "current-ticket.json")))) {
+  if (!sameAsPrimary && (!isPathInside(checkoutRoot, outerRoot) || existsSync4(join7(checkoutRoot, ".adlc", "current-ticket.json")))) {
     delete next.ADLC_TICKET;
   }
   for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
@@ -3527,8 +3527,8 @@ function envForCheckout(checkoutRoot, outerRoot, baseEnv = process.env) {
     if (typeof val !== "string" || !val.trim()) continue;
     const trimmed2 = val.trim();
     const resolvedRel = resolve4(checkoutRoot, trimmed2);
-    const keepRelative = !isAbsolute6(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync5(resolvedRel);
-    const fromBaseCwd = sameAsPrimary && !isAbsolute6(trimmed2) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync5(resolve4(process.cwd(), trimmed2)) ? resolve4(process.cwd(), trimmed2) : null;
+    const keepRelative = !isAbsolute6(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync4(resolvedRel);
+    const fromBaseCwd = sameAsPrimary && !isAbsolute6(trimmed2) && isPathInside(process.cwd(), checkoutRoot) && isPathInside(resolve4(process.cwd(), trimmed2), checkoutRoot) && existsSync4(resolve4(process.cwd(), trimmed2)) ? resolve4(process.cwd(), trimmed2) : null;
     if (fromBaseCwd) {
       next[key] = fromBaseCwd;
       continue;
@@ -3547,7 +3547,7 @@ function resolveCandidateBuildGateRoots(outerRoot, dynamicPaths, storeOverride) 
     roots.add(outerRoot);
     return [...roots];
   }
-  const nestedProbeStoreOverride = storeOverride && (!isAbsolute6(storeOverride) && (!isPathInside(resolve4(outerRoot, storeOverride), outerRoot) || !existsSync5(resolve4(outerRoot, storeOverride))) || isAbsolute6(storeOverride) && isPathInside(storeOverride, outerRoot)) ? null : storeOverride;
+  const nestedProbeStoreOverride = storeOverride && (!isAbsolute6(storeOverride) && (!isPathInside(resolve4(outerRoot, storeOverride), outerRoot) || !existsSync4(resolve4(outerRoot, storeOverride))) || isAbsolute6(storeOverride) && isPathInside(storeOverride, outerRoot)) ? null : storeOverride;
   const foreignStoreOverride = storeOverride && isAbsolute6(storeOverride) && !isPathInside(storeOverride, outerRoot) ? storeOverride : null;
   let anyOutsideNestedWorktree = false;
   for (const absTarget of dynamicPaths) {
@@ -3582,7 +3582,7 @@ async function main() {
   const dynamicPaths = collectDynamicTargets(payload, toolCwd, payload);
   const candidateRoots = resolveCandidateBuildGateRoots(outerRoot, dynamicPaths, storeOverride);
   const adlcRoots = candidateRoots.filter(
-    (r) => existsSync5(join7(r, ".adlc")) && ticketStoreExists(r, envForCheckout(r, outerRoot))
+    (r) => existsSync4(join7(r, ".adlc")) && ticketStoreExists(r, envForCheckout(r, outerRoot))
   );
   if (adlcRoots.length === 0) process.exit(0);
   const name = toolNameOf(payload);
@@ -4004,7 +4004,7 @@ function boundedTailRead(path, { maxBytes, deadlineMs }) {
 function observeHandoffSignals(payload, { maxActiveContextBytes, maxScanWallMs, read = boundedTailRead }) {
   const tp = payload?.transcript_path;
   if (typeof tp !== "string" || tp === "") return { observed: {}, truncated: false };
-  if (!existsSync6(tp)) return { observed: { depth: Number.NaN }, truncated: false };
+  if (!existsSync5(tp)) return { observed: { depth: Number.NaN }, truncated: false };
   if (!Number.isFinite(maxActiveContextBytes) || maxActiveContextBytes <= 0 || !Number.isFinite(maxScanWallMs) || maxScanWallMs <= 0) {
     return { observed: { depth: Number.NaN }, truncated: false };
   }
@@ -4036,9 +4036,9 @@ function repoManifestChainIsSigned(repoRoot) {
   const files = [];
   try {
     const root = join8(repoRoot, ".adlc", "manifest.jsonl");
-    if (existsSync6(root)) files.push(root);
+    if (existsSync5(root)) files.push(root);
     const segDir = join8(repoRoot, ".adlc", "manifest.d");
-    if (existsSync6(segDir)) {
+    if (existsSync5(segDir)) {
       let segDirStat;
       try {
         segDirStat = lstatSync6(segDir);
@@ -4145,7 +4145,7 @@ function scrubSecrets(env = process.env) {
   return scrubHookSecretsInPlace(env, HOOK_SECRET_ENV_VARS);
 }
 async function main2() {
-  if (!existsSync6(".adlc")) process.exit(0);
+  if (!existsSync5(".adlc")) process.exit(0);
   const trustedEnvSnapshot = { ...process.env };
   const trustedAdlcBinPath = resolveTrustedBin("adlc", trustedEnvSnapshot.PATH);
   let payload = {};
