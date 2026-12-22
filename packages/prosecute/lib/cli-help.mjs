@@ -4,12 +4,6 @@ const PROSECUTE_HELP_BODY = `adlc-prosecute --input <passes.json> --ticket id [-
 
 ADLC P5 review-evidence recorder.
 
-  Convergence requires two consecutive dry passes covering at least three distinct
-  dry lenses, including both mandatory lenses: correctness and security.
-
-  This package also ships the folded binaries consensus-fix (adlc consensus-fix),
-  adlc-decision (adlc decision), and model-ratchet (adlc model-ratchet).
-
   When the change under prosecution is TRUST-ROOT TIER (touches an enforcement
   package, a gated-artifact producer, a rails deny-path, or a trust-root file —
   computed from the WORKING TREE vs the MERGE-BASE of <base> and HEAD (one-commit-arg
@@ -49,11 +43,10 @@ ADLC P5 review-evidence recorder.
       Register a cross-model attestation. Resolves the revision the SAME way the
       gate does (pass the same --input/--revision you use for the gate run) so the
       recorded revision matches. FAILS CLOSED if --provider === --author-provider.
-      Also FAILS CLOSED without ADLC_MANIFEST_PRIVATE_KEY (Ed25519, preferred) or
-      ADLC_MANIFEST_KEY (HMAC-SHA256), writing nothing: the entry would be unsigned,
-      and the gate rejects unsigned attestations. Pass --allow-unsigned to write one
-      deliberately anyway (forge-resistance tests); the success line is then replaced
-      by a warning. --json reports "signed".
+      Also FAILS CLOSED without ADLC_MANIFEST_KEY, writing nothing: the entry
+      would be unsigned, and the gate rejects unsigned attestations. Pass
+      --allow-unsigned to write one deliberately anyway (forge-resistance tests);
+      the success line is then replaced by a warning. --json reports "signed".
       Also FAILS CLOSED (exit 2, near-miss ids listed) when --ticket does not
       exist in the canonical ticket store — the manifest is append-only, so an
       attestation bound to a mistyped id is permanent. A repo with no ticket
@@ -98,9 +91,9 @@ ADLC P5 review-evidence recorder.
   mirror-attestations --attestation-store PATH [--dir .adlc] [--trusted-dir DIR]
       Append every valid (signature-verified) cross-model entry from the
       manifest under --dir not already in the store at PATH, deduped by
-      signature. Requires ADLC_MANIFEST_PRIVATE_KEY / ADLC_MANIFEST_KEY or a trusted
-      admin.pub. Intended for the trusted CI workflow, run BEFORE tier-check, against
-      a base-controlled store path — never a PR-controlled one.
+      signature. Requires ADLC_MANIFEST_KEY or a trusted admin.pub. Intended for
+      the trusted CI workflow, run BEFORE tier-check, against a base-controlled
+      store path — never a PR-controlled one.
 
   --record-finding --file <path> --desc "<prose>" [--category <lens>] [--severity <s>] [--line <n>] [--verdict <v>] [--dir .adlc]
       Record ONE confirmed prosecution finding to <dir>/findings.jsonl for P7

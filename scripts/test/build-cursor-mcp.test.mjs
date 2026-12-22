@@ -26,11 +26,11 @@ function makeFixture({
   flailDetectorVersion = '1.2.3',
   hookEngineVersion = '1.2.3',
   pluginVersion = '1.2.3',
-  coreRange = '1.2.3',
-  ticketsRange = '1.2.3',
-  buildGateRange = '1.2.3',
-  flailDetectorRange = '1.2.3',
-  hookEngineRange = '1.2.3',
+  coreRange = '^1.2.3',
+  ticketsRange = '^1.2.3',
+  buildGateRange = '^1.2.3',
+  flailDetectorRange = '^1.2.3',
+  hookEngineRange = '^1.2.3',
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'build-cursor-mcp-'));
   fixtureDirs.add(root);
@@ -147,11 +147,11 @@ test('buildCursorMcp refuses an esbuild version that differs from package.json',
 
 test('buildCursorMcp refuses an out-of-lockstep bundled dependency before building', () => {
   for (const [label, overrides, expected] of [
-    ['@adlc/tickets', { ticketsRange: '9.9.9' }, /@adlc\/tickets bundle lockstep mismatch/],
-    ['@adlc/build-gate', { buildGateRange: '9.9.9' }, /@adlc\/build-gate bundle lockstep mismatch/],
+    ['@adlc/tickets', { ticketsRange: '^9.9.9' }, /@adlc\/tickets bundle lockstep mismatch/],
+    ['@adlc/build-gate', { buildGateRange: '^9.9.9' }, /@adlc\/build-gate bundle lockstep mismatch/],
     ['@adlc/flail-detector', { flailDetectorVersion: '9.9.9' }, /@adlc\/flail-detector bundle lockstep mismatch/],
-    ['@adlc/hook-engine', { hookEngineRange: '9.9.9' }, /@adlc\/hook-engine bundle lockstep mismatch/],
-    ['@adlc/core caret rejected', { coreRange: '^1.2.3' }, /@adlc\/core bundle lockstep mismatch/],
+    ['@adlc/hook-engine', { hookEngineRange: '^9.9.9' }, /@adlc\/hook-engine bundle lockstep mismatch/],
+    ['@adlc/core exact rejected', { coreRange: '1.2.3' }, /@adlc\/core bundle lockstep mismatch/],
   ]) {
     const root = makeFixture(overrides);
     try {

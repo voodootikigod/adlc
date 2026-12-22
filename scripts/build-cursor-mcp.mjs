@@ -155,7 +155,7 @@ export function buildCursorMcp({
   const bundledDependencies = {};
   for (const [name, packagePath] of Object.entries(bundledPackages)) {
     const bundledPackage = readJson(packagePath);
-    const expectedRange = bundledPackage.version;
+    const expectedRange = `^${bundledPackage.version}`;
     const declaredRange = pluginPackage.dependencies?.[name];
     if (
       bundledPackage.version !== pluginPackage.version ||
