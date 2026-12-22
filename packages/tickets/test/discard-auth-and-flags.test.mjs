@@ -42,6 +42,10 @@ test('CLI rejects unknown flags with UNKNOWN_FLAG and accepts known value flags'
   const ok = runCli(['list', '--root', root, '--json'], root);
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(JSON.parse(ok.stdout).length, 1);
+
+  const byTicketsFlag = runCli(['list', '--tickets', join(root, '.adlc', 'tickets'), '--json'], root);
+  assert.equal(byTicketsFlag.status, 0, byTicketsFlag.stderr);
+  assert.equal(JSON.parse(byTicketsFlag.stdout).length, 1);
 });
 
 test('planDiscard requires authorization for rail-bearing tickets and allows non-rail tickets', (t) => {

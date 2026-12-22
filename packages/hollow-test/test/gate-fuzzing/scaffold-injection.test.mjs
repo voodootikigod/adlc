@@ -37,11 +37,13 @@ test('writeReproArtifact sanitizes scaffold comments and string literals against
   const testLine = scaffold.split('\n').find((line) => line.startsWith('test('));
   assert.ok(testLine, 'expected test(...) line');
   assert.match(testLine, /^test\(".*", \(t\) => \{$/, 'test name must be a JSON string literal');
+  assert.ok(testLine.includes('abcdef0123456789'));
   assert.ok(testLine.includes("strat' + process.exit(99)"));
 
   const todoLine = scaffold.split('\n').find((line) => line.trimStart().startsWith('t.todo('));
   assert.ok(todoLine, 'expected t.todo(...) line');
   assert.match(todoLine.trim(), /^t\.todo\(".*"\);$/, 't.todo message must be a JSON string literal');
+  assert.ok(todoLine.includes('abcdef0123456789'));
 
   // Verify the generated file parses cleanly as ESM JavaScript with no injected top-level statements.
   const check = spawnSync(process.execPath, ['--check', defeat.scaffoldPath], { encoding: 'utf8' });

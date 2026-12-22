@@ -67,4 +67,22 @@ test('merge-forecast CLI fails with operational error when --graph-coupling file
   );
   assert.equal(empty.status, 1, `stdout=${empty.stdout} stderr=${empty.stderr}`);
   assert.match(empty.stderr, /--graph-coupling file not found/);
+
+  const omitted = spawnSync(
+    process.execPath,
+    [BIN, '--tickets', ticketsPath, '--json'],
+    { cwd: dir, encoding: 'utf8' },
+  );
+  assert.equal(omitted.status, 0, `stdout=${omitted.stdout} stderr=${omitted.stderr}`);
+  assert.equal(JSON.parse(omitted.stdout).signalsEvaluated.graphCoupling, false);
+
+  const validPath = join(dir, 'graph-coupling.json');
+  writeFileSync(validPath, JSON.stringify({ fileCoupling: {} }));
+  const valid = spawnSync(
+    process.execPath,
+    [BIN, '--tickets', ticketsPath, '--graph-coupling', validPath, '--json'],
+    { cwd: dir, encoding: 'utf8' },
+  );
+  assert.equal(valid.status, 0, `stdout=${valid.stdout} stderr=${valid.stderr}`);
+  assert.equal(JSON.parse(valid.stdout).signalsEvaluated.graphCoupling, true);
 });
