@@ -36,15 +36,14 @@ those phases.
 
 Reference `adversarial-review` at **P1** (design review of the ticket/spec) and **P3**
 (attack the declared rail *set* for adequacy — is every invariant covered and
-unbypassable) — recommended practice today via `--prompt-only` or diff review, since it
-only reviews a git diff/branch and first-class artifact input (`--input`) is a deferred
-follow-on — and at **P5** (built code; ≥2 distinct providers on the risk gate), where it
-runs directly. It is a cross-model, fresh-context ship/no-ship review that loops
-review→fix→re-review until clean (`exit 0 = SHIP`). Flags: `--verify` (refute stale
-findings), `--loop` (autonomous fix loop over working-tree code changes only, needs a
-write sandbox), `--providers` (multi-provider quorum). Installed separately — invoke via
-`npx adversarial-review` if not on PATH. See ADR-0008 (adversarial-review coverage map)
-in the ADLC repo.
+unbypassable) — via `--prompt-only` or diff review, recording and verifying the
+result with `adlc prosecute review-artifact` — and at **P5** (built code; ≥2 distinct
+providers on the risk gate), where it runs directly. It is a cross-model,
+fresh-context ship/no-ship review that loops review→fix→re-review until clean
+(`exit 0 = SHIP`). Flags: `--verify` (refute stale findings), `--loop` (autonomous
+fix loop over working-tree code changes only, needs a write sandbox), `--providers`
+(multi-provider quorum). Installed separately — invoke via `npx adversarial-review`
+if not on PATH. See ADR-0008 (adversarial-review coverage map) in the ADLC repo.
 
 At session Stop, a native hook automatically checks whether the session's changed
 files fall in a risk-gated category (auth/trust-boundary, security-control deny-path,

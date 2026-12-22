@@ -14,10 +14,10 @@ This turns "we found 11 bypasses once" into "finding bypasses is a CI gate."
 gate-fuzzing [--suite <path>] [--n <int>] [--tier cheap|mid]
              [--provider <name> | --providers <a,b,c>]
              [--max-rounds <int>] [--dry-rounds <int>] [--token-budget <int>]
-             [--witness-trials <int>] [--max-fail-rate <float>] [--canary-budget <int>]
-             [--behavioral-witness] [--allow-cmd <name>...] [--unsafe-no-sandbox]
-             [--strict-budget] [--fail-on-behavioral]
-             [--record] [--triage] [--json] [--prompt-only] [--help]
+             [--witness-trials <int>] [--max-fail-rate <float>]
+             [--allow-cmd <name>...] [--unsafe-no-sandbox]
+             [--allow-empty] [--strict-budget] [--fail-on-behavioral]
+             [--record] [--json] [--prompt-only] [--help]
 ```
 
 ## Exit codes

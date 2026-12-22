@@ -10,16 +10,28 @@
 
 P5 review-evidence recorder. It consumes normalized reviewer-produced pass evidence,
 records ticket- and revision-scoped P5 evidence to `.adlc/manifest.jsonl`, and passes
-only after two consecutive dry passes with at least three distinct dry lenses.
+only after two consecutive dry passes with at least three distinct dry lenses,
+including both mandatory lenses: `correctness` and `security`.
 
 ## Usage
 
 ```sh
 adlc prosecute --input p5-passes.json --ticket T1 [--verify-repro] --dir .adlc --json
 adlc prosecute verify-repro --cmd "<argv-command>" [--expect-fail] [--timeout-ms <n>] [--unsafe-no-sandbox] [--json]
+adlc prosecute lenses [--dir .adlc] [--json]
+adlc prosecute review-artifact --artifact <file> [--kind spec|rails] --ticket <id> --provider <p> --verdict approve|needs-attention [--model <m>] [--base <ref>] [--dir .adlc] [--allow-unsigned] [--json]
+adlc prosecute review-artifact --check --artifact <file> [--kind spec|rails] --ticket <id> [--base <ref>] [--dir .adlc] [--trusted-dir <dir>] [--json]
 ```
 
-(`adlc-prosecute` is the standalone binary when `@adlc/prosecute` is installed directly; normal workflows use `adlc prosecute`.) `verify-repro` executes `--cmd "<argv-command>"` inside an OS-sandboxed disposable workspace copy (`bwrap` on Linux, `sandbox-exec` on macOS) so unverifiable or stale findings can be verified or killed deterministically before blocking merge. When invoking cross-model reviews via subscription CLIs without API keys, `@adlc/core` supports `ADLC_CLAUDE_CLI` and `ADLC_CODEX_CLI`.
+(`adlc-prosecute` is the standalone binary when `@adlc/prosecute` is installed directly; normal workflows use `adlc prosecute`.) `verify-repro` executes `--cmd "<argv-command>"` inside an OS-sandboxed disposable workspace copy (`bwrap` on Linux, `sandbox-exec` on macOS) so unverifiable or stale findings can be verified or killed deterministically before blocking merge. `lenses` loads and prints optional fenced repository review checklists from `<dir>/lenses/*.md`. `review-artifact` records and verifies signed, hash-chained reviews for P1 specs (`artifact-spec-review`) and P3 rail sets (`artifact-rails-review`). When invoking cross-model reviews via subscription CLIs without API keys, `@adlc/core` supports `ADLC_CLAUDE_CLI` and `ADLC_CODEX_CLI`.
+
+### Additional binaries bundled in `@adlc/prosecute`
+
+Following the Wave 1A package consolidation (#1448), `@adlc/prosecute` also ships:
+
+- `consensus-fix` (`adlc consensus-fix`) — fan out candidate fixes and select a gated consensus winner.
+- `adlc-decision` (`adlc decision`) — shadow-mode typed classifier for change questions.
+- `model-ratchet` (`adlc model-ratchet`) — identify hot files for re-prosecution after model or repo drift.
 
 ## Input shape
 
@@ -78,7 +90,8 @@ include `verification.reason`, `verification.method`, and `verification.evidence
 Inputs must use the built-in lens names: `security`, `correctness`, `tests`, `contract`,
 `diff`, `behavior`, `integration`, or `docs`. Only passes with zero `verified` and zero `needs-human` findings
 count as dry; convergence requires two consecutive dry passes covering at least three
-distinct dry lenses (killed findings are recorded and close open findings, but a pass
+distinct dry lenses, **including both `correctness` and `security`** (`MANDATORY_DRY_LENSES`
+in `lib/run.mjs`; killed findings are recorded and close open findings, but a pass
 carrying only killed findings does not advance the dry-pass lens count on its own without
 `dry_evidence` when `findings` is empty).
 
@@ -183,20 +196,21 @@ stays off (run such checks post-commit; uncommitted trust-root edits deliberatel
 Record the attestation (after an actual cross-model review approves) with:
 
 ```
-ADLC_MANIFEST_KEY=<key> adlc prosecute record-cross-model --ticket <id> \
+ADLC_MANIFEST_PRIVATE_KEY=<ed25519-priv-key> adlc prosecute record-cross-model --ticket <id> \
   --provider <p> --author-provider <a> --verdict approve [--input <passes.json>] [--revision <r>] \
   [--allow-unsigned] [--allow-unknown-ticket]
 ```
 
-**Recording requires the signing key (#370).** The gate trusts an attestation only via its
-HMAC signature, so an unsigned entry is inert. Without `ADLC_MANIFEST_KEY` the command
-therefore **fails closed** — exit 1, nothing written, and a message naming the consequence —
-rather than writing an unsigned entry and reporting success. That old behaviour cost the
-operator a full distinct-provider review before CI revealed the attestation was worthless,
-and the entry was permanent: the manifest is append-only and hash-chained. Note the key is
-commonly kept in a gitignored `.env.local` in the **main checkout**, which is absent from
-every git worktree; `record-cross-model` reads it from `./.env.local` (never `tier-check` —
-see `lib/load-env-local.mjs`), so from a worktree source it explicitly.
+**Recording requires a signing key (#370).** `@adlc/gate-manifest`'s `getKey()` prefers
+`ADLC_MANIFEST_PRIVATE_KEY` (Ed25519, `ed25519-priv:` prefix, verifiable keyless in CI
+against `<dir>/admin.pub` — pass `--trusted-dir DIR` to `tier-check` and `mirror-attestations`
+to anchor verification to the trusted base checkout) and falls back to `ADLC_MANIFEST_KEY`
+(symmetric HMAC-SHA256). Without a signing key the command **fails closed** — exit 1,
+nothing written, and a message naming the consequence — rather than writing an unsigned
+entry and reporting success. Note that signing keys are commonly kept in a gitignored
+`.env.local` in the **main checkout**, which is absent from every git worktree;
+`record-cross-model` reads it from `./.env.local` (never `tier-check` — see
+`lib/load-env-local.mjs`), so from a worktree source it explicitly.
 
 Writing an unsigned entry on purpose — #326's forge-resistance test does, to prove the gate
 rejects one — needs the explicit `--allow-unsigned`. An unsigned write never prints the
@@ -291,7 +305,7 @@ why the store path must live outside the tree being tiered.
 | `crossModelRequired` | `boolean` | Whether a distinct-provider cross-model `approve` attestation is required. |
 | `satisfied` | `boolean` | Whether the tier requirement is satisfied (`true` when not tiered or when a valid attestation matches). |
 | `revision` | `string \| null` | Resolved working-tree/packet revision digest (`null` when `trustRootTier` is `false`). |
-| `keyAvailable` | `boolean` | Whether `ADLC_MANIFEST_KEY` is present in the environment/ `.env.local`. |
+| `keyAvailable` | `boolean` | Whether a signing key (`ADLC_MANIFEST_PRIVATE_KEY` or `ADLC_MANIFEST_KEY`) or trusted `admin.pub` is available. |
 | `chainTrustworthy` | `boolean \| null` | Whether the manifest hash/signature chain verified (`null` when not evaluated because `trustRootTier` is `false` or `keyAvailable` is `false`). |
 | `truncationDetected` | `boolean` | Whether `--attestation-store` detected a dropped signed attestation (`false` when not detected or not checked). |
 | `skippedOwnRails` | `string[]` | New rail files owned by `--ticket` that were excluded from self-tiering (`[]` without `--ticket`). |

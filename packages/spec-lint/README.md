@@ -11,7 +11,7 @@ Wishes get flagged at exit 2, blocking CI until the spec is tightened.
 ## Usage
 
 ```sh
-spec-lint <spec.md> [--llm] [--json] [--prompt-only] [--record --ticket <id>]
+spec-lint <spec.md> [--llm] [--tier cheap|mid|frontier] [--max-bytes N] [--json] [--prompt-only] [--record --ticket <id> [--dir .adlc]]
 ```
 
 ### Flags
@@ -20,6 +20,7 @@ spec-lint <spec.md> [--llm] [--json] [--prompt-only] [--record --ticket <id>]
 |------|-------------|
 | `--llm` | Run an LLM pass on VERIFIED criteria to catch vacuous methods ("works correctly", "run tests"). Demoted criteria become WISH. Requires a provider env var (see core). |
 | `--tier <tier>` | Model tier for the `--llm` pass (`cheap`, `mid`, or `frontier`; default: `cheap`). |
+| `--max-bytes <n>` | Maximum UTF-8 byte length for the serialized VERIFIED criteria payload passed to `--llm` / `--prompt-only` (default: `8000` bytes). Payloads exceeding this limit fail closed (exit 1) instead of silently truncating trailing criteria; split the spec or pass a higher `--max-bytes`. |
 | `--json` | Emit machine-readable JSON (for orchestrators). All other output is suppressed. |
 | `--prompt-only` | Print the exact LLM prompt and exit 0. Works with zero API keys — paste into any harness. |
 | `--record` | On a passing run, record a `spec-lint` entry into the `gate-manifest` ledger (`.adlc/manifest.jsonl`, or the active `.adlc/manifest.d/` segment in a segmented repo), hashing `<spec.md>` into it. Requires `--ticket` — an unbound record could satisfy another ticket's P1 gate. Never records on a failing (WISH-containing) run. |
@@ -31,7 +32,7 @@ spec-lint <spec.md> [--llm] [--json] [--prompt-only] [--record --ticket <id>]
 | Code | Meaning |
 |------|---------|
 | `0` | Gate passes — every acceptance criterion names a verification method. |
-| `1` | Operational error — file missing, unreadable, or LLM call failed. |
+| `1` | Operational error — file missing, unreadable, payload exceeds `--max-bytes`, or LLM call failed. |
 | `2` | Gate fails — one or more criteria are wishes (line numbers printed), or the spec states no acceptance criteria at all. |
 
 ## What counts as a verification method?

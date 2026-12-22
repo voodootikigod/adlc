@@ -29,8 +29,20 @@ hollow-test --audit-rails <file> [--audit-rails <file>...] [--json]
 | `--audit-rails <file>` | *(none)* | Run standalone P3 rail adequacy audit (without `--test-cmd`) checking test rail files for missing assertions, tautological-only assertions, and unbacked relative internal module mocks (repeatable). |
 | `--polyglot` | `false` | Opt in to Python (`.py`), Go (`.go`), and Rust (`.rs`) mutation operators with isolated temp-file syntax validation (`python3 -I -m py_compile`, `gofmt -e`, `rustfmt --emit stdout`). |
 | `--structural` | `false` | Enable structural call-site option-drop fallback mutation operators from `@adlc/core`. |
+| `--exclude-glob <glob>` | *(defaults)* | Exclude matching paths from diff-derived mutation (repeatable; `dist/**`, `build/**`, `*.bundle.mjs`, and `*.min.js` are excluded by default). |
+| `--shard <i/n>` | *(none)* | Mutate deterministic shard `i` of `n` (1-based) over diff-derived files. |
 | `--json` | *(off)* | Machine-readable JSON output (for orchestrators). |
 | `--help` | *(off)* | Show usage and exit 0. |
+
+### Folded binaries in `@adlc/hollow-test`
+
+Following the Wave 1A workspace consolidation, `@adlc/hollow-test` also ships two
+additional binaries (still reachable through `adlc <tool>`):
+
+| Binary | CLI verb | Purpose |
+|--------|----------|---------|
+| `behavior-diff` (`./bin/behavior-diff.mjs`) | `adlc behavior-diff` | Capture and compare HTTP/API behavior snapshots (`--config`, `--out`, `--json`) for the P6 human gate. |
+| `gate-fuzzing` (`./bin/gate-fuzzing.mjs`) | `adlc gate-fuzzing` | Standing red-team / gate calibration runner. See [`docs/gate-fuzzing.md`](docs/gate-fuzzing.md). |
 
 ### Exit codes
 

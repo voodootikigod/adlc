@@ -106,9 +106,11 @@ export function repinInternalDependencies(pkg, version) {
 
 /**
  * Every non-private publish target must carry a repository.url referencing the
- * source repo, or npm provenance validation rejects it mid-publish.
+ * source repo, publishConfig.access === 'public', and
+ * publishConfig.provenance === true, or npm provenance/access validation fails
+ * mid-publish.
  */
-export function findPublishMetadataProblems({ packagesDir = PKGS, pluginsDir = PLUGINS } = {}) {
+export function findPublishMetadataProblems({ packagesDir = PKGS, pluginsDir = PLUGINS, checkPublishConfig = true } = {}) {
   const problems = [];
   for (const target of publishTargets({ packagesDir, pluginsDir })) {
     const pkg = readJson(join(target.dir, 'package.json'));
@@ -116,6 +118,14 @@ export function findPublishMetadataProblems({ packagesDir = PKGS, pluginsDir = P
     const url = repo && typeof repo === 'object' ? repo.url : (typeof repo === 'string' ? repo : undefined);
     if (!url || !String(url).includes(PROVENANCE_REPO)) {
       problems.push(`${target.name}: repository.url is ${JSON.stringify(url ?? null)} — provenance requires it to reference ${PROVENANCE_REPO}`);
+    }
+    if (checkPublishConfig) {
+      if (pkg.publishConfig?.access !== 'public') {
+        problems.push(`${target.name}: publishConfig.access is ${JSON.stringify(pkg.publishConfig?.access ?? null)} — public npm publishing requires "public"`);
+      }
+      if (pkg.publishConfig?.provenance !== true) {
+        problems.push(`${target.name}: publishConfig.provenance is ${JSON.stringify(pkg.publishConfig?.provenance ?? null)} — provenance publishing requires true`);
+      }
     }
   }
   return problems;

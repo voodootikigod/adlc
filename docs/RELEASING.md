@@ -72,8 +72,19 @@ The `.github/workflows/publish.yml` workflow then installs, tests, and runs
 (dependencies always before their dependents, with `@adlc/cli` after the phase
 CLIs and non-private `plugins/*` after `packages/*`). Each package publishes
 with `npm publish --provenance` and `publishConfig.access=public` (no `--access`
-CLI flag; `scripts/test/release.test.mjs` asserts `publishConfig.access: "public"`
+CLI flag; `findPublishMetadataProblems` and `scripts/test/release.test.mjs` assert
+`repository.url`, `publishConfig.access: "public"`, and `publishConfig.provenance: true`
 on every non-private target).
+
+### Bootstrapping a new package (currently `@adlc/hook-engine`)
+
+OIDC trusted publishing can only be bound on a package that already exists on npm.
+Before cutting a release tag that introduces a brand-new workspace package — such as
+`@adlc/hook-engine` — publish its initial version manually once (with a granular
+automation token), then configure its **Trusted Publisher** on npmjs.com to this
+repository, `Publish @adlc to npm` workflow, and the **`npm-publish`** environment
+before pushing the `v*` tag. Otherwise `scripts/release.mjs --publish` will fail
+when attempting OIDC provenance publish on that package.
 
 There is no manual trigger: the workflow has no `workflow_dispatch`, so the only
 way to publish is to push a `v*` tag (tag creation is restricted to admins by the
@@ -82,9 +93,14 @@ approval on the `npm-publish` environment.
 
 ## How the wiring works
 
-- Every internal dependency declared as `"@adlc/*": "<exact version>"` is
-  repinned by `scripts/release.mjs` on each bump, so a published
-  `@adlc/foo@1.1.0` always depends on the matching lockstep `@adlc` packages.
+- Every internal dependency in `packages/*` is pinned to the exact suite version
+  (`"@adlc/*": "<exact version>"`), while versioned plugins (`plugins/adlc-cursor`,
+  `plugins/adlc-opencode`, `plugins/adlc-pi`) intentionally use caret ranges
+  (`"^<version>"`, #872) to avoid duplicate `@adlc/tickets` copies. `scripts/release.mjs`
+  repins both forms on each bump (preserving any leading `^`/`~`), and
+  `scripts/build-cursor-mcp.mjs --check` enforces lockstep versions on Cursor's
+  bundled packages (including `@adlc/hook-engine`) and verifies the generated MCP
+  and hook bundles byte-for-byte.
 - Inside the repo, npm **workspaces** symlink `@adlc/core` into `node_modules`,
   so source imports (`import { pass } from '@adlc/core'`) resolve in dev/test
   exactly as they will once published.

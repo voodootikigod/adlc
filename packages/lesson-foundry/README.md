@@ -28,7 +28,8 @@ Options:
   --min <n>                Minimum cluster size to surface (default: 2)
   --out-dir <path>         Output directory for defense files (default: .adlc/lessons)
   --write                  Emit files (default: dry-run — prints what WOULD be written).
-                           An existing non-empty artifact is kept; an empty one is regenerated
+                           An existing non-empty artifact is kept unless --force is set; an empty one is regenerated
+  --force                  Overwrite existing non-empty defense artifacts when --write is set
   --gate                   Exit 2 if any cluster >= --min has no non-empty defense file in --out-dir
   --allow-missing-ledger   Allow missing ledger file when --gate is set (bootstrap opt-in).
   --tolerate-malformed <n> Tolerate up to <n> unparseable/malformed ledger lines before failing --gate (default: 0)
@@ -122,6 +123,34 @@ lesson-foundry --min 2 --prompt-only
 ## ADLC phase
 
 P7 — the compounding closer. Runs after prosecution findings accumulate across multiple ADLC cycles. The effect is a ratchet: each lesson is paid for exactly once, and recurring findings are demoted from probabilistic detection (LLM review, ~dollars per catch) to deterministic detection (lint/grep, ~free forever).
+
+## Folded binary & package layout
+
+Following the Wave 1A workspace consolidation, `@adlc/lesson-foundry` also ships
+the `skill-rot` binary (`adlc skill-rot`), documented in
+[`docs/skill-rot.md`](docs/skill-rot.md).
+
+```
+packages/lesson-foundry/
+├── bin/
+│   ├── lesson-foundry.mjs   # CLI entry point (adlc lesson-foundry)
+│   └── skill-rot.mjs        # folded CLI entry point (adlc skill-rot)
+├── docs/
+│   └── skill-rot.md
+└── lib/
+    ├── artifact-io.mjs
+    ├── cluster.mjs
+    ├── defense-meta.mjs
+    ├── emit.mjs
+    ├── foundry.mjs
+    ├── ledger-guard.mjs
+    ├── llm.mjs
+    ├── report.mjs
+    ├── route.mjs
+    ├── sanitize.mjs
+    ├── verify-defense.mjs
+    └── skill-rot/
+```
 
 ## Core gaps
 

@@ -48,10 +48,11 @@ test('publishTargets sorts packages topologically before plugins, rejects cycles
   mkdirSync(join(pkgs, 'priv'), { recursive: true });
   mkdirSync(join(plugins, 'pi'), { recursive: true });
 
-  writeJson(join(pkgs, 'tickets/package.json'), { name: '@adlc/tickets', version: '1.0.0', repository: REPO });
-  writeJson(join(pkgs, 'core/package.json'), { name: '@adlc/core', version: '1.0.0', dependencies: { '@adlc/tickets': '1.0.0' }, repository: REPO });
+  const PUBLISH_CONFIG = { access: 'public', provenance: true };
+  writeJson(join(pkgs, 'tickets/package.json'), { name: '@adlc/tickets', version: '1.0.0', repository: REPO, publishConfig: PUBLISH_CONFIG });
+  writeJson(join(pkgs, 'core/package.json'), { name: '@adlc/core', version: '1.0.0', dependencies: { '@adlc/tickets': '1.0.0' }, repository: REPO, publishConfig: PUBLISH_CONFIG });
   writeJson(join(pkgs, 'priv/package.json'), { name: '@adlc/priv', version: '1.0.0', private: true });
-  writeJson(join(plugins, 'pi/package.json'), { name: '@adlc/pi', version: '1.0.0', dependencies: { '@adlc/core': '^1.0.0' } });
+  writeJson(join(plugins, 'pi/package.json'), { name: '@adlc/pi', version: '1.0.0', dependencies: { '@adlc/core': '^1.0.0' }, publishConfig: PUBLISH_CONFIG });
 
   assert.deepEqual(workspacePackageNames(pkgs).sort(), ['core', 'priv', 'tickets']);
   const targets = publishTargets({ packagesDir: pkgs, pluginsDir: plugins });
@@ -61,6 +62,19 @@ test('publishTargets sorts packages topologically before plugins, rejects cycles
   const metaProblems = findPublishMetadataProblems({ packagesDir: pkgs, pluginsDir: plugins });
   assert.equal(metaProblems.length, 1);
   assert.match(metaProblems[0], /@adlc\/pi/);
+
+  writeJson(join(plugins, 'pi/package.json'), { name: '@adlc/pi', version: '1.0.0', repository: REPO, publishConfig: { access: 'restricted', provenance: false } });
+  const publishConfigProblems = findPublishMetadataProblems({ packagesDir: pkgs, pluginsDir: plugins });
+  assert.equal(publishConfigProblems.length, 2);
+  assert.match(publishConfigProblems[0], /publishConfig\.access is "restricted"/);
+  assert.match(publishConfigProblems[1], /publishConfig\.provenance is false/);
+  assert.deepEqual(findPublishMetadataProblems({ packagesDir: pkgs, pluginsDir: plugins, checkPublishConfig: false }), []);
+
+  writeJson(join(plugins, 'pi/package.json'), { name: '@adlc/pi', version: '1.0.0', repository: REPO });
+  const missingPublishConfig = findPublishMetadataProblems({ packagesDir: pkgs, pluginsDir: plugins });
+  assert.equal(missingPublishConfig.length, 2);
+  assert.match(missingPublishConfig[0], /publishConfig\.access is null/);
+  assert.match(missingPublishConfig[1], /publishConfig\.provenance is null/);
 
   // Dependency cycle must throw fail-closed.
   writeFileSync(

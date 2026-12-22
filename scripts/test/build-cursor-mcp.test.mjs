@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { version as esbuildVersion } from 'esbuild';
 
-import { buildCursorMcp, CURSOR_HOOK_NAMES, CURSOR_HOOK_BUNDLES } from '../build-cursor-mcp.mjs';
+import { buildCursorMcp, checkCursorMcp, CURSOR_HOOK_NAMES, CURSOR_HOOK_BUNDLES } from '../build-cursor-mcp.mjs';
 import { after } from 'node:test';
 
 // Every fixture the factories below mint; removed once this file's tests finish.
@@ -23,11 +24,13 @@ function makeFixture({
   ticketsVersion = '1.2.3',
   buildGateVersion = '1.2.3',
   flailDetectorVersion = '1.2.3',
+  hookEngineVersion = '1.2.3',
   pluginVersion = '1.2.3',
   coreRange = '^1.2.3',
   ticketsRange = '^1.2.3',
   buildGateRange = '^1.2.3',
   flailDetectorRange = '^1.2.3',
+  hookEngineRange = '^1.2.3',
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'build-cursor-mcp-'));
   fixtureDirs.add(root);
@@ -36,6 +39,7 @@ function makeFixture({
   mkdirSync(join(root, 'packages', 'tickets'), { recursive: true });
   mkdirSync(join(root, 'packages', 'build-gate'), { recursive: true });
   mkdirSync(join(root, 'packages', 'flail-detector'), { recursive: true });
+  mkdirSync(join(root, 'packages', 'hook-engine'), { recursive: true });
   mkdirSync(join(plugin, 'bin'), { recursive: true });
   mkdirSync(join(plugin, 'lib'), { recursive: true });
   mkdirSync(join(plugin, 'hooks'), { recursive: true });
@@ -47,6 +51,7 @@ function makeFixture({
   writeJson(join(root, 'packages', 'tickets', 'package.json'), { version: ticketsVersion });
   writeJson(join(root, 'packages', 'build-gate', 'package.json'), { version: buildGateVersion });
   writeJson(join(root, 'packages', 'flail-detector', 'package.json'), { version: flailDetectorVersion });
+  writeJson(join(root, 'packages', 'hook-engine', 'package.json'), { version: hookEngineVersion });
   writeJson(join(plugin, 'package.json'), {
     version: pluginVersion,
     dependencies: {
@@ -54,6 +59,7 @@ function makeFixture({
       '@adlc/tickets': ticketsRange,
       '@adlc/build-gate': buildGateRange,
       '@adlc/flail-detector': flailDetectorRange,
+      '@adlc/hook-engine': hookEngineRange,
     },
   });
   writeFileSync(join(plugin, 'bin', 'adlc-mcp-wrapper.mjs'), '// fixture entry\n');
@@ -144,6 +150,8 @@ test('buildCursorMcp refuses an out-of-lockstep bundled dependency before buildi
     ['@adlc/tickets', { ticketsRange: '^9.9.9' }, /@adlc\/tickets bundle lockstep mismatch/],
     ['@adlc/build-gate', { buildGateRange: '^9.9.9' }, /@adlc\/build-gate bundle lockstep mismatch/],
     ['@adlc/flail-detector', { flailDetectorVersion: '9.9.9' }, /@adlc\/flail-detector bundle lockstep mismatch/],
+    ['@adlc/hook-engine', { hookEngineRange: '^9.9.9' }, /@adlc\/hook-engine bundle lockstep mismatch/],
+    ['@adlc/core exact rejected', { coreRange: '1.2.3' }, /@adlc\/core bundle lockstep mismatch/],
   ]) {
     const root = makeFixture(overrides);
     try {
@@ -245,4 +253,47 @@ test('the default root is the repository root', () => {
   assert.equal(byDefault.metadataPath, explicit.metadataPath);
   assert.deepEqual(byDefault.bundle, explicit.bundle);
   assert.deepEqual(byDefault.metadata, explicit.metadata);
+});
+
+test('checkCursorMcp passes on clean output and reports drifted or missing artifacts', () => {
+  const root = makeFixture();
+  const built = buildCursorMcp({ root, buildSyncImpl: buildResult });
+  assert.deepEqual(checkCursorMcp({ root, buildSyncImpl: buildResult }), { ok: true, drifted: [] });
+
+  writeFileSync(built.metadataPath, '// drifted metadata\n');
+  writeFileSync(built.outputPath, '// drifted bundle\n');
+  rmSync(join(root, CURSOR_HOOK_BUNDLES[0]));
+  writeFileSync(join(root, CURSOR_HOOK_BUNDLES[1]), '// drifted hook\n');
+
+  const drifted = checkCursorMcp({ root, buildSyncImpl: buildResult });
+  assert.equal(drifted.ok, false);
+  assert.deepEqual(drifted.drifted, [
+    'plugins/adlc-cursor/lib/mcp-build-metadata.mjs',
+    'plugins/adlc-cursor/bin/adlc-mcp-wrapper.bundle.mjs',
+    `${CURSOR_HOOK_BUNDLES[0]} (missing)`,
+    CURSOR_HOOK_BUNDLES[1],
+  ]);
+});
+
+test('CLI --check exits 0 and prints clean confirmation on the repository root', () => {
+  const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
+  const script = join(repoRoot, 'scripts', 'build-cursor-mcp.mjs');
+  const res = spawnSync(process.execPath, [script, '--check'], { cwd: repoRoot, encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.match(res.stdout, /cursor-mcp: bundles up to date/);
+});
+
+test('CLI --check exits 1 and names drifted files on a drifted checkout', () => {
+  const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
+  const root = makeFixture();
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  const scriptCopy = join(root, 'scripts', 'build-cursor-mcp.mjs');
+  writeFileSync(scriptCopy, readFileSync(join(repoRoot, 'scripts', 'build-cursor-mcp.mjs')));
+  symlinkSync(join(repoRoot, 'node_modules'), join(root, 'node_modules'), 'dir');
+  buildCursorMcp({ root, buildSyncImpl: buildResult });
+  writeFileSync(join(root, 'plugins', 'adlc-cursor', 'lib', 'mcp-build-metadata.mjs'), '// drifted\n');
+  const res = spawnSync(process.execPath, [scriptCopy, '--check'], { cwd: root, encoding: 'utf8' });
+  assert.equal(res.status, 1, res.stderr + res.stdout);
+  assert.match(res.stderr, /cursor-mcp: drifted files:/);
+  assert.match(res.stderr, /plugins\/adlc-cursor\/lib\/mcp-build-metadata\.mjs/);
 });

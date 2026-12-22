@@ -14,7 +14,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'nod
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { releaseMain, repinInternalDependencies, packagePublishOrder, findVersionDrift, publishTargets, findPublishMetadataProblems, defaultIsPublished, hostMarketplacePaths, hostTomlManifestPaths, hostDiscoveryNearMisses } from '../release.mjs';
+import { releaseMain, repinInternalDependencies, packagePublishOrder, findVersionDrift, publishTargets, findPublishMetadataProblems, defaultIsPublished, resolveNpmBin, defaultRegenerateLockfile, defaultPublishImpl, defaultViewRunner, hostMarketplacePaths, hostTomlManifestPaths, hostDiscoveryNearMisses } from '../release.mjs';
+import { defaultPackImpl } from '../lib/release-packaging.mjs';
 
 // Every fixture the factories below mint; removed once this file's tests finish.
 const fixtureDirs = new Set();
@@ -313,6 +314,7 @@ test('releaseMain --publish invokes publishImpl for plugin packages too', () => 
     writeFileSync(join(pluginsDir, 'adlc-opencode', 'package.json'), JSON.stringify({
       name: '@adlc/opencode', version: '1.0.0',
       repository: { type: 'git', url: 'git+https://github.com/voodootikigod/adlc.git' },
+      publishConfig: { access: 'public', provenance: true },
     }, null, 2) + '\n');
     const published = [];
     const rc = releaseMain(['1.2.0', '--publish'], {
@@ -351,6 +353,7 @@ test('releaseMain --publish is resumable: a mid-run failure, then a re-run with 
     writeFileSync(join(pluginsDir, 'adlc-opencode', 'package.json'), JSON.stringify({
       name: '@adlc/opencode', version: '1.0.0',
       repository: { type: 'git', url: 'git+https://github.com/voodootikigod/adlc.git' },
+      publishConfig: { access: 'public', provenance: true },
     }, null, 2) + '\n');
     // First "run": core succeeds, opencode fails (simulating the real v1.11.1
     // incident — a later target's publish genuinely fails after earlier ones land).
@@ -417,8 +420,31 @@ test('findPublishMetadataProblems flags a publish target with missing/empty repo
       name: '@adlc/core', version: '1.0.0', repository: { url: '' }, publishConfig: { access: 'public' },
     }, null, 2) + '\n');
     const problems = findPublishMetadataProblems({ packagesDir, pluginsDir });
-    assert.equal(problems.length, 1);
-    assert.match(problems[0], /@adlc\/core/);
+    assert.equal(problems.length, 2);
+    assert.match(problems[0], /@adlc\/core.*repository\.url/);
+    assert.match(problems[1], /@adlc\/core.*publishConfig\.provenance/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('findPublishMetadataProblems flags missing or wrong publishConfig.access and publishConfig.provenance', () => {
+  const { root, packagesDir, pluginsDir } = makeRepo();
+  try {
+    const repository = { type: 'git', url: 'git+https://github.com/voodootikigod/adlc.git' };
+    writeFileSync(join(packagesDir, 'core', 'package.json'), JSON.stringify({
+      name: '@adlc/core', version: '1.0.0', repository, publishConfig: { access: 'restricted', provenance: false },
+    }, null, 2) + '\n');
+    const problems = findPublishMetadataProblems({ packagesDir, pluginsDir });
+    assert.equal(problems.length, 2);
+    assert.match(problems[0], /@adlc\/core.*publishConfig\.access.*"restricted"/);
+    assert.match(problems[1], /@adlc\/core.*publishConfig\.provenance.*false/);
+
+    writeFileSync(join(packagesDir, 'core', 'package.json'), JSON.stringify({
+      name: '@adlc/core', version: '1.0.0', repository,
+    }, null, 2) + '\n');
+    const missingProblems = findPublishMetadataProblems({ packagesDir, pluginsDir });
+    assert.equal(missingProblems.length, 2);
+    assert.match(missingProblems[0], /publishConfig\.access is null/);
+    assert.match(missingProblems[1], /publishConfig\.provenance is null/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -438,6 +464,32 @@ test('releaseMain --publish fails closed and publishes NOTHING when a target lac
     });
     assert.equal(rc, 1);
     assert.equal(published.length, 0, `nothing should publish; got: ${published}`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('releaseMain enforces publishConfig on --publish while bare bumps check repository.url only', () => {
+  const { root, packagesDir, pluginsDir } = makeRepo();
+  try {
+    const repository = { type: 'git', url: 'git+https://github.com/voodootikigod/adlc.git' };
+    writeFileSync(join(packagesDir, 'core', 'package.json'), JSON.stringify({
+      name: '@adlc/core', version: '1.0.0', repository,
+    }, null, 2) + '\n');
+    const published = [];
+    const rcPublish = releaseMain(['1.2.0', '--publish'], {
+      root, packagesDir, pluginsDir,
+      regenerateLockfile() {},
+      publishImpl: (_dir, name) => published.push(name),
+      packImpl: () => JSON.stringify([{ files: [{ path: 'package.json' }] }]),
+    });
+    assert.equal(rcPublish, 1);
+    assert.equal(published.length, 0);
+
+    const rcBump = releaseMain(['1.2.0'], {
+      root, packagesDir, pluginsDir,
+      regenerateLockfile() {},
+      packImpl: () => JSON.stringify([{ files: [{ path: 'package.json' }] }]),
+    });
+    assert.equal(rcBump, 0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -789,4 +841,69 @@ test('#871/#873: every real non-private publish target declares publishConfig.ac
   assert.match(profile, /topological over internal runtime dependencies/);
   assert.doesNotMatch(releasing, /`@adlc\/core` first/);
   assert.match(releasing, /topological dependency order/);
+});
+
+test('resolveNpmBin prefers sibling npm/npm.cmd next to execPath and falls back to bare npm', () => {
+  const posixCandidate = join('/opt/node/bin', 'npm');
+  assert.equal(
+    resolveNpmBin({
+      execPath: '/opt/node/bin/node',
+      platform: 'linux',
+      existsSyncImpl: (p) => p === posixCandidate,
+    }),
+    posixCandidate,
+  );
+  const winCandidate = join('/opt/node/bin', 'npm.cmd');
+  assert.equal(
+    resolveNpmBin({
+      execPath: '/opt/node/bin/node',
+      platform: 'win32',
+      existsSyncImpl: (p) => p === winCandidate,
+    }),
+    winCandidate,
+  );
+  assert.equal(
+    resolveNpmBin({
+      execPath: '/opt/node/bin/node',
+      platform: 'linux',
+      existsSyncImpl: () => false,
+    }),
+    'npm',
+  );
+});
+
+test('release and packaging npm runners pass --ignore-scripts and resolved npmBin', () => {
+  const calls = [];
+  const fakeRun = (bin, args, opts) => {
+    calls.push({ bin, args, opts });
+    return { status: 0, stdout: '1.2.3\n' };
+  };
+  defaultRegenerateLockfile('/repo', { run: fakeRun, npmBin: '/custom/npm' });
+  defaultPublishImpl('/repo/packages/core', '@adlc/core', { run: fakeRun, npmBin: '/custom/npm' });
+  const viewRes = defaultViewRunner('@adlc/core', '1.2.3', { run: fakeRun, npmBin: '/custom/npm' });
+  assert.equal(viewRes.status, 0);
+  defaultPackImpl('/repo/packages/core', { run: fakeRun });
+
+  assert.deepEqual(calls, [
+    {
+      bin: '/custom/npm',
+      args: ['install', '--package-lock-only', '--ignore-scripts'],
+      opts: { cwd: '/repo', stdio: 'inherit' },
+    },
+    {
+      bin: '/custom/npm',
+      args: ['publish', '--provenance'],
+      opts: { cwd: '/repo/packages/core', stdio: 'inherit' },
+    },
+    {
+      bin: '/custom/npm',
+      args: ['view', '@adlc/core@1.2.3', 'version'],
+      opts: { encoding: 'utf8' },
+    },
+    {
+      bin: 'npm',
+      args: ['pack', '--dry-run', '--json', '--ignore-scripts'],
+      opts: { cwd: '/repo/packages/core', encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    },
+  ]);
 });
