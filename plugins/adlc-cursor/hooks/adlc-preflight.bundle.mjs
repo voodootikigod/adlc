@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // plugins/adlc-cursor/hooks/adlc-preflight.mjs
-import { existsSync as existsSync16, readFileSync as readFileSync14, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync17, readFileSync as readFileSync14, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join22 } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -6404,7 +6404,7 @@ function preferInnermostCheckout(outerRoot, dynamicCandidates = [], options = {}
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync9, lstatSync as lstatSync13, openSync as openSync9, readSync as readSync5, realpathSync as realpathSync5, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync9, existsSync as existsSync13, lstatSync as lstatSync13, openSync as openSync9, readSync as readSync5, realpathSync as realpathSync5, statSync as statSync3 } from "node:fs";
 import { delimiter, dirname as dirname12, isAbsolute as isAbsolute8, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync5 } = {}) {
@@ -6511,7 +6511,21 @@ function resolveTrustedAdlcCommand({
 } = {}) {
   const override = explicitCommand !== void 0 ? explicitCommand : env?.ADLC_CLI_COMMAND;
   if (typeof override === "string" && override.trim().length > 0) {
-    return override.trim();
+    if (/[\0\r\n]/.test(override)) {
+      return null;
+    }
+    const trimmed2 = override.trim();
+    if (!isAbsolute8(trimmed2) || trimmed2.split(/[\\/]/).includes("..")) {
+      return null;
+    }
+    try {
+      if (existsSync13(trimmed2) && !statSync3(trimmed2).isFile()) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+    return trimmed2;
   }
   const isMockSpawnSeam = Boolean(spawnImpl) && Boolean(defaultSpawnImpl) && spawnImpl !== defaultSpawnImpl && resolveTrustedBinaryImpl === resolveTrustedBinary;
   if (isMockSpawnSeam) {
@@ -6562,13 +6576,13 @@ var PREFLIGHT_MARKER_FILE = "cursor-preflight-marker.json";
 // plugins/adlc-cursor/hooks/adlc-rails-guard.mjs
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { isAbsolute as isAbsolute12, resolve as resolve10, relative as relative7, dirname as dirname15, basename as basename3, join as join21 } from "node:path";
-import { realpathSync as realpathSync6, existsSync as existsSync15 } from "node:fs";
+import { realpathSync as realpathSync6, existsSync as existsSync16 } from "node:fs";
 
 // plugins/adlc-cursor/rails-checker.mjs
 import { isAbsolute as isAbsolute10, join as join19, relative as relative6 } from "node:path";
 
 // packages/hook-engine/lib/rail-policy.mjs
-import { existsSync as existsSync13, lstatSync as lstatSync14, readdirSync as readdirSync6, readFileSync as readFileSync12 } from "node:fs";
+import { existsSync as existsSync14, lstatSync as lstatSync14, readdirSync as readdirSync6, readFileSync as readFileSync12 } from "node:fs";
 import { dirname as dirname13, isAbsolute as isAbsolute9, join as join18, parse as parse3, resolve as resolve9 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
@@ -6614,7 +6628,7 @@ function scanDotWorktreesDir(baseDir, addCandidate, maxEntries) {
     seen += 1;
     if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
     const candidate = join18(wtBase, ent.name);
-    if (existsSync13(join18(candidate, ".git")) || hasTicketStoreAt(candidate)) {
+    if (existsSync14(join18(candidate, ".git")) || hasTicketStoreAt(candidate)) {
       addCandidate(candidate);
     }
   }
@@ -6631,7 +6645,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
   const addCandidate = (dir) => {
     if (!dir || typeof dir !== "string") return;
     try {
-      if (!existsSync13(dir)) return;
+      if (!existsSync14(dir)) return;
       const c = canonicalizePath(resolve9(dir));
       if (c && c !== selfCanon) found.add(c);
     } catch {
@@ -6664,7 +6678,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           const resolvedGitdir = isAbsolute9(trimmed2) ? trimmed2 : resolve9(entryDir, trimmed2);
           const wtRoot = dirname13(resolvedGitdir);
           try {
-            if (existsSync13(wtRoot) && inspectGitCheckout(wtRoot)) {
+            if (existsSync14(wtRoot) && inspectGitCheckout(wtRoot)) {
               addCandidate(wtRoot);
             }
           } catch {
@@ -7081,7 +7095,7 @@ function checkRail({ filePath, tool, root = process.cwd(), baseDir = root, env =
 }
 
 // plugins/adlc-cursor/lib/workspace-resolve.mjs
-import { existsSync as existsSync14, mkdirSync as mkdirSync6, readFileSync as readFileSync13, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync15, mkdirSync as mkdirSync6, readFileSync as readFileSync13, renameSync as renameSync3, writeFileSync as writeFileSync6 } from "node:fs";
 import { dirname as dirname14, isAbsolute as isAbsolute11, join as join20, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/lib/session-identity.mjs
@@ -7100,7 +7114,7 @@ function normalizeRootPath(raw) {
   if (win) p = `${win[1]}:\\${win[2].replace(/\//g, "\\")}`;
   p = normalize2(p);
   try {
-    if (existsSync14(p)) return pathResolve(p);
+    if (existsSync15(p)) return pathResolve(p);
   } catch {
   }
   return isAbsolute11(p) ? p : null;
@@ -7264,14 +7278,14 @@ function explicitWorkspaceRoots(payload) {
   return raw.map(absoluteRoot).filter((r) => r != null);
 }
 function hasLocalDefaultTicketStore(dir) {
-  return existsSync15(join21(dir, ".adlc", "tickets", ".store.json")) || existsSync15(join21(dir, ".adlc", "tickets.json"));
+  return existsSync16(join21(dir, ".adlc", "tickets", ".store.json")) || existsSync16(join21(dir, ".adlc", "tickets.json"));
 }
 function storeOverrideForNestedProbe(rawOverride, outerDir) {
   if (!rawOverride || typeof rawOverride !== "string" || !rawOverride.trim()) return null;
   const trimmed2 = rawOverride.trim();
   if (!isAbsolute12(trimmed2)) {
     const resolvedRel = resolve10(outerDir, trimmed2);
-    return contains(outerDir, resolvedRel) && existsSync15(resolvedRel) ? trimmed2 : null;
+    return contains(outerDir, resolvedRel) && existsSync16(resolvedRel) ? trimmed2 : null;
   }
   return contains(outerDir, trimmed2) ? null : trimmed2;
 }
@@ -7309,7 +7323,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
       const resolvedBase = resolve10(baseCwd);
       if (contains(boundary, resolvedBase)) {
         const fromBase = resolve10(resolvedBase, trimmed2);
-        if (contains(boundary, fromBase) && existsSync15(fromBase)) {
+        if (contains(boundary, fromBase) && existsSync16(fromBase)) {
           return fromBase;
         }
       }
@@ -7320,7 +7334,7 @@ function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDi
     return contains(boundary, resolve10(boundary, trimmed2)) ? trimmed2 : null;
   }
   const atStart = resolve10(resolvedStart, trimmed2);
-  if (existsSync15(atStart) && !contains(resolvedStart, atStart)) return null;
+  if (existsSync16(atStart) && !contains(resolvedStart, atStart)) return null;
   return trimmed2;
 }
 function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
@@ -7348,7 +7362,7 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
     }
     return next;
   }
-  if (!sameAsOuter && (!contains(outerAnchor, checkoutRoot) || existsSync15(join21(checkoutRoot, ".adlc", "current-ticket.json")))) {
+  if (!sameAsOuter && (!contains(outerAnchor, checkoutRoot) || existsSync16(join21(checkoutRoot, ".adlc", "current-ticket.json")))) {
     delete next.ADLC_TICKET;
   }
   for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
@@ -7356,7 +7370,7 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor, env) {
     if (typeof val !== "string" || !val.trim()) continue;
     const trimmed2 = val.trim();
     const resolvedRel = resolve10(checkoutRoot, trimmed2);
-    const keepRelative = !isAbsolute12(trimmed2) && contains(checkoutRoot, resolvedRel) && existsSync15(resolvedRel);
+    const keepRelative = !isAbsolute12(trimmed2) && contains(checkoutRoot, resolvedRel) && existsSync16(resolvedRel);
     const outsideOuter = (sameAsOuter || !contains(outerAnchor, trimmed2)) && (!enclosingCheckout || !contains(enclosingCheckout, trimmed2) || contains(checkoutRoot, trimmed2));
     const keepExternal = isAbsolute12(trimmed2) && outsideOuter && !localStorePresent;
     if (!keepRelative && !keepExternal) {
@@ -7832,7 +7846,7 @@ function preflightOnce(root, {
   resolveTrustedBinaryImpl = resolveTrustedBinary
 } = {}) {
   const adlcDir = join22(root, ".adlc");
-  if (!existsSync16(adlcDir)) return { skipped: true, ran: false, notices: [] };
+  if (!existsSync17(adlcDir)) return { skipped: true, ran: false, notices: [] };
   const marker = join22(adlcDir, PREFLIGHT_MARKER_FILE);
   try {
     const data = JSON.parse(readFileSync14(marker, "utf8"));

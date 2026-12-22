@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2145,7 +2145,7 @@ var PLUGIN_ROOT = dirname2(dirname2(fileURLToPath3(import.meta.url)));
 
 // plugins/adlc-cursor/lib/session-state.mjs
 import {
-  existsSync,
+  existsSync as existsSync2,
   mkdirSync,
   readFileSync,
   renameSync,

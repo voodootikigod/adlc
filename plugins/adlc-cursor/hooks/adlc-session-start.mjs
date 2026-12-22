@@ -56,7 +56,7 @@ export function handleSessionStart(payload = {}, { env = process.env, now = Date
 
   const phase = phaseHint({ ticketId, enforcing });
   contextLines.push(
-    `Enforcement: ${enforcing ? 'active (ADLC_P4_ENFORCEMENT=1)' : 'inactive'} — phase hint: ${phase}.`,
+    `Enforcement: ${enforcing ? 'enforcing (default; ADLC_P4_ENFORCEMENT=0 disables)' : 'inactive'} — phase hint: ${phase}.`,
   );
   contextLines.push(
     'Route work through `/adlc-*` commands or the `adlc` skill; do not treat a raw ' +

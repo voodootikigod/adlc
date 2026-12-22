@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync9, lstatSync as lstatSync11, openSync as openSync9, readSync as readSync5, realpathSync, statSync } from "node:fs";
+import { closeSync as closeSync9, existsSync as existsSync13, lstatSync as lstatSync11, openSync as openSync9, readSync as readSync5, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname as dirname11, isAbsolute as isAbsolute5, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -5738,7 +5738,7 @@ function collectPayloadSessionIds(payload) {
 }
 
 // plugins/adlc-cursor/lib/workspace-resolve.mjs
-import { existsSync as existsSync14, mkdirSync as mkdirSync7, readFileSync as readFileSync12, renameSync as renameSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync15, mkdirSync as mkdirSync7, readFileSync as readFileSync12, renameSync as renameSync4, writeFileSync as writeFileSync7 } from "node:fs";
 import { dirname as dirname14, isAbsolute as isAbsolute7, join as join18, normalize as normalize2, resolve as pathResolve } from "node:path";
 
 // plugins/adlc-cursor/constants.mjs
@@ -5746,7 +5746,7 @@ var SESSION_TTL_MS = 30 * 60 * 1e3;
 
 // plugins/adlc-cursor/lib/session-state.mjs
 import {
-  existsSync as existsSync13,
+  existsSync as existsSync14,
   mkdirSync as mkdirSync6,
   readFileSync as readFileSync11,
   renameSync as renameSync3,
@@ -5781,7 +5781,7 @@ function withStateLock(lockPath, fn, {
   const owner = `${process.pid}.${now}.${Math.random().toString(16).slice(2)}`;
   for (let i = 0; i < retries; i++) {
     try {
-      if (existsSync13(lockPath)) {
+      if (existsSync14(lockPath)) {
         const cur = readJson(lockPath);
         if (cur?.leaseUntil && cur.leaseUntil < now) {
           try {
@@ -5833,7 +5833,7 @@ function normalizeRootPath(raw) {
   if (win) p = `${win[1]}:\\${win[2].replace(/\//g, "\\")}`;
   p = normalize2(p);
   try {
-    if (existsSync14(p)) return pathResolve(p);
+    if (existsSync15(p)) return pathResolve(p);
   } catch {
   }
   return isAbsolute7(p) ? p : null;
@@ -5842,7 +5842,7 @@ function isAdlcBearing(root, env = process.env) {
   if (!root) return false;
   const override = env.ADLC_TICKET_STORE ?? env.ADLC_TICKETS ?? null;
   if (ticketStoreExists(root, override)) return true;
-  return existsSync14(join18(root, ".adlc", "tickets.json")) || existsSync14(join18(root, ".adlc", "tickets")) || existsSync14(join18(root, ".adlc", "ticket-transactions"));
+  return existsSync15(join18(root, ".adlc", "tickets.json")) || existsSync15(join18(root, ".adlc", "tickets")) || existsSync15(join18(root, ".adlc", "ticket-transactions"));
 }
 function classifyRoot(root, env = process.env) {
   let snapshot;
@@ -6040,7 +6040,7 @@ function handleSessionStart(payload = {}, { env = process.env, now = Date.now() 
   }
   const phase = phaseHint({ ticketId, enforcing });
   contextLines.push(
-    `Enforcement: ${enforcing ? "active (ADLC_P4_ENFORCEMENT=1)" : "inactive"} \u2014 phase hint: ${phase}.`
+    `Enforcement: ${enforcing ? "enforcing (default; ADLC_P4_ENFORCEMENT=0 disables)" : "inactive"} \u2014 phase hint: ${phase}.`
   );
   contextLines.push(
     "Route work through `/adlc-*` commands or the `adlc` skill; do not treat a raw `.adlc/current-ticket.json` or `ADLC_TICKET` read as authoritative alone."

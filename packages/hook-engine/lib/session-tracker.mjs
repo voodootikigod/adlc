@@ -10,11 +10,12 @@ import { resolveActiveTicketId } from './pretool.mjs';
 import { detectEditChurn, analyzeFlail, resolveTranscriptPath, parseTranscriptSteps, parseTranscriptRecords } from './flail-transcript.mjs';
 import { isShellTool, classifyTool, extractCommandString, TRUST_ROOT_RAILS, resolveUserHome } from './command-verify.mjs';
 export { resolveUserHome };
-export const DEFAULT_DEPTH_THRESHOLD = 50;
+export const DEFAULT_DEPTH_THRESHOLD = 40;
 export const MAX_TRACKED_SESSIONS = 100;
 export const LOCK_TTL_MS = 5000;
 export const TRUST_ROOT_PATHS = ['.adlc/tickets.json', '.adlc/tickets/**', '.adlc/current-ticket.json', '.adlc/manifest.jsonl', '.adlc/manifest.d/**', '.adlc/admin.pub', '.adlc/config.json', '.gitattributes', '.adlc/sessions.json', '.adlc/sessions.lock/**', '.adlc/session-ledger.jsonl', '.adlc/.session-secret', '.booster/**'];
 export const MANIFEST_PATH = '.adlc/manifest.jsonl';
+export const MANIFEST_PATHS = [MANIFEST_PATH, '.adlc/manifest.d/**'];
 export const HIGH_RISK_CATEGORIES = new Set(['contract', 'architecture']);
 export const MAX_TRANSCRIPT_HASH_BYTES = 16 * 1024 * 1024;
 const HARD_MAX_LEDGER_BYTES = 2 * 1024 * 1024;
@@ -60,7 +61,7 @@ export function readTextFileBounded(filePath, maxBytes = 1024 * 1024) {
   catch { return null; } finally { if (fd !== undefined) try { closeSync(fd); } catch {} }
 }
 
-const touchesAny = (globs, paths) => (globs ?? []).some((g) => paths.some((p) => g === p || globMatch(g, p)));
+const touchesAny = (globs, paths) => (globs ?? []).some((g) => paths.some((p) => g === p || globMatch(g, p) || globMatch(p, g)));
 export function deriveRiskSignals(ticket) {
   const t = ticket ?? {}; const s = [];
   if (t.risk === 'high') s.push('declared-risk-high');
@@ -69,7 +70,7 @@ export function deriveRiskSignals(ticket) {
   if (t.scope !== undefined && !Array.isArray(t.scope)) s.push('malformed-scope');
   if (t.rails !== undefined && !Array.isArray(t.rails)) s.push('malformed-rails');
   const all = [...(Array.isArray(t.scope) ? t.scope : []), ...(Array.isArray(t.rails) ? t.rails : [])];
-  if (touchesAny(all, [MANIFEST_PATH])) s.push('mutates-manifest');
+  if (touchesAny(all, MANIFEST_PATHS)) s.push('mutates-manifest');
   if (touchesAny(all, TRUST_ROOT_PATHS)) s.push('touches-trust-root', 'touches-trust-roots');
   if (t.category && HIGH_RISK_CATEGORIES.has(t.category)) s.push(`high-risk-category:${t.category}`);
   return s;

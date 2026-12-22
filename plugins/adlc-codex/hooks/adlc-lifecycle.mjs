@@ -3,7 +3,7 @@
 // plugins/adlc-codex/hooks/src/adlc-lifecycle.mjs
 import { createHash as createHash2 } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync as existsSync2, mkdirSync, readFileSync, realpathSync as realpathSync3, writeFileSync } from "node:fs";
+import { existsSync as existsSync3, mkdirSync, readFileSync, realpathSync as realpathSync3, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname as dirname5, join as join5, resolve as resolve2 } from "node:path";
 
@@ -741,7 +741,7 @@ function scrubHookSecrets(env = process.env, names = HOOK_SECRET_ENV_VARS) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, lstatSync as lstatSync4, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync2, lstatSync as lstatSync4, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
 import { delimiter, dirname as dirname4, isAbsolute as isAbsolute3, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2782,7 +2782,21 @@ function resolveTrustedAdlcCommand({
 } = {}) {
   const override = explicitCommand !== void 0 ? explicitCommand : env?.ADLC_CLI_COMMAND;
   if (typeof override === "string" && override.trim().length > 0) {
-    return override.trim();
+    if (/[\0\r\n]/.test(override)) {
+      return null;
+    }
+    const trimmed2 = override.trim();
+    if (!isAbsolute3(trimmed2) || trimmed2.split(/[\\/]/).includes("..")) {
+      return null;
+    }
+    try {
+      if (existsSync2(trimmed2) && !statSync2(trimmed2).isFile()) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+    return trimmed2;
   }
   const isMockSpawnSeam = Boolean(spawnImpl) && Boolean(defaultSpawnImpl) && spawnImpl !== defaultSpawnImpl && resolveTrustedBinaryImpl === resolveTrustedBinary;
   if (isMockSpawnSeam) {
@@ -2891,7 +2905,7 @@ var SPAWN_TIMEOUT_MS = 5e3;
 var GIT_SCAN_DEADLINE_MS = 5e3;
 var MIN_SPAWN_TIMEOUT_MS = 1;
 function verifyOutput(root, payload = {}, env = process.env) {
-  if (!existsSync2(join5(root, ".adlc"))) return null;
+  if (!existsSync3(join5(root, ".adlc"))) return null;
   const command = resolveTrustedAdlcCommand({
     env,
     explicitCommand: env.ADLC_CLI_COMMAND,
@@ -2902,9 +2916,9 @@ function verifyOutput(root, payload = {}, env = process.env) {
       systemMessage: "ADLC evidence advisory: gate-manifest verification did not pass (trusted adlc binary not found on PATH). This warning does not override deterministic phase gates."
     };
   }
-  const childEnv = buildTrustedChildEnv(env);
+  const childEnv = buildTrustedChildEnv(env, { keyed: true });
   const tp = payload?.transcript_path ?? payload?.transcriptPath;
-  if (typeof tp === "string" && tp.trim() !== "" && (existsSync2(join5(root, ".adlc", "manifest.jsonl")) || existsSync2(join5(root, ".adlc", "manifest.d")))) {
+  if (typeof tp === "string" && tp.trim() !== "" && (existsSync3(join5(root, ".adlc", "manifest.jsonl")) || existsSync3(join5(root, ".adlc", "manifest.d")))) {
     try {
       const ticketId = resolveActiveTicketIdAdvisory(root, env);
       const sessionId = payload?.session_id ?? payload?.sessionId;
@@ -2941,7 +2955,7 @@ function verifyOutput(root, payload = {}, env = process.env) {
     killSignal: "SIGKILL"
   });
   if (result.status === 0) return null;
-  const detail = result.error?.message ?? result.stderr?.trim() ?? `exit ${result.status ?? 1}`;
+  const detail = result.error?.message ?? (result.stderr?.trim() || `exit ${result.status ?? 1}`);
   return { systemMessage: `ADLC evidence advisory: gate-manifest verification did not pass (${detail}). This warning does not override deterministic phase gates.` };
 }
 function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS, spawnEnv = void 0) {
@@ -2994,14 +3008,14 @@ function resolveActiveTicketIdAdvisory(root, env = process.env) {
   return resolved.value?.id ?? null;
 }
 function stopReview(root, { spawnImpl = spawnSync, env = process.env, base, resolveTrustedBinaryImpl = resolveTrustedBinary } = {}) {
-  if (!existsSync2(join5(root, ".adlc"))) return { skipped: true, warning: null };
+  if (!existsSync3(join5(root, ".adlc"))) return { skipped: true, warning: null };
   const changed = gitChangedPaths(root, { spawnImpl, base, env });
   if (changed.length === 0) return { skipped: false, warning: null };
   const { gated } = classifyRiskTier(changed);
   if (!gated) return { skipped: false, warning: null };
   const ticketId = resolveActiveTicketIdAdvisory(root, env);
   let manifestEntries = [];
-  const hasManifest = existsSync2(join5(root, ".adlc", "manifest.jsonl")) || existsSync2(join5(root, ".adlc", "manifest.d"));
+  const hasManifest = existsSync3(join5(root, ".adlc", "manifest.jsonl")) || existsSync3(join5(root, ".adlc", "manifest.d"));
   if (hasManifest) {
     const command = resolveTrustedAdlcCommand({
       env,
@@ -3051,9 +3065,9 @@ function enclosingAdlcRoot(startDir, env = process.env, maxLevels = 64) {
   const start = dir;
   for (let i = 0; i < maxLevels; i += 1) {
     const atHome = dir === home;
-    const examine = !atHome || dir === start || existsSync2(join5(dir, ".git"));
+    const examine = !atHome || dir === start || existsSync3(join5(dir, ".git"));
     if (examine && ticketStoreExists(dir, env)) return dir;
-    if (existsSync2(join5(dir, ".git"))) return null;
+    if (existsSync3(join5(dir, ".git"))) return null;
     const parent = dirname5(dir);
     if (parent === dir || atHome) return null;
     dir = parent;

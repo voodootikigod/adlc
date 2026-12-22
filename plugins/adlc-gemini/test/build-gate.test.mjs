@@ -27,7 +27,7 @@ import {
 import { ticketFilename } from '@adlc/tickets';
 
 test('DEFAULT_DEPTH_THRESHOLD and DEFAULT_FLAIL_THRESHOLD pin exact boundary constants', () => {
-  assert.equal(DEFAULT_DEPTH_THRESHOLD, 50);
+  assert.equal(DEFAULT_DEPTH_THRESHOLD, 40);
   assert.equal(DEFAULT_FLAIL_THRESHOLD, 3);
 });
 
@@ -87,7 +87,7 @@ test('decideBuildGate: allows normal risk ticket even if degraded', () => {
   assert.equal(verdict.decision, 'allow');
 });
 
-test('checkBuildGate: threshold 0 is respected and not discarded as default 50', () => {
+test('checkBuildGate: threshold 0 is respected and not discarded as default 40', () => {
   const root = mkdtempSync(join(tmpdir(), 'thresh-0-'));
   try {
     mkdirSync(join(root, '.adlc'), { recursive: true });

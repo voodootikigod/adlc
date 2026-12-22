@@ -50,7 +50,12 @@ export function createFitnessTracker() {
 export function checkBuildGate({ ticket, usage, compacted, env = process.env, root = process.cwd() }) {
   if (!ticket) return { decision: 'allow', reason: 'no active ticket — rails gate owns activation' };
 
-  const threshold = Number(env.ADLC_BUILD_GATE_CONTEXT_PCT ?? DEFAULT_CONTEXT_PERCENT_THRESHOLD);
+  const rawThreshold = env.ADLC_BUILD_GATE_CONTEXT_PCT;
+  const trimmedThreshold = rawThreshold === undefined ? '' : String(rawThreshold).trim();
+  const parsedThreshold = trimmedThreshold === '' ? NaN : Number(trimmedThreshold);
+  const threshold = Number.isFinite(parsedThreshold) && parsedThreshold > 0 && parsedThreshold <= 100
+    ? parsedThreshold
+    : DEFAULT_CONTEXT_PERCENT_THRESHOLD;
   const percent = Number(usage?.percent ?? 0);
   const degraded = compacted === true || (Number.isFinite(percent) && percent >= threshold);
 

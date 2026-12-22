@@ -1291,12 +1291,13 @@ function recordBypass(relPath, why, { cwd = undefined } = {}) {
 //   • ADLC_RAILS_BYPASS=1 → ALLOW, but ONLY if the override is durably recorded
 //     to the manifest; an un-auditable bypass is refused (deny).
 //
-// SCOPE: this hook gates the STRUCTURED edit tools (Edit/Write/MultiEdit), which
-// it can resolve precisely with zero shell parsing. Bash is intentionally NOT
-// matched: a shell is Turing-complete and cannot be reliably parsed in-session
-// (every guard leaks — wrappers, subshells, globs, cd, eval, …). Rail mutations
-// via Bash are caught by the UNBYPASSABLE rails-guard CI diff gate at commit
-// time (`scripts/rails-guard-ci.mjs`), which inspects the committed change
+// SCOPE: this hook gates both STRUCTURED edit tools (Edit/Write/MultiEdit/
+// NotebookEdit) and Bash commands via the canonical @adlc/core shell classifier
+// (generated-shell.mjs). In-session shell classification is necessarily
+// conservative and cannot prove arbitrary Turing-complete scripts safe; rail
+// mutations that slip past in-session classification are caught by the
+// UNBYPASSABLE rails-guard CI diff gate at commit time
+// (`scripts/rails-guard-ci.mjs`), which inspects the committed change
 // regardless of how it was produced. See docs/adr/0002-adlc-command-reconciliation.md.
 //
 // Symlink note: rails and targets are matched in both lexical and symlink-
@@ -1852,11 +1853,11 @@ function rails(input) {
     `${h.rel} is a frozen rail declared by ticket ${h.ticket} (rails: "${h.glob}")` +
       `${hits.length > 1 ? ` (+${hits.length - 1} more rail path(s) in this edit)` : ''}. ` +
       `Edits to frozen rails are blocked during build. Scope: this in-session hook gates ` +
-      `structured edits (Edit/Write/MultiEdit/NotebookEdit) only — it does not parse Bash, so a shell write ` +
-      `(a redirect or in-place edit) to a frozen path is NOT blocked here. Do not route around ` +
-      `the gate that way: the rails-guard CI diff gate catches only rails already on the base ` +
-      `branch — not a rail this same change declares, nor the gitignored active-ticket pointer ` +
-      `— so such a write is an unaudited change to a protected rail that may go undetected. To ` +
+      `structured edits (Edit/Write/MultiEdit/NotebookEdit) and classifies Bash commands via ` +
+      `the @adlc/core shell classifier, with the rails-guard CI diff gate as the commit-time ` +
+      `backstop. Do not route around the gate with indirect shell forms: the CI diff gate ` +
+      `catches rails already on the base branch (not a rail this same change declares, nor the ` +
+      `gitignored active-ticket pointer), so indirect writes undermine protection. To ` +
       `change this rail deliberately, set ADLC_RAILS_BYPASS=1 (audited, recorded to the ` +
       `gate-manifest).`
   );
@@ -1915,11 +1916,12 @@ function resolveActiveTicketIdForBuildGate(root = '.', env = process.env) {
 const BUILD_GATE_TRUST_ROOT_PATHS = ['.adlc/tickets.json', '.adlc/tickets/**', '.adlc/current-ticket.json'];
 /** KEEP IN SYNC with packages/build-gate/lib/risk.mjs's MANIFEST_PATH. */
 const BUILD_GATE_MANIFEST_PATH = '.adlc/manifest.jsonl';
+const BUILD_GATE_MANIFEST_PATHS = [BUILD_GATE_MANIFEST_PATH, '.adlc/manifest.d/**'];
 /** KEEP IN SYNC with packages/build-gate/lib/risk.mjs's HIGH_RISK_CATEGORIES. */
 const BUILD_GATE_HIGH_RISK_CATEGORIES = new Set(['contract', 'architecture']);
 
 function buildGateTouchesAny(globs, paths) {
-  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch(g, p)));
+  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch(g, p) || globMatch(p, g)));
 }
 
 /**
@@ -1941,7 +1943,7 @@ function computeRiskTierForBuildGate(ticket) {
     ...(Array.isArray(t.scope) ? t.scope : []),
     ...(Array.isArray(t.rails) ? t.rails : []),
   ];
-  if (buildGateTouchesAny(combinedGlobs, [BUILD_GATE_MANIFEST_PATH])) signals.push('mutates-manifest');
+  if (buildGateTouchesAny(combinedGlobs, BUILD_GATE_MANIFEST_PATHS)) signals.push('mutates-manifest');
   if (buildGateTouchesAny(combinedGlobs, BUILD_GATE_TRUST_ROOT_PATHS)) signals.push('touches-trust-root');
   if (BUILD_GATE_HIGH_RISK_CATEGORIES.has(t.category)) signals.push(`high-risk-category:${t.category}`);
   return { tier: signals.length > 0 ? 'high' : 'normal', signals };

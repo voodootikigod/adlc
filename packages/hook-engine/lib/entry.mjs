@@ -2,7 +2,7 @@
 // resolution/spawning shared across @adlc/hook-engine and all 8 plugins.
 
 import { spawnSync } from 'node:child_process';
-import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveTrustedBinary, scrubHookSecrets } from '@adlc/core';
@@ -230,7 +230,21 @@ export function resolveTrustedAdlcCommand({
 } = {}) {
   const override = explicitCommand !== undefined ? explicitCommand : env?.ADLC_CLI_COMMAND;
   if (typeof override === 'string' && override.trim().length > 0) {
-    return override.trim();
+    if (/[\0\r\n]/.test(override)) {
+      return null;
+    }
+    const trimmed = override.trim();
+    if (!isAbsolute(trimmed) || trimmed.split(/[\\/]/).includes('..')) {
+      return null;
+    }
+    try {
+      if (existsSync(trimmed) && !statSync(trimmed).isFile()) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+    return trimmed;
   }
   const isMockSpawnSeam =
     Boolean(spawnImpl) &&

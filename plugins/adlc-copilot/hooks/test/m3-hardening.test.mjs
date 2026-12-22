@@ -367,7 +367,9 @@ test('Copilot Iteration 3 (I3-01 & I3-06): compiled rails-guard enforces kernel-
   assert.ok(cmds.includes('gate-manifest verify'));
   assert.ok(cmds.includes('gate-manifest show'));
   for (const e of seen) {
-    assert.equal(e.key, null);
+    const cmd = e.argv.slice(0, 2).join(' ');
+    const expectsKey = cmd === 'gate-manifest record-session-usage' || cmd === 'gate-manifest verify';
+    assert.equal(e.key, expectsKey ? 'dummy-manifest-key-test-value' : null);
     assert.ok(!e.path.includes('node_modules'));
   }
 });

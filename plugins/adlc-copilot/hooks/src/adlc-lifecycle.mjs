@@ -125,7 +125,7 @@ function verifyOutput(root, payload = {}, env = process.env) {
         'ADLC evidence advisory: gate-manifest verification did not pass (trusted adlc binary not found on PATH). This warning does not override deterministic phase gates.',
     };
   }
-  const childEnv = buildTrustedChildEnv(env);
+  const childEnv = buildTrustedChildEnv(env, { keyed: true });
   const tp = payload?.transcript_path ?? payload?.transcriptPath;
   if (
     typeof tp === 'string' &&
@@ -172,7 +172,7 @@ function verifyOutput(root, payload = {}, env = process.env) {
     killSignal: 'SIGKILL',
   });
   if (result.status === 0) return null;
-  const detail = result.error?.message ?? result.stderr?.trim() ?? `exit ${result.status ?? 1}`;
+  const detail = result.error?.message ?? (result.stderr?.trim() || `exit ${result.status ?? 1}`);
   return { additionalContext: `ADLC evidence advisory: gate-manifest verification did not pass (${detail}). This warning does not override deterministic phase gates.` };
 }
 

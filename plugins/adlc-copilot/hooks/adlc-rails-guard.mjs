@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // plugins/adlc-copilot/hooks/src/adlc-rails-guard.mjs
-import { existsSync as existsSync4, realpathSync as realpathSync5, writeSync } from "node:fs";
+import { existsSync as existsSync5, realpathSync as realpathSync5, writeSync } from "node:fs";
 import { isAbsolute as isAbsolute7, relative as relative4, resolve as resolve5, dirname as dirname6, basename, join as join7 } from "node:path";
 
 // scripts/ticket-readers/read-only-loader.mjs
@@ -482,7 +482,7 @@ function isRailMatch(rail, targetPath, { checkAncestorDir = false } = {}) {
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync3, lstatSync as lstatSync5, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync2 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync3, lstatSync as lstatSync5, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync2 } from "node:fs";
 import { delimiter, dirname as dirname4, isAbsolute as isAbsolute5, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -7940,7 +7940,7 @@ function isDirectEntry(importMetaUrl, argv1, { realpath = realpathSync4 } = {}) 
 }
 
 // packages/hook-engine/lib/rail-policy.mjs
-import { existsSync as existsSync3, lstatSync as lstatSync6, readdirSync as readdirSync2, readFileSync as readFileSync2 } from "node:fs";
+import { existsSync as existsSync4, lstatSync as lstatSync6, readdirSync as readdirSync2, readFileSync as readFileSync2 } from "node:fs";
 import { dirname as dirname5, isAbsolute as isAbsolute6, join as join6, parse as parse3, resolve as resolve4 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
@@ -7986,7 +7986,7 @@ function scanDotWorktreesDir(baseDir, addCandidate, maxEntries) {
     seen += 1;
     if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
     const candidate = join6(wtBase, ent.name);
-    if (existsSync3(join6(candidate, ".git")) || hasTicketStoreAt(candidate)) {
+    if (existsSync4(join6(candidate, ".git")) || hasTicketStoreAt(candidate)) {
       addCandidate(candidate);
     }
   }
@@ -8003,7 +8003,7 @@ function discoverLinkedWorktrees(root2, { maxEntries = 256 } = {}) {
   const addCandidate = (dir) => {
     if (!dir || typeof dir !== "string") return;
     try {
-      if (!existsSync3(dir)) return;
+      if (!existsSync4(dir)) return;
       const c = canonicalizePath(resolve4(dir));
       if (c && c !== selfCanon) found.add(c);
     } catch {
@@ -8036,7 +8036,7 @@ function discoverLinkedWorktrees(root2, { maxEntries = 256 } = {}) {
           const resolvedGitdir = isAbsolute6(trimmed2) ? trimmed2 : resolve4(entryDir, trimmed2);
           const wtRoot = dirname5(resolvedGitdir);
           try {
-            if (existsSync3(wtRoot) && inspectGitCheckout(wtRoot)) {
+            if (existsSync4(wtRoot) && inspectGitCheckout(wtRoot)) {
               addCandidate(wtRoot);
             }
           } catch {
@@ -8530,7 +8530,7 @@ async function main() {
     fail2(`hook payload nesting exceeds ${MAX_PAYLOAD_DEPTH} levels \u2014 refusing to classify it`);
   }
   function hasLocalDefaultTicketStore(dir) {
-    return existsSync4(join7(dir, ".adlc", "tickets", ".store.json")) || existsSync4(join7(dir, ".adlc", "tickets.json"));
+    return existsSync5(join7(dir, ".adlc", "tickets", ".store.json")) || existsSync5(join7(dir, ".adlc", "tickets.json"));
   }
   function sanitizeDiscoveryStoreOverride(rawOverride, startDir, baseCwd = startDir) {
     if (typeof rawOverride !== "string" || !rawOverride.trim()) return null;
@@ -8566,7 +8566,7 @@ async function main() {
         const resolvedBase = resolve5(baseCwd);
         if (isPathInside(resolvedBase, boundary)) {
           const fromBase = resolve5(resolvedBase, trimmed2);
-          if (isPathInside(fromBase, boundary) && existsSync4(fromBase)) {
+          if (isPathInside(fromBase, boundary) && existsSync5(fromBase)) {
             return fromBase;
           }
         }
@@ -8577,7 +8577,7 @@ async function main() {
       return isPathInside(resolve5(boundary, trimmed2), boundary) ? trimmed2 : null;
     }
     const atStart = resolve5(resolvedStart, trimmed2);
-    if (existsSync4(atStart) && !isPathInside(atStart, resolvedStart)) return null;
+    if (existsSync5(atStart) && !isPathInside(atStart, resolvedStart)) return null;
     return trimmed2;
   }
   const processCwd = process.cwd();
@@ -8600,7 +8600,7 @@ async function main() {
   const allPayloadWorkdirs = allShellWorkdirs(payload, payload).map((wd) => resolveWorkdirBase(toolCwd, wd));
   const shellInvocations = collectShellInvocations(payload);
   const shellTool = shellInvocations.length > 0;
-  const nestedProbeStoreOverride = storeOverride && (!isAbsolute7(storeOverride) && (!isPathInside(resolve5(root2, storeOverride), root2) || !existsSync4(resolve5(root2, storeOverride))) || isAbsolute7(storeOverride) && isPathInside(storeOverride, root2)) ? null : storeOverride;
+  const nestedProbeStoreOverride = storeOverride && (!isAbsolute7(storeOverride) && (!isPathInside(resolve5(root2, storeOverride), root2) || !existsSync5(resolve5(root2, storeOverride))) || isAbsolute7(storeOverride) && isPathInside(storeOverride, root2)) ? null : storeOverride;
   const foreignStoreOverride = storeOverride && isAbsolute7(storeOverride) && !isPathInside(storeOverride, root2) ? storeOverride : null;
   function envForCheckout(checkoutRoot) {
     const next = { ...process.env };
@@ -8622,12 +8622,12 @@ async function main() {
         if (isAbsolute7(trimmed2)) continue;
         const fromCheckout = resolve5(checkoutRoot, trimmed2);
         if (isPathInside(fromCheckout, checkoutRoot)) {
-          if (!existsSync4(fromCheckout) && isPathInside(processCwd, checkoutRoot) && isPathInside(resolve5(processCwd, trimmed2), checkoutRoot) && existsSync4(resolve5(processCwd, trimmed2))) {
+          if (!existsSync5(fromCheckout) && isPathInside(processCwd, checkoutRoot) && isPathInside(resolve5(processCwd, trimmed2), checkoutRoot) && existsSync5(resolve5(processCwd, trimmed2))) {
             next[key] = resolve5(processCwd, trimmed2);
           }
           continue;
         }
-        if (isPathInside(processCwd, checkoutRoot) && isPathInside(resolve5(processCwd, trimmed2), checkoutRoot) && existsSync4(resolve5(processCwd, trimmed2))) {
+        if (isPathInside(processCwd, checkoutRoot) && isPathInside(resolve5(processCwd, trimmed2), checkoutRoot) && existsSync5(resolve5(processCwd, trimmed2))) {
           next[key] = resolve5(processCwd, trimmed2);
         } else if (localStorePresent) {
           delete next[key];
@@ -8635,7 +8635,7 @@ async function main() {
       }
       return next;
     }
-    if (!sameAsPrimary && (!isPathInside(checkoutRoot, root2) || existsSync4(join7(checkoutRoot, ".adlc", "current-ticket.json")))) {
+    if (!sameAsPrimary && (!isPathInside(checkoutRoot, root2) || existsSync5(join7(checkoutRoot, ".adlc", "current-ticket.json")))) {
       delete next.ADLC_TICKET;
     }
     for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
@@ -8643,8 +8643,8 @@ async function main() {
       if (typeof val !== "string" || !val.trim()) continue;
       const trimmed2 = val.trim();
       const resolvedRel = resolve5(checkoutRoot, trimmed2);
-      const keepRelative = !isAbsolute7(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync4(resolvedRel);
-      const fromBaseCwd = sameAsPrimary && !isAbsolute7(trimmed2) && isPathInside(processCwd, checkoutRoot) && isPathInside(resolve5(processCwd, trimmed2), checkoutRoot) && existsSync4(resolve5(processCwd, trimmed2)) ? resolve5(processCwd, trimmed2) : null;
+      const keepRelative = !isAbsolute7(trimmed2) && isPathInside(resolvedRel, checkoutRoot) && existsSync5(resolvedRel);
+      const fromBaseCwd = sameAsPrimary && !isAbsolute7(trimmed2) && isPathInside(processCwd, checkoutRoot) && isPathInside(resolve5(processCwd, trimmed2), checkoutRoot) && existsSync5(resolve5(processCwd, trimmed2)) ? resolve5(processCwd, trimmed2) : null;
       if (fromBaseCwd) {
         next[key] = fromBaseCwd;
         continue;
@@ -8690,7 +8690,7 @@ async function main() {
     return { active: true, ticketId, rails };
   }
   function probeLinkedWorktreeState(checkoutRoot) {
-    if (!existsSync4(join7(checkoutRoot, ".adlc"))) return { active: false };
+    if (!existsSync5(join7(checkoutRoot, ".adlc"))) return { active: false };
     const checkoutEnv = envForLinkedWorktree(process.env);
     const resolved = resolveActiveTicketId({ root: checkoutRoot, env: checkoutEnv });
     if (!resolved.ok) return { active: true, error: resolved.message };

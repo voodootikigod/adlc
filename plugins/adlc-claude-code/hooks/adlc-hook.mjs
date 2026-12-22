@@ -3,7 +3,7 @@
 // plugins/adlc-claude-code/hooks/src/adlc-hook.mjs
 import { spawnSync } from "node:child_process";
 import {
-  existsSync as existsSync16,
+  existsSync as existsSync17,
   readFileSync as readFileSync15,
   writeFileSync as writeFileSync6,
   openSync as openSync12,
@@ -6089,7 +6089,7 @@ function decideAdversarialReviewNotice({
 }
 
 // packages/hook-engine/lib/entry.mjs
-import { closeSync as closeSync10, lstatSync as lstatSync15, openSync as openSync10, readSync as readSync6, realpathSync as realpathSync5, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync10, existsSync as existsSync14, lstatSync as lstatSync15, openSync as openSync10, readSync as readSync6, realpathSync as realpathSync5, statSync as statSync3 } from "node:fs";
 import { delimiter, dirname as dirname14, isAbsolute as isAbsolute9, resolve as resolve9 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -11924,7 +11924,7 @@ function resolveTrustedNodeInvocation(bin, args = [], { execPath = process.execP
 }
 
 // packages/hook-engine/lib/rail-policy.mjs
-import { existsSync as existsSync14, lstatSync as lstatSync16, readdirSync as readdirSync7, readFileSync as readFileSync13 } from "node:fs";
+import { existsSync as existsSync15, lstatSync as lstatSync16, readdirSync as readdirSync7, readFileSync as readFileSync13 } from "node:fs";
 import { dirname as dirname15, isAbsolute as isAbsolute10, join as join20, parse as parse3, resolve as resolve10 } from "node:path";
 var MAX_GITDIR_BYTES = 4096;
 var CANONICAL_IN_SESSION_TRUST_ROOT_RAILS = Object.freeze([
@@ -11970,7 +11970,7 @@ function scanDotWorktreesDir(baseDir2, addCandidate, maxEntries) {
     seen += 1;
     if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
     const candidate = join20(wtBase, ent.name);
-    if (existsSync14(join20(candidate, ".git")) || hasTicketStoreAt(candidate)) {
+    if (existsSync15(join20(candidate, ".git")) || hasTicketStoreAt(candidate)) {
       addCandidate(candidate);
     }
   }
@@ -11987,7 +11987,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
   const addCandidate = (dir) => {
     if (!dir || typeof dir !== "string") return;
     try {
-      if (!existsSync14(dir)) return;
+      if (!existsSync15(dir)) return;
       const c = canonicalizePath(resolve10(dir));
       if (c && c !== selfCanon) found.add(c);
     } catch {
@@ -12020,7 +12020,7 @@ function discoverLinkedWorktrees(root, { maxEntries = 256 } = {}) {
           const resolvedGitdir = isAbsolute10(trimmed2) ? trimmed2 : resolve10(entryDir, trimmed2);
           const wtRoot = dirname15(resolvedGitdir);
           try {
-            if (existsSync14(wtRoot) && inspectGitCheckout(wtRoot)) {
+            if (existsSync15(wtRoot) && inspectGitCheckout(wtRoot)) {
               addCandidate(wtRoot);
             }
           } catch {
@@ -12209,7 +12209,7 @@ function isUnsafeShellClassification(cls) {
 
 // plugins/adlc-claude-code/hooks/handoff-resolve.mjs
 import { createRequire } from "node:module";
-import { existsSync as existsSync15 } from "node:fs";
+import { existsSync as existsSync16 } from "node:fs";
 import { delimiter as delimiter2, dirname as dirname16, join as join21 } from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from "node:url";
 var SPEC = "@adlc/context-handoff";
@@ -12262,13 +12262,13 @@ function resolveFromGlobalInstall(opts) {
     for (const segments of GLOBAL_PACKAGE_LAYOUTS) {
       const pkgDir = join21(dir, ...segments);
       const manifest2 = join21(pkgDir, "package.json");
-      if (!existsSync15(manifest2)) continue;
+      if (!existsSync16(manifest2)) continue;
       try {
         return createRequire(manifest2).resolve(SPEC);
       } catch {
       }
       const entry = join21(pkgDir, "lib", "index.mjs");
-      if (existsSync15(entry)) return entry;
+      if (existsSync16(entry)) return entry;
     }
   }
   return null;
@@ -12299,7 +12299,7 @@ function resolveContextHandoffEntry({
   for (const anchor of anchors) {
     if (seen.has(anchor)) continue;
     seen.add(anchor);
-    if (!existsSync15(anchor)) continue;
+    if (!existsSync16(anchor)) continue;
     try {
       const req = createRequire(anchor);
       return req.resolve(SPEC);
@@ -12312,7 +12312,7 @@ function resolveContextHandoffEntry({
   for (const start of starts) {
     for (const dir of walkUp(start)) {
       const entry = join21(dir, "node_modules", "@adlc", "context-handoff", "lib", "index.mjs");
-      if (existsSync15(entry)) return entry;
+      if (existsSync16(entry)) return entry;
     }
   }
   return resolveFromGlobalInstall({ env, execPath });
@@ -12584,14 +12584,14 @@ var baseDir = null;
 var initialOuterDir = null;
 var initialProcessCwd = null;
 function hasLocalDefaultTicketStore(dir) {
-  return existsSync16(join23(dir, ".adlc", "tickets", ".store.json")) || existsSync16(join23(dir, ".adlc", "tickets.json"));
+  return existsSync17(join23(dir, ".adlc", "tickets", ".store.json")) || existsSync17(join23(dir, ".adlc", "tickets.json"));
 }
 function storeOverrideForNestedProbe(rawOverride, outerDir) {
   if (!rawOverride || typeof rawOverride !== "string" || !rawOverride.trim()) return null;
   const trimmed2 = rawOverride.trim();
   if (!isAbsolute11(trimmed2)) {
     const resolvedRel = resolve11(outerDir, trimmed2);
-    return isInside(resolvedRel, outerDir) && existsSync16(resolvedRel) ? trimmed2 : null;
+    return isInside(resolvedRel, outerDir) && existsSync17(resolvedRel) ? trimmed2 : null;
   }
   return isInside(trimmed2, outerDir) ? null : trimmed2;
 }
@@ -12619,12 +12619,12 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor = initialOuterDir) {
       if (isAbsolute11(trimmed2)) continue;
       const fromCheckout = resolve11(checkoutRoot, trimmed2);
       if (isInside(fromCheckout, realCheckout)) {
-        if (!existsSync16(fromCheckout) && initialProcessCwd && isInside(initialProcessCwd, realCheckout) && isInside(resolve11(initialProcessCwd, trimmed2), realCheckout) && existsSync16(resolve11(initialProcessCwd, trimmed2))) {
+        if (!existsSync17(fromCheckout) && initialProcessCwd && isInside(initialProcessCwd, realCheckout) && isInside(resolve11(initialProcessCwd, trimmed2), realCheckout) && existsSync17(resolve11(initialProcessCwd, trimmed2))) {
           next[key] = resolve11(initialProcessCwd, trimmed2);
         }
         continue;
       }
-      if (initialProcessCwd && isInside(initialProcessCwd, realCheckout) && isInside(resolve11(initialProcessCwd, trimmed2), realCheckout) && existsSync16(resolve11(initialProcessCwd, trimmed2))) {
+      if (initialProcessCwd && isInside(initialProcessCwd, realCheckout) && isInside(resolve11(initialProcessCwd, trimmed2), realCheckout) && existsSync17(resolve11(initialProcessCwd, trimmed2))) {
         next[key] = resolve11(initialProcessCwd, trimmed2);
       } else {
         delete next[key];
@@ -12632,7 +12632,7 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor = initialOuterDir) {
     }
     return next;
   }
-  if (!sameAsOuter && (!isInside(realCheckout, realOuter) || existsSync16(join23(checkoutRoot, ".adlc", "current-ticket.json")))) {
+  if (!sameAsOuter && (!isInside(realCheckout, realOuter) || existsSync17(join23(checkoutRoot, ".adlc", "current-ticket.json")))) {
     delete next.ADLC_TICKET;
   }
   for (const key of ["ADLC_TICKET_STORE", "ADLC_TICKETS"]) {
@@ -12640,8 +12640,8 @@ function envForCheckoutRoot(checkoutRoot, outerAnchor = initialOuterDir) {
     if (typeof val !== "string" || !val.trim()) continue;
     const trimmed2 = val.trim();
     const resolvedRel = resolve11(checkoutRoot, trimmed2);
-    const keepRelative = !isAbsolute11(trimmed2) && isInside(resolvedRel, realCheckout) && existsSync16(resolvedRel);
-    const fromBaseCwd = sameAsOuter && initialProcessCwd && !isAbsolute11(trimmed2) && isInside(initialProcessCwd, realCheckout) && isInside(resolve11(initialProcessCwd, trimmed2), realCheckout) && existsSync16(resolve11(initialProcessCwd, trimmed2)) ? resolve11(initialProcessCwd, trimmed2) : null;
+    const keepRelative = !isAbsolute11(trimmed2) && isInside(resolvedRel, realCheckout) && existsSync17(resolvedRel);
+    const fromBaseCwd = sameAsOuter && initialProcessCwd && !isAbsolute11(trimmed2) && isInside(initialProcessCwd, realCheckout) && isInside(resolve11(initialProcessCwd, trimmed2), realCheckout) && existsSync17(resolve11(initialProcessCwd, trimmed2)) ? resolve11(initialProcessCwd, trimmed2) : null;
     if (fromBaseCwd) {
       next[key] = fromBaseCwd;
       continue;
@@ -12855,7 +12855,7 @@ async function main() {
   if (MODE === "handoffstart") return await handoffStart(input);
 }
 function context(input) {
-  if (!existsSync16(".adlc")) return;
+  if (!existsSync17(".adlc")) return;
   const id = resolveActiveTicketIdAdvisory();
   if (!id) return;
   let ticket;
@@ -12876,7 +12876,7 @@ function context(input) {
   });
 }
 function preflight() {
-  if (!existsSync16(".adlc")) return;
+  if (!existsSync17(".adlc")) return;
   const r = runAdlc(["preflight", "--json"]);
   if (!r) return emitUntrustedAdlc("preflight", "SessionStart");
   if (!r.stdout) return;
@@ -12957,9 +12957,9 @@ function tailBytes(path, maxBytes) {
   }
 }
 function flail(input) {
-  if (!existsSync16(".adlc")) return;
+  if (!existsSync17(".adlc")) return;
   const tp = input.transcript_path;
-  if (!tp || !existsSync16(tp)) return;
+  if (!tp || !existsSync17(tp)) return;
   let scanPath = tp;
   let scanDir = null;
   if (fileSize(tp) > MAX_SCAN_BYTES) {
@@ -13006,7 +13006,7 @@ function flail(input) {
   emit({ systemMessage: msg });
 }
 function manifest(input = {}) {
-  if (!existsSync16(join23(".adlc", "manifest.jsonl")) && !existsSync16(join23(".adlc", "manifest.d"))) return;
+  if (!existsSync17(join23(".adlc", "manifest.jsonl")) && !existsSync17(join23(".adlc", "manifest.d"))) return;
   const tp = input?.transcript_path ?? input?.transcriptPath;
   if (typeof tp === "string" && tp.trim() !== "") {
     try {
@@ -13139,14 +13139,14 @@ function gitChangedPaths() {
   return [...paths];
 }
 function review(input = {}) {
-  if (!existsSync16(".adlc")) return;
+  if (!existsSync17(".adlc")) return;
   const changed = gitChangedPaths();
   if (changed.length === 0) return;
   const { gated, matches } = classifyRiskTier(changed);
   if (!gated) return;
   const ticketId = resolveActiveTicketIdAdvisory();
   let manifestEntries = [];
-  if (existsSync16(join23(".adlc", "manifest.jsonl")) || existsSync16(join23(".adlc", "manifest.d"))) {
+  if (existsSync17(join23(".adlc", "manifest.jsonl")) || existsSync17(join23(".adlc", "manifest.d"))) {
     const r = runAdlc(["gate-manifest", "show", "--json"]);
     if (r && r.stdout) {
       const parsed = parseJson(r.stdout);
@@ -13333,7 +13333,7 @@ function rails(input) {
     const wtEnv = envForLinkedWorktree(process.env);
     const out = [];
     for (const wt of discoverLinkedWorktrees(cwd)) {
-      if (!existsSync16(join23(wt, ".adlc")) || !ticketStoreExists(wt, wtEnv)) continue;
+      if (!existsSync17(join23(wt, ".adlc")) || !ticketStoreExists(wt, wtEnv)) continue;
       let snap;
       try {
         snap = loadTicketStoreReadOnly({ root: wt, env: wtEnv });
@@ -13369,7 +13369,7 @@ function rails(input) {
         out.push({ root: wt, error: malformed, ticketId: null, rails: [] });
         continue;
       }
-      if (activeRails.length === 0 && !existsSync16(join23(wt, ".adlc", "current-ticket.json"))) continue;
+      if (activeRails.length === 0 && !existsSync17(join23(wt, ".adlc", "current-ticket.json"))) continue;
       const merged = [
         .../* @__PURE__ */ new Set([
           ...activeRails,
@@ -13405,11 +13405,11 @@ function rails(input) {
         if (isInside(absTarget, currentRoot) && isInside(currentRoot, realOwning)) {
           continue;
         }
-        if (isInside(realOwning, currentRoot) && existsSync16(join23(currentRoot, ".adlc")) && inspectGitCheckout(realOwning)?.kind !== "worktree") {
+        if (isInside(realOwning, currentRoot) && existsSync17(join23(currentRoot, ".adlc")) && inspectGitCheckout(realOwning)?.kind !== "worktree") {
           continue;
         }
         const owningEnv = envForCheckoutRoot(owningRoot, initialOuterDir);
-        if (!existsSync16(join23(owningRoot, ".adlc")) || !ticketStoreExists(owningRoot, owningEnv)) continue;
+        if (!existsSync17(join23(owningRoot, ".adlc")) || !ticketStoreExists(owningRoot, owningEnv)) continue;
         const relLex = relative6(owningRoot, absTarget).split("\\").join("/");
         const relReal = relative6(realOwning, realResolve(absTarget)).split("\\").join("/");
         let nestedSnap;
@@ -13515,10 +13515,10 @@ function rails(input) {
     }
   }
   const activeEnv = envForCheckoutRoot(process.cwd(), initialOuterDir);
-  if (!existsSync16(".adlc")) return;
+  if (!existsSync17(".adlc")) return;
   if (!ticketStoreExists(process.cwd(), activeEnv)) return;
   let ticketSnapshot;
-  const defaultDirectory = existsSync16(join23(".adlc", "tickets", ".store.json"));
+  const defaultDirectory = existsSync17(join23(".adlc", "tickets", ".store.json"));
   const ticketsPath = activeEnv.ADLC_TICKET_STORE ?? activeEnv.ADLC_TICKETS ?? (defaultDirectory ? join23(".adlc", "tickets") : join23(".adlc", "tickets.json"));
   const failClosed = (reason, tag) => bypassOrDeny(
     tag,
@@ -13679,7 +13679,7 @@ function rails(input) {
   }
   const h = hits[0];
   return denyRail(
-    `${h.rel} is a frozen rail declared by ticket ${h.ticket} (rails: "${h.glob}")${hits.length > 1 ? ` (+${hits.length - 1} more rail path(s) in this edit)` : ""}. Edits to frozen rails are blocked during build. Scope: this in-session hook gates structured edits (Edit/Write/MultiEdit/NotebookEdit) only \u2014 it does not parse Bash, so a shell write (a redirect or in-place edit) to a frozen path is NOT blocked here. Do not route around the gate that way: the rails-guard CI diff gate catches only rails already on the base branch \u2014 not a rail this same change declares, nor the gitignored active-ticket pointer \u2014 so such a write is an unaudited change to a protected rail that may go undetected. To change this rail deliberately, set ADLC_RAILS_BYPASS=1 (audited, recorded to the gate-manifest).`
+    `${h.rel} is a frozen rail declared by ticket ${h.ticket} (rails: "${h.glob}")${hits.length > 1 ? ` (+${hits.length - 1} more rail path(s) in this edit)` : ""}. Edits to frozen rails are blocked during build. Scope: this in-session hook gates structured edits (Edit/Write/MultiEdit/NotebookEdit) and classifies Bash commands via the @adlc/core shell classifier, with the rails-guard CI diff gate as the commit-time backstop. Do not route around the gate with indirect shell forms: the CI diff gate catches rails already on the base branch (not a rail this same change declares, nor the gitignored active-ticket pointer), so indirect writes undermine protection. To change this rail deliberately, set ADLC_RAILS_BYPASS=1 (audited, recorded to the gate-manifest).`
   );
 }
 function resolveActiveTicketIdForBuildGate(root = ".", env = process.env) {
@@ -13689,9 +13689,10 @@ function resolveActiveTicketIdForBuildGate(root = ".", env = process.env) {
 }
 var BUILD_GATE_TRUST_ROOT_PATHS = [".adlc/tickets.json", ".adlc/tickets/**", ".adlc/current-ticket.json"];
 var BUILD_GATE_MANIFEST_PATH = ".adlc/manifest.jsonl";
+var BUILD_GATE_MANIFEST_PATHS = [BUILD_GATE_MANIFEST_PATH, ".adlc/manifest.d/**"];
 var BUILD_GATE_HIGH_RISK_CATEGORIES = /* @__PURE__ */ new Set(["contract", "architecture"]);
 function buildGateTouchesAny(globs, paths) {
-  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch3(g, p)));
+  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch3(g, p) || globMatch3(p, g)));
 }
 function computeRiskTierForBuildGate(ticket) {
   const t = ticket ?? {};
@@ -13705,7 +13706,7 @@ function computeRiskTierForBuildGate(ticket) {
     ...Array.isArray(t.scope) ? t.scope : [],
     ...Array.isArray(t.rails) ? t.rails : []
   ];
-  if (buildGateTouchesAny(combinedGlobs, [BUILD_GATE_MANIFEST_PATH])) signals.push("mutates-manifest");
+  if (buildGateTouchesAny(combinedGlobs, BUILD_GATE_MANIFEST_PATHS)) signals.push("mutates-manifest");
   if (buildGateTouchesAny(combinedGlobs, BUILD_GATE_TRUST_ROOT_PATHS)) signals.push("touches-trust-root");
   if (BUILD_GATE_HIGH_RISK_CATEGORIES.has(t.category)) signals.push(`high-risk-category:${t.category}`);
   return { tier: signals.length > 0 ? "high" : "normal", signals };
@@ -13744,7 +13745,7 @@ function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd = v
 }
 function buildgateForRoot(input, rootDir) {
   const rootEnv = envForCheckoutRoot(rootDir, initialOuterDir);
-  if (!existsSync16(join23(rootDir, ".adlc"))) return;
+  if (!existsSync17(join23(rootDir, ".adlc"))) return;
   if (!ticketStoreExists(rootDir, rootEnv)) return;
   const active = resolveActiveTicketIdForBuildGate(rootDir, rootEnv);
   if (active.conflict) {
@@ -13774,7 +13775,7 @@ function buildgateForRoot(input, rootDir) {
   const { tier, signals } = computeRiskTierForBuildGate(ticket);
   if (tier !== "high") return;
   const tp = input.transcript_path;
-  if (!tp || !existsSync16(tp)) {
+  if (!tp || !existsSync17(tp)) {
     return denyBuildGate(
       `active ticket ${active.id} is high-risk but no readable transcript_path was supplied \u2014 the context-fitness signal cannot be verified, failing closed`
     );
@@ -13888,7 +13889,7 @@ function observeHandoffSignals(input, { maxActiveContextBytes, maxScanWallMs, re
     return { observed: { depth: Number.NaN }, truncated: false };
   }
   const tp = input.transcript_path;
-  if (!tp || !existsSync16(tp)) return { observed: {}, truncated: false };
+  if (!tp || !existsSync17(tp)) return { observed: {}, truncated: false };
   const result = read(tp, { maxBytes: maxActiveContextBytes, deadlineMs: maxScanWallMs });
   if (result == null) {
     return { observed: { depth: Number.NaN }, truncated: false };
@@ -13991,9 +13992,9 @@ function repoManifestChainIsSigned(repoRoot2) {
   const files = [];
   try {
     const root = join23(repoRoot2, ".adlc", "manifest.jsonl");
-    if (existsSync16(root)) files.push(root);
+    if (existsSync17(root)) files.push(root);
     const segDir = join23(repoRoot2, ".adlc", "manifest.d");
-    if (existsSync16(segDir)) {
+    if (existsSync17(segDir)) {
       let segDirStat;
       try {
         segDirStat = lstatSync17(segDir);
@@ -14106,7 +14107,7 @@ function tryRecoveryOrInspectionException(input) {
 }
 async function handoff(input) {
   if (tryRecoveryOrInspectionException(input)) return;
-  if (!existsSync16(".adlc")) return;
+  if (!existsSync17(".adlc")) return;
   const sessionId = resolveSessionId(input, { isSafeSessionId });
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
   const isBash = toolName === "Bash" || toolName === "Shell";
@@ -14223,7 +14224,7 @@ function newestOpenDeny(records) {
   return best;
 }
 async function handoffStart(input) {
-  if (!existsSync16(".adlc")) return;
+  if (!existsSync17(".adlc")) return;
   const sessionId = resolveSessionId(input, { isSafeSessionId });
   scrubHandoffSecrets();
   const api = await loadContextHandoff({ projectRoot: process.cwd() });
