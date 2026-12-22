@@ -180,8 +180,8 @@ export function runRailFreezeGate({ cwd, base, env, additionalTrustRoots = [], s
   // ---- render the verdict -----------------------------------------------------------
   const argv = [
     '--base', trustedBase,
-    ...unique.flatMap((rail) => ['--rails', rail]),
-    ...sanctionedAdds.flatMap((path) => ['--sanctioned-add', path]),
+    ...unique.flatMap((rail) => [`--rails=${rail}`]),
+    ...sanctionedAdds.flatMap((path) => [`--sanctioned-add=${path}`]),
     ...(json ? ['--json'] : []),
   ];
   const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'rails-guard.mjs');

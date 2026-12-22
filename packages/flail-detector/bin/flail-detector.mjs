@@ -156,6 +156,7 @@ if (values.record) {
 const MAX_LOG_READ_BYTES = 16 * 1024 * 1024;
 let raw;
 let totalBytes;
+let analyzedBytes;
 try {
   const fd = openSync(logFile, 'r');
   try {
@@ -169,12 +170,21 @@ try {
       if (n <= 0) break;
       offset += n;
     }
+    analyzedBytes = offset;
     raw = buf.subarray(0, offset).toString('utf8');
   } finally {
     closeSync(fd);
   }
 } catch (err) {
   opError(`could not read log file: ${err.message}`);
+}
+
+const truncated = totalBytes > MAX_LOG_READ_BYTES;
+if (truncated) {
+  console.error(
+    `flail-detector: warning: log file (${totalBytes} bytes) exceeded ${MAX_LOG_READ_BYTES}-byte limit; ` +
+    `analyzed and hashed trailing ${analyzedBytes} bytes only`,
+  );
 }
 
 const { lines } = parseLog(raw);
@@ -198,12 +208,13 @@ if (!analyzability.ok) {
 }
 
 const result = analyze({ lines, bytes, scopes, maxRepeat, maxBytes, spentTokens, budget, cwd: process.cwd() });
+const outputResult = truncated ? { ...result, truncated: true, analyzedBytes } : result;
 
 // ---------------------------------------------------------------------------
 // Record on clean verdict (before printing, so a ledger failure never prints CLEAN)
 // ---------------------------------------------------------------------------
 
-if (values.record && result.verdict !== 'flail') {
+if (values.record && outputResult.verdict !== 'flail') {
   const signingKey = getKey();
   if (!signingKey) {
     console.error('flail-detector: warning: recording UNSIGNED manifest entry (' + 'ADLC_MANIFEST_KEY' + ' is not set)');
@@ -215,9 +226,10 @@ if (values.record && result.verdict !== 'flail') {
       ts: new Date().toISOString(),
       type: 'flail-check',
       ticket: values.ticket ?? null,
-      verdict: result.verdict,
+      verdict: outputResult.verdict,
       ...(insideRepo ? { logFile: relLog } : {}),
       logHash: sha256(raw),
+      ...(truncated ? { truncated: true, analyzedBytes, logHashScope: 'tail' } : {}),
       ...(boundFiles === null ? {} : { files: boundFiles }),
     }, undefined, { key: signingKey });
   } catch (err) {
@@ -230,9 +242,9 @@ if (values.record && result.verdict !== 'flail') {
 // ---------------------------------------------------------------------------
 
 if (values.json) {
-  printJson(result);
+  printJson(outputResult);
 } else {
-  console.log(formatResult(result));
+  console.log(formatResult(outputResult));
 }
 
 // ---------------------------------------------------------------------------

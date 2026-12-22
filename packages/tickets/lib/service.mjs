@@ -241,12 +241,16 @@ export class TicketService {
     }, { evidenceRequired: authorized });
   }
 
-  planDiscard(id) {
+  planDiscard(id, { authorized = false } = {}) {
     return this.#plan('discard', (tickets) => {
       if (this.protectedIds.has(id)) throw policy('PROTECTED_TICKET', `cannot discard protected ticket ${id}`);
       if (tickets.some((ticket) => (ticket.edges ?? []).some((edge) => edge.to === id))) throw policy('TICKET_REFERENCED', `cannot discard referenced ticket ${id}`);
       const index = tickets.findIndex((ticket) => ticket.id === id);
       if (index < 0) throw invalid('TICKET_NOT_FOUND', `ticket not found: ${id}`);
+      const ticket = tickets[index];
+      if (Array.isArray(ticket.rails) && ticket.rails.length > 0 && !authorized) {
+        throw policy('AUTHORIZATION_REQUIRED', `discarding rail-bearing ticket ${id} requires authorization`);
+      }
       tickets.splice(index, 1);
       return { ticketId: id, fileOperations: [{ action: 'delete', id }] };
     });

@@ -77,11 +77,15 @@ function resolvedThroughExistingAncestor(target, label) {
   }
 }
 
+export function isEscapingRelative(rel) {
+  return rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel);
+}
+
 function assertContainedPath(root, target, label) {
   const canonicalRoot = realpathSync(root);
   const canonicalTarget = resolvedThroughExistingAncestor(target, label);
   const rel = relative(canonicalRoot, canonicalTarget);
-  if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
+  if (isEscapingRelative(rel)) {
     throw invalid(`${label} escapes the repository`);
   }
 }
@@ -92,7 +96,7 @@ export function safeRelativePath(value, label) {
   const root = resolve(process.cwd());
   const target = resolve(root, path);
   const rel = relative(root, target);
-  if (rel === '..' || rel.startsWith('../')) throw invalid(`${label} escapes the repository`);
+  if (isEscapingRelative(rel)) throw invalid(`${label} escapes the repository`);
   assertContainedPath(root, target, label);
   return path;
 }

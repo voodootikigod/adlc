@@ -232,7 +232,7 @@ describe('assertPhase track modes and witnessed fresh-context gates', () => {
 
     const rev = resolveRevision({ cwd });
     appendEntry({ type: 'rails-check' }, adlcDir);
-    appendEntry({ gate: 'hollow-test' }, adlcDir);
+    appendEntry({ gate: 'hollow-test', data: { survived: 0 } }, adlcDir);
     appendEntry({ type: 'p5-pass-completed', revision: rev, dry: false, lens: 'correctness' }, adlcDir);
     assert.equal(spawnSync(process.execPath, [RUNNER_BIN, 'run', 'trivial', '--dir', adlcDir], { cwd, encoding: 'utf8' }).status, 2);
 
@@ -245,7 +245,7 @@ describe('assertPhase track modes and witnessed fresh-context gates', () => {
     const missingTrivDir = join(cwd, '.adlc-triv-missing');
     mkdirSync(missingTrivDir, { recursive: true });
     appendEntry({ type: 'rails-check', railsDiffEmpty: true, suppressionsClean: true, railFiles: { 'test/r.test.mjs': sha256(readFileSync(railFile)) } }, missingTrivDir);
-    appendEntry({ gate: 'hollow-test' }, missingTrivDir);
+    appendEntry({ gate: 'hollow-test', data: { survived: 0 } }, missingTrivDir);
     assert.deepEqual(assertPhase('trivial', { dir: missingTrivDir, cwd }).missing, ['p5-pass-completed']);
 
     const bDir = join(cwd, '.adlc-bounded');
@@ -253,7 +253,7 @@ describe('assertPhase track modes and witnessed fresh-context gates', () => {
     const bRev = resolveRevision({ cwd, ignorePaths: [bDir, missingTrivDir] });
     writeFileSync(join(bDir, 'tickets.json'), JSON.stringify({ tickets: [{ id: 'T1', title: 'fixture', scope: ['src/**'], rails: ['test/**'], edges: [] }] }));
     appendEntry({ gate: 'rails-red', ticket: 'T1' }, bDir);
-    appendEntry({ gate: 'hollow-test', ticket: 'T1' }, bDir);
+    appendEntry({ gate: 'hollow-test', ticket: 'T1', data: { survived: 0 } }, bDir);
     appendEntry({ type: 'rails-check', ticket: 'T1', railsDiffEmpty: true, suppressionsClean: true, railFiles: { 'test/r.test.mjs': sha256(readFileSync(railFile)) } }, bDir);
     assert.deepEqual(assertPhase('bounded', { dir: bDir, ticket: 'T1', revision: bRev, cwd }).missing, ['p5-complete']);
     writeFullP5(bDir, { ticket: 'T1', revision: bRev, cwd });
@@ -348,7 +348,7 @@ describe('assertPhase track modes and witnessed fresh-context gates', () => {
     const bReplayDir = join(cwd, '.adlc-bounded-replay');
     mkdirSync(bReplayDir, { recursive: true });
     appendEntry({ gate: 'rails-red', ticket: 'T1' }, bReplayDir);
-    appendEntry({ gate: 'hollow-test', ticket: 'T1' }, bReplayDir);
+    appendEntry({ gate: 'hollow-test', ticket: 'T1', data: { survived: 0 } }, bReplayDir);
     appendEntry({ type: 'rails-check', ticket: 'T1', railsDiffEmpty: true, suppressionsClean: true, railFiles: { 'test/r.test.mjs': sha256(readFileSync(railFile)) } }, bReplayDir);
     appendEntry({ type: 'p5-pass-completed', ticket: 'T1', revision: rev, dry: false, lens: 'correctness' }, bReplayDir);
     writeFullP5(bReplayDir, { ticket: 'T1', revision: rev2, cwd });
@@ -360,7 +360,7 @@ describe('assertPhase track modes and witnessed fresh-context gates', () => {
     const ticketedOnlyDir = join(cwd, '.adlc-triv-ticketed');
     mkdirSync(ticketedOnlyDir, { recursive: true });
     appendEntry({ type: 'rails-check', ticket: 'T-OLD', railsDiffEmpty: true, suppressionsClean: true, railFiles: { 'test/r.test.mjs': sha256(readFileSync(railFile)) } }, ticketedOnlyDir);
-    appendEntry({ gate: 'hollow-test', ticket: 'T-OLD' }, ticketedOnlyDir);
+    appendEntry({ gate: 'hollow-test', ticket: 'T-OLD', data: { survived: 0 } }, ticketedOnlyDir);
     appendEntry({ type: 'p5-pass-completed', ticket: 'T-OLD', revision: rev, dry: true, lens: 'correctness' }, ticketedOnlyDir);
     assert.equal(assertPhase('trivial', { dir: ticketedOnlyDir, cwd, revision: rev }).ok, false);
     assert.equal(assertPhase('trivial', { dir: ticketedOnlyDir, cwd, revision: rev, ticket: 'T-OLD' }).ok, true);

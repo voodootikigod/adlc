@@ -867,7 +867,7 @@ test('discarding the LAST railed ticket does not thaw the trust root — the man
   const path = writeDirectory(root, [ticket('T-RAILED', { rails: ['src/**'] })]);
   const store = new DirectoryTicketStore(path);
   const service = new TicketService(store, { root, key: KEY });
-  service.apply(service.planDiscard('T-RAILED'));
+  service.apply(service.planDiscard('T-RAILED', { authorized: true }));
 
   assert.deepEqual(store.load().tickets, [], 'the ticket is gone entirely — not archived');
   assert.equal(existsSync(join(root, '.adlc/ticket-archive')), false, 'and there is no archive to fall back on');
