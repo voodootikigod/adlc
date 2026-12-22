@@ -80,4 +80,11 @@ test('flail-detector discloses truncation in stderr, JSON, human output, and rec
   const smallEntry = JSON.parse(readFileSync(join(dir, '.adlc', 'manifest.jsonl'), 'utf8').trim().split('\n').at(-1));
   assert.equal(Object.hasOwn(smallEntry, 'truncated'), false);
   assert.equal(Object.hasOwn(smallEntry, 'logHashScope'), false);
+  const smallHumanRun = spawnSync(process.execPath, [BIN, smallLog], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, ADLC_MANIFEST_KEY: '' },
+  });
+  assert.equal(smallHumanRun.status, 0, smallHumanRun.stderr);
+  assert.doesNotMatch(smallHumanRun.stdout, /truncated:/);
 });

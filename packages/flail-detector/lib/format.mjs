@@ -10,7 +10,7 @@ export function formatResult(result) {
   const icon = result.verdict === 'flail' ? 'FLAIL' : 'CLEAN';
   lines.push(`flail-detector: ${icon}`);
   lines.push(`  bytes: ${result.bytes}`);
-  if (result.truncated) {
+  if (result.truncated === true) {
     lines.push(`  truncated: analyzed trailing ${result.analyzedBytes} bytes only`);
   }
 

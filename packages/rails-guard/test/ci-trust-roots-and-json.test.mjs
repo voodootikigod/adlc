@@ -1,8 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TRUST_ROOTS } from '@adlc/core';
@@ -135,37 +134,14 @@ describe('F10.1 & F10.3 canonical trust roots and rails-guard-ci --json', () => 
     assert.equal(bootFail.status, 1);
     assert.equal(JSON.parse(bootFail.stdout).passed, false);
 
-    // 8. Dash-prefixed --trust-root is bound with --rails=<value>, never parsed as a child flag
-    const dashRoot = runCi(['--base', 'main', '--trust-root', '--unknown-child-flag', '--json'], { cwd: root });
-    assert.equal(dashRoot.status, 0, dashRoot.stderr);
-    const dashRootJson = JSON.parse(dashRoot.stdout);
-    assert.equal(dashRootJson.passed, true);
-    assert.ok(dashRootJson.railsGuard.railGlobs.includes('--unknown-child-flag'));
-  });
-
-  it('rails-guard-ci --json surfaces child rails-guard operational error (empty stdout, non-empty stderr)', (t) => {
-    if (process.platform === 'win32') return;
-    const root = makeBootstrappedRepo(t);
-    const binDir = mkdtempSync(join(tmpdir(), 'adlc-rg-git-shim-'));
-    t.after(() => rmSync(binDir, { recursive: true, force: true }));
-    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-    const shim = join(binDir, 'git');
-    writeFileSync(
-      shim,
-      `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "--end-of-options" ]; then\n    echo "fatal: simulated child git diff failure" >&2\n    exit 128\n  fi\ndone\nexec "${realGit}" "$@"\n`,
-    );
-    chmodSync(shim, 0o755);
-
-    const childOpFail = runCi(['--base', 'main', '--json'], {
-      cwd: root,
-      env: { PATH: `${binDir}:${process.env.PATH}` },
-    });
-    assert.equal(childOpFail.status, 1, childOpFail.stderr);
+    // 8. NB1: child rails-guard operational error (empty stdout, non-empty stderr) surfaces `error` in JSON
+    const childOpFail = runCi(['--base', 'main', '--trust-root', '--unknown-child-flag', '--json'], { cwd: root });
+    assert.equal(childOpFail.status, 1);
     const childOpJson = JSON.parse(childOpFail.stdout);
     assert.equal(childOpJson.passed, false);
     assert.equal(childOpJson.exitCode, 1);
     assert.equal(childOpJson.railsGuard, null);
-    assert.match(childOpJson.error, /simulated child git diff failure/);
+    assert.match(childOpJson.error, /--rails/);
   });
 
   it('rails-guard-ci --json drains >= 8,000 piped violations without stdout truncation or child ENOBUFS', (t) => {

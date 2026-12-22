@@ -128,14 +128,15 @@ export async function runForecast(opts) {
   // Graph coupling data — load from explicit option, env var, or conventional paths
   let graphCouplingData = opts.graphCouplingData ?? null;
   if (!graphCouplingData) {
-    if (opts.graphCouplingFile) {
-      if (!existsSync(opts.graphCouplingFile)) {
-        warnings.push(`graph-coupling skipped: explicit file not found: ${opts.graphCouplingFile}`);
+    const explicitCouplingFile = opts.graphCouplingFile;
+    if (explicitCouplingFile) {
+      if (existsSync(explicitCouplingFile) === false) {
+        warnings.push(`graph-coupling skipped: explicit file not found: ${explicitCouplingFile}`);
       } else {
         try {
-          graphCouplingData = JSON.parse(readFileSync(opts.graphCouplingFile, 'utf8'));
+          graphCouplingData = JSON.parse(readFileSync(explicitCouplingFile, 'utf8'));
         } catch (err) {
-          warnings.push(`graph-coupling skipped: failed to parse ${opts.graphCouplingFile}: ${err.message}`);
+          warnings.push(`graph-coupling skipped: failed to parse ${explicitCouplingFile}: ${err.message}`);
         }
       }
     } else {
