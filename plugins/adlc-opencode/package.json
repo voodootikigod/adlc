@@ -40,13 +40,13 @@
     }
   },
   "dependencies": {
-    "@adlc/build-gate": "^1.13.0",
-    "@adlc/context-handoff": "^1.13.0",
-    "@adlc/core": "^1.13.0",
-    "@adlc/flail-detector": "^1.13.0",
-    "@adlc/gate-manifest": "^1.13.0",
-    "@adlc/hook-engine": "^1.13.0",
-    "@adlc/tickets": "^1.13.0"
+    "@adlc/build-gate": "1.13.0",
+    "@adlc/context-handoff": "1.13.0",
+    "@adlc/core": "1.13.0",
+    "@adlc/flail-detector": "1.13.0",
+    "@adlc/gate-manifest": "1.13.0",
+    "@adlc/hook-engine": "1.13.0",
+    "@adlc/tickets": "1.13.0"
   },
   "publishConfig": {
     "access": "public",

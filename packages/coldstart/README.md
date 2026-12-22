@@ -13,14 +13,15 @@ queue. Pennies per ticket; catches the #1 cause of build-phase flailing.
 ## Usage
 
 ```
-coldstart <ticket-id> [options]
-coldstart --all     [options]
+coldstart <ticket-id> [--ticket <id>] [options]
+coldstart --all       [options]
 ```
 
 ### Options
 
 | Flag | Default | Description |
 |------|---------|-------------|
+| `--ticket <id>` | *(none)* | Select a single ticket by id (alternative to the positional `<ticket-id>`). |
 | `--tickets <path>` | `.adlc/tickets.json` | Path to the tickets file |
 | `--tier <cheap\|mid\|frontier>` | `cheap` | Model tier used to audit ticket executability |
 | `--all` | off | Run the gate on every ticket in the file |
@@ -103,16 +104,19 @@ they never saw whole. `--offline` reports the same gap, and the live path
 reports it without needing a provider configured. Split the ticket.
 
 A cached verdict is honoured only when its entry carries a valid signature
-under `ADLC_MANIFEST_KEY` (issue #595). The ledger is committed repo content,
-so an unsigned or hand-written line must never be able to green the gate: an
-entry whose signature is missing, wrong, or no longer matches its content is
-ignored and the ticket is re-audited. Without the key the cache is bypassed
-entirely — every target is re-audited and one stderr line says so
-(`coldstart: ADLC_MANIFEST_KEY is not set — cached verdicts are not trusted;
-re-auditing`). Unreadable ledger lines are never silently dropped: when the
-cache read skips any, coldstart reports the count on stderr
-(`coldstart: <n> unreadable manifest line(s) were skipped while reading the
-verdict cache`). Neither notice changes the exit code or stdout.
+under `ADLC_MANIFEST_PRIVATE_KEY` / `ADLC_MANIFEST_KEY` or the Ed25519 public
+key in `.adlc/admin.pub` (issue #595). A symlinked, non-regular, oversized, or
+corrupt `.adlc/admin.pub` fails closed (exit 1). The ledger is committed repo
+content, so an unsigned or hand-written line must never be able to green the
+gate: an entry whose signature is missing, wrong, or no longer matches its
+content is ignored and the ticket is re-audited. Without either a signing key
+or a valid `.adlc/admin.pub`, the cache is bypassed entirely — every target is
+re-audited and one stderr line says so (`coldstart: ADLC_MANIFEST_KEY is not
+set — cached verdicts are not trusted; re-auditing`). Unreadable ledger lines
+are never silently dropped: when the cache read skips any, coldstart reports
+the count on stderr (`coldstart: <n> unreadable manifest line(s) were skipped
+while reading the verdict cache`). Neither notice changes the exit code or
+stdout.
 
 ```sh
 # First run audits for real and records the verdict
@@ -156,14 +160,19 @@ echo '{"gaps":[],"ticketHash":"<ticketHash from `adlc ticket show T1 --json`>"}'
   | coldstart T1 --prompt-only --record-verdict -
 ```
 
-`--record-verdict` requires `--prompt-only` (exit 1 otherwise). The recorded
-entry's `gate` is `coldstart`, `data.verdict` holds the operator's text
-verbatim, and `data.ticketIds` lists every ticket the prompt covered (useful
-with `--all`). The P0 gate (`packages/runner/lib/assertions.mjs`) further
-requires `data.verdict` to be JSON matching `{"gaps":[...],"ticketHash":"…"}`
-with an empty `gaps` array and a `ticketHash` matching the ticket's current
-definition — free-form prose (e.g. `"PASS: no gaps found"`) records
-successfully but fails the P0 assertion as invalid JSON.
+`--record-verdict` requires `--prompt-only` (exit 1 otherwise). It exits `2`
+when the recorded verdict indicates failure (JSON with `verdict`/`status` in
+`fail`/`failed`/`blocked`/`clarify`/`needs-attention`/`ambiguous`/`reject`/`rejected`,
+`pass: false`, `passed: false`, `gate: false`, `blocked: true`, or a non-empty
+`gaps` array; or plain text starting with one of those failing keywords), and
+`0` otherwise. The recorded entry's `gate` is `coldstart`, `data.verdict` holds
+the operator's text verbatim, and `data.ticketIds` lists every ticket the
+prompt covered (useful with `--all`). The P0 gate
+(`packages/runner/lib/assertions.mjs`) further requires `data.verdict` to be
+JSON matching `{"gaps":[...],"ticketHash":"…"}` with an empty `gaps` array and
+a `ticketHash` matching the ticket's current definition — free-form prose
+(e.g. `"PASS: no gaps found"`) records successfully but fails the P0 assertion
+as invalid JSON.
 
 ---
 

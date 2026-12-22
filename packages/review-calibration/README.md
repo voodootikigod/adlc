@@ -90,6 +90,16 @@ See [`REDESIGN.md`](https://github.com/voodootikigod/adlc/blob/main/packages/rev
   still running is left alone (exit 1).
 - Exit codes from the review command: 0 and 2 are valid (pass / gate-fail).
   Any other exit code is treated as a crash (opError, exit 1).
+- **OS sandboxing and witness allowlist**: witness commands from
+  `--plants-file` must use `node`, `npm`, or `npx` (by basename, with no `..`
+  path segments) and run inside an OS sandbox (`bwrap` on Linux, `sandbox-exec`
+  on macOS) with a scrubbed environment. Without a sandbox binary, witness
+  execution fails closed unless `--unsafe-no-sandbox` is passed (intended only
+  for disposable VMs or containers). The `--review-cmd` subprocess always runs
+  with a scrubbed environment (`sanitizeCandidateEnv`); OS sandboxing for
+  `--review-cmd` is opt-in via `ADLC_SANDBOX_REVIEW_CMD=1` (live reviewers
+  typically require outbound HTTPS), and likewise fails closed without a
+  sandbox binary unless `--unsafe-no-sandbox` is set.
 
 ## Usage
 
@@ -114,6 +124,7 @@ review-calibration --review-cmd "cmd with {base} placeholder" [options]
 | `--tier <tier>` | `cheap` | Model tier for the LLM judge (`cheap`, `mid`, or `frontier`). |
 | `--review-provider <name>` | — | Provider/model family used by `--review-cmd` (`anthropic`, `openai`, `gemini`); compared against the judge provider for independence. |
 | `--strict` | `false` | Gate-fail (exit 2) instead of warning when `--review-provider` matches the judge's resolved provider (requires `--review-provider`). |
+| `--unsafe-no-sandbox` | `false` | Run witness commands (and `--review-cmd` when `ADLC_SANDBOX_REVIEW_CMD=1`) without an OS sandbox when `bwrap` / `sandbox-exec` is unavailable. ONLY safe inside a disposable VM or container. |
 | `--json` | `false` | Machine-readable JSON output. |
 | `--prompt-only` | `false` | Print a representative judge prompt and exit 0 (no API key or git repo needed). |
 | `--help` | — | Show help. |

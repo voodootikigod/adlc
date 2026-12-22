@@ -27,10 +27,10 @@ Vague request, no ticket yet? ───────────────→ P
 Have a spec / acceptance criteria? ──────────→ P1  /adlc:adlc-spec → /adlc:adlc-approve-spec (parallax · spec-lint · premortem · adversarial-review)
 Have tickets, planning fan-out? ─────────────→ P2  adlc coldstart · model-router · merge-forecast
 About to build, want to freeze tests? ───────→ P3  adlc rails-guard · adversarial-review
-Mid-build, agent looping or drifting? ───────→ P4  adlc flail-detector
+Mid-build, agent looping or drifting? ───────→ P4  adlc flail-detector · build-gate
 Hard failing test, need a repair? ───────────→ P4  adlc consensus-fix
-Change done, pre-merge prosecution? ─────────→ P5  adlc hollow-test · behavior-diff · review-calibration · adversarial-review
-Recording / showing gate evidence? ──────────→ —   adlc gate-manifest
+Change done, pre-merge prosecution? ─────────→ P5  adlc hollow-test · behavior-diff · review-calibration · adversarial-review · prosecute
+Recording / showing gate evidence? ──────────→ P6  adlc gate-manifest · adlc accept
 Repeated review findings to bank? ───────────→ P7  /adlc:adlc-distill (lesson-foundry · rejection-mining)
 Mine the repo for reusable skills? ──────────→ P7  skill-mining (npx skills add voodootikigod/skill-mining)
 Idle-time / post-drift maintenance? ─────────→ —   /adlc:adlc-maintain (skill-rot · model-ratchet · gate-fuzzing)
@@ -38,10 +38,10 @@ Idle-time / post-drift maintenance? ─────────→ —   /adlc:a
 
 **The adversarial-review loop.** A cross-model, fresh-context ship/no-ship review that
 loops review→fix→re-review until clean (`exit 0 = SHIP`). It only reviews a git diff/branch
-today (positional args are focus text, not a file path) — it is recommended practice at
-**P1** (design review of the ticket/spec) and **P3** (attack the declared rail *set* for
-adequacy — is every invariant covered and unbypassable) via `--prompt-only` or diff review,
-pending the deferred `--input` mode, and at **P5** (built code; ≥2 distinct providers on the
+today (positional args are focus text, not a file path) — at **P1** (design review of the
+ticket/spec) and **P3** (attack the declared rail *set* for adequacy — is every invariant
+covered and unbypassable) use `--prompt-only` or diff review and record/verify the result
+with `adlc prosecute review-artifact`; at **P5** (built code; ≥2 distinct providers on the
 risk gate) it runs directly. Flags: `--verify` (refute stale findings), `--loop` (autonomous
 fix loop over working-tree code changes only, needs a write sandbox), `--providers`
 (multi-provider quorum). Installed separately — invoke via `npx adversarial-review` if not
@@ -84,10 +84,11 @@ escape hatch. `/adlc:adlc-spec` runs the loop;
   ambiguity, edge conflicts, or route conflicts. The accuracy dial (D3).
   `--questions-json` emits the divergences as structured
   `{questions: [{point, options}]}` for the interrogation loop.
-- Design review is recommended practice today via `adversarial-review --prompt-only`
-  (feed the ticket/spec to a model yourself) or `adversarial-review --base REF`
-  (review the diff that introduces it); `exit 0 = SHIP`. First-class artifact input
-  (`--input`) is a deferred follow-on — see ADR-0008 (adversarial-review coverage map).
+- Design review runs via `adversarial-review --prompt-only` (feed the ticket/spec
+  to a model) or `adversarial-review --base REF` (review the diff that introduces
+  it); `exit 0 = SHIP`. Record and verify the artifact review with
+  `adlc prosecute review-artifact --artifact SPEC.MD --kind spec --ticket ID`.
+  See ADR-0008 (adversarial-review coverage map).
 
 ### P2 — Decompose (an agent can execute without guessing)
 - `adlc coldstart TICKET-ID --prompt-only` (or `--all`) — gate ticket
@@ -110,14 +111,17 @@ escape hatch. `/adlc:adlc-spec` runs the loop;
   Wire that gate with the template at `docs/ci/rails-guard.yml` and make it a
   required check. Override deliberately with `ADLC_RAILS_BYPASS=1` (recorded to
   the manifest).
-- Rail-set adequacy review — is every invariant covered and unbypassable — is
-  recommended practice today via `adversarial-review --prompt-only` (feed the declared
-  rail set + ticket + invariants to a model); `exit 0 = SHIP`. `--loop` reviews
-  working-tree code changes, not a not-yet-built rail set, so there is no runnable
-  `--loop` command at P3 yet. First-class artifact input (`--input`) is a deferred
-  follow-on — see ADR-0008 (adversarial-review coverage map).
+- Rail-set adequacy review — is every invariant covered and unbypassable — runs
+  via `adversarial-review --prompt-only` (feed the declared rail set + ticket +
+  invariants to a model); `exit 0 = SHIP`. `--loop` reviews working-tree code
+  changes, not a not-yet-built rail set, so there is no runnable `--loop` command
+  at P3 yet. Record and verify the artifact review with
+  `adlc prosecute review-artifact --artifact <file> --kind rails --ticket ID`.
+  See ADR-0008 (adversarial-review coverage map).
 
 ### P4 — Build (supervised execution)
+- `adlc build-gate <ticket-id>` — deny starting a high-risk ticket build in a
+  degraded (context-rot) session unless an audited override is recorded.
 - `adlc flail-detector LOG-FILE [--scope GLOB]` — detect repeated errors,
   scope violations, edit churn, oversized logs.
 - `adlc consensus-fix --test-cmd "…" --files a.mjs,b.mjs` — for a hard failing
@@ -131,7 +135,9 @@ escape hatch. `/adlc:adlc-spec` runs the loop;
   behavior change visible for the P6 human gate.
 - `adlc review-calibration --review-cmd "… {base} …"` — measure reviewer recall
   by scoring whether review catches injected mutants ("who reviews the reviewer").
-- `adlc prosecute verify-repro` — verify that prosecutor findings reproduce against the target revision before blocking.
+- `adlc prosecute --input <passes.json> --ticket <id>` — record ticket- and
+  revision-bound P5 prosecution evidence (`adlc prosecute verify-repro` verifies
+  that findings reproduce against the target revision before blocking).
 - `adversarial-review --providers A,B [--verify]` — ≥2 distinct providers, cross-model
   and fresh-context, on the risk gate; loop review→fix→re-review until `exit 0 = SHIP`.
 - **Cross-model is GATED (not just advised) for the trust-root tier.** If the change
@@ -151,7 +157,7 @@ escape hatch. `/adlc:adlc-spec` runs the loop;
 ### P6 — Integrate (the human gate)
 This gate is a human decision, not something an agent passes. Surface the
 evidence: `adlc gate-manifest show`, `adlc spend` (with §6 barbell metrics), and the `behavior-diff compare` output, then
-let the human decide. Record outcomes with `adlc gate-manifest record GATE`.
+let the human decide and run `adlc accept --ticket <id> --packet .adlc/packet.json` (both flags are required, and acceptance needs complete P5 evidence on the manifest). Record other outcomes with `adlc gate-manifest record GATE`.
 
 ### P7 — Distill (turn findings into defenses) → `/adlc:adlc-distill`
 - `adlc lesson-foundry --prompt-only [--verify-checks]` — mine repeated findings into deterministic

@@ -1,6 +1,6 @@
 # gate-manifest
 
-**ADLC C11 — cross-cutting provenance.** A hash-chained evidence ledger that records what each ADLC gate verified, proving to auditors (and CI) that agentic code was checked before it shipped. Set `ADLC_MANIFEST_KEY` to add HMAC-SHA256 signatures so the chain attests *authorship*, not just internal consistency (see [Signing & provenance](#signing--provenance)).
+**ADLC C11 — cross-cutting provenance.** A hash-chained evidence ledger that records what each ADLC gate verified, proving to auditors (and CI) that agentic code was checked before it shipped. Set `ADLC_MANIFEST_PRIVATE_KEY` (Ed25519, preferred — verifiable keyless in CI via `.adlc/admin.pub`) or `ADLC_MANIFEST_KEY` (HMAC-SHA256) to sign entries so the chain attests *authorship*, not just internal consistency (see [Signing & provenance](#signing--provenance)).
 
 ## ADLC phase
 
@@ -9,15 +9,18 @@ Serves **C11** (cross-cutting provenance / agentic SLSA). Consumed by **P6 human
 ## Usage
 
 ```
-gate-manifest record <gate-name> [--ticket id] [--data '{json}'] [--files a,b,c] [--dir path] [--json]
-gate-manifest verify [--json] [--dir path] [--allow-legacy-unsigned]
+gate-manifest record <gate-name> [--ticket id] [--data '{json}'] [--files a,b,c] [--force] [--allow-unknown-ticket] [--dir path] [--json]
+gate-manifest verify [--json] [--dir path] [--allow-legacy-unsigned] [--require-entries]
 gate-manifest show   [--ticket id] [--json] [--dir path]
-gate-manifest attest [--ticket id] [--dir path]
+gate-manifest attest [--ticket id] [--allow-legacy-unsigned] [--dir path]
 gate-manifest repair-chain --reason "..." [--write] [--attest-unsigned] [--json] [--dir path]
+gate-manifest generate-key --output <path> [--allow-key-import] [--ed25519] [--public-output <path>] [--json]
 gate-manifest enable [--write] [--json] [--dir path] [--allow-keyless]
 gate-manifest migrate --reason "..." [--write] [--attest-unsigned] [--json] [--dir path]
 gate-manifest migrate-branch [--from <ref>] [--write] [--attest-unsigned] [--json] [--dir path]
 gate-manifest adopt  [<segment>] [--write] [--json] [--dir path]
+gate-manifest compact [--dir path] [--keep-recent <n>] [--min-segments <n>] [--segments <a,b>] [--reason "..."] [--dry-run|--write] [--json]
+gate-manifest ed25519-cutover [--dir path] [--reason "..."] [--branch <name>] [--dry-run|--write] [--json]
 gate-manifest record-session-usage --transcript <path> [--session-id <id>] [--ticket <id>] [--gate <phaseGate>] [--dir path] [--json]
 ```
 
@@ -151,41 +154,26 @@ writing nothing, when:
 
 `--json` emits exactly one JSON document on stdout in every mode.
 
-#### CI does not yet guard segment files
+#### CI segment validation coverage
 
-Activation warns with the code `ci-cannot-guard-segments`, and the limitation
-is real: rails-guard's committed-tree reader validates `.adlc/manifest.jsonl`
-only, so the append-only enforcement the root gets does **not** extend to
-`.adlc/manifest.d/*.jsonl`. A pull request that rewrites, truncates, reorders
-or deletes committed segment evidence is not currently detected by CI.
+`packages/rails-guard/lib/ci/manifest.mjs` validates **committed** `.adlc/manifest.d/*.jsonl`
+segment chains, blob modes (rejecting symlinks/submodules/nested directories), and root
+anchors alongside `.adlc/manifest.jsonl` (including cycle detection via `detectAnchorCycle`).
+Uncommitted or `.gitignore`-masked local segments remain outside CI visibility, so activation
+continues to emit the `ci-cannot-guard-segments` notice describing that boundary.
 
-The warning is carried by every outcome that describes a repository actually
-in forest mode — a fresh activation, an already-enabled run, an already-active
-run refused for gitignore drift, and a run refused for a missing
-`ADLC_MANIFEST_KEY`. That last one matters for repositories activated with
-`--allow-keyless`, which meet that refusal on every subsequent run.
+The notice is carried by every outcome that describes a repository actually in forest mode — a
+fresh activation, an already-enabled run, an already-active run refused for gitignore drift,
+and a run refused for a missing signing key (`ADLC_MANIFEST_PRIVATE_KEY` or `ADLC_MANIFEST_KEY`).
+That last one matters for repositories activated with `--allow-keyless`, which meet that
+refusal on every subsequent run.
 
-On that refusal the mode is detected without reading the whole ledger: the
-activation marker, or the root's final line, each read within a fixed window
-from a single no-follow descriptor. Both halves of the mode signal are covered
-— including a repository cut over by hand, which has a cutover-tailed root and
-no marker — while the refusal stays immune to being turned into an unbounded
-read of a hostile root.
-
-A bounded read has three possible answers, so the command has three possible
-outputs. When the window cannot decide — a final entry larger than it, a
-non-regular file, a trailing run of blank lines longer than the window — the
-refusal carries `segmentation-undetermined` rather than
-`ci-cannot-guard-segments`. The distinction is deliberate: the second asserts
-that the repository IS in forest mode, and an undecidable read has not
-established that. Configuring a signing key gets a definite answer.
-
-This is a missing guard, not a lost one — forest mode never had the coverage,
-and single-file repositories are unaffected. It closes when the forest CI gate
-ships (spec §9.1–9.3), after which the warning goes away. Until then, weigh it
-against the merge-conflict relief forest mode buys you: if your evidence
-ledger is a compliance artifact rather than a working record, stay on
-single-file mode for now.
+On that refusal the mode is detected without reading the whole ledger: the activation marker,
+or the root's final line, each read within a fixed window from a single no-follow descriptor.
+When the bounded read cannot decide — a final entry larger than the window, a non-regular
+file, or a trailing run of blank lines longer than the window — the refusal carries
+`segmentation-undetermined` rather than `ci-cannot-guard-segments`. Configuring a signing key
+gets a definite answer.
 
 The gitignore probe is best-effort over the common rule shapes (the
 directory, the marker file, and a representative `*.jsonl` segment name). A
@@ -377,6 +365,26 @@ the store holds a non-conforming object or an unreadable segment, the named
 segment is unknown, it declares a different branch, or it fails the
 authentication gate above.
 
+### compact
+
+Compact historical closed forest segments into a checkpointed segment (dry-run by default; pass `--write` to apply):
+
+```sh
+gate-manifest compact [--dir path] [--keep-recent <n>] [--min-segments <n>] [--segments <a,b>] [--reason "..."] [--dry-run|--write] [--json]
+```
+
+Supports selecting explicit filenames via `--segments`, retaining recent segments with `--keep-recent`, and skipping compaction below `--min-segments`.
+
+### ed25519-cutover
+
+Record a cutover checkpoint transitioning signing authority onto an Ed25519 key pair (`ADLC_MANIFEST_PRIVATE_KEY` + `.adlc/admin.pub`, dry-run by default):
+
+```sh
+gate-manifest ed25519-cutover [--dir path] [--reason "..."] [--branch <name>] [--dry-run|--write] [--json]
+```
+
+Pass `--write` to apply the cutover; `--write` and `--dry-run` cannot be combined.
+
 ### attest
 
 Generate a Markdown summary suitable for a PR comment.
@@ -437,23 +445,30 @@ argument, so it is safe under tracing even with no `set +x` needed:
 gate-manifest generate-key --output /path/outside/the/repo/manifest-key.txt
 # fingerprint: <sha256 of the key — safe to log, not the key itself>
 
+# Preferred Ed25519 key pair (private key written mode-0600 outside the repo;
+# public key can be committed as .adlc/admin.pub for keyless CI verification):
+gate-manifest generate-key --ed25519 \
+  --output /path/outside/the/repo/adlc-ed25519.key \
+  --public-output .adlc/admin.pub
+
 # STOP — store the CONTENTS of that file in your secret manager (CI secret store,
 # vault, etc.) now, before going any further. The file is the ONLY durable copy of
 # this key: deleting it before it is stored elsewhere makes the key permanently
 # unrecoverable, and every signature ever made with it becomes unverifiable.
 
-IFS= read -r ADLC_MANIFEST_KEY < /path/outside/the/repo/manifest-key.txt
-export ADLC_MANIFEST_KEY
-rm /path/outside/the/repo/manifest-key.txt   # only once the key is durably stored elsewhere
+IFS= read -r ADLC_MANIFEST_PRIVATE_KEY < /path/outside/the/repo/adlc-ed25519.key
+export ADLC_MANIFEST_PRIVATE_KEY
+rm /path/outside/the/repo/adlc-ed25519.key   # only once the key is durably stored elsewhere
 gate-manifest record spec-lint --ticket T-42
 gate-manifest verify --json    # → { ..., "signed": true }
 ```
 
+- **Key precedence (`getKey`):** prefers `ADLC_MANIFEST_PRIVATE_KEY` (with the `ed25519-priv:` prefix; explicit-empty fails closed) over symmetric `ADLC_MANIFEST_KEY` (HMAC-SHA256). Ed25519 signatures verify keyless against `.adlc/admin.pub`.
 - **record** keeps its compatible v1 signature over `{ seq, gate, ts, ticket?, data?, files, prev }`. Generalized first-party evidence uses `sigVersion: 2` and signs canonical JSON for every entry field except `sig`, including ticket, revision, and provenance data.
-- **verify** (run with the key) requires every entry to carry a valid sig — comparison is constant-time (`crypto.timingSafeEqual`). A missing sig → `unsigned entry`; a wrong sig → `signature invalid`. Either breaks the chain (exit 2). This defeats the forge-from-scratch attack: without the key, an attacker cannot produce valid signatures.
-- **verify** without a key still checks the hash chain but reports `signed: false`, so callers cannot claim cryptographic provenance.
+- **verify** (run with a signing key or `.adlc/admin.pub`) requires every entry to carry a valid sig — HMAC comparisons use `crypto.timingSafeEqual`. A missing sig → `unsigned entry`; a wrong sig → `signature invalid`. Either breaks the chain (exit 2). This defeats the forge-from-scratch attack: without the private key, an attacker cannot produce valid signatures.
+- **verify** without a key (or `admin.pub`) still checks the hash chain but reports `signed: false`, so callers cannot claim cryptographic provenance.
 
-Zero-dependency: HMAC comes from Node's built-in `node:crypto`. Key distribution is out of scope for this tool — supply the key via the environment.
+Zero-dependency: HMAC and Ed25519 come from Node's built-in `node:crypto`. Key distribution is out of scope for this tool — supply the key via the environment (and commit only the Ed25519 public key in `.adlc/admin.pub`).
 
 ### ⚠️ Rotating `ADLC_MANIFEST_KEY` is a migration, not a secret update
 

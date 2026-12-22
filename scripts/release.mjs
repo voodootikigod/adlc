@@ -8,7 +8,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildCursorMcp as defaultBuildCursorMcp } from './build-cursor-mcp.mjs';
 import {
@@ -55,16 +55,29 @@ export {
   findPackagingProblems,
 };
 
-function defaultRegenerateLockfile(root) {
-  execFileSync('npm', ['install', '--package-lock-only'], { cwd: root, stdio: 'inherit' });
+/**
+ * Prefer the npm executable installed alongside the running Node binary so
+ * release subprocesses match the pinned toolchain instead of an unrelated PATH entry.
+ */
+export function resolveNpmBin({
+  execPath = process.execPath,
+  platform = process.platform,
+  existsSyncImpl = existsSync,
+} = {}) {
+  const candidate = join(dirname(execPath), platform === 'win32' ? 'npm.cmd' : 'npm');
+  return existsSyncImpl(candidate) ? candidate : 'npm';
 }
 
-function defaultPublishImpl(dir) {
-  execFileSync('npm', ['publish', '--provenance'], { cwd: dir, stdio: 'inherit' });
+export function defaultRegenerateLockfile(root, { run = execFileSync, npmBin = resolveNpmBin() } = {}) {
+  run(npmBin, ['install', '--package-lock-only', '--ignore-scripts'], { cwd: root, stdio: 'inherit' });
 }
 
-function defaultViewRunner(name, version) {
-  return spawnSync('npm', ['view', `${name}@${version}`, 'version'], { encoding: 'utf8' });
+export function defaultPublishImpl(dir, _name, { run = execFileSync, npmBin = resolveNpmBin() } = {}) {
+  run(npmBin, ['publish', '--provenance'], { cwd: dir, stdio: 'inherit' });
+}
+
+export function defaultViewRunner(name, version, { run = spawnSync, npmBin = resolveNpmBin() } = {}) {
+  return run(npmBin, ['view', `${name}@${version}`, 'version'], { encoding: 'utf8' });
 }
 
 export function defaultIsPublished(name, version, runView = defaultViewRunner) {

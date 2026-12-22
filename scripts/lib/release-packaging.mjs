@@ -174,8 +174,8 @@ export function packedFilePaths(dir, packImpl) {
   return { ok: true, files: new Set(files.map((f) => String(f.path).split('\\').join('/'))) };
 }
 
-export function defaultPackImpl(dir) {
-  return execFileSync('npm', ['pack', '--dry-run', '--json'], {
+export function defaultPackImpl(dir, { run = execFileSync } = {}) {
+  return run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
     cwd: dir,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],

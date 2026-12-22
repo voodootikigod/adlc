@@ -9,10 +9,17 @@ description: "The umbrella dispatcher: one stable command surface that routes ev
 
 ## What it is
 
-Every ADLC gate ships as its own `@adlc/*` package, but an agent harness needs a
-single stable prefix. A skill or hook that shells out to twenty different
+Every ADLC gate ships inside the 23-package `@adlc/*` workspace suite (published in
+**lockstep** with exact internal dependency pins), and an agent harness needs a
+single stable prefix. A skill or hook that shells out to thirty different
 binaries is brittle and easy to route around. `@adlc/cli` installs the suite and
 makes every gate reachable through one verb: `adlc <tool>`.
+
+Following the Wave 1A/2 workspace consolidation, 12 formerly standalone packages
+live as additional binaries or modules inside their host packages (`@adlc/fleet`,
+`@adlc/hollow-test`, `@adlc/prosecute`, and `@adlc/lesson-foundry`). `@adlc/cli`
+continues to expose all 32 verbs directly, so callers do not need to track which
+host package owns each binary.
 
 The dispatcher is a router and nothing more. It forwards argv verbatim to the
 routed tool and propagates the child's exit code unchanged, so `adlc spec-lint
@@ -32,9 +39,10 @@ npm install -g @adlc/cli
 adlc <tool> [args...]        # run any ADLC gate (argv forwarded verbatim)
 adlc run <phase> [args...]   # assert phase evidence via the runner
 adlc accept [args...]        # record P6 acceptance evidence via the runner
-adlc triage [args...]        # classify change proportionality track (P0)
-adlc simplify [args...]      # audit and prune unnecessary complexity (P7)
-adlc --help                  # list all tools, grouped
+adlc triage [args...]        # classify diff into an ADLC execution track (P0)
+adlc simplify [args...]      # scan repository for structural duplication and core reinventions (P7)
+adlc mcp-server              # run the MCP stdio server entrypoint
+adlc --help                  # list all 32 tools, grouped
 adlc --version               # print the dispatcher version
 ```
 
@@ -43,11 +51,12 @@ Every tool listed on the [Toolkit landing page](/docs/toolkit) is reachable as
 
 | Verb | What it does |
 | --- | --- |
-| `adlc <tool>` | Resolves the local `@adlc/<tool>` bin and runs it with the remaining args. |
+| `adlc <tool>` | Resolves the local `@adlc/<pkg>` bin and runs it with the remaining args. |
 | `adlc run` / `adlc accept` | Runner verbs that route to `@adlc/runner` to assert phase evidence (`run`) or record P6 acceptance (`accept`). |
-| `adlc triage` / `adlc simplify` | Proportionality track classifier (`triage`, P0) and post-land complexity audit (`simplify`, P7) dispatched through `@adlc/runner`. |
-| `adlc review` | External passthrough that shells out to `npx adversarial-review`, the model-judged reviewer that `prosecute` records evidence for but never runs itself. |
-| `adlc ticket` | Unified local-store commands (`list`, `create`, `update`, archive, migration) plus external sync verbs (`pull`, `push`, `sync`, `doctor`). |
+| `adlc triage` / `adlc simplify` | Track classifier (`triage`, P0) and structural duplication / core-reinvention scan (`simplify`, P7) dispatched through `@adlc/runner`. |
+| `adlc mcp-server` | Starts the MCP stdio server entrypoint. Honours operator-only `ADLC_CLI_BIN` (must be an absolute path to an existing regular file) to override the `adlc.mjs` entrypoint. |
+| `adlc review` | External passthrough that shells out to `npx adversarial-review@^2.6.0`, the model-judged reviewer that `prosecute` records evidence for but never runs itself. |
+| `adlc ticket` | Unified local-store commands (`list`, `create`, `update`, archive, migration) routed to `@adlc/tickets`, plus external sync verbs (`pull`, `push`, `sync`, `doctor`) delegated to `ticket-sync` (`@adlc/fleet`). |
 
 ### Unknown tools
 

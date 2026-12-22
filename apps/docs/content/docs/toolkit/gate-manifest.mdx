@@ -1,6 +1,6 @@
 ---
 title: gate-manifest
-description: A hash-chained evidence ledger recording what each ADLC gate verified, with optional HMAC signing so the chain attests authorship, not just consistency.
+description: A hash-chained evidence ledger recording what each ADLC gate verified, with Ed25519 (preferred) or HMAC-SHA256 signing so the chain attests authorship, not just consistency.
 ---
 
 # gate-manifest
@@ -11,37 +11,47 @@ description: A hash-chained evidence ledger recording what each ADLC gate verifi
 
 Agentic code arrives at the merge gate with no memory of what was checked along the way.
 `gate-manifest` is the append-only ledger the other gates write to: spec-lint, hollow-test,
-rails-guard, and review-calibration each record what they verified into `.adlc/manifest.jsonl`.
+rails-guard, and review-calibration each record what they verified into `.adlc/manifest.jsonl`
+(or `.adlc/manifest.d/<segment>.jsonl` in a segmented repository).
 Every entry's `prev` is the SHA-256 of the previous raw line, so tampering with any line
-breaks the chain. Set `ADLC_MANIFEST_KEY` and each entry is additionally HMAC-SHA256 signed:
-without it the chain proves only internal consistency (anyone who can write the file can
-forge a clean one); with it, the chain attests authorship and defeats the forge-from-scratch
-attack. It spans phases rather than owning one, and it gives auditors and the P6 gate the
-provenance that agentic code was checked before it shipped.
+breaks the chain. Sign entries with **Ed25519** (`ADLC_MANIFEST_PRIVATE_KEY`, verified
+keylessly in CI against `.adlc/admin.pub` — preferred) or **HMAC-SHA256**
+(`ADLC_MANIFEST_KEY`): without signing, the chain proves only internal consistency (anyone
+who can write the file can forge a clean one); with signing, the chain attests authorship
+and defeats the forge-from-scratch attack. It spans phases rather than owning one, and it
+gives auditors and the P6 gate the provenance that agentic code was checked before it shipped.
 
 ## Usage
 
 ```sh
-adlc gate-manifest record <gate-name> [--ticket id] [--data '{json}'] [--files a,b,c] [--dir path] [--json]
+adlc gate-manifest record <gate-name> [--ticket id] [--data '{json}'] [--files a,b,c] [--force] [--allow-unknown-ticket] [--dir path] [--json]
 adlc gate-manifest record-session-usage --transcript <path> [--session-id <id>] [--ticket <id>] [--gate <phaseGate>] [--dir path] [--json]
-adlc gate-manifest verify [--json] [--dir path] [--allow-legacy-unsigned]
+adlc gate-manifest verify [--json] [--dir path] [--allow-legacy-unsigned] [--require-entries]
 adlc gate-manifest show   [--ticket id] [--json] [--dir path]
-adlc gate-manifest attest [--ticket id] [--dir path]
+adlc gate-manifest attest [--ticket id] [--allow-legacy-unsigned] [--dir path]
 adlc gate-manifest repair-chain --reason "..." [--write] [--attest-unsigned] [--json] [--dir path]
+adlc gate-manifest generate-key --output <path> [--allow-key-import] [--ed25519] [--public-output <path>] [--json]
+adlc gate-manifest ed25519-cutover [--dir path] [--reason "..."] [--branch <name>] [--dry-run|--write] [--json]
+adlc gate-manifest compact [--dir path] [--keep-recent <n>] [--min-segments <n>] [--segments <a,b>] [--reason "..."] [--dry-run|--write] [--json]
 adlc spend [--ticket id] [--dir path] [--json]
 ```
 
 | Verb / Flag | Description |
 | --- | --- |
-| `record <gate-name>` | Append one entry to the ledger; signs it when `ADLC_MANIFEST_KEY` is set. |
+| `record <gate-name>` | Append one entry to the ledger; signs with `ADLC_MANIFEST_PRIVATE_KEY` (Ed25519) or `ADLC_MANIFEST_KEY` (HMAC-SHA256) when set. |
+| `--force` / `--allow-unknown-ticket` | Override safety checks on `record` (see `packages/gate-manifest/README.md`). |
 | `record-session-usage` | Harvest idempotent per-session token deltas from a host-harness transcript (`--transcript <path>`) into the manifest ledger. |
 | `adlc spend` | Aggregate per-phase token usage, §6 barbell metrics (`barbellRatio`, `p4Share`, `cacheHitRate`, `measuredCallShare`), and diagnostics. |
-| `verify` | Walk the raw lines and validate the hash chain (and signatures, when keyed). |
+| `verify` | Walk the raw lines and validate the hash chain and signatures (verifying Ed25519 entries against `.adlc/admin.pub` when present, or `ADLC_MANIFEST_PRIVATE_KEY` / `ADLC_MANIFEST_KEY`). |
 | `--allow-legacy-unsigned` | Tolerate a missing signature on the contiguous legacy prefix (entries before the first signed entry) only — a missing sig after that point, or any invalid signature anywhere, still fails. |
+| `--require-entries` | Fail `verify` if the ledger has zero entries. |
 | `repair-chain` | Preserve and rechain a ledger produced by an older incompatible writer; dry-run unless `--write` is supplied. Refuses (exit 1) in a segmented repository: the frozen root is what every segment anchors to, so use `migrate-branch` or `adopt` there. |
-| `--attest-unsigned` | Explicitly authorize keyed repair to sign previously unsigned entries; their count and original lines are audited. |
+| `--attest-unsigned` | Explicitly authorize keyed repair to sign previously unsigned entries; their count and original lines are recorded. |
+| `generate-key` | Generate a signing key and write it to `--output <path>`. Pass `--ed25519` for an Ed25519 keypair, and `--public-output <path>` (valid only with `--ed25519`) to also write the SPKI PEM public key (e.g. `.adlc/admin.pub`). |
+| `ed25519-cutover` | Plan or execute migration from HMAC-SHA256 signing to Ed25519 signing on a segmented manifest (dry-run by default; pass `--write` to apply, `--branch <name>` and `--reason "..."` to annotate the cutover). |
+| `compact` | Archive older manifest segments into a sealed compacted segment (dry-run by default; pass `--write` to apply, `--keep-recent <n>`, `--min-segments <n>`, `--segments <a,b>`, `--reason "..."`). |
 | `show` | Print entries, optionally filtered by ticket. |
-| `attest` | Emit a Markdown gate-evidence table suitable for a PR comment. |
+| `attest` | Emit a Markdown gate-evidence table suitable for a PR comment (supports `--allow-legacy-unsigned`). |
 | `--ticket id` | Associate or filter entries by ticket id. |
 | `--data '{json}'` | Arbitrary JSON payload for `record`; malformed JSON is a hard error. |
 | `--files a,b,c` | Comma-separated paths, each SHA-256 hashed (missing files hash to null). |
@@ -51,7 +61,7 @@ adlc spend [--ticket id] [--dir path] [--json]
 ## Exit codes
 
 <div style={{ display: 'grid', gap: '0.25rem' }}>
-  <span style={{ color: 'var(--adlc-pass)' }}>**0**: `record`, `show`, and `attest` always; `verify` when the chain (and signatures, if keyed) is valid.</span>
+  <span style={{ color: 'var(--adlc-pass)' }}>**0**: `record`, `show`, and `attest` always; `verify` when the chain (and signatures, if keyed or anchored by `.adlc/admin.pub`) is valid.</span>
   <span style={{ color: 'var(--adlc-wish)' }}>**1**: operational error. Bad input, unreadable file, or malformed `--data` JSON.</span>
   <span style={{ color: 'var(--adlc-fail)' }}>**2**: `verify` gate fails. The chain is broken (reports the seq and line of the first break).</span>
 </div>
@@ -73,6 +83,10 @@ recorded: seq=2 gate=hollow-test ts=2026-07-05T18:04:11.220Z (unsigned)
 $ adlc gate-manifest verify
 chain valid (2 entries)
 exit 0
+
+$ adlc gate-manifest generate-key --output ~/.adlc/signing.pem --ed25519 --public-output .adlc/admin.pub
+$ adlc gate-manifest ed25519-cutover --reason "cut over to Ed25519" --dry-run
+$ adlc gate-manifest compact --keep-recent 5 --dry-run
 ```
 
 ## Go deeper

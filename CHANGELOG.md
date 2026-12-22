@@ -11,6 +11,38 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Breaking
+- **workspace consolidation (Wave 1A #1448, Wave 2 #1449):** 12 standalone published npm packages were removed and folded into host packages (23 workspace packages remain). Consumers importing or installing those standalone packages directly must migrate to the corresponding host package or invoke the tool through `@adlc/cli`:
+
+  | Removed package | Host package | CLI / entry point |
+  | --- | --- | --- |
+  | `@adlc/behavior-diff` | `@adlc/hollow-test` | `behavior-diff` (`adlc behavior-diff`) |
+  | `@adlc/gate-fuzzing` | `@adlc/hollow-test` | `gate-fuzzing` (`adlc gate-fuzzing`) |
+  | `@adlc/skill-rot` | `@adlc/lesson-foundry` | `skill-rot` (`adlc skill-rot`) |
+  | `@adlc/consensus-fix` | `@adlc/prosecute` | `consensus-fix` (`adlc consensus-fix`) |
+  | `@adlc/decision-layer` | `@adlc/prosecute` | `adlc-decision` (`adlc decision`) |
+  | `@adlc/model-ratchet` | `@adlc/prosecute` | `model-ratchet` (`adlc model-ratchet`) |
+  | `@adlc/parallax` | `@adlc/fleet` | `parallax` (`adlc parallax`) |
+  | `@adlc/preflight` | `@adlc/fleet` | `preflight` (`adlc preflight`) |
+  | `@adlc/premortem` | `@adlc/fleet` | `premortem` (`adlc premortem`) |
+  | `@adlc/quartermaster` | `@adlc/fleet` | `packages/fleet/lib/quartermaster/index.mjs` |
+  | `@adlc/ticket-prune` | `@adlc/fleet` | `ticket-prune` (`adlc ticket-prune`) |
+  | `@adlc/ticket-sync` | `@adlc/fleet` | `adlc-ticket-sync` (`adlc ticket pull\|push\|sync\|doctor`) |
+
+- **prosecute:** convergence now requires both `correctness` and `security` to appear among the distinct dry lenses (in addition to two consecutive dry passes covering at least three distinct dry lenses with zero open findings).
+- **versioning note:** because the 12 removed standalone packages and stricter prosecution convergence rules are breaking changes under SemVer 2.0.0, cut the next lockstep release tag as **`2.0.0`** (versions remain at `1.13.0` on this branch until release time).
+
+### Added
+- **hook-engine:** new `@adlc/hook-engine` package providing the shared hook engine core and esbuild compiler. **Release note:** `@adlc/hook-engine` requires a manual pre-tag npm bootstrap publish and Trusted Publisher (`npm-publish` environment) binding before cutting the next release tag.
+- **gate-manifest:** Ed25519 asymmetric manifest signing via `ADLC_MANIFEST_PRIVATE_KEY` and `.adlc/admin.pub`, plus `generate-key --ed25519 [--public-output <path>]`, `ed25519-cutover`, and `compact` (#1434, #1446).
+- **prosecute:** first-class artifact review (`adlc prosecute review-artifact`) for P1 specs and P3 rail sets (#1437).
+- **tickets / hook-engine:** batch `archive-completed` and O(1) signed active-rail index (#1436).
+- **observability:** `adlc spend` barbell spend reporting and `adlc gate-manifest record-session-usage` wired across all 7 harness plugins (#1441).
+- **tests:** 304-test opaque-box E2E verification suite under `test/e2e-audit/` covering Tiers 1–4 (#1459).
+
+### Fixed
+- **suite-wide hardening:** audit remediation across trust roots, hooks, engines, CI, and docs (#1458), plus pre-release hardening in release and packaging scripts (`resolveNpmBin()`, `--ignore-scripts` on lockfile regeneration and `npm pack --dry-run`, `publishConfig.access` and `publishConfig.provenance` checks, exact internal dependency pins across `@adlc/cursor`/`@adlc/opencode`/`@adlc/pi`, `@adlc/hook-engine` lockstep validation, and `scripts/build-cursor-mcp.mjs --check`).
+
 ## [1.13.0] - 2026-11-05
 
 ### Breaking

@@ -7,13 +7,19 @@ description: "The ADLC toolkit: one deterministic gate per lifecycle phase, inst
 
 The toolkit makes the ADLC gates concrete. Each lifecycle phase asks one
 machine-checkable question, and one tool answers it with an exit code: `0`
-passes, `2` fails. The tools publish independently but install together and share
-one command surface: `adlc <tool>`. If you want the phase map first, read
-[The Lifecycle](/docs/lifecycle); this page is the index of every gate.
+passes, `2` fails. The suite comprises **23 workspace packages** published in
+**lockstep** (exact internal dependency pins across packages and versioned
+plugins) and exposed through one command surface: `adlc <tool>`. Following the
+Wave 1A/2 consolidation, 12 formerly standalone packages ship as folded binaries
+or modules inside host packages (`@adlc/fleet`, `@adlc/hollow-test`,
+`@adlc/prosecute`, and `@adlc/lesson-foundry`). If you want the phase map first,
+read [The Lifecycle](/docs/lifecycle); this page is the index of every gate and
+package.
 
 ```sh
 npm install -g @adlc/cli
-adlc --help          # list every tool, grouped
+adlc --help          # list all 32 tools, grouped
+adlc mcp-server      # run the MCP stdio server entrypoint
 adlc <tool> [args]   # run any gate
 ```
 
@@ -26,58 +32,63 @@ compounding defenses, and syncing outward.
 | Tool | What it does |
 | --- | --- |
 | [tickets](/docs/toolkit/tickets) | Canonical sharded ticket store, migration bridge, transactions, archive, and provenance. |
-| [parallax](/docs/toolkit/parallax) | Fan out readers to expose spec ambiguity and route conflicts. |
 | [spec-lint](/docs/toolkit/spec-lint) | Gate specs for acceptance criteria that lack a verification method. |
-| [premortem](/docs/toolkit/premortem) | Stress-test an approved spec before implementation. |
 | [coldstart](/docs/toolkit/coldstart) | Check whether tickets are executable without agent guesswork. |
-| [ticket-prune](/docs/toolkit/ticket-prune) | Report and archive stale, already-shipped tickets out of the active store. |
+| [parallax](/docs/toolkit/parallax) | Fan out readers to expose spec ambiguity and route conflicts (folded into `@adlc/fleet`). |
+| [premortem](/docs/toolkit/premortem) | Stress-test an approved spec before implementation (folded into `@adlc/fleet`). |
+| [ticket-prune](/docs/toolkit/ticket-prune) | Report and archive stale, already-shipped tickets out of the active store (folded into `@adlc/fleet`). |
 
 ## Execution supervision and rails
 
 | Tool | What it does |
 | --- | --- |
-| [preflight](/docs/toolkit/preflight) | Check baseline environment readiness before fan-out. |
+| [preflight](/docs/toolkit/preflight) | Check baseline environment readiness before fan-out (folded into `@adlc/fleet`). |
 | [model-router](/docs/toolkit/model-router) | Assign tickets to frontier, direct, or ladder model strategies. |
 | [merge-forecast](/docs/toolkit/merge-forecast) | Estimate fan-out width, dependency pressure, and merge backpressure. |
 | [rails-guard](/docs/toolkit/rails-guard) | Enforce frozen rails, declared suppressions, and manifest recording. |
 | [build-gate](/docs/toolkit/build-gate) | Deny starting a high-risk ticket build in a degraded (context-rot) session unless audited. |
 | [context-handoff](/docs/toolkit/context-handoff) | Absolute context bands and session-terminal mutation deny (D1–D3) for F3 continuity. The deny is not wired by any harness by default since 1.11.1 (opt-in on pi and OpenCode). |
 | [flail-detector](/docs/toolkit/flail-detector) | Detect repeated errors, scope violations, edit churn, and oversized logs. |
-| [consensus-fix](/docs/toolkit/consensus-fix) | Fan out candidate fixes and select the gated consensus winner. |
+| [fleet](/docs/toolkit/fleet) | Orchestrate parallel ticket execution in sandboxed workers; hosts folded `parallax`, `preflight`, `premortem`, `quartermaster`, `ticket-prune`, and `ticket-sync`. |
+| [autopilot](/docs/toolkit/autopilot) | Quota-gated local issue-to-PR loop (P6 stays human). |
+| [consensus-fix](/docs/toolkit/consensus-fix) | Fan out candidate fixes and select the gated consensus winner (folded into `@adlc/prosecute`). |
 
 ## Review evidence and calibration
 
 | Tool | What it does |
 | --- | --- |
-| [behavior-diff](/docs/toolkit/behavior-diff) | Capture and compare HTTP/API behavior snapshots for the P6 human gate. |
-| [gate-manifest](/docs/toolkit/gate-manifest) | Record, verify, show, and attest append-only gate evidence. |
-| [hollow-test](/docs/toolkit/hollow-test) | Mutate changed code to find tests that pass without testing behavior. |
-| [prosecute](/docs/toolkit/prosecute) | Record ticket- and revision-bound P5 prosecution evidence. |
+| [gate-manifest](/docs/toolkit/gate-manifest) | Record, verify, show, compact, cut over to Ed25519, and attest append-only gate evidence (also ships `adlc spend`). |
+| [hollow-test](/docs/toolkit/hollow-test) | Mutate changed code and audit rails statically; hosts folded `behavior-diff` and `gate-fuzzing`. |
+| [prosecute](/docs/toolkit/prosecute) | Record ticket- and revision-bound P5 prosecution and artifact review evidence; hosts folded `consensus-fix`, `decision`, and `model-ratchet`. |
 | [review-calibration](/docs/toolkit/review-calibration) | Measure reviewer recall by scoring whether review catches mutants. |
-| [model-ratchet](/docs/toolkit/model-ratchet) | Identify hot files for re-prosecution after model or repo drift. |
-| [gate-fuzzing](/docs/toolkit/gate-fuzzing) | Run hostile candidates against gate suites to find defeats. |
-| `review` | External passthrough. Runs the model-judged `npx adversarial-review` that `prosecute` records evidence for. |
+| [behavior-diff](/docs/toolkit/behavior-diff) | Capture and compare HTTP/API behavior snapshots for the P6 human gate (folded into `@adlc/hollow-test`). |
+| [model-ratchet](/docs/toolkit/model-ratchet) | Identify hot files for re-prosecution after model or repo drift (folded into `@adlc/prosecute`). |
+| [gate-fuzzing](/docs/toolkit/gate-fuzzing) | Run hostile candidates against gate suites to find defeats (folded into `@adlc/hollow-test`). |
+| `review` | External passthrough. Runs `npx adversarial-review@^2.6.0`, the model-judged reviewer that `prosecute` records evidence for. |
 
 ## Compounding defenses
 
 | Tool | What it does |
 | --- | --- |
-| [lesson-foundry](/docs/toolkit/lesson-foundry) | Mine repeated findings into deterministic defenses. |
+| [lesson-foundry](/docs/toolkit/lesson-foundry) | Mine repeated findings into deterministic defenses; hosts folded `skill-rot`. |
 | [rejection-mining](/docs/toolkit/rejection-mining) | Mine review rejections into reusable review lenses. |
-| [skill-rot](/docs/toolkit/skill-rot) | Check skill files for stale validation metadata and stamp freshness. |
+| [backlog-groom](/docs/toolkit/backlog-groom) | Verify open issues against the code, then cluster and rank the backlog. |
+| [skill-rot](/docs/toolkit/skill-rot) | Check skill files for stale validation metadata and stamp freshness (folded into `@adlc/lesson-foundry`). |
 
 ## External integration
 
 | Tool | What it does |
 | --- | --- |
-| [ticket-sync](/docs/toolkit/ticket-sync) | Two-way sync ADLC tickets with external trackers (GitHub Issues). Reached as `adlc ticket`. |
+| [ticket-sync](/docs/toolkit/ticket-sync) | Two-way sync ADLC tickets with external trackers (GitHub Issues). Reached as `adlc ticket` (folded into `@adlc/fleet`). |
 
 ## Shared foundation
 
-These are not gates. They are the layer every gate is built on.
+These are not gates. They are the layer the 23 workspace packages are built on.
 
 | Package | What it does |
 | --- | --- |
-| [cli](/docs/toolkit/cli) | The `adlc <tool>` dispatcher: one stable command surface for the whole suite. |
+| [cli](/docs/toolkit/cli) | The `adlc <tool>` dispatcher and `adlc mcp-server` stdio entrypoint: one stable command surface for the whole suite. |
 | [core](/docs/toolkit/core) | Shared library: exit-code helpers, provider selection, ledger, ticket, rail, and mutation primitives. |
-| [runner](/docs/toolkit/runner) | Backs `adlc run` and `adlc accept`. Asserts phase evidence and records P6 acceptance. |
+| [hook-engine](/docs/toolkit/hook-engine) | Shared hook engine core and esbuild compiler used across harness plugins. |
+| [init](/docs/toolkit/init) | Idempotently bootstrap `.adlc` state and project-scoped harness configuration. |
+| [runner](/docs/toolkit/runner) | Backs `adlc run`, `adlc accept`, `adlc triage`, and `adlc simplify`. Asserts phase evidence and records P6 acceptance. |
