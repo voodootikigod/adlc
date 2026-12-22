@@ -66,9 +66,15 @@ test('publishTargets sorts packages topologically before plugins, rejects cycles
   writeJson(join(plugins, 'pi/package.json'), { name: '@adlc/pi', version: '1.0.0', repository: REPO, publishConfig: { access: 'restricted', provenance: false } });
   const publishConfigProblems = findPublishMetadataProblems({ packagesDir: pkgs, pluginsDir: plugins });
   assert.equal(publishConfigProblems.length, 2);
-  assert.match(publishConfigProblems[0], /publishConfig\.access/);
-  assert.match(publishConfigProblems[1], /publishConfig\.provenance/);
+  assert.match(publishConfigProblems[0], /publishConfig\.access is "restricted"/);
+  assert.match(publishConfigProblems[1], /publishConfig\.provenance is false/);
   assert.deepEqual(findPublishMetadataProblems({ packagesDir: pkgs, pluginsDir: plugins, checkPublishConfig: false }), []);
+
+  writeJson(join(plugins, 'pi/package.json'), { name: '@adlc/pi', version: '1.0.0', repository: REPO });
+  const missingPublishConfig = findPublishMetadataProblems({ packagesDir: pkgs, pluginsDir: plugins });
+  assert.equal(missingPublishConfig.length, 2);
+  assert.match(missingPublishConfig[0], /publishConfig\.access is null/);
+  assert.match(missingPublishConfig[1], /publishConfig\.provenance is null/);
 
   // Dependency cycle must throw fail-closed.
   writeFileSync(

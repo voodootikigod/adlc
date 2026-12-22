@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmp } from '@adlc/core/test-kit';
 import {
+  defaultPackImpl,
   findPackagingProblems,
   normalizeNpmPackEntry,
   packedFilePaths,
@@ -63,4 +64,21 @@ test('findPackagingProblems verifies tarballs cleanly under both npm <=11 and np
   });
   assert.equal(missingV12.problems.length, 1);
   assert.match(missingV12.problems[0], /lib\/ok\.mjs/);
+});
+
+test('defaultPackImpl passes --ignore-scripts to npm pack --dry-run --json', () => {
+  const calls = [];
+  defaultPackImpl('/tmp/pkg', {
+    run: (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      return '[]';
+    },
+  });
+  assert.deepEqual(calls, [
+    {
+      cmd: 'npm',
+      args: ['pack', '--dry-run', '--json', '--ignore-scripts'],
+      opts: { cwd: '/tmp/pkg', encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    },
+  ]);
 });

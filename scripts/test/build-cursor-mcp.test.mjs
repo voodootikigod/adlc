@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -281,4 +281,19 @@ test('CLI --check exits 0 and prints clean confirmation on the repository root',
   const res = spawnSync(process.execPath, [script, '--check'], { cwd: repoRoot, encoding: 'utf8' });
   assert.equal(res.status, 0, res.stderr + res.stdout);
   assert.match(res.stdout, /cursor-mcp: bundles up to date/);
+});
+
+test('CLI --check exits 1 and names drifted files on a drifted checkout', () => {
+  const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
+  const root = makeFixture();
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  const scriptCopy = join(root, 'scripts', 'build-cursor-mcp.mjs');
+  writeFileSync(scriptCopy, readFileSync(join(repoRoot, 'scripts', 'build-cursor-mcp.mjs')));
+  symlinkSync(join(repoRoot, 'node_modules'), join(root, 'node_modules'), 'dir');
+  buildCursorMcp({ root, buildSyncImpl: buildResult });
+  writeFileSync(join(root, 'plugins', 'adlc-cursor', 'lib', 'mcp-build-metadata.mjs'), '// drifted\n');
+  const res = spawnSync(process.execPath, [scriptCopy, '--check'], { cwd: root, encoding: 'utf8' });
+  assert.equal(res.status, 1, res.stderr + res.stdout);
+  assert.match(res.stderr, /cursor-mcp: drifted files:/);
+  assert.match(res.stderr, /plugins\/adlc-cursor\/lib\/mcp-build-metadata\.mjs/);
 });
