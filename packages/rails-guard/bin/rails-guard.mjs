@@ -18,7 +18,8 @@ import {
 } from '@adlc/core';
 import { appendManifestEntry } from '@adlc/gate-manifest';
 
-import { readFileSync, lstatSync } from 'node:fs';
+import { existsSync, readFileSync, lstatSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { runChecks } from '../lib/check.mjs';
 import { resolveRailSet } from '../lib/rails.mjs';
@@ -291,8 +292,14 @@ if (values.json) {
     // an EXISTING ticket's contract in the trust root. A branch that reused a
     // ticket id another branch had claimed passed this check and failed that
     // one. Advisory, on stderr, so piping stdout is unaffected.
-    console.error('note: CI also runs scripts/rails-guard-ci.mjs, which is stricter ' +
-      '(it rejects changes to existing tickets in .adlc/tickets.json). Run `npm run preflight` for the full set.');
+    const hasRepoCiScript = existsSync(join(process.cwd(), 'scripts', 'rails-guard-ci.mjs'));
+    if (hasRepoCiScript) {
+      console.error('note: CI also runs scripts/rails-guard-ci.mjs, which is stricter ' +
+        '(it rejects changes to existing tickets in .adlc/tickets.json). Run `npm run preflight` for the full set.');
+    } else {
+      console.error('note: CI also runs `adlc rails-guard-ci`, which is stricter ' +
+        '(it rejects changes to existing tickets in the ticket store).');
+    }
     if (sanctionedAdditions.length > 0) {
       console.error(`note: --sanctioned-add exempted ${sanctionedAdditions.length} rail path(s) from this check: ` +
         sanctionedAdditions.join(', '));
