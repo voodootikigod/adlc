@@ -121,7 +121,7 @@ export function mergeHooks(existing, pluginRoot = PLUGIN_ROOT, { wireUnpinned = 
   sessionStart.push({ command: cmds.sessionStart, timeout: 10, failClosed: false });
 
   const preToolUse = asHookList(hooks.preToolUse).filter((e) => !isAdlcHook(e));
-  preToolUse.push({ command: cmds.pretool, matcher: PRETOOL_MATCHER, timeout: 10, failClosed: false });
+  preToolUse.push({ command: cmds.pretool, matcher: PRETOOL_MATCHER, timeout: 10, failClosed: true });
 
   const afterFileEdit = asHookList(hooks.afterFileEdit).filter((e) => !isAdlcHook(e));
   afterFileEdit.push({ command: cmds.audit, timeout: 10, failClosed: false });

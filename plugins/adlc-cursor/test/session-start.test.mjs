@@ -258,7 +258,7 @@ test('phase hint / enforcement boolean mapping', (t) => {
     const r = handleSessionStart({ session_id: 'Sph', workspace_roots: [root] }, {
       env: { ADLC_CURSOR_STATE_DIR: state, ADLC_P4_ENFORCEMENT: flag },
     });
-    if (enforcing) assert.match(r.additional_context, /enforcing|active \(ADLC_P4_ENFORCEMENT=1\)/);
-    else assert.match(r.additional_context, /inactive/);
+    if (enforcing) assert.match(r.additional_context, /Enforcement: enforcing \(default; ADLC_P4_ENFORCEMENT=0 disables\)/);
+    else assert.match(r.additional_context, /Enforcement: inactive\b/);
   }
 });

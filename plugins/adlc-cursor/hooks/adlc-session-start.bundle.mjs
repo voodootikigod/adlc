@@ -6039,9 +6039,8 @@ function handleSessionStart(payload = {}, { env = process.env, now = Date.now() 
     );
   }
   const phase = phaseHint({ ticketId, enforcing });
-  contextLines.push(
-    `Enforcement: ${enforcing ? "active (ADLC_P4_ENFORCEMENT=1)" : "inactive"} \u2014 phase hint: ${phase}.`
-  );
+  const enforcementLabel = enforcing ? "enforcing (default; ADLC_P4_ENFORCEMENT=0 disables)" : "inactive";
+  contextLines.push(`Enforcement: ${enforcementLabel} \u2014 phase hint: ${phase}.`);
   contextLines.push(
     "Route work through `/adlc-*` commands or the `adlc` skill; do not treat a raw `.adlc/current-ticket.json` or `ADLC_TICKET` read as authoritative alone."
   );

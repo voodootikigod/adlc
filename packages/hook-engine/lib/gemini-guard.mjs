@@ -282,7 +282,7 @@ export function decide(payload, { env = process.env, trackerCache } = {}) {
 }
 
 export function runFromStdin(raw, envArg = process.env) {
-  const env = (envArg && typeof envArg === 'object' && envArg.env) ? envArg.env : (envArg ?? process.env);
+  const env = (envArg && typeof envArg === 'object' && envArg.env && typeof envArg.env === 'object' && !Array.isArray(envArg.env)) ? envArg.env : (envArg ?? process.env);
   const enf = env?.ADLC_P4_ENFORCEMENT === '1';
   if (!raw || !raw.trim()) return enf ? deny('unparseable tool payload while enforcing — failing closed') : pass();
   let payload; try { payload = JSON.parse(raw); } catch { return enf ? deny('unparseable tool payload while enforcing — failing closed') : pass(); }

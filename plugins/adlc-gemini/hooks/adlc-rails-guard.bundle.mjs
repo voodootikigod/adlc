@@ -15269,11 +15269,12 @@ function isVerificationCommand(cmd, { root, workdirAnchorBase = null, toolArgs, 
 import { createHash as createHash4, createHmac as createHmac4, randomBytes as randomBytes2 } from "node:crypto";
 import { existsSync as existsSync16, readFileSync as readFileSync17, writeFileSync as writeFileSync7, renameSync as renameSync3, mkdirSync as mkdirSync7, statSync as statSync3, rmSync as rmSync4, lstatSync as lstatSync17, unlinkSync as unlinkSync5, openSync as openSync13, readSync as readSync8, writeSync, closeSync as closeSync13, fstatSync as fstatSync6, readdirSync as readdirSync9, realpathSync as realpathSync7, constants as fsConstants8 } from "node:fs";
 import { isAbsolute as isAbsolute12, join as join22, relative as relative8 } from "node:path";
-var DEFAULT_DEPTH_THRESHOLD = 50;
+var DEFAULT_DEPTH_THRESHOLD = 40;
 var MAX_TRACKED_SESSIONS = 100;
 var LOCK_TTL_MS = 5e3;
 var TRUST_ROOT_PATHS = [".adlc/tickets.json", ".adlc/tickets/**", ".adlc/current-ticket.json", ".adlc/manifest.jsonl", ".adlc/manifest.d/**", ".adlc/admin.pub", ".adlc/config.json", ".gitattributes", ".adlc/sessions.json", ".adlc/sessions.lock/**", ".adlc/session-ledger.jsonl", ".adlc/.session-secret", ".booster/**"];
 var MANIFEST_PATH = ".adlc/manifest.jsonl";
+var MANIFEST_PATHS = [MANIFEST_PATH, ".adlc/manifest.d/**"];
 var HIGH_RISK_CATEGORIES = /* @__PURE__ */ new Set(["contract", "architecture"]);
 var MAX_TRANSCRIPT_HASH_BYTES = 16 * 1024 * 1024;
 var HARD_MAX_LEDGER_BYTES = 2 * 1024 * 1024;
@@ -15361,7 +15362,7 @@ function readTextFileBounded(filePath, maxBytes = 1024 * 1024) {
     }
   }
 }
-var touchesAny = (globs, paths) => (globs ?? []).some((g) => paths.some((p) => g === p || globMatch2(g, p)));
+var touchesAny = (globs, paths) => (globs ?? []).some((g) => paths.some((p) => g === p || globMatch2(g, p) || globMatch2(p, g)));
 function deriveRiskSignals(ticket) {
   const t = ticket ?? {};
   const s = [];
@@ -15371,7 +15372,7 @@ function deriveRiskSignals(ticket) {
   if (t.scope !== void 0 && !Array.isArray(t.scope)) s.push("malformed-scope");
   if (t.rails !== void 0 && !Array.isArray(t.rails)) s.push("malformed-rails");
   const all = [...Array.isArray(t.scope) ? t.scope : [], ...Array.isArray(t.rails) ? t.rails : []];
-  if (touchesAny(all, [MANIFEST_PATH])) s.push("mutates-manifest");
+  if (touchesAny(all, MANIFEST_PATHS)) s.push("mutates-manifest");
   if (touchesAny(all, TRUST_ROOT_PATHS)) s.push("touches-trust-root", "touches-trust-roots");
   if (t.category && HIGH_RISK_CATEGORIES.has(t.category)) s.push(`high-risk-category:${t.category}`);
   return s;
@@ -17386,7 +17387,7 @@ function decide(payload, { env = process.env, trackerCache } = {}) {
   }
 }
 function runFromStdin(raw, envArg = process.env) {
-  const env = envArg && typeof envArg === "object" && envArg.env ? envArg.env : envArg ?? process.env;
+  const env = envArg && typeof envArg === "object" && envArg.env && typeof envArg.env === "object" && !Array.isArray(envArg.env) ? envArg.env : envArg ?? process.env;
   const enf = env?.ADLC_P4_ENFORCEMENT === "1";
   if (!raw || !raw.trim()) return enf ? deny("unparseable tool payload while enforcing \u2014 failing closed") : pass();
   let payload;
@@ -17854,6 +17855,7 @@ export {
   HIGH_RISK_CATEGORIES,
   LOCK_TTL_MS,
   MANIFEST_PATH,
+  MANIFEST_PATHS,
   MAX_SCAN_BYTES,
   MAX_TRACKED_SESSIONS,
   MAX_TRANSCRIPT_HASH_BYTES,

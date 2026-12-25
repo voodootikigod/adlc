@@ -48,7 +48,7 @@ test('scaffold creates config, hooks.json (dispatcher + audit + shell advisory) 
   const hooks = readJson(join(root, '.cursor', 'hooks.json'));
   assert.equal(hooks.version, 1);
   assert.match(hooks.hooks.preToolUse[0].command, /adlc-pretool\.mjs/);
-  assert.equal(hooks.hooks.preToolUse[0].failClosed, false);
+  assert.equal(hooks.hooks.preToolUse[0].failClosed, true);
   assert.match(hooks.hooks.afterFileEdit[0].command, /adlc-audit\.mjs/);
   assert.match(hooks.hooks.beforeShellExecution[0].command, /adlc-shell-advisory\.mjs/);
   assert.equal(hooks.hooks.beforeShellExecution[0].failClosed, false);

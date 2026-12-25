@@ -13679,7 +13679,7 @@ function rails(input) {
   }
   const h = hits[0];
   return denyRail(
-    `${h.rel} is a frozen rail declared by ticket ${h.ticket} (rails: "${h.glob}")${hits.length > 1 ? ` (+${hits.length - 1} more rail path(s) in this edit)` : ""}. Edits to frozen rails are blocked during build. Scope: this in-session hook gates structured edits (Edit/Write/MultiEdit/NotebookEdit) only \u2014 it does not parse Bash, so a shell write (a redirect or in-place edit) to a frozen path is NOT blocked here. Do not route around the gate that way: the rails-guard CI diff gate catches only rails already on the base branch \u2014 not a rail this same change declares, nor the gitignored active-ticket pointer \u2014 so such a write is an unaudited change to a protected rail that may go undetected. To change this rail deliberately, set ADLC_RAILS_BYPASS=1 (audited, recorded to the gate-manifest).`
+    `${h.rel} is a frozen rail declared by ticket ${h.ticket} (rails: "${h.glob}")${hits.length > 1 ? ` (+${hits.length - 1} more rail path(s) in this edit)` : ""}. Edits to frozen rails are blocked during build. Scope: this in-session hook gates structured edits (Edit/Write/MultiEdit/NotebookEdit) and classifies Bash commands via the @adlc/core shell classifier, with the rails-guard CI diff gate as the commit-time backstop. Do not route around the gate with indirect shell forms: the CI diff gate catches rails already on the base branch (not a rail this same change declares, nor the gitignored active-ticket pointer), so indirect writes undermine protection. To change this rail deliberately, set ADLC_RAILS_BYPASS=1 (audited, recorded to the gate-manifest).`
   );
 }
 function resolveActiveTicketIdForBuildGate(root = ".", env = process.env) {
@@ -13689,9 +13689,10 @@ function resolveActiveTicketIdForBuildGate(root = ".", env = process.env) {
 }
 var BUILD_GATE_TRUST_ROOT_PATHS = [".adlc/tickets.json", ".adlc/tickets/**", ".adlc/current-ticket.json"];
 var BUILD_GATE_MANIFEST_PATH = ".adlc/manifest.jsonl";
+var BUILD_GATE_MANIFEST_PATHS = [BUILD_GATE_MANIFEST_PATH, ".adlc/manifest.d/**"];
 var BUILD_GATE_HIGH_RISK_CATEGORIES = /* @__PURE__ */ new Set(["contract", "architecture"]);
 function buildGateTouchesAny(globs, paths) {
-  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch3(g, p)));
+  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch3(g, p) || globMatch3(p, g)));
 }
 function computeRiskTierForBuildGate(ticket) {
   const t = ticket ?? {};
@@ -13705,7 +13706,7 @@ function computeRiskTierForBuildGate(ticket) {
     ...Array.isArray(t.scope) ? t.scope : [],
     ...Array.isArray(t.rails) ? t.rails : []
   ];
-  if (buildGateTouchesAny(combinedGlobs, [BUILD_GATE_MANIFEST_PATH])) signals.push("mutates-manifest");
+  if (buildGateTouchesAny(combinedGlobs, BUILD_GATE_MANIFEST_PATHS)) signals.push("mutates-manifest");
   if (buildGateTouchesAny(combinedGlobs, BUILD_GATE_TRUST_ROOT_PATHS)) signals.push("touches-trust-root");
   if (BUILD_GATE_HIGH_RISK_CATEGORIES.has(t.category)) signals.push(`high-risk-category:${t.category}`);
   return { tier: signals.length > 0 ? "high" : "normal", signals };

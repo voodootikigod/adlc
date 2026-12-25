@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // plugins/adlc-copilot/hooks/src/adlc-build-gate.mjs
-import { existsSync as existsSync3, readFileSync as readFileSync2, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, writeSync, realpathSync as realpathSync5, lstatSync as lstatSync6, readdirSync as readdirSync2 } from "node:fs";
+import { existsSync as existsSync3, readFileSync as readFileSync2, openSync as openSync4, fstatSync as fstatSync3, readSync as readSync4, closeSync as closeSync4, writeSync, realpathSync as realpathSync5, lstatSync as lstatSync6, opendirSync as opendirSync2 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { isAbsolute as isAbsolute6, join as join6, dirname as dirname6, relative as relative3, resolve as resolve4 } from "node:path";
 
@@ -3118,9 +3118,10 @@ function resolveActiveTicketId2(root, env = process.env) {
 }
 var TRUST_ROOT_PATHS = [".adlc/tickets.json", ".adlc/tickets/**", ".adlc/current-ticket.json"];
 var MANIFEST_PATH = ".adlc/manifest.jsonl";
+var MANIFEST_PATHS = [MANIFEST_PATH, ".adlc/manifest.d/**"];
 var HIGH_RISK_CATEGORIES = /* @__PURE__ */ new Set(["contract", "architecture"]);
 function touchesAny(globs, paths) {
-  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch2(g, p)));
+  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch2(g, p) || globMatch2(p, g)));
 }
 function deriveRiskSignals(ticket) {
   const t = ticket ?? {};
@@ -3134,7 +3135,7 @@ function deriveRiskSignals(ticket) {
     ...Array.isArray(t.scope) ? t.scope : [],
     ...Array.isArray(t.rails) ? t.rails : []
   ];
-  if (touchesAny(combinedGlobs, [MANIFEST_PATH])) signals.push("mutates-manifest");
+  if (touchesAny(combinedGlobs, MANIFEST_PATHS)) signals.push("mutates-manifest");
   if (touchesAny(combinedGlobs, TRUST_ROOT_PATHS)) signals.push("touches-trust-root");
   if (HIGH_RISK_CATEGORIES.has(t.category)) signals.push(`high-risk-category:${t.category}`);
   return signals;
@@ -3226,31 +3227,72 @@ var MANIFEST_SCAN_MAX_BYTES_PER_FILE = 1024 * 1024;
 var MANIFEST_SCAN_DEADLINE_MS = 1e3;
 function manifestChainIsSigned(repoRoot) {
   const startMs = Date.now();
+  const files = [];
   try {
-    const files = [];
     const root = join6(repoRoot, ".adlc", "manifest.jsonl");
     if (existsSync3(root)) files.push(root);
     const segDir = join6(repoRoot, ".adlc", "manifest.d");
     if (existsSync3(segDir)) {
-      if (!lstatSync6(segDir).isDirectory()) return true;
-      const names = readdirSync2(segDir);
-      if (names.length > MANIFEST_SCAN_MAX_FILES) return true;
-      for (const name of names) if (name.endsWith(".jsonl")) files.push(join6(segDir, name));
-    }
-    for (const file of files) {
-      if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
-      const st = lstatSync6(file);
-      if (!st.isFile() || st.size > MANIFEST_SCAN_MAX_BYTES_PER_FILE) return true;
-      for (const line of readFileSync2(file, "utf8").split("\n")) {
-        if (!line.trim()) continue;
-        const entry = JSON.parse(line);
-        if (entry && typeof entry.sig === "string" && entry.sig.length > 0) return true;
+      let segDirStat;
+      try {
+        segDirStat = lstatSync6(segDir);
+      } catch {
+        return true;
+      }
+      if (!segDirStat.isDirectory()) return true;
+      let dir;
+      try {
+        dir = opendirSync2(segDir);
+      } catch {
+        return true;
+      }
+      try {
+        let dirent;
+        let examined = 0;
+        while ((dirent = dir.readSync()) !== null) {
+          examined += 1;
+          if (examined > MANIFEST_SCAN_MAX_FILES) return true;
+          if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
+          if (dirent.name.endsWith(".jsonl")) files.push(join6(segDir, dirent.name));
+        }
+      } finally {
+        try {
+          dir.closeSync();
+        } catch {
+        }
       }
     }
-    return false;
   } catch {
     return true;
   }
+  if (files.length > MANIFEST_SCAN_MAX_FILES) return true;
+  for (const file of files) {
+    if (Date.now() - startMs > MANIFEST_SCAN_DEADLINE_MS) return true;
+    let st;
+    try {
+      st = lstatSync6(file);
+    } catch {
+      return true;
+    }
+    if (!st.isFile() || st.size > MANIFEST_SCAN_MAX_BYTES_PER_FILE) return true;
+    let content;
+    try {
+      content = readFileSync2(file, "utf8");
+    } catch {
+      return true;
+    }
+    for (const line of content.split("\n")) {
+      if (!line.trim()) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        return true;
+      }
+      if (entry && typeof entry.sig === "string" && entry.sig.length > 0) return true;
+    }
+  }
+  return false;
 }
 function recordBuildGateBypass(ticketId, signals, depth, sessionBytes, { cwd } = {}) {
   if (manifestChainIsSigned(cwd ?? process.cwd())) return false;
@@ -3529,6 +3571,9 @@ async function main() {
     if (result.decision === "allow") continue;
     if (result.decision === "pending-bypass") {
       if (recordBuildGateBypass(active.id, result.signals, result.depth, result.sessionBytes, { cwd: root })) continue;
+      if (manifestChainIsSigned(root)) {
+        fail2("ADLC_BUILD_GATE_BYPASS is set, but this repository uses a signed manifest chain (or its state could not be verified as unsigned). Keyless hooks refuse to append an unsigned bypass record to a signed chain \u2014 the build is blocked.");
+      }
       fail2("ADLC_BUILD_GATE_BYPASS is set but the override could not be recorded to the gate-manifest (is @adlc/cli installed and .adlc writable?). An unaudited bypass is refused \u2014 the build is blocked.");
     }
     fail2(result.reason);

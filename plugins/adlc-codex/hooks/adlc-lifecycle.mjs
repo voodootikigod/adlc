@@ -2782,7 +2782,23 @@ function resolveTrustedAdlcCommand({
 } = {}) {
   const override = explicitCommand !== void 0 ? explicitCommand : env?.ADLC_CLI_COMMAND;
   if (typeof override === "string" && override.trim().length > 0) {
-    return override.trim();
+    if (/[\0\r\n]/.test(override)) {
+      return null;
+    }
+    const trimmed2 = override.trim();
+    if (!isAbsolute3(trimmed2) || trimmed2.split(/[\\/]/).includes("..")) {
+      return null;
+    }
+    try {
+      if (!statSync2(trimmed2).isFile()) {
+        return null;
+      }
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        return null;
+      }
+    }
+    return trimmed2;
   }
   const isMockSpawnSeam = Boolean(spawnImpl) && Boolean(defaultSpawnImpl) && spawnImpl !== defaultSpawnImpl && resolveTrustedBinaryImpl === resolveTrustedBinary;
   if (isMockSpawnSeam) {
@@ -2902,7 +2918,7 @@ function verifyOutput(root, payload = {}, env = process.env) {
       systemMessage: "ADLC evidence advisory: gate-manifest verification did not pass (trusted adlc binary not found on PATH). This warning does not override deterministic phase gates."
     };
   }
-  const childEnv = buildTrustedChildEnv(env);
+  const childEnv = buildTrustedChildEnv(env, { keyed: true });
   const tp = payload?.transcript_path ?? payload?.transcriptPath;
   if (typeof tp === "string" && tp.trim() !== "" && (existsSync2(join5(root, ".adlc", "manifest.jsonl")) || existsSync2(join5(root, ".adlc", "manifest.d")))) {
     try {
@@ -2941,7 +2957,7 @@ function verifyOutput(root, payload = {}, env = process.env) {
     killSignal: "SIGKILL"
   });
   if (result.status === 0) return null;
-  const detail = result.error?.message ?? result.stderr?.trim() ?? `exit ${result.status ?? 1}`;
+  const detail = result.error?.message ?? (result.stderr?.trim() || `exit ${result.status ?? 1}`);
   return { systemMessage: `ADLC evidence advisory: gate-manifest verification did not pass (${detail}). This warning does not override deterministic phase gates.` };
 }
 function run(spawnImpl, bin, args, cwd, timeoutMs = SPAWN_TIMEOUT_MS, spawnEnv = void 0) {

@@ -8623,9 +8623,10 @@ function resolveActiveTicketId2(root = process.cwd(), env = process.env) {
 }
 var TRUST_ROOT_PATHS = [".adlc/tickets.json", ".adlc/tickets/**", ".adlc/current-ticket.json"];
 var MANIFEST_PATH = ".adlc/manifest.jsonl";
+var MANIFEST_PATHS = [MANIFEST_PATH, ".adlc/manifest.d/**"];
 var HIGH_RISK_CATEGORIES = /* @__PURE__ */ new Set(["contract", "architecture"]);
 function touchesAny(globs, paths) {
-  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch(g, p)));
+  return (globs ?? []).some((g) => paths.some((p) => g === p || globMatch(g, p) || globMatch(p, g)));
 }
 function deriveRiskSignals(ticket) {
   const t = ticket ?? {};
@@ -8639,7 +8640,7 @@ function deriveRiskSignals(ticket) {
     ...Array.isArray(t.scope) ? t.scope : [],
     ...Array.isArray(t.rails) ? t.rails : []
   ];
-  if (touchesAny(combinedGlobs, [MANIFEST_PATH])) signals.push("mutates-manifest");
+  if (touchesAny(combinedGlobs, MANIFEST_PATHS)) signals.push("mutates-manifest");
   if (touchesAny(combinedGlobs, TRUST_ROOT_PATHS)) signals.push("touches-trust-root");
   if (HIGH_RISK_CATEGORIES.has(t.category)) signals.push(`high-risk-category:${t.category}`);
   return signals;
@@ -9007,6 +9008,9 @@ async function main() {
     if (result.decision === "allow") continue;
     if (result.decision === "pending-bypass") {
       if (recordBuildGateBypass(active.id, result.signals, result.depth, result.sessionBytes, { cwd: root })) continue;
+      if (repoManifestChainIsSigned(root)) {
+        fail2("ADLC_BUILD_GATE_BYPASS is set, but this repository uses a signed manifest chain (or its state could not be verified as unsigned). Keyless hooks refuse to append an unsigned bypass record to a signed chain \u2014 the build is blocked.");
+      }
       fail2("ADLC_BUILD_GATE_BYPASS is set but the override could not be recorded to the gate-manifest (is @adlc/cli installed and .adlc writable?). An unaudited bypass is refused \u2014 the build is blocked.");
     }
     fail2(result.reason);

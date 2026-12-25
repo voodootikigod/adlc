@@ -6757,7 +6757,23 @@ function resolveTrustedAdlcCommand({
 } = {}) {
   const override = explicitCommand !== void 0 ? explicitCommand : env?.ADLC_CLI_COMMAND;
   if (typeof override === "string" && override.trim().length > 0) {
-    return override.trim();
+    if (/[\0\r\n]/.test(override)) {
+      return null;
+    }
+    const trimmed2 = override.trim();
+    if (!isAbsolute9(trimmed2) || trimmed2.split(/[\\/]/).includes("..")) {
+      return null;
+    }
+    try {
+      if (!statSync3(trimmed2).isFile()) {
+        return null;
+      }
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        return null;
+      }
+    }
+    return trimmed2;
   }
   const isMockSpawnSeam = Boolean(spawnImpl) && Boolean(defaultSpawnImpl) && spawnImpl !== defaultSpawnImpl && resolveTrustedBinaryImpl === resolveTrustedBinary;
   if (isMockSpawnSeam) {

@@ -354,8 +354,8 @@ test('runFromStdin and postToolUse execute cleanly', (t) => {
     1,
   );
 
-  // Default session tracker depth threshold (50) and max tracked sessions cap (100)
-  assert.equal(DEFAULT_DEPTH_THRESHOLD, 50);
+  // Default session tracker depth threshold (40) and max tracked sessions cap (100)
+  assert.equal(DEFAULT_DEPTH_THRESHOLD, 40);
   assert.equal(MAX_TRACKED_SESSIONS, 100);
   const tracker = createPersistentTracker(dir, env);
   for (let i = 0; i < 101; i++) tracker.recordToolCall(`sess-cap-${i}`, 'write_to_file', { TargetFile: 'src/a.mjs' });

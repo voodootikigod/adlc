@@ -45,7 +45,7 @@ exits 1 instead of counting it as present.
 ## What you get
 
 - **`sessionStart`** — ticket/rails context injection (best-effort) + session id env.
-- **`preToolUse` dispatcher** — rails decision first; frozen-rail edits denied while `ADLC_P4_ENFORCEMENT=1` (no-op otherwise; the CI rail-freeze gate is the unbypassable control).
+- **`preToolUse` dispatcher** — rails decision first; frozen-rail edits denied by default unless `ADLC_P4_ENFORCEMENT=0` opts out (the CI rail-freeze gate is the unbypassable control).
 - **`afterFileEdit` audit** — observational rail + flail notice.
 - **`beforeShellExecution` advisory** — honesty nudge; never denies.
 - **`stop` / `beforeSubmitPrompt`** — stop-audit + preflight (Cursor-documented).
@@ -74,8 +74,8 @@ and their variants), then the host's `CURSOR_PROJECT_DIR`. Only absolute roots
 count; a relative one is ignored. `CURSOR_PROJECT_DIR` is used only for a target
 inside it: an absolute path outside it is treated as unresolved. It never falls back to the plugin cwd, because
 Cursor runs the hook from the plugin directory. When
-neither source names a root, the dispatcher denies the edit under
-`ADLC_P4_ENFORCEMENT=1` (it cannot be checked against any rails), and otherwise
+neither source names a root, the dispatcher denies the edit by default
+(unless `ADLC_P4_ENFORCEMENT=0` opts out — it cannot be checked against any rails), and otherwise
 allows it with one stderr notice. Read-only tools, and shell commands that name no
 file path, are not affected; a shell command whose payload names a file (for
 example an `apply_patch` envelope) is checked like any other edit.
