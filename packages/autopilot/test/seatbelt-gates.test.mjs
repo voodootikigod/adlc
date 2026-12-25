@@ -92,6 +92,9 @@ test('R2: spawnInGateSandbox dispatches Seatbelt backend cleanly, links clone/no
   assert.equal(captured.argv[1], '-p');
   assert.ok(captured.argv[2].includes(nodeModules));
   assert.equal(captured.cwd, clone);
+  assert.equal(captured.env.TMPDIR, join(home, 'tmp'));
+  assert.ok(captured.env.TMPDIR.startsWith(home), 'seatbelt TMPDIR must reside inside synthetic home');
+  assert.equal(lstatSync(captured.env.TMPDIR).isDirectory(), true, 'seatbelt TMPDIR must exist on disk');
 
   // SBPL injection defense: control characters rejected and quotes escaped
   assert.throws(

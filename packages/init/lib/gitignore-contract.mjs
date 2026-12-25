@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { HOOK_SECRET_ENV_VARS } from '@adlc/core';
 import { ACTIVE_DIRECTORY } from '@adlc/tickets';
 
 export const REQUIRED_COMMITTABLE_PATHS = Object.freeze([
@@ -33,7 +34,7 @@ export const REQUIRED_COMMITTABLE_PATHS = Object.freeze([
  */
 export function gitProbeEnv(env = process.env) {
   const scrubbed = { ...env };
-  for (const name of ['ADLC_MANIFEST_KEY', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete scrubbed[name];
+  for (const name of [...HOOK_SECRET_ENV_VARS, 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete scrubbed[name];
   return scrubbed;
 }
 

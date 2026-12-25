@@ -10,6 +10,9 @@ export function formatResult(result) {
   const icon = result.verdict === 'flail' ? 'FLAIL' : 'CLEAN';
   lines.push(`flail-detector: ${icon}`);
   lines.push(`  bytes: ${result.bytes}`);
+  if (result.truncated === true) {
+    lines.push(`  truncated: analyzed trailing ${result.analyzedBytes} bytes only`);
+  }
 
   if (result.signals.length === 0) {
     lines.push('  no flail signals detected');

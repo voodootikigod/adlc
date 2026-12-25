@@ -96,7 +96,8 @@ function isFailingRecordedVerdict(verdict) {
   if (!raw) return false;
   try {
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    if (Array.isArray(parsed)) return parsed.length > 0;
+    if (parsed && typeof parsed === 'object') {
       const v = typeof parsed.verdict === 'string' ? parsed.verdict.trim().toLowerCase() : '';
       const s = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : '';
       if (FAILING_VERDICT_VALUES.has(v) || FAILING_VERDICT_VALUES.has(s)) return true;
@@ -104,7 +105,9 @@ function isFailingRecordedVerdict(verdict) {
       if (Array.isArray(parsed.gaps) && parsed.gaps.length > 0) return true;
       return false;
     }
-  } catch { /* plain text verdict */ }
+  } catch {
+    if (raw.startsWith('{') || raw.startsWith('[')) return true;
+  }
   return /^\s*(?:verdict\s*:\s*)?(?:fail|failed|blocked|clarify|needs-attention|ambiguous|reject|rejected)\b/i.test(raw);
 }
 

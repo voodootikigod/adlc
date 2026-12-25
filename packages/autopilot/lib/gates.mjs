@@ -180,8 +180,8 @@ export function composeGateArgv({ wrapped, inner, bwrap, sandboxExec = null, bac
 const FORBIDDEN_ENV = ['SSH_AUTH_SOCK', 'GH_TOKEN', 'GITHUB_TOKEN', 'ADLC_MANIFEST_KEY'];
 
 /** The gate's environment: fleet's repo-command scrub over the sanitized base, synthetic HOME, private TMPDIR. */
-export function gateEnv(ctx, home) {
-  const env = { ...repoCommandEnv(childEnv(ctx.env.base), { syntheticHome: home }), TMPDIR: '/tmp' };
+export function gateEnv(ctx, home, { tmpDir = '/tmp' } = {}) {
+  const env = { ...repoCommandEnv(childEnv(ctx.env.base), { syntheticHome: home }), TMPDIR: tmpDir };
   for (const k of FORBIDDEN_ENV) delete env[k];
   return env;
 }
@@ -192,6 +192,8 @@ export async function spawnInGateSandbox({ ctx, clone, inner, nodeModules, backe
   const allowNetwork = active('gates.allowNetwork');
   const readOnlyPaths = gateReadOnlyPaths(ctx);
   if (backend?.name === 'seatbelt') {
+    const seatbeltTmp = join(home, 'tmp');
+    mkdirSync(seatbeltTmp, { recursive: true, mode: 0o700 });
     const sbpl = buildGateSeatbeltProfile({ clone, home, readOnlyPaths, nodeModules, bindDeps, allowNetwork });
     const argv = composeGateArgv({
       wrapped: [ctx.pinned['sandbox-exec'] ?? backend?.path ?? 'sandbox-exec', '-p', sbpl, ...inner],
@@ -211,7 +213,7 @@ export async function spawnInGateSandbox({ ctx, clone, inner, nodeModules, backe
       linked = true;
     }
     try {
-      return await ctx.spawn({ argv, cwd: clone, env: gateEnv(ctx, home), deadlineMs, label });
+      return await ctx.spawn({ argv, cwd: clone, env: gateEnv(ctx, home, { tmpDir: seatbeltTmp }), deadlineMs, label });
     } finally {
       if (linked) { try { unlinkSync(cloneModules); } catch {} }
     }

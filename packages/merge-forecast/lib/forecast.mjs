@@ -128,21 +128,33 @@ export async function runForecast(opts) {
   // Graph coupling data — load from explicit option, env var, or conventional paths
   let graphCouplingData = opts.graphCouplingData ?? null;
   if (!graphCouplingData) {
-    const candidatePaths = [
-      opts.graphCouplingFile,
-      process.env.ADLC_GRAPH_COUPLING_FILE,
-      join(root, '.adlc', 'graph-coupling.json'),
-      join(root, '.sdlc', 'artifacts', 'codebase_graph.json'),
-      join(root, '.sdlc', 'artifacts', 'graph_coupling.json'),
-    ].filter(Boolean);
-
-    for (const p of candidatePaths) {
-      if (existsSync(p)) {
+    const explicitCouplingFile = opts.graphCouplingFile;
+    if (explicitCouplingFile) {
+      if (existsSync(explicitCouplingFile) === false) {
+        warnings.push(`graph-coupling skipped: explicit file not found: ${explicitCouplingFile}`);
+      } else {
         try {
-          graphCouplingData = JSON.parse(readFileSync(p, 'utf8'));
-          break;
+          graphCouplingData = JSON.parse(readFileSync(explicitCouplingFile, 'utf8'));
         } catch (err) {
-          warnings.push(`graph-coupling skipped: failed to parse ${p}: ${err.message}`);
+          warnings.push(`graph-coupling skipped: failed to parse ${explicitCouplingFile}: ${err.message}`);
+        }
+      }
+    } else {
+      const candidatePaths = [
+        process.env.ADLC_GRAPH_COUPLING_FILE,
+        join(root, '.adlc', 'graph-coupling.json'),
+        join(root, '.sdlc', 'artifacts', 'codebase_graph.json'),
+        join(root, '.sdlc', 'artifacts', 'graph_coupling.json'),
+      ].filter(Boolean);
+
+      for (const p of candidatePaths) {
+        if (existsSync(p)) {
+          try {
+            graphCouplingData = JSON.parse(readFileSync(p, 'utf8'));
+            break;
+          } catch (err) {
+            warnings.push(`graph-coupling skipped: failed to parse ${p}: ${err.message}`);
+          }
         }
       }
     }

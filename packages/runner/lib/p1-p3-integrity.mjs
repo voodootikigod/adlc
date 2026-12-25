@@ -174,9 +174,15 @@ export function railAuditIntegrityErrors(entries, ticket, revision) {
     .at(-1);
   if (!latest) return [];
   const data = latest.data && typeof latest.data === 'object' && !Array.isArray(latest.data) ? latest.data : latest;
-  if (data.ok === false || data.passed === false || data.pass === false
-    || latest.ok === false || latest.passed === false || latest.pass === false) {
+  const flagValues = [data.ok, data.passed, data.pass, latest.ok, latest.passed, latest.pass];
+  if (flagValues.some((v) => v === false)) {
     return ['P3 evidence is rejected: rail-audit reported ok=false'];
+  }
+  if (flagValues.some((v) => v !== undefined && typeof v !== 'boolean')) {
+    return ['P3 evidence is rejected: rail-audit reported a non-boolean pass flag'];
+  }
+  if (!flagValues.some((v) => v === true)) {
+    return ['P3 evidence is rejected: rail-audit is missing an explicit passing boolean flag'];
   }
   if (Array.isArray(data.violations) && data.violations.length > 0) {
     return [`P3 evidence is rejected: rail-audit recorded ${data.violations.length} violation(s)`];
@@ -189,8 +195,12 @@ export function hollowTestIntegrityErrors(entries, ticket, revision, allowUnrevi
     .filter((entry) => entryType(entry) === 'hollow-test' && matchesTicket(entry, ticket))
     .filter((entry) => (allowUnrevisioned && entryEffectiveRevision(entry) === undefined) || matchesEffectiveRevision(entry, revision))
     .at(-1);
-  const hollowSurvivors = Number(latestHollow?.survived ?? latestHollow?.data?.survived ?? latestHollow?.data?.summary?.survived ?? 0);
-  return hollowSurvivors > 0 ? [`hollow-test recorded ${hollowSurvivors} surviving mutant(s)`] : [];
+  if (!latestHollow) return [];
+  const rawSurvived = latestHollow?.survived ?? latestHollow?.data?.survived ?? latestHollow?.data?.summary?.survived;
+  if (typeof rawSurvived !== 'number' || !Number.isFinite(rawSurvived) || rawSurvived < 0) {
+    return ['hollow-test entry is missing a valid numeric survived count'];
+  }
+  return rawSurvived > 0 ? [`hollow-test recorded ${rawSurvived} surviving mutant(s)`] : [];
 }
 
 function isWitnessedFreshEntry(entry, gateType) {

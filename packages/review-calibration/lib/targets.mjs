@@ -3,7 +3,7 @@
 // Files changed by the target commit, filtered to non-test/non-meta code only.
 
 import { readFileSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { escapesRepoOrSymlink } from './inflight.mjs';
 
 const WITNESS_BINARIES = ['node', 'npm', 'npx'];
@@ -161,12 +161,18 @@ export function loadPlantsFile(plantsPath, cwd) {
       errors.push(`${where}: ${p.file}:${p.line} does not match "original" — refusing to apply drifted plant`);
       continue;
     }
-    if (p.witness !== undefined && (typeof p.witness !== 'object' || typeof p.witness.cmd !== 'string')) {
+    if (p.witness !== undefined && (p.witness === null || typeof p.witness !== 'object' || Array.isArray(p.witness) || typeof p.witness.cmd !== 'string')) {
       errors.push(`${where}: "witness" must be an object with a string "cmd"`); continue;
     }
     if (p.witness !== undefined) {
       const cmd = p.witness.cmd;
-      if (!WITNESS_BINARIES.includes(basename(cmd)) || cmd.split(/[\\/]/).includes('..')) {
+      const isBare = WITNESS_BINARIES.includes(cmd);
+      const hasDotDot = cmd.split(/[\\/]/).includes('..');
+      const base = basename(cmd).replace(/\.exe$/i, '');
+      const relToCwd = isAbsolute(cmd) ? relative(resolve(cwd), resolve(cmd)) : '';
+      const insideCwd = isAbsolute(cmd) && relToCwd !== '..' && !relToCwd.startsWith('../') && !isAbsolute(relToCwd);
+      const isSafeAbsolute = isAbsolute(cmd) && !hasDotDot && WITNESS_BINARIES.includes(base) && (cmd === process.execPath || !insideCwd);
+      if (!isBare && !isSafeAbsolute) {
         errors.push(`${where}: witness.cmd must be node, npm, or npx`); continue;
       }
     }

@@ -33,14 +33,17 @@ function parse(argv) {
   const flags = {};
   const positionals = [];
   const boolean = new Set(['write', 'json', 'yes', 'authorize', 'archive', 'complete', 'rollback', 'help', 'force', 'allow-unsigned']);
+  const valueFlags = new Set(['input', 'expect', 'output', 'reason', 'revision', 'root', 'ticket-store', 'tickets']);
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
     if (!value.startsWith('--')) { positionals.push(value); continue; }
     const name = value.slice(2);
     if (boolean.has(name)) flags[name] = true;
-    else {
+    else if (valueFlags.has(name)) {
       if (index + 1 >= argv.length) throw new TicketStoreError('invalid', 'MISSING_FLAG_VALUE', `--${name} requires a value`);
       flags[name] = argv[++index];
+    } else {
+      throw new TicketStoreError('invalid', 'UNKNOWN_FLAG', `unknown flag: --${name}`);
     }
   }
   return { flags, positionals };
@@ -204,7 +207,7 @@ async function main() {
     });
     plan = session.plan;
     editDraftPath = session.draftPath;
-  } else if (command === 'discard') plan = service.planDiscard(positionals[1]);
+  } else if (command === 'discard') plan = service.planDiscard(positionals[1], { authorized: Boolean(flags.authorize) });
   else if (command === 'complete') plan = service.planComplete(positionals[1], { expect: flags.expect, authorized: Boolean(flags.authorize) });
   else if (command === 'archive-completed') {
     if (!(store instanceof DirectoryTicketStore)) throw new TicketStoreError('policy', 'DIRECTORY_STORE_REQUIRED', 'archive-completed requires a directory store');

@@ -13,6 +13,7 @@
  *   2  gate fails (--width > firstWaveWidth, or vetoed pair concurrent)
  */
 
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs, loadTickets, pass, opError, printJson, activeTickets, isGitRepo, repoRoot } from '@adlc/core';
 import { runForecast } from '../lib/forecast.mjs';
@@ -145,6 +146,11 @@ function forecastRoot(cwd) {
   }
 }
 
+const graphCouplingFile = values['graph-coupling'] !== undefined ? resolve(values['graph-coupling']) : undefined;
+if (values['graph-coupling'] !== undefined && (!values['graph-coupling'] || !existsSync(graphCouplingFile))) {
+  opError(`--graph-coupling file not found: ${values['graph-coupling']}`);
+}
+
 // Run forecast
 let result;
 try {
@@ -157,7 +163,7 @@ try {
     buildMin,
     mergeMin,
     strict: values.strict,
-    graphCouplingFile: values['graph-coupling'] && resolve(values['graph-coupling']),
+    graphCouplingFile,
   });
 } catch (err) {
   opError(err.message ?? String(err));
