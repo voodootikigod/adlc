@@ -178,10 +178,12 @@ export function runRailFreezeGate({ cwd, base, env, additionalTrustRoots = [], s
   const sanctionedAdds = sanctionedRailAdditions({ git, trustedBase, baseTickets, immutableTrustRoots, messages });
 
   // ---- render the verdict -----------------------------------------------------------
+  const railFlags = unique.map((rail) => `--rails=${rail}`);
+  const sanctionedFlags = sanctionedAdds.map((path) => `--sanctioned-add=${path}`);
   const argv = [
     '--base', trustedBase,
-    ...unique.flatMap((rail) => ['--rails', rail]),
-    ...sanctionedAdds.flatMap((path) => ['--sanctioned-add', path]),
+    ...railFlags,
+    ...sanctionedFlags,
     ...(json ? ['--json'] : []),
   ];
   const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'rails-guard.mjs');
